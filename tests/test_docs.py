@@ -3028,8 +3028,8 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             return ' '.join((ROOT / path).read_text(encoding='utf-8').split())
 
         admin = guide('docs/run/ADMIN.md')
-        # Calibrated PSI pressure holds (10 gates / 3 concurrent, 1%/0.1%/2%) and 60s 16/10 GiB recovery.
-        for phrase in ('10 complete ordinary', '3 concurrent', '1%', '0.1%', '2%', '60 seconds', '16 GiB', '10 GiB'):
+        # PSI pressure holds (1%/0.1%/2%) and 60s 16/10 GiB recovery from first install on.
+        for phrase in ('1%', '0.1%', '2%', '60 seconds', '16 GiB', '10 GiB'):
             self.assertIn(phrase, admin, f'ADMIN.md missing {phrase!r}')
         for name, doc in (('ADMIN.md', admin), ('ROLES.md', guide('docs/agents/ROLES.md')),
                           ('MODEL-STRATEGY.md', guide('docs/agents/MODEL-STRATEGY.md'))):
@@ -3037,7 +3037,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             self.assertNotIn('12 working coordinators', doc, name)
             self.assertNotIn('12 → 14', doc, name)
             if name != 'ADMIN.md':
-                for phrase in ('10 complete ordinary', '60s', '16/10 GiB'):
+                for phrase in ('60s', '16/10 GiB'):
                     self.assertIn(phrase, doc, f'{name} missing {phrase!r}')
 
     def test_1111_review_tier_label_fallback_documented_in_coordinator_template_and_maintain(self):
