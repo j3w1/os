@@ -2117,7 +2117,7 @@ print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(
         self.assertIn('ce_browser_ui.settings', loaded)
         paths = {'lib/' + path for path in loaded.values()}
         expected = {'lib/ce_browser_tls.py', 'lib/ce_browser_certs.py', 'lib/ce_core.py',
-                    'lib/ce_browser_instances.py',
+                    'lib/ce_settings.py', 'lib/ce_browser_instances.py',
                     'lib/ce_browser_ui/__init__.py', 'lib/ce_browser_ui/settings.py'}
         self.assertEqual(paths, expected, 'review a changed import graph against the restart map')
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):

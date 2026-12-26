@@ -4,36 +4,38 @@ import contextlib, datetime as dt, errno, fcntl, json, os, pathlib, pwd, re, soc
 from contextvars import ContextVar
 from typing import Any
 import ce_browser_instances as browser_instances
+import ce_settings as _settings
 
-# ---------- the fixed deployment ----------
-OWNER = 'j3w1'
+# ---------- the deployment settings ----------
+_DEPLOY = _settings.load_core()
+OWNER = _DEPLOY['linux_user']
 # Registered owner workstations. Names are inventory, not SSH authorization: each
 # workstation still enrolls its own destination keys and independently pins hosts.
-WORKSTATIONS = ('laptop-1', 'laptop-2')
-DEV_HOST, EDGE_HOST = 'forge', 'ce-edge'
+WORKSTATIONS = tuple(_DEPLOY['workstations'])
+DEV_HOST, EDGE_HOST = _DEPLOY['machine_name'], _DEPLOY['gateway']['host']
 #: Every machine this kit builds, by role.
 HOSTS = {'dev': DEV_HOST, 'edge': EDGE_HOST}
 ROLES = tuple(HOSTS)
-DOMAIN = 'example.com'
+DOMAIN = _DEPLOY['domain']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
 VIEWER_NAME = browser_instances.UNIFIED_VIEWER_NAME
 VIEWER_NAMES = (VIEWER_NAME,)
 RETIRED_VIEWER_LABELS = ('browser',)
-DEV_LAN, EDGE_LAN, ESXI_LAN = '192.0.2.66', '192.0.2.63', '192.0.2.65'
-PUBLIC_IPV4 = '198.51.100.53'
+DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']
+PUBLIC_IPV4 = _DEPLOY['public_ipv4']
 TAILSCALE_UDP = 41641
 ORCA_PORT = 6768
 #: The CE Telegram relay's Bot API facade for the Hermes gateway: loopback only (#62).
 RELAY_PORT = 6790
 PREVIEW_PORTS = (20000, 20999)
 PREVIEW_MAX_TTL = 10080        # minutes: seven days
-DEV_VCPU = 24
+DEV_VCPU = _DEPLOY['dev_vcpu']
 #: The VM each role is built as (docs/build/ESXI-ARCH.md): vCPUs and memory in GiB.
 ROLE_SPEC = {'dev': {'vcpu': DEV_VCPU, 'ram_gib': 64}, 'edge': {'vcpu': 2, 'ram_gib': 4}}
 
 # ---------- where things live ----------
-HOME = pathlib.Path('/home') / OWNER
+HOME = pathlib.Path(_DEPLOY['home'])
 # Paths under HOME are derived where they are used (HOME / 'dev', ...), so a test that points
 # HOME at a temporary directory moves them all. These names are for the fixed, real layout.
 
@@ -84,7 +86,7 @@ GLYPHS_BY_LEVEL = {'PASS': '✓', 'INFO': 'i', 'WARN': '!', 'DRIFT': '≠', 'FAI
 
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
-HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.dev\.example\.com\Z')
+HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_DEPLOY['preview']['address']) + r'\Z')
 
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
@@ -480,14 +482,17 @@ def changed_route(result, host):
 
 
 def close_preview(call, host, *, dispatch=None):
-    preview_hostname(host)
+    if not isinstance(host, str) or not host or host in VIEWER_NAMES:
+        raise ValueError(f'Invalid name: {host!r}')
     current = edge_routes(call).get(host)
     if current is None:
         return False
+    if current['kind'] != 'preview':
+        raise ValueError('Gateway did not confirm the selected preview.')
     params = {'hostname': host}
     # Only the grant owner can obtain a successful close plan for this exact preview.
     plan = call('route.preview.close', params, check=True)
-    if (current['kind'] != 'preview' or plan.get('operation') != 'route.preview.close'
+    if (plan.get('operation') != 'route.preview.close'
             or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
             or edge_route(plan.get('before')) != current):
         raise ValueError('Gateway did not confirm the selected preview.')
@@ -696,10 +701,12 @@ def name(s: Any, regex=SLUG) -> str:
     return s
 
 def preview_hostname(h: Any) -> str:
-    """A preview's hostname: one label under .dev.example.com, never the private viewer's own name (PES #147)."""
+    """A preview's hostname: one label under the configured preview domain, never the private viewer's own name (PES #147)."""
     if h in VIEWER_NAMES or (isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS):
         raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
                          'no preview may claim it. Choose another hostname.')
+    if not isinstance(h, str) or len(h) > 253:
+        raise ValueError(f'Invalid name: {h!r}')
     return name(h,HOST)
 
 def iso_now(): return dt.datetime.now(dt.timezone.utc)
@@ -752,8 +759,8 @@ def validate_manifest(raw: dict, root: pathlib.Path, known: list[str]) -> dict:
         raise ValueError('Manifest must be in the canonical checkout or a direct per-project worktree.')
     d=raw['deployment']; checked_keys(d,{'id','type','target','hostname','port','ttl_minutes','health_path','command','working_directory','access'},{'writable_paths'})
     ident=name(d['id'])
-    if d['type'] not in ('ephemeral','canary'): raise ValueError('Only ephemeral/canary previews run on forge. There is no production host.')
-    if d['target']!=DEV_HOST: raise ValueError('Previews target forge only. There is no production host.')
+    if d['type'] not in ('ephemeral','canary'): raise ValueError(f'Only ephemeral/canary previews run on {DEV_HOST}. There is no production host.')
+    if d['target']!=DEV_HOST: raise ValueError(f'Previews target {DEV_HOST} only. There is no production host.')
     preview_hostname(d['hostname'])
     if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError('port must be 20000..20999.')
     if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError('TTL must be a whole number of hours (60..10080 minutes).')
