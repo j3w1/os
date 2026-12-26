@@ -1,0 +1,633 @@
+"""Settings table, generated example file, fail-closed loader, standalone check and ce_core binding."""
+import copy
+import importlib
+import io
+import os
+import pathlib
+import tempfile
+import tomllib
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+import support  # noqa: F401
+import ce_core
+import ce_settings as s
+
+
+def _example_data() -> dict:
+    return tomllib.loads(s.render_example())
+
+
+def _write_toml(folder: pathlib.Path, name: str, data: dict, mode: int = 0o644) -> pathlib.Path:
+    lines: list[str] = []
+    for k, v in data.items():
+        if not isinstance(v, dict):
+            lines.append(f'{k} = {s._toml_value(v)}')
+    for k, v in data.items():
+        if isinstance(v, dict):
+            lines.append(f'\n[{k}]')
+            for sk, sv in v.items():
+                lines.append(f'{sk} = {s._toml_value(sv)}')
+    path = folder / name
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    os.chmod(path, mode)
+    return path
+
+
+class ExampleFileTests(unittest.TestCase):
+    def test_example_matches_generated_table(self):
+        self.assertTrue(s.EXAMPLE_PATH.is_file(), 'settings.example.toml must exist at repository root')
+        text = s.EXAMPLE_PATH.read_text(encoding='utf-8')
+        self.assertEqual(text, s.render_example())
+        self.assertIn('schema sample', text)
+        self.assertIn('built-in core values', text)
+        self.assertIn('--machine --strict-perms', text)
+
+    def test_example_has_comment_above_every_setting_line(self):
+        lines = s.EXAMPLE_PATH.read_text(encoding='utf-8').splitlines()
+        seen = 0
+        for idx, line in enumerate(lines):
+            if '=' in line and not line.lstrip().startswith('#'):
+                seen += 1
+                self.assertGreater(idx, 0)
+                self.assertTrue(lines[idx - 1].startswith('# '), f'missing comment above {line!r}')
+        self.assertEqual(seen, len(s.SETTINGS))
+
+    def test_example_loads_with_invented_names(self):
+        loaded = s.load(s.EXAMPLE_PATH, allow_missing=False, owner_uid=None, check_mode=False)
+        self.assertEqual(loaded['owner_name'], 'alex')
+        self.assertEqual(loaded['linux_user'], 'alex')
+        self.assertEqual(loaded['home'], '/home/alex')
+        self.assertEqual(loaded['machine_name'], 'forge')
+        self.assertEqual(loaded['domain'], 'example.com')
+        self.assertEqual(loaded['web_address'], 'dev.example.com')
+        self.assertFalse(loaded['gateway']['enabled'])
+
+    def test_render_cli_check_passes_and_detects_drift(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(s.main(['render', '--check', str(s.EXAMPLE_PATH)]), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            drifted = pathlib.Path(tmp) / 'settings.example.toml'
+            drifted.write_text('# drifted\n', encoding='utf-8')
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(s.main(['render', '--check', str(drifted)]), 1)
+
+
+class FileSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_missing_file_falls_back_only_when_allowed(self):
+        missing = self.dir / 'missing.toml'
+        self.assertEqual(s.load(missing, allow_missing=True), s.fallback_values())
+        with self.assertRaisesRegex(s.SettingsError, 'file not found'):
+            s.load(missing, allow_missing=False)
+
+    def test_symlink_refused_without_fallback(self):
+        real = _write_toml(self.dir, 'real.toml', _example_data())
+        link = self.dir / 'link.toml'
+        link.symlink_to(real)
+        dangling = self.dir / 'dangling.toml'
+        dangling.symlink_to(self.dir / 'nope.toml')
+        for target in (link, dangling):
+            with self.assertRaisesRegex(s.SettingsError, 'must not be a symlink'):
+                s.load(target, allow_missing=True, owner_uid=os.getuid())
+
+    def test_directory_refused_without_fallback(self):
+        sub = self.dir / 'settings.toml'
+        sub.mkdir()
+        with self.assertRaisesRegex(s.SettingsError, 'must be a regular file'):
+            s.load(sub, allow_missing=True, owner_uid=os.getuid())
+
+    def test_unreadable_file_refused_without_fallback(self):
+        path = _write_toml(self.dir, 'unreadable.toml', _example_data())
+        with patch('ce_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
+            with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
+                s.load(path, allow_missing=True, owner_uid=os.getuid())
+
+    def test_oversized_file_refused_without_fallback(self):
+        path = self.dir / 'big.toml'
+        path.write_text('#' * (s.MAX_BYTES + 10), encoding='utf-8')
+        os.chmod(path, 0o644)
+        with self.assertRaisesRegex(s.SettingsError, 'exceeds maximum size'):
+            s.load(path, allow_missing=True, owner_uid=os.getuid())
+
+    def test_invalid_utf8_refused_without_fallback(self):
+        path = self.dir / 'bad-utf8.toml'
+        path.write_bytes(b'\xff\xfe\xfd')
+        os.chmod(path, 0o644)
+        with self.assertRaisesRegex(s.SettingsError, 'invalid UTF-8'):
+            s.load(path, allow_missing=True, owner_uid=os.getuid())
+
+    def test_broken_toml_and_parser_limits_refused_without_fallback(self):
+        for name, body in (
+            ('broken.toml', 'owner_name = [unterminated\n'),
+            ('huge-int.toml', 'dev_vcpu = ' + '9' * 5000 + '\n'),
+            ('deep.toml', 'projects = ' + '[' * 2000 + ']' * 2000 + '\n'),
+        ):
+            path = self.dir / name
+            path.write_text(body, encoding='utf-8')
+            os.chmod(path, 0o644)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(s.SettingsError, 'invalid TOML'):
+                    s.load(path, allow_missing=True, owner_uid=os.getuid())
+
+    def test_non_root_owner_refused_without_fallback(self):
+        path = _write_toml(self.dir, 'user-owned.toml', _example_data(), mode=0o644)
+        fake_uid = 1000 if os.getuid() == 0 else os.getuid()
+        real_fstat = os.fstat
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, fake_uid, st.st_gid,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+        with patch('ce_settings.os.fstat', side_effect=fake_fstat):
+            with self.assertRaisesRegex(s.SettingsError, 'must be owned by root'):
+                s.load(path, allow_missing=True, owner_uid=0)
+
+    def test_group_and_world_writable_and_non_world_readable_refused_without_fallback(self):
+        for mode in (0o664, 0o646, 0o666):
+            path = _write_toml(self.dir, f'mode-{mode:o}.toml', _example_data(), mode=mode)
+            with self.assertRaisesRegex(s.SettingsError, 'must not be writable by group or others'):
+                s.load(path, allow_missing=True, owner_uid=os.getuid(), check_mode=True)
+        for mode in (0o600, 0o640):
+            path = _write_toml(self.dir, f'mode-{mode:o}.toml', _example_data(), mode=mode)
+            with self.assertRaisesRegex(s.SettingsError, 'must be readable by owner, group and others'):
+                s.load(path, allow_missing=True, owner_uid=os.getuid(), check_mode=True)
+
+    def test_no_env_var_redirects_load_core(self):
+        alt = _write_toml(self.dir, 'alt.toml', _example_data())
+        with patch.dict(os.environ, {'CE_SETTINGS': str(alt), 'CE_SETTINGS_PATH': str(alt), 'OM_SETTINGS': str(alt)}):
+            with patch.object(s, 'SETTINGS_PATH', self.dir / 'nonexistent.toml'):
+                self.assertEqual(s.load_core(), s.fallback_values())
+
+
+class ValidationTests(unittest.TestCase):
+    def test_unknown_top_level_key(self):
+        data = _example_data()
+        data['extra_setting'] = 'nope'
+        with self.assertRaisesRegex(s.SettingsError, 'Unknown settings: extra_setting'):
+            s.validate(data)
+
+    def test_unknown_section_and_unknown_section_key(self):
+        data = _example_data()
+        data['mystery'] = {'x': 1}
+        with self.assertRaisesRegex(s.SettingsError, 'Unknown settings: mystery'):
+            s.validate(data)
+        data = _example_data()
+        data['gateway']['extra'] = 'x'
+        with self.assertRaisesRegex(s.SettingsError, r'Unknown settings in \[gateway\]: extra'):
+            s.validate(data)
+
+    def test_missing_top_level_key_section_and_section_key(self):
+        data = _example_data()
+        del data['machine_name']
+        with self.assertRaisesRegex(s.SettingsError, 'Missing setting: machine_name'):
+            s.validate(data)
+        data = _example_data()
+        del data['gateway']
+        with self.assertRaisesRegex(s.SettingsError, r'Missing section: \[gateway\]'):
+            s.validate(data)
+        data = _example_data()
+        del data['gateway']['host']
+        with self.assertRaisesRegex(s.SettingsError, 'Missing setting: gateway.host'):
+            s.validate(data)
+
+    def test_wrong_types_rejected(self):
+        cases = [
+            (('dev_vcpu',), True, 'expected integer'),
+            (('gateway', 'enabled'), 1, 'expected boolean'),
+            (('projects',), 'demo', 'expected list of strings'),
+            (('projects',), [123], 'expected list of strings'),
+            (('machine_name',), 42, 'expected string'),
+            (('gateway',), 'off', 'expected a table'),
+        ]
+        for keys, bad, msg in cases:
+            data = _example_data()
+            cur = data
+            for k in keys[:-1]:
+                cur = cur[k]
+            cur[keys[-1]] = bad
+            with self.subTest(keys=keys, bad=bad):
+                with self.assertRaisesRegex(s.SettingsError, msg):
+                    s.validate(data)
+
+    def test_wrong_forms_rejected(self):
+        cases = [
+            (('linux_user',), 'Root!', 'invalid form'),
+            (('linux_user',), 'root', 'must not be root'),
+            (('home',), '/root', 'must not be /root'),
+            (('home',), 'home/alex', 'absolute path'),
+            (('home',), '/home/../root', 'absolute path'),
+            (('machine_name',), 'Bad_Host', 'invalid form'),
+            (('time_zone',), 'Mars/Olympus', 'unknown IANA time zone'),
+            (('locale',), 'english', 'invalid form'),
+            (('domain',), 'not a domain', 'invalid form'),
+            (('domain',), ('a' * 60 + '.') * 5 + 'com', 'exceeds 253'),
+            (('dev_lan',), '999.0.0.1', 'valid IPv4'),
+            (('tailscale', 'login'), 'not-an-email', 'invalid form'),
+            (('preview', 'address'), '', 'must not be empty'),
+            (('preview', 'address'), 'not a domain', 'invalid form'),
+            (('preview', 'address'), ('a' * 60 + '.') * 3 + 'a' * 3 + '.com', 'max 189 characters'),
+            (('gateway', 'ssh_host_key'), 'ssh-rsa AAAA', 'invalid form'),
+            (('telegram', 'owner_id'), '0123', 'invalid form'),
+            (('backups', 'repo'), 'just-a-repo', 'invalid form'),
+            (('backups', 'branch'), 'HEAD', 'invalid git branch'),
+            (('backups', 'branch'), 'main..bad', 'invalid git branch'),
+            (('backups', 'branch'), 'release/.next', 'invalid git branch'),
+            (('backups', 'branch'), 'release.lock', 'invalid git branch'),
+            (('backups', 'branch'), 'a/b.lock/c', 'invalid git branch'),
+            (('backups', 'branch'), 'a//b', 'invalid git branch'),
+            (('backups', 'branch'), 'a./b', 'invalid git branch'),
+            (('backups', 'age_recipient'), 'age1short', 'invalid form'),
+            (('passwords', 'environment'), 'invalid', 'must be one of'),
+            (('disk', 'swap'), True, 'requires swap to be false'),
+            (('projects',), ['app', 'app'], 'duplicate entries'),
+            (('workstations',), ['bad host'], 'invalid entry'),
+        ]
+        for keys, bad, msg in cases:
+            data = _example_data()
+            cur = data
+            for k in keys[:-1]:
+                cur = cur[k]
+            cur[keys[-1]] = bad
+            with self.subTest(keys=keys, bad=bad):
+                with self.assertRaisesRegex(s.SettingsError, msg):
+                    s.validate(data)
+
+    def test_cross_field_rules(self):
+        data = _example_data()
+        data['gateway']['enabled'] = True
+        data['gateway']['host'] = ''
+        with self.assertRaisesRegex(s.SettingsError, 'gateway.host: required'):
+            s.validate(data)
+
+        data = _example_data()
+        data['telegram']['enabled'] = True
+        with self.assertRaisesRegex(s.SettingsError, 'telegram.owner_id: required'):
+            s.validate(data)
+
+        data = _example_data()
+        data['backups']['enabled'] = True
+        with self.assertRaisesRegex(s.SettingsError, 'backups.repo: required'):
+            s.validate(data)
+
+    def test_multiple_errors_reported_together(self):
+        data = _example_data()
+        data['unknown_x'] = 1
+        data['dev_lan'] = 'bad'
+        with self.assertRaises(s.SettingsError) as ctx:
+            s.validate(data)
+        self.assertGreaterEqual(len(ctx.exception.errors), 2)
+
+
+class MachineCheckAndCliTests(unittest.TestCase):
+    def _machine(self, **overrides):
+        base = {
+            'user_info': lambda u: (1000, '/home/j3w1') if u == 'j3w1' else None,
+            'is_dir': lambda p: p == '/home/j3w1',
+            'is_block': lambda p: p == '/dev/sdb',
+            'active_swaps': lambda: [],
+        }
+        base.update(overrides)
+        return base
+
+    def test_machine_check_passes_and_catches_each_mismatch(self):
+        data = s.fallback_values()
+        data['disk']['home_device'] = '/dev/sdb'
+        self.assertEqual(s.validate(data, check_machine=True, machine=self._machine())['linux_user'], 'j3w1')
+
+        with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: None))
+
+        with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (0, '/home/j3w1')))
+
+        with self.assertRaisesRegex(s.SettingsError, 'does not match'):
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (1000, '/home/other')))
+
+        with self.assertRaisesRegex(s.SettingsError, 'directory .* does not exist'):
+            s.validate(data, check_machine=True, machine=self._machine(is_dir=lambda _: False))
+
+        with self.assertRaisesRegex(s.SettingsError, 'is not a block device'):
+            s.validate(data, check_machine=True, machine=self._machine(is_block=lambda _: False))
+
+        with self.assertRaisesRegex(s.SettingsError, 'active swap exists'):
+            s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: ['/dev/sda2']))
+
+        with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
+            s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
+
+    def test_step1_guard_refuses_every_changed_core_setting_by_name(self):
+        alternates = {
+            'linux_user': 'alex',
+            'home': '/home/alex',
+            'machine_name': 'anvil',
+            'domain': 'other.test',
+            'web_address': 'dev.other.test',
+            'workstations': ['desk-1'],
+            'dev_vcpu': 16,
+            'dev_lan': '192.0.2.10',
+            'esxi_lan': '192.0.2.11',
+            'public_ipv4': '198.51.100.20',
+            'preview.address': 'dev.other.test',
+            'gateway.host': 'edge-2',
+            'gateway.lan': '192.0.2.12',
+        }
+        core_specs = [spec for spec in s.SETTINGS if spec.core]
+        self.assertEqual({spec.full_key for spec in core_specs}, set(alternates))
+        for spec in core_specs:
+            data = s.fallback_values()
+            if spec.section:
+                data[spec.section][spec.key] = alternates[spec.full_key]
+            else:
+                data[spec.key] = alternates[spec.full_key]
+            user, home = data['linux_user'], data['home']
+            machine = self._machine(user_info=lambda u, usr=user, h=home: (1000, h) if u == usr else None,
+                                    is_dir=lambda p, h=home: p == h)
+            expected = f'{spec.full_key} differs from the built-in value; this version cannot use it yet.'
+            with self.subTest(setting=spec.full_key):
+                self.assertEqual(s.validate(data)['machine_name'], data['machine_name'])
+                with self.assertRaisesRegex(s.SettingsError, expected):
+                    s.validate(data, check_machine=True, machine=machine)
+
+    def test_standalone_cli_check_passes_and_fails(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(s.main(['check', str(s.EXAMPLE_PATH)]), 0)
+        self.assertIn('PASS settings:', out.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = _write_toml(pathlib.Path(tmp), 'bad.toml', {'owner_name': 'alex'})
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(s.main(['check', str(bad)]), 1)
+            self.assertIn('FAIL settings:', err.getvalue())
+
+
+class CoreIntegrationTests(unittest.TestCase):
+    def _root_fstat(self):
+        real_fstat = os.fstat
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+        return fake_fstat
+
+    def _machine_for(self, user: str, home: str, uid: int = 1000):
+        return {
+            'user_info': lambda u: (uid, home) if u == user else None,
+            'is_dir': lambda p: p == home,
+            'is_block': lambda _: True,
+            'active_swaps': lambda: [],
+        }
+
+    def _restore_core(self, orig_local_reg: pathlib.Path, absent: pathlib.Path):
+        with patch.object(s, 'SETTINGS_PATH', absent):
+            importlib.reload(ce_core)
+        ce_core.LOCAL_REG = orig_local_reg
+
+    def test_load_core_enforces_account_checks_and_allows_confined_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = s.fallback_values()
+            data['disk']['home_device'] = '/dev/sdb'
+            path = _write_toml(pathlib.Path(tmp), 'settings.toml', data, mode=0o644)
+            with patch.object(s, 'SETTINGS_PATH', path), patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
+                with patch.object(s, '_default_machine', return_value=self._machine_for('other', '/home/other')):
+                    with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
+                        s.load_core()
+                with patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1', uid=0)):
+                    with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
+                        s.load_core()
+                # Confined services (ProtectHome=yes, PrivateDevices=yes, ProcSubset=pid) still start when passwd matches.
+                confined = {
+                    'user_info': lambda u: (1000, '/home/j3w1') if u == 'j3w1' else None,
+                    'is_dir': lambda _: False,
+                    'is_block': lambda _: False,
+                    'active_swaps': lambda: None,
+                }
+                with patch.object(s, '_default_machine', return_value=confined):
+                    self.assertEqual(s.load_core()['linux_user'], 'j3w1')
+                # A service that cannot read settings.toml must stop with the reason, never fall back.
+                with patch('ce_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
+                    with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
+                        s.load_core()
+
+    def test_load_core_accepts_equal_file_and_refuses_changed_core_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            equal_path = _write_toml(folder, 'equal.toml', s.fallback_values(), mode=0o644)
+            changed = s.fallback_values()
+            changed['machine_name'] = 'anvil'
+            changed_path = _write_toml(folder, 'changed.toml', changed, mode=0o644)
+            with patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                    patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
+                with patch.object(s, 'SETTINGS_PATH', equal_path):
+                    self.assertEqual(s.load_core()['machine_name'], 'forge')
+                with patch.object(s, 'SETTINGS_PATH', changed_path):
+                    with self.assertRaisesRegex(
+                        s.SettingsError,
+                        'machine_name differs from the built-in value; this version cannot use it yet.',
+                    ):
+                        s.load_core()
+
+    def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
+        orig_local_reg = ce_core.LOCAL_REG
+        with tempfile.TemporaryDirectory() as tmp:
+            absent = pathlib.Path(tmp) / 'absent.toml'
+            try:
+                with patch.object(s, 'SETTINGS_PATH', absent):
+                    importlib.reload(ce_core)
+                self.assertEqual(ce_core.OWNER, 'j3w1')
+                self.assertEqual(ce_core.HOME, pathlib.Path('/home/j3w1'))
+                self.assertEqual(ce_core.DEV_HOST, 'forge')
+                self.assertEqual(ce_core.EDGE_HOST, 'ce-edge')
+                self.assertEqual(ce_core.DOMAIN, 'example.com')
+                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
+                self.assertEqual(ce_core.WORKSTATIONS, ('laptop-1', 'laptop-2'))
+                self.assertEqual(ce_core.DEV_LAN, '192.0.2.66')
+                self.assertEqual(ce_core.EDGE_LAN, '192.0.2.63')
+                self.assertEqual(ce_core.ESXI_LAN, '192.0.2.65')
+                self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.53')
+                self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
+                self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
+                self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
+                self.assertEqual(ce_core.DEV_VCPU, 24)
+            finally:
+                self._restore_core(orig_local_reg, absent)
+
+    def test_ce_core_loads_two_different_settings_files_with_and_without_gateway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            absent = folder / 'absent.toml'
+            first = copy.deepcopy(_example_data())
+            first['gateway']['enabled'] = False
+            p1 = _write_toml(folder, 'one.toml', first, mode=0o644)
+
+            second = copy.deepcopy(_example_data())
+            second['owner_name'] = 'sam'
+            second['linux_user'] = 'sam'
+            second['home'] = '/home/sam'
+            second['machine_name'] = 'anvil'
+            second['domain'] = 'other.test'
+            second['web_address'] = ''
+            second['github_user'] = 'sam'
+            second['workstations'] = ['desk-1']
+            second['dev_vcpu'] = 16
+            second['dev_lan'] = '192.0.2.10'
+            second['esxi_lan'] = '192.0.2.11'
+            second['public_ipv4'] = '198.51.100.20'
+            second['preview']['address'] = 'dev.other.test'
+            second['gateway']['enabled'] = True
+            second['gateway']['host'] = 'edge-2'
+            second['gateway']['lan'] = '192.0.2.12'
+            p2 = _write_toml(folder, 'two.toml', second, mode=0o644)
+
+            orig_local_reg = ce_core.LOCAL_REG
+            try:
+                # load() without the step-1 host guard reads both files cleanly (with and without a gateway).
+                loaded_one = s.load(p1, owner_uid=os.getuid())
+                loaded_two = s.load(p2, owner_uid=os.getuid())
+                self.assertFalse(loaded_one['gateway']['enabled'])
+                self.assertTrue(loaded_two['gateway']['enabled'])
+
+                with patch.object(s, 'load_core', return_value=loaded_one):
+                    importlib.reload(ce_core)
+                self.assertEqual(ce_core.OWNER, 'alex')
+                self.assertEqual(ce_core.HOME, pathlib.Path('/home/alex'))
+                self.assertEqual(ce_core.DEV_HOST, 'forge')
+                self.assertTrue(ce_core.HOST.fullmatch('demo.dev.example.com'))
+
+                with patch.object(s, 'load_core', return_value=loaded_two):
+                    importlib.reload(ce_core)
+                self.assertEqual(ce_core.OWNER, 'sam')
+                self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
+                self.assertEqual(ce_core.DEV_HOST, 'anvil')
+                self.assertEqual(ce_core.EDGE_HOST, 'edge-2')
+                self.assertEqual(ce_core.DOMAIN, 'other.test')
+                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
+                self.assertEqual(ce_core.WORKSTATIONS, ('desk-1',))
+                self.assertEqual(ce_core.DEV_LAN, '192.0.2.10')
+                self.assertEqual(ce_core.EDGE_LAN, '192.0.2.12')
+                self.assertEqual(ce_core.ESXI_LAN, '192.0.2.11')
+                self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.20')
+                self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
+                self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
+                self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
+                self.assertEqual(ce_core.DEV_VCPU, 16)
+                self.assertEqual(ce_core.PROFILE['dev']['hostname'], 'anvil')
+                self.assertTrue(ce_core.HOST.fullmatch('demo.dev.other.test'))
+                self.assertIsNone(ce_core.HOST.fullmatch('demo.dev.example.com'))
+
+                # A live preview written under the previous preview.address can still be closed by exact name.
+                old_row = {
+                    'id': 'demo.dev.example.com', 'hostname': 'demo.dev.example.com',
+                    'target': '192.0.2.10:20001', 'owner': 'sam', 'health_path': '/health',
+                    'kind': 'preview', 'visibility': 'public', 'expires_at': 2000000000,
+                    'certificate': 'dev.example.com', 'dns': {'mode': 'external'},
+                }
+                closed = False
+
+                def gateway_call(op, params, *, check=False):
+                    nonlocal closed
+                    if op == 'route.list':
+                        return {'routes': [] if closed else [old_row],
+                                'last_verified': {} if closed else {'demo.dev.example.com': 1700000000}}
+                    if op == 'route.preview.close' and check:
+                        return {'operation': 'route.preview.close', 'undo': 'route.undo', 'before': old_row, 'after': None}
+                    if op == 'route.preview.close' and not check:
+                        closed = True
+                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}
+                    raise AssertionError(f'unexpected gateway op {op}')
+
+                self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))
+                self.assertTrue(closed)
+                with self.assertRaisesRegex(ValueError, 'Invalid name'):
+                    ce_core.close_preview(gateway_call, ce_core.VIEWER_NAME)
+            finally:
+                self._restore_core(orig_local_reg, absent)
+
+    def test_govx_sandbox_binds_only_settings_file_and_tracks_ce_settings_digest(self):
+        import ce_admin
+        import ce_admin_capabilities as caps
+
+        cap = caps.get('github.issue.comment')
+        props = ce_admin.govx_props('op_deadbeef1234', 1, cap, args={})
+        self.assertIn(
+            'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+            props,
+        )
+        self.assertNotIn('/etc/ce-dev', next(p for p in props if p.startswith('InaccessiblePaths=')))
+        self.assertIn('TemporaryFileSystem=/etc/ce-dev:ro', props)
+        binds = [p for p in props if p.startswith('BindReadOnlyPaths=') or p.startswith('BindPaths=')]
+        self.assertEqual(binds, ['BindReadOnlyPaths=-/etc/ce-dev/settings.toml'])
+        for fence in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
+                      'PrivateDevices=yes', 'ProcSubset=pid', 'CapabilityBoundingSet=', 'AmbientCapabilities='):
+            self.assertIn(fence, props)
+        self.assertIn('lib/ce_settings.py', ce_admin.EXECUTOR_FILES)
+
+    def test_host_checks_use_dev_host_constant(self):
+        import ce_kit
+        import ce_orca_update
+        import ce_preview
+
+        with patch.object(ce_preview, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_preview, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_preview.local_main(['list'])
+            req.assert_called_once_with('anvil')
+
+        with patch.object(ce_orca_update, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_orca_update, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_orca_update.owner_admin()
+            req.assert_called_once_with('anvil')
+            req.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_orca_update.governed_admin()
+            req.assert_called_once_with('anvil')
+
+        import ce_dev.cli as cli
+        import ce_stage_d
+        with patch.object(cli, 'detect_role', return_value='dev'), \
+                patch.object(ce_stage_d, 'assert_no_hold'), \
+                patch.object(ce_core, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_core, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_kit.update_main(['apply', '--only', 'codex'], here=ce_kit.INSTALLED)
+            req.assert_called_once_with('anvil')
+
+    def test_ce_core_refuses_split_viewer_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            absent = folder / 'absent.toml'
+            split = s.fallback_values()
+            split['web_address'] = 'dev.other.test'
+            p_split = _write_toml(folder, 'split.toml', split, mode=0o644)
+
+            orig_local_reg = ce_core.LOCAL_REG
+            try:
+                with patch.object(s, 'SETTINGS_PATH', p_split), \
+                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
+                    with self.assertRaisesRegex(
+                        s.SettingsError,
+                        'web_address differs from the built-in value; this version cannot use it yet.',
+                    ):
+                        importlib.reload(ce_core)
+            finally:
+                self._restore_core(orig_local_reg, absent)
+
+
+if __name__ == '__main__':
+    unittest.main()

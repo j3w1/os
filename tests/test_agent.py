@@ -406,13 +406,13 @@ class AcceptanceRecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             base=pathlib.Path(d);(base/'bin').mkdir();(base/'lib').mkdir()
             for rel in ('bin/ce-sandbox-probe','bin/ce-owner-pts','lib/ce_owner_pts.py','lib/ce_agent.py','lib/ce_policy.py',
-                        'lib/ce_core.py','lib/ce_context.py'):
+                        'lib/ce_core.py','lib/ce_settings.py','lib/ce_context.py'):
                 (base/rel).write_text(rel)
             cfg=base/'config.json';cfg.write_text('{}')
             with patch.object(agent,'CONFIG',cfg):
                 self.assertEqual(set(agent.source_hashes(base)),
                                  {'ce_agent.py','ce-sandbox-probe','ce-owner-pts','ce_owner_pts.py','ce_policy.py',
-                                  'ce_core.py','ce_context.py','config.json'})
+                                  'ce_core.py','ce_settings.py','ce_context.py','config.json'})
     def test_the_boundary_test_refuses_to_run_from_a_checkout(self):
         """The record carries installed hashes. Running the probe from a checkout
         would certify bytes that did not run."""
@@ -429,12 +429,12 @@ class AcceptanceRecordTests(unittest.TestCase):
         import ce_agent as agent
         with tempfile.TemporaryDirectory() as d:
             base=pathlib.Path(d);(base/'bin').mkdir();(base/'lib').mkdir()
-            for rel in ('bin/ce-sandbox-probe','bin/ce-owner-pts','lib/ce_owner_pts.py','lib/ce_agent.py','lib/ce_policy.py','lib/ce_core.py','lib/ce_context.py'):
+            for rel in ('bin/ce-sandbox-probe','bin/ce-owner-pts','lib/ce_owner_pts.py','lib/ce_agent.py','lib/ce_policy.py','lib/ce_core.py','lib/ce_settings.py','lib/ce_context.py'):
                 (base/rel).write_text(rel)
             cfg=base/'config.json';cfg.write_text('{"writable_profiles":[]}')
             with patch.object(agent,'CONFIG',cfg):
                 before=agent.source_hashes(base)
-                self.assertIn('config.json',before);self.assertIn('ce_core.py',before);self.assertIn('ce_context.py',before)
+                self.assertIn('config.json',before);self.assertIn('ce_core.py',before);self.assertIn('ce_settings.py',before);self.assertIn('ce_context.py',before)
                 cfg.write_text('{"writable_profiles":[".config/systemd/user"]}')
                 self.assertNotEqual(before,agent.source_hashes(base))
                 bound=agent.source_hashes(base)

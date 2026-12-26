@@ -92,7 +92,7 @@ takeover path. Check on these events only.
 
 ## Routes
 - Model and effort: see [MODEL-STRATEGY.md](/usr/local/lib/ce-dev/docs/agents/MODEL-STRATEGY.md).
-- OS's launcher uses the issue's `complex` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Sol medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
+- OS's launcher uses the issue's `deep` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Sol medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
 - Follow the [route-change, Pod preference and quota rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#roles-and-fixed-routes).
 
 ## Workers
@@ -117,7 +117,7 @@ takeover path. Check on these events only.
 
 ## Reviews
 - Before the first review, whoever wrote the code, pass `--profile review-fast` or `--profile review-deep` explicitly.
-  Use `review-deep` for a Complex launch, a `complex` label, matched review risk paths, ten or more changed paths
+  Use `review-deep` for a Complex launch, a `deep` label, matched review risk paths, ten or more changed paths
   (both paths of a rename count), newly recognized complexity, or unreadable inputs. Compare the exact target
   base with the committed candidate. To reuse the installed matcher, run
   `python3 /usr/local/lib/ce-dev/lib/ce_review_risk.py BASE CANDIDATE --first-review standard` for an issue

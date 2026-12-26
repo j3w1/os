@@ -445,7 +445,7 @@ EXECUTOR_FILES = ('lib/ce_admin.py', 'lib/ce_admin_store.py', 'lib/ce_admin_capa
                   'lib/ce_admin_fam_pod.py', 'lib/ce_admin_fam_owner.py', 'lib/ce_protected_tree.py', 'lib/ce_agent.py',
                   'lib/ce_policy.py', 'lib/ce_kit.py', 'lib/ce_machine_update.py', 'lib/ce_maintenance_inputs.py',
                   'lib/ce_pins.py', 'lib/ce_dev/registry.py', 'lib/ce_cleanup_state.py', 'lib/ce_monitor.py', 'lib/ce_core.py',
-                  'lib/ce_shared_fmt.py', 'lib/ce_telegram_results.py')
+                  'lib/ce_settings.py', 'lib/ce_shared_fmt.py', 'lib/ce_telegram_results.py')
 
 
 def executor_digest(root=INSTALLED) -> str:
@@ -5536,7 +5536,9 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6', 'LimitCORE=0', 'UMask=0077', 'MemoryMax=256M',
              'TasksMax=32', 'RuntimeMaxSec=' + str(cap_timeout(cap, args)), 'StateDirectory=ce-govx/' + name,
              'Environment=PATH=/usr/local/bin:/usr/bin', 'Environment=LANG=C.UTF-8',
-             'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev -/etc/ce-dev',
+             'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+             'TemporaryFileSystem=/etc/ce-dev:ro',
+             'BindReadOnlyPaths=-/etc/ce-dev/settings.toml',
              'IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
              'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS),
              'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]

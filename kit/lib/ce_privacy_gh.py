@@ -223,7 +223,7 @@ def classification(command):
 
 def gh_args(gh, args, exec_env=None):
     exec_env = {} if exec_env is None else exec_env
-    if not args or args[0] in ('--version', 'version', 'help'):
+    if not args or args[0] in ('--version', 'version', 'help', 'completion'):
         return args
     if args[0] == 'co' and re.search(r'(?m)^co:\s*pr checkout$', read_gh(gh, ['alias', 'list'])):
         return ['pr', 'checkout', *args[1:]]
