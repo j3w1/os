@@ -1748,8 +1748,21 @@ class StandingOrdersTests(unittest.TestCase):
                       (ROOT / 'kit/templates/roles/coordinator.md').read_text())
 
     def test_preparation_has_no_workflows_and_public_checks_are_hosted(self):
-        """The preparation tree has no workflow yet. Public checks are hosted."""
-        self.assertFalse((ROOT / '.github/workflows').exists())
+        """Public hosted workflows exist with read-only permissions and pinned actions."""
+        import yaml
+        workflows = sorted((ROOT / '.github/workflows').glob('*.yml'))
+        self.assertEqual([p.name for p in workflows], ['main.yml', 'pr.yml'])
+        for path in workflows:
+            with self.subTest(workflow=path.name):
+                data = yaml.safe_load(path.read_text())
+                self.assertEqual(data.get('permissions'), {'contents': 'read'})
+                for job in (data.get('jobs') or {}).values():
+                    if 'permissions' in job:
+                        self.assertEqual(job['permissions'], {'contents': 'read'})
+                    for step in job.get('steps') or ():
+                        uses = step.get('uses')
+                        if uses:
+                            self.assertRegex(uses, r'^[^@]+@[0-9a-f]{40}$', f'{path.name}: unpinned action {uses}')
         self.assertIn('hosted CI runs every test and check', ' '.join((ROOT / self.CORE).read_text().split()))
         for rel in ('docs/run/MAINTAIN.md', 'AGENTS.md', self.CORE):
             with self.subTest(guide=rel):

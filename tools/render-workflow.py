@@ -96,13 +96,16 @@ def updated(text: str) -> str:
 
 
 def main():
-    if '--check' in sys.argv and not README.exists():
+    text = README.read_text() if README.exists() else ''
+    has_begin, has_end = BEGIN in text, END in text
+    if '--check' in sys.argv and not has_begin and not has_end:
         table = render()
         if updated(table) != table or table.count('\n| ') != 7:
             raise SystemExit('Invalid workflow table.')
-        print('README absent, table checked in memory')
+        print('PASS workflow table: README has no workflow markers, table checked in memory.')
         return 0
-    text = README.read_text()
+    if not README.exists():
+        raise SystemExit('README.md is missing.')
     new = updated(text)
     if '--check' in sys.argv:
         if new != text:

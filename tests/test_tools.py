@@ -703,16 +703,16 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
         from ce_ci_plan import release_focus_modules
 
         (self.tests / 'test_orders.py').write_text("import ce_orders\n")
-        (self.tests / 'test_carton_marks.py').write_text("import test_orders as fixture\n")
-        (self.tests / 'test_shipment.py').write_text("import test_carton_marks as fixture\n")
+        (self.tests / 'test_item_tags.py').write_text("import test_orders as fixture\n")
+        (self.tests / 'test_shipment.py').write_text("import test_item_tags as fixture\n")
         paths = ['kit/lib/ce_orders.py']
         wide = release_focus_modules(self.root, paths)
         self.assertIn('test_orders', wide)
-        self.assertIn('test_carton_marks', wide)
+        self.assertIn('test_item_tags', wide)
         self.assertIn('test_shipment', wide)
         narrow = release_focus_modules(self.root, paths, narrow=True)
         self.assertIn('test_orders', narrow)
-        self.assertNotIn('test_carton_marks', narrow)
+        self.assertNotIn('test_item_tags', narrow)
         self.assertNotIn('test_shipment', narrow)
 
 
@@ -781,10 +781,21 @@ class DeliveryPolicyTests(unittest.TestCase):
             self.assertEqual(ce_release.installed_pod_capacity_drift(), 'Effective Pod configuration unavailable')
 
     def test_guide_numbers_match_the_policy_and_no_github_workflow_exists(self):
+        import yaml
         from ce_delivery_policy import read_policy
 
         policy = read_policy()
-        self.assertFalse((ROOT / '.github/workflows').exists(), 'forge runs no tests on GitHub')
+        workflows = ROOT / '.github/workflows'
+        self.assertEqual(sorted(p.name for p in workflows.glob('*.yml')), ['main.yml', 'pr.yml'])
+        main_wf = yaml.safe_load((workflows / 'main.yml').read_text())
+        pr_wf = yaml.safe_load((workflows / 'pr.yml').read_text())
+        self.assertEqual(main_wf.get('permissions'), {'contents': 'read'})
+        self.assertEqual(pr_wf.get('permissions'), {'contents': 'read'})
+        self.assertIs(main_wf.get('concurrency', {}).get('cancel-in-progress'), False)
+        self.assertIn('[1,2,3,4,5,6,7,8]', str(main_wf['jobs']['tests']['strategy']['matrix']['part']))
+        self.assertIn("'--jobs', '4'", (workflows / 'main.yml').read_text())
+        self.assertEqual(pr_wf['jobs']['checks'].get('uses'), './.github/workflows/main.yml')
+        self.assertEqual(pr_wf['jobs']['verify'].get('name'), 'PR checks passed')
         reserve = policy['min_free_build_slots']
         pod_caps = '/'.join(str(policy[f'pod_{kind}_cap']) for kind in ('total', 'build', 'review'))
         phrases = {

@@ -139,3 +139,7 @@ class LocalListRefusalTests(unittest.TestCase):
                 ce_preview.local_list()
         self.assertIn('registry unreadable', err.getvalue())
         self.assertIn('exit 2', str(e.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2478,7 +2478,7 @@ class ProbeTests(unittest.TestCase):
                  patch.object(ce_preview, 'lock', lambda *a, **k: contextlib.nullcontext()), \
                  patch.object(ce_preview, 'local_list', lambda: ce_preview.local_main(['list'])), \
                  patch.object(ce_preview, 'edge_routes', return_value=routes), \
-                 patch('os.geteuid', return_value=1000), contextlib.redirect_stdout(buf):
+                 patch('os.geteuid', return_value=os.getuid() or 1001), contextlib.redirect_stdout(buf):
                 ce_preview.deploy_main(['list'])
             out = buf.getvalue()
         with patch.object(probes, 'capture', return_value=(0, out)):
