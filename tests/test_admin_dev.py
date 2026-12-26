@@ -807,7 +807,7 @@ class InstallStepTests(DevCase):
         with patch.object(dev, '_run', Maintains(self.var, unchanged)) as commands:
             out = dev.system_maintain(step)
         self.assertEqual(commands.calls[0]['argv'][-3:], ['--only', 'vercel', '--no-pull'])
-        self.assertTrue(out['verdict'].startswith('vercel already the newest; nothing changed on CE '), out['verdict'])
+        self.assertTrue(out['verdict'].startswith('vercel already the newest; nothing changed on OS '), out['verdict'])
         self.assertNotIn('updated', out['verdict'])
         installed = dict(unchanged, unchanged=False)
         with patch.object(dev, '_run', Maintains(self.var, installed)):

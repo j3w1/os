@@ -36,6 +36,7 @@ def _make_fake_repo(root: pathlib.Path, *, include_mod_a=True, broken=None):
         p = repo / 'docs' / doc
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text('# policy\n')
+    (kit / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
     if include_mod_a:
         (kit / 'lib/mod_a.py').write_text('VALUE = 1\n')
     (kit / 'lib/pkg/__init__.py').write_text('PKG = True\n')

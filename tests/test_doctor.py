@@ -47,7 +47,7 @@ class OwnerProbeTests(unittest.TestCase):
         text = (ROOT / 'kit/lib/ce_doctor.py').read_text()
         self.assertIn("rc,o=capture(owner([exe,'version' if cmd=='doctl' else '--version']),timeout=15)", text)
         self.assertIn('for row in auth_rows(): add(*row)', text)
-        self.assertIn('rc,out=capture(owner(EDGE_SSH+[EDGE_CHECK_SCRIPT]),timeout=60)', text)
+        self.assertIn('edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))', text)
         self.assertFalse(re.search(r'capture\((?:\[cmd|cmd,|EDGE_SSH)', text), 'a bare owner probe is back')
 
     def test_auth_rows_use_every_registry_row_and_normalized_states(self):
@@ -276,10 +276,10 @@ class NodeReleaseAgreementTests(unittest.TestCase):
             self.assertGreaterEqual(d.claude_scratch_bytes(tmp), 8192)
             self.assertEqual(d.claude_scratch_bytes(tmp + '/missing'), 0)
 
-    def test_network_map_names_the_arch_package(self):
-        network = (ROOT / 'docs/build/NETWORK.md').read_text()
-        line = next(line for line in network.splitlines() if 'From Arch: Node.js' in line)
-        self.assertIn('From Arch: Node.js (nodejs), Git, GitHub CLI', line)
+    def test_source_inventory_names_the_arch_package(self):
+        inventory = (ROOT / 'docs/reference/SOURCES.md').read_text()
+        line = next(line for line in inventory.splitlines() if line.startswith('| Node.js major |'))
+        self.assertIn('| pacman | Arch extra/nodejs |', line)
 
     @contextlib.contextmanager
     def mocked_host(self, pin=None, node_version='26.13.1'):

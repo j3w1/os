@@ -951,7 +951,7 @@ class PublicApplyContractTests(unittest.TestCase):
 
     def test_the_viewer_options_belong_to_their_actions(self):
         for path, rest in ((('host', 'browser'), ['status', '--force']),
-                           (('host', 'browser'), ['viewer', 'renew', '--staging'])):
+                           (('host', 'browser'), ['viewer', 'renew', '--controller'])):
             with self.subTest(rest=rest), patch.object(cli, 'dispatch', return_value=0) as dispatch, \
                     patch('sys.stdout', new_callable=io.StringIO), self.assertRaisesRegex(Usage, 'is not supported'):
                 cli.public_dispatch(registry.by_path(path), rest, self.invocation())
@@ -1230,7 +1230,7 @@ class PublicBrowserInstanceTests(unittest.TestCase):
 
     def test_instance_does_not_admit_unrelated_known_options_or_other_commands(self):
         cases = [(self.PATH, row) for row in
-                 (['status', '--force'], ['setup', '--json'], ['start', '--staging'],
+                 (['status', '--force'], ['setup', '--json'], ['start', '--controller'],
                   ['doctor', '--payload', 'fixture'], ['backup', '--import-prepare'],
                   ['restore', '--force'], ['viewer', 'enable', '--branch', 'topic'],
                   ['status', '--org-id', 'fixture'])]
@@ -2074,7 +2074,7 @@ class AuthProbeTests(unittest.TestCase):
         now = [1000.0]
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews',
-                 'edge_checks', 'laptop-1')
+                 'edge_checks', 'workstation')
         with patch.multiple(probes, **{name: lambda *args, **kwargs: probes.Probe('mock', probes.OK, 'ok')
                                        for name in other}), \
              patch.object(machines.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -2102,12 +2102,12 @@ class AuthProbeTests(unittest.TestCase):
             self.assertFalse(fleet['forge'].auth_due())
             fleet['forge'].refresh_auth()
             self.assertEqual(run.call_count, 3, 'the explicit check refreshes the sweep cache too')
-            machines.fleet()['os'].refresh_auth()
+            machines.fleet()['forge'].refresh_auth()
             self.assertEqual(run.call_count, 4, 'another fleet instance has its own first check')
 
     def test_refused_answer_is_cached_until_a_forced_check(self):
         from ce_dev import net_machines as machines, net_probes as probes
-        dev = machines.fleet()['os']
+        dev = machines.fleet()['forge']
         with patch.object(probes, 'capture', side_effect=[(1, BUS), (1, json.dumps(self.fixture()))]) as run:
             self.assertEqual(dev.refresh_auth().level, probes.NA)
             self.assertEqual(dev.refresh_auth().level, probes.NA)
@@ -2117,7 +2117,7 @@ class AuthProbeTests(unittest.TestCase):
     def test_overlapping_cached_reads_share_one_completed_probe(self):
         import concurrent.futures, threading
         from ce_dev import net_machines as machines, net_probes as probes
-        dev = machines.fleet()['os']
+        dev = machines.fleet()['forge']
         entered, release = threading.Event(), threading.Event()
         result = probes.Probe('auth', probes.OK, 'healthy')
 
@@ -2143,7 +2143,7 @@ class AuthProbeTests(unittest.TestCase):
         from ce_dev import net_machines as machines, net_probes as probes
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews',
-                 'edge_checks', 'laptop-1')
+                 'edge_checks', 'workstation')
         for force in (False, True):
             with self.subTest(force=force):
                 fleet = machines.fleet()
@@ -2225,7 +2225,7 @@ class AuthProbeTests(unittest.TestCase):
 
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews',
-                 'edge_checks', 'laptop-1')
+                 'edge_checks', 'workstation')
         with patch.multiple(probes, **{name: lambda *args, **kwargs: fresh for name in other}), \
              patch.object(probes, 'auth', side_effect=auth), \
              concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -2453,7 +2453,7 @@ class ProbeTests(unittest.TestCase):
             p = probes.previews()
         self.assertEqual(p.level, probes.WARN)
         self.assertIn('1 local listed', p.summary)
-        self.assertIn('did not answer on the OS entry point', p.summary)
+        self.assertIn('gateway list could not be verified', p.summary)
         self.assertIn(('local', 'demo', '2026-09-20T00:00:00Z'), p.rows)
 
     def test_a_healthy_fleet_lists_both_halves(self):
@@ -2637,15 +2637,15 @@ class RestrictedNetworkTests(unittest.TestCase):
     def test_a_rejected_key_in_an_owner_context_is_a_real_edge_failure(self):
         from ce_dev import net_probes as probes
         d, home = self.ssh('Host ce-edge\n')
-        with d, home, patch.object(probes, 'capture', return_value=(255, 'j3w1@edge: Permission denied (publickey).')):
+        with d, home, patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
             p = probes.edge_checks()
         self.assertEqual(p.level, probes.FAIL)
-        self.assertIn('Permission denied', p.summary)
+        self.assertEqual(p.summary, 'the gateway did not answer')
 
     def test_no_identity_here_means_the_edge_was_not_inspected(self):
         from ce_dev import net_probes as probes
         d, home = self.ssh(None)
-        with d, home, patch.object(probes, 'capture', side_effect=AssertionError('no ssh without an identity')):
+        with d, home, patch.object(probes, 'edge_call', side_effect=OSError('No gateway identity')):
             p = probes.edge_checks()
         self.assertEqual(p.level, probes.NA)
 
@@ -2817,14 +2817,14 @@ class ReportTests(unittest.TestCase):
         internet = probes.Probe('internet', probes.OK, 'dev outbound HTTPS reachable')
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'agents', 'resources', 'previews', 'auth',
-                 'edge_checks', 'laptop-1')
+                 'edge_checks', 'workstation')
         with patch.multiple(probes, **{name: lambda *args, **kwargs: probes.Probe('mock', probes.OK, 'ok')
                                        for name in other}), patch.object(probes, 'internet', return_value=internet) as check:
             machines.snapshot(fleet, True)
         check.assert_called_once_with()
         self.assertIs(fleet['forge'].probes['internet'], internet)
         reported = report.payload(fleet, probes.Probe('context', probes.INFO, 'owner'), [], True)
-        self.assertIn(internet.as_dict(), reported['machines']['os']['probes'])
+        self.assertIn(internet.as_dict(), reported['machines']['forge']['probes'])
 
     def test_render_smoke(self):
         from ce_dev import net_machines as machines, net_probes as probes, net_report as report

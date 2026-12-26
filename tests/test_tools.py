@@ -1841,20 +1841,23 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
 
     def test_no_output_makes_a_failed_static_check_green(self):
         texts = ('', 'tail', '0', 'exit=0', '\N{SUPERSCRIPT TWO}', 'two\n\nlines\n')
-        cases = [(text, 7) for text in texts] + [('tail', 0), ('7', 0), ('exit=7', 0), ('two\n\nlines\n', 0)]
-        checks = self.static_stubs(f'text, code = {cases!r}[number]\nsys.stdout.buffer.write(text.encode())\n'
-                                   'sys.stdout.flush()\nos._exit(code)\n')
-        self.assertEqual(len(checks), len(cases))
-        proc = self.start('static')
-        out, err = proc.communicate(timeout=60)
-        self.assertEqual(proc.returncode, 7, err)
         commands = re.findall(r"^  '([^']+)'$", (ROOT / 'tests/run.sh').read_text().split('STATIC_CHECKS=(', 1)[1], re.M)
-        expected = ''
-        for command in commands[:len(cases)]:
-            text, code = cases[checks.index(command.split('.py')[0])]
-            expected += text if not text or text.endswith('\n') else text + '\n'
-            expected += f'FAIL  static check {command} (exit 7)\n' if code else ''
-        self.assertEqual(out, expected)
+        for successes in (('tail', '7'), ('exit=7', 'two\n\nlines\n')):
+            with self.subTest(successes=successes):
+                cases = [(text, 7) for text in texts] + [(text, 0) for text in successes]
+                cases.extend([('', 0)] * (len(commands) - len(cases)))
+                checks = self.static_stubs(f'text, code = {cases!r}[number]\nsys.stdout.buffer.write(text.encode())\n'
+                                           'sys.stdout.flush()\nos._exit(code)\n')
+                self.assertEqual(len(checks), len(cases))
+                proc = self.start('static')
+                out, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 7, err)
+                expected = ''
+                for command in commands:
+                    text, code = cases[checks.index(command.split('.py')[0])]
+                    expected += text if not text or text.endswith('\n') else text + '\n'
+                    expected += f'FAIL  static check {command} (exit 7)\n' if code else ''
+                self.assertEqual(out, expected)
 
     @unittest.skipUnless(shutil.which('flock'), 'flock is not installed')
     def test_whole_suite_modes_wait_for_the_lock_then_run(self):
