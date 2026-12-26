@@ -1357,7 +1357,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(saved['terminal_handle'], 'term_coord-896')
 
     def test_start_ready_reserves_complex_and_refuses_unreadable_labels(self):
-        issue = _gh_issue(896, 'Complex start', ['ready', 'complex'])
+        issue = _gh_issue(896, 'Complex start', ['ready', 'deep'])
         env, _, launcher = self._build_env(gh_issues=[dict(issue, labels=None)])
         rc, result = start_ready.run_start_issue(896, env=env)
         self.assertNotEqual(rc, 0)
@@ -1373,13 +1373,34 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(receipt['tier'], 'complex')
         self.assertEqual(receipt['route'], result['route'])
 
+    def test_deep_label_selects_harder_tier_and_complex_label_no_longer_does(self):
+        import ce_roles_thin as roles
+
+        self.assertEqual(roles.COORDINATOR_COMPLEX_LABEL, 'deep')
+        self.assertEqual(roles.coordinator_issue_tier({'labels': [{'name': 'deep'}]}), 'complex')
+        self.assertEqual(roles.coordinator_issue_tier({'labels': [{'name': 'complex'}]}), 'standard')
+
+        deep_issue = _gh_issue(898, 'Harder tier issue', ['ready', 'deep'])
+        old_label_issue = _gh_issue(899, 'Old label issue', ['ready', 'complex'])
+        env, _, _ = self._build_env(gh_issues=[deep_issue, old_label_issue])
+
+        rc_deep, res_deep = start_ready.run_start_issue(898, env=env)
+        self.assertEqual(rc_deep, 0, res_deep)
+        self.assertEqual(res_deep['route']['effort'], 'high')
+        self.assertEqual(json.loads((self.state_dir / 'issue-898.json').read_text())['tier'], 'complex')
+
+        rc_old, res_old = start_ready.run_start_issue(899, env=env)
+        self.assertEqual(rc_old, 0, res_old)
+        self.assertEqual(res_old['route']['effort'], 'medium')
+        self.assertEqual(json.loads((self.state_dir / 'issue-899.json').read_text())['tier'], 'standard')
+
     def test_fresh_start_ready_refuses_unlabeled_complex_work(self):
         issue = dict(_gh_issue(896, '[Complex] Start ready issues', ['ready']), body='Tier: Complex')
         env, calls, launcher = self._build_env(gh_issues=[issue])
         rc, result = start_ready.run_start_issue(896, env=env)
         self.assertNotEqual(rc, 0)
         self.assertEqual(result['code'], 'coordinator_complex_label_required')
-        self.assertIn('Add the `complex` label', result['message'])
+        self.assertIn('Add the `deep` label', result['message'])
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
         self.assertFalse((self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
@@ -1414,11 +1435,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         chosen = start_ready._watch_candidate(rows, {}, [], env)
         self.assertEqual(chosen['number'], 897)
         blocked = next(row for row in rows if row['number'] == 896)
-        self.assertIn('Add the `complex` label', start_ready.watch_start_blocker(blocked, {}, (), env))
+        self.assertIn('Add the `deep` label', start_ready.watch_start_blocker(blocked, {}, (), env))
 
     def test_dry_run_checks_complex_markers_with_the_github_labels_and_body(self):
         issues = [
-            _gh_issue(896, '[Complex] Labeled foundations', ['ready', 'complex']),
+            _gh_issue(896, '[Complex] Labeled foundations', ['ready', 'deep']),
             dict(_gh_issue(897, 'Unlabeled foundations', ['ready']), body='Tier: Complex'),
         ]
         env, _, launcher = self._build_env(gh_issues=issues)
@@ -1426,7 +1447,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code, 0, preview)
         self.assertEqual([issue['number'] for issue in preview['eligible']], [896])
         self.assertEqual([issue['number'] for issue in preview['excluded']], [897])
-        self.assertIn('Add the `complex` label', preview['excluded'][0]['reason'])
+        self.assertIn('Add the `deep` label', preview['excluded'][0]['reason'])
         launcher.assert_not_called()
 
     def test_start_ready_and_watch_prepare_pass_short_issue_title_display_name(self):
@@ -2006,7 +2027,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         receipt = dict(placement=placement, tier='standard', route=route)
         record.update(source='watch', terminal=binding, prepared=True, tier='standard', route=route)
         path.write_text(json.dumps(record))
-        for labels, body in ((['complex'], ''), ([], 'Tier: Complex')):
+        for labels, body in ((['deep'], ''), ([], 'Tier: Complex')):
             first = dict(_gh_issue(896, 'Prepared', ['ready', 'priority:now', *labels]), body=body)
             env, _, _ = self._build_env(gh_issues=[first, _gh_issue(897, 'Fresh', ['ready'])], live_terminals=[shown])
             issues = start_ready._list_open_github_issues(env)

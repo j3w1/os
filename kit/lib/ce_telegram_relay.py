@@ -4322,8 +4322,18 @@ class Relay:
         with self._lock:
             if uid in self._handled:
                 return 'already handled'
-        self._mark_handled(uid)
         msg = update['message']
+        if command != 'ce_stop':
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self.log('handled.json was not saved before ' + command + ': ' + type(e).__name__)
+                try:
+                    self._send_ce('OS could not save the command, so it did not run. Send it again later.',
+                                  reply_to=msg.get('message_id'))
+                except (ApiError, Unreachable, OSError) as send_error:
+                    self.log('a command refusal was not sent: ' + type(send_error).__name__)
+                return 'refused'
         if command == 'ce_needs_you':
             self._show_needs_you(msg.get('message_id'))
             return 'reported'
@@ -4354,6 +4364,11 @@ class Relay:
         if operation_id is not None:
             request['operation_id'] = operation_id
         reply = self._admission(request)
+        if command == 'ce_stop':
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self.log('handled.json was not saved after ce_stop: ' + type(e).__name__)
         text = reply.get('reply_html') if reply else None
         if command == 'ce_status' and isinstance(text, str):
             with self._lock:
@@ -4369,6 +4384,10 @@ class Relay:
             else:
                 self._send_ce(html.escape(COMMAND_DOWN if reply is None else COMMAND_REFUSED, quote=False))
         except (ApiError, Unreachable, PartialSend) as e:
+            self.log('a command reply was not sent: ' + type(e).__name__)
+        except OSError as e:
+            if command != 'ce_stop':
+                raise
             self.log('a command reply was not sent: ' + type(e).__name__)
         return 'reported' if reply else 'admission unreachable'
 

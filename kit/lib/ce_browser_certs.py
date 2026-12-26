@@ -13,6 +13,7 @@ installs it; nothing here prints a key.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import os
@@ -21,6 +22,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 
 import ce_browser_instances as instances
 from ce_core import VIEWER_TLS_DIR, atomic, capture
@@ -84,6 +86,68 @@ def install(label, chain_pem: str, key_pem: str, root=None) -> pathlib.Path:
         if old.name not in (digest, previous) and VERSION.match(old.name) and old.is_dir() and not old.is_symlink():
             shutil.rmtree(old)
     return version
+
+
+def _stage_file(directory: pathlib.Path, name: str, text: str) -> str:
+    fd, tmp = tempfile.mkstemp(prefix='.' + name + '.', dir=directory)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return tmp
+
+
+def install_pair(directory: pathlib.Path, chain_pem: str, key_pem: str) -> pathlib.Path:
+    """Write fullchain.pem and privkey.pem into a direct target folder (/etc/ce-edge/certs/<name>/).
+
+    Both temporary files are written and synced before either target path changes, then renamed key first.
+    A write failure leaves the existing pair untouched; a stop between the two renames leaves the received
+    pair in the pending store for the next renewal run to complete.
+    """
+    if '-----BEGIN CERTIFICATE-----' not in chain_pem or not re.search(r'-----BEGIN [A-Z ]*PRIVATE KEY-----', key_pem):
+        raise ValueError('install takes a PEM certificate chain and a PEM private key')
+    target = pathlib.Path(directory)
+    _private_dir(target.parent)
+    _private_dir(target)
+    key_tmp = chain_tmp = None
+    try:
+        key_tmp = _stage_file(target, KEY, key_pem)
+        chain_tmp = _stage_file(target, CHAIN, chain_pem)
+        os.replace(key_tmp, target / KEY)
+        key_tmp = None
+        os.replace(chain_tmp, target / CHAIN)
+        chain_tmp = None
+    finally:
+        for tmp in (key_tmp, chain_tmp):
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+    return target
+
+
+def pair_current(directory: pathlib.Path) -> dict | None:
+    """Return {'chain', 'key'} for a direct target folder when owned by OWNER_UID with strict modes."""
+    target = pathlib.Path(directory)
+    try:
+        st = os.lstat(target)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != OWNER_UID or stat.S_IMODE(st.st_mode) != 0o700:
+            return None
+        out = {}
+        for key, name in (('chain', CHAIN), ('key', KEY)):
+            p = target / name
+            fst = os.lstat(p)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_uid != OWNER_UID or fst.st_mode & 0o077:
+                return None
+            out[key] = p
+        return out
+    except OSError:
+        return None
 
 
 def current(label, root=None) -> dict | None:

@@ -11624,7 +11624,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch('sys.stderr', new_callable=io.StringIO) as errors:
             select.return_value = {'selected': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}}
             self.assertEqual(launch.start(['--worktree', wt]), launch.HELD)
-            self.assertIn('complex\x60 label', errors.getvalue())
+            self.assertIn('deep\x60 label', errors.getvalue())
             select.assert_not_called()
             spawn.assert_not_called()
             tree['comment'] = 'Document complex search queries'
@@ -11755,7 +11755,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                         with self.assertRaises(launch.Refused) as error:
                             launch._require_coordinator_complex_label(
                                 'standard', f'{label}{brief} section {name}', project='theme')
-                        self.assertIn('Add the `complex` label', error.exception.detail)
+                        self.assertIn('Add the `deep` label', error.exception.detail)
             for name in ('Setup', 'Job 2a'):
                 launch._require_coordinator_complex_label('standard', f'Brief: {brief} section {name}', project='theme')
             with self.assertRaises(launch.Refused) as error:
@@ -11914,7 +11914,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=None) as archived, \
                     patch.object(launch, '_stored_coordinator_receipt_route', return_value=None) as old, \
                     patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('selection_reached')) as spawn, \
-                    patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue:
+                    patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue:
                 namespace = ce_pod_reads.pod_objectives_home(home=home) / ce_pod_reads.key('j3w1/theme')
                 namespace.mkdir(parents=True)
                 (namespace / f'{objective}.jsonl').write_text(json.dumps(record) + '\n')
@@ -11965,7 +11965,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     launch.resume_coordinator(worktree, **options)
                 archived.assert_called_with(worktree, objective=objective, run=run)
 
-                read_issue.return_value = {'labels': ['complex']}
+                read_issue.return_value = {'labels': ['deep']}
                 archived.return_value = None
                 old.return_value = None
                 pane_scan.return_value = ([{
@@ -12096,7 +12096,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', side_effect=orca), \
                 patch('ce_roles_thin.placement', return_value={'worktree': lead_worktree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue, \
+                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
                 patch.object(launch, 'select_coordinator_launch_route') as select, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as spawn, \
                 patch('sys.stdout', new_callable=io.StringIO):
@@ -12146,7 +12146,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_open_objective_run', return_value=None), \
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', return_value={'worktree': tree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue, \
+                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
                 patch('ce_start_ready._verify_dev_os_lead', return_value='run_lead'), \
                 patch.object(launch, 'select_coordinator_launch_route', return_value={'selected': sol}) as selection, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as guarded, \
@@ -12171,7 +12171,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             # A numbered slug does not excuse missing link metadata.
             del tree['linkedItems']
             read_issue.reset_mock(return_value=True)
-            read_issue.return_value = {'labels': [{'name': 'complex'}]}
+            read_issue.return_value = {'labels': [{'name': 'deep'}]}
             errors.truncate(0)
             errors.seek(0)
             self.assertEqual(launch.start(['--worktree', wt]), launch.HELD)
@@ -20197,20 +20197,32 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
 
                 # 2) resume_coordinator refuses an ordinary worktree whose Pod status has a reserved role branch.
+                for reserved_branch in ('orca/ce-lead', 'os/director', 'orca/ce-director'):
+                    with self.subTest(pod_branch=reserved_branch):
+                        with self.assertRaises(launch.Refused) as ctx:
+                            launch.resume_coordinator(
+                                task_wt,
+                                objective='bad-branch-obj',
+                                pod_status_reader=lambda _wt, b=reserved_branch: {
+                                    'state': 'open', 'objective': 'bad-branch-obj',
+                                    'branch': b, 'run': 'run_bad1147',
+                                },
+                            )
+                        self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
+
+                git_dir_wt = root / 'worktrees' / 'os' / 'misnamed-director'
+                git_dir_wt.mkdir(parents=True, exist_ok=True)
+                subprocess.run(['git', 'init', '-q', '-b', 'os/director', str(git_dir_wt)], check=True)
+                self.assertTrue(launch.is_reserved_role_branch('os/director'))
+                self.assertTrue(launch.is_reserved_role_branch('refs/heads/os/director'))
+                self.assertTrue(launch.is_reserved_role_branch('orca/ce-director'))
                 with self.assertRaises(launch.Refused) as ctx:
-                    launch.resume_coordinator(
-                        task_wt,
-                        objective='bad-branch-obj',
-                        pod_status_reader=lambda _wt: {
-                            'state': 'open', 'objective': 'bad-branch-obj',
-                            'branch': 'orca/ce-lead', 'run': 'run_bad1147',
-                        },
-                    )
+                    launch.resume_coordinator(git_dir_wt, objective='dir-branch-obj')
                 self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
 
                 # 3) start_guarded_coordinator and _launch_coordinator_pane refuse reserved role worktrees.
                 route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
-                for target in (lead_wt, dir_wt, analysts_wt):
+                for target in (lead_wt, dir_wt, analysts_wt, git_dir_wt):
                     with self.subTest(start_target=str(target)):
                         with self.assertRaises(launch.Refused) as ctx:
                             launch.start_guarded_coordinator(target, route, issue_number=1147)
