@@ -1987,6 +1987,8 @@ class BrowserRestartTests(unittest.TestCase):
         """A controller change never closes the owner's pages; a socket change restarts its socket, which the
         services' restart alone would not re-create."""
         cases = {('lib/ce_browser_ctl/server.py',): ['ce-browser-controller.service'],
+                 ('lib/ce_core.py',): ['ce-browser-controller.service', 'ce-browser-tls.service'],
+                 ('lib/ce_settings.py',): [*LAUNCHER_UNITS, 'ce-browser-tls.service'],
                  ('browser/engine/lib/pages.js', 'lib/ce_browser_ui/rfb.py'): ['ce-browser-controller.service'],
                  ('templates/ce-browser-ui.socket',): ['ce-browser-ui.socket', 'ce-browser-controller.service'],
                  ('templates/ce-browser-ui-tls.socket',): ['ce-browser-ui-tls.socket', 'ce-browser-controller.service'],
@@ -2151,6 +2153,9 @@ print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(
             modules = imported(files)
             if unit == 'ce-browser-controller.service':
                 self.assertIn('ce_browser_native', modules)
+            else:
+                self.assertIn('ce_settings', modules)
+                self.assertNotIn('ce_core', modules)
             for module in modules:
                 path = 'lib/' + module + ('.py' if (lib / (module + '.py')).is_file() else '/x.py')
                 with self.subTest(unit=unit, module=module):

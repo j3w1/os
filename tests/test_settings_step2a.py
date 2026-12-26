@@ -107,9 +107,19 @@ class SettingsInstallTests(unittest.TestCase):
 
     def test_empty_web_address_omits_bare_dot_from_browser_policy(self):
         data = dict(settings.fallback_values(), web_address='')
-        with patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'VIEWER_NAME', ''), \
-                patch.object(ce_core, 'VIEWER_NAMES', ()):
+        with patch.object(settings, 'load_core', return_value=data) as load, \
+                patch.object(ce_browser.instances, 'UNIFIED_VIEWER_NAME', settings.viewer_name()), \
+                patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'VIEWER_NAME', ''), \
+                patch.object(ce_core, 'VIEWER_NAMES', ()), patch.dict(vars(launch)):
+            importlib.reload(launch)
+            self.assertEqual(settings.display_time_zone(), data['time_zone'])
+            load.assert_called_once_with()
             docs = install.browser_documents(install.KIT / 'templates', 64)
+            policy = self.folder / 'policy.json'
+            policy.write_text(docs[str(install.BROWSER_POLICY)])
+            with patch.object(launch, 'CHROMIUM_POLICY', policy), patch.object(launch, '_root_owned', return_value=True), \
+                    patch.object(launch, 'policy_folder_in_place', return_value=True):
+                self.assertTrue(launch.policy_in_place())
         blocked = json.loads(docs[str(install.BROWSER_POLICY)])['URLBlocklist']
         self.assertNotIn('.', blocked)
         self.assertIn('file://*', blocked)
@@ -155,8 +165,9 @@ class SettingsInstallTests(unittest.TestCase):
         manifest = {rel: hashlib.sha256(rendered.encode()).hexdigest()}
         with patch.object(install, 'source_files', return_value={rel: role}):
             self.assertFalse(install.changed_paths(manifest=manifest)['changed'])
-            rules.unlink()
-            rules.symlink_to(role)
+            # A link must be refused even when its target passes every ownership and mode check.
+            trusted = rules.rename(self.folder / 'trusted.md')
+            rules.symlink_to(trusted)
             self.assertEqual(install.changed_paths(manifest=manifest)['changed'], [rel])
         self.assertEqual(release.generated_documents('dev')[target], agents)
 
@@ -232,7 +243,7 @@ class SettingsInstallTests(unittest.TestCase):
         self.enterContext(patch.dict(vars(ce_browser_ctl)))
         for name in ('ce_phone_cards', 'ce_browser_ctl.fold', 'ce_browser_ctl.fold_adb'):
             sys.modules.pop(name, None)
-        with patch.object(ce_browser.instances, 'protected_json_file', return_value={'phones': rows}):
+        with patch.object(settings, 'protected_json_file', return_value={'phones': rows}):
             from ce_browser_ctl.fold import FoldPhone, FoldSpec
         spec = FoldSpec.from_settings(rows)
         config = SimpleNamespace(state=self.folder, instance=SimpleNamespace(runtime=self.folder), fold=spec)

@@ -139,7 +139,7 @@ BROWSER_LOADED = (
     ('templates/ce-browser-tls.socket', (_TLS_SOCKET, _TLS)),
     ('templates/ce-browser-tls.service', (_TLS,)), ('bin/ce-browser-tls', (_TLS,)),
     ('lib/ce_browser_tls.py', (_TLS,)), ('lib/ce_browser_certs.py', (_TLS,)),
-    ('lib/ce_core.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
+    ('lib/ce_core.py', (_CONTROLLER, _TLS)),
     ('lib/ce_settings.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
     (str(inst.BROWSER_POLICY), (_CONTROLLER, _TLS)),
     ('lib/ce_tailnet.py', (_CONTROLLER,)),

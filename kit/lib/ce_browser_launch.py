@@ -45,7 +45,9 @@ from pathlib import Path
 import ce_ws
 import ce_browser_download_cap as download_cap
 import ce_browser_instances as instances
-from ce_core import VIEWER_NAME
+import ce_settings
+
+VIEWER_NAME = ce_settings.viewer_name()
 
 OWNER = 'j3w1'
 HOME = Path('/home') / OWNER

@@ -6,7 +6,9 @@ from typing import Any
 import ce_settings as _settings
 
 # ---------- the deployment settings ----------
-_DEPLOY = _settings.load_core()
+_DEPLOY = _settings.core_snapshot()
+TIME_ZONE = _DEPLOY['time_zone']
+GITHUB_USER = _DEPLOY['github_user']
 OWNER = _DEPLOY['linux_user']
 # Registered owner workstations. Names are inventory, not SSH authorization: each
 # workstation still enrolls its own destination keys and independently pins hosts.
@@ -22,7 +24,7 @@ PREVIEW_DOMAIN = _DEPLOY['preview']['address']
 TAILSCALE_LOGIN = _DEPLOY['tailscale']['login']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
-VIEWER_NAME = _DEPLOY['web_address']
+VIEWER_NAME = _settings.viewer_name()
 VIEWER_NAMES = (VIEWER_NAME,) if VIEWER_NAME else ()
 RETIRED_VIEWER_LABELS = ('browser',)
 DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']

@@ -9,12 +9,13 @@ import dataclasses
 import json
 import contextlib
 import contextvars
-import os
-import stat
 import pathlib
 import re
 
-from ce_core import VIEWER_NAME as UNIFIED_VIEWER_NAME
+import ce_settings
+
+UNIFIED_VIEWER_NAME = ce_settings.viewer_name()
+protected_json_file = ce_settings.protected_json_file
 
 OWNER = 'j3w1'
 HOME = pathlib.Path('/home') / OWNER
@@ -131,7 +132,7 @@ MAIN = Instance(
     runtime=pathlib.Path('/run/ce-browser'), api=pathlib.Path('/run/ce-browser-api'), display=':47',
     data=HOME / '.local/share/ce-browser', state=HOME / '.local/state/ce-browser', downloads=HOME / 'Downloads/ce-browser',
     mcp_name='ce-browser', hermes_name='CE-Browser',
-    settings=pathlib.Path('/etc/ce-dev/browser.json'), ui_settings=pathlib.Path('/etc/ce-dev/browser-ui.json'),
+    settings=ce_settings.BROWSER_SETTINGS_PATH, ui_settings=pathlib.Path('/etc/ce-dev/browser-ui.json'),
     policies=pathlib.Path('/etc/ce-dev/browser-policies'),
     credential=pathlib.Path('/etc/ce-dev/browser/keyring.cred'), context='CE BROWSER',
     viewer_port=443, tls_port=443, cookie_suffix='', cert_window=True)
@@ -276,32 +277,3 @@ def of_context(label: str) -> Instance | None:
         if label in (instance.context, instance.controller_context):
             return instance
     return None
-
-
-def protected_json_file(path, *, private, refusal, unique):
-    """Pin each directory and read a bounded, root-owned regular file without following links."""
-    path = pathlib.Path(path)
-    if not path.is_absolute() or '..' in path.parts:
-        raise refusal('Unsafe configuration path.')
-    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        for name in path.parts[1:-1]:
-            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-            s = os.fstat(fd)
-            if s.st_uid != 0 or s.st_mode & 0o022:
-                raise refusal('Configuration directory is not protected.')
-        child = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(child, 'rb') as f:
-            s = os.fstat(f.fileno())
-            if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or s.st_nlink != 1:
-                raise refusal('Configuration file is not protected.')
-            if private and (stat.S_IMODE(s.st_mode) != 0o600 or s.st_gid != 0):
-                raise refusal('Bootstrap permissions are unsafe.')
-            raw = f.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                raise refusal('Configuration exceeds size bound.')
-            return json.loads(raw, object_pairs_hook=unique)
-    finally:
-        os.close(fd)

@@ -1,10 +1,11 @@
 """Single table of user-defined OS settings: schema, validation, loader and example renderer."""
 from __future__ import annotations
 
-import dataclasses, errno, ipaddress, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
+import dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
 from typing import Any
 
 SETTINGS_PATH = pathlib.Path('/etc/ce-dev/settings.toml')
+BROWSER_SETTINGS_PATH = pathlib.Path('/etc/ce-dev/browser.json')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
 MAX_BYTES = 64 * 1024
 
@@ -82,7 +83,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'dev_lan', 'address', 'Private LAN IPv4 address of this machine.', '192.0.2.66', 'IPv4 address', core=True),
     S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True, core=True),
     S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True, core=True),
-    S('tailscale', 'login', 'text', 'The only Tailscale login allowed to open the web UI (empty when unset).', 'alex@example.com', 'email, name@provider or empty', _P['login'], allow_empty=True),
+    S('tailscale', 'login', 'text', 'Tailscale login for the web UI. Step 2a reads owner_login from /etc/ce-dev/browser-ui.json.' + _INACTIVE, 'alex@example.com', 'email, name@provider or empty', _P['login'], allow_empty=True),
     S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn'], core=True),
     S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
     S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True, core=True),
@@ -400,6 +401,53 @@ def load_core() -> dict[str, Any]:
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
+
+
+@functools.lru_cache(maxsize=1)
+def _snapshot(loader, path, installed) -> dict[str, Any]:
+    # A different loader, settings path or installation context starts a fresh snapshot.
+    return loader()
+
+
+def core_snapshot() -> dict[str, Any]:
+    return _snapshot(load_core, SETTINGS_PATH, _is_installed())
+
+
+def viewer_name() -> str:
+    return core_snapshot()['web_address']
+
+
+def display_time_zone() -> str:
+    return core_snapshot()['time_zone']
+
+
+def protected_json_file(path, *, private, refusal, unique):
+    """Pin each directory and read a bounded, root-owned regular file without following links."""
+    path = pathlib.Path(path)
+    if not path.is_absolute() or '..' in path.parts:
+        raise refusal('Unsafe configuration path.')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in path.parts[1:-1]:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            s = os.fstat(fd)
+            if s.st_uid != 0 or s.st_mode & 0o022:
+                raise refusal('Configuration directory is not protected.')
+        child = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(child, 'rb') as f:
+            s = os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or s.st_nlink != 1:
+                raise refusal('Configuration file is not protected.')
+            if private and (stat.S_IMODE(s.st_mode) != 0o600 or s.st_gid != 0):
+                raise refusal('Bootstrap permissions are unsafe.')
+            raw = f.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise refusal('Configuration exceeds size bound.')
+            return json.loads(raw, object_pairs_hook=unique)
+    finally:
+        os.close(fd)
 
 
 def _toml_value(value: Any) -> str:

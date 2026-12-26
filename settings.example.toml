@@ -39,7 +39,7 @@ esxi_lan = "192.0.2.65"
 public_ipv4 = "198.51.100.53"
 
 [tailscale]
-# The only Tailscale login allowed to open the web UI (empty when unset). [text: email, name@provider or empty]
+# Tailscale login for the web UI. Step 2a reads owner_login from /etc/ce-dev/browser-ui.json. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: email, name@provider or empty]
 login = "alex@example.com"
 
 [preview]

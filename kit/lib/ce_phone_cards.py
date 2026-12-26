@@ -4,8 +4,7 @@ import datetime
 import re
 from zoneinfo import ZoneInfo
 
-import ce_browser_instances as instances
-import ce_core
+import ce_settings
 
 
 def phone_record(phones):
@@ -29,7 +28,8 @@ def phone_record(phones):
 def configured_phone_id():
     """Share one startup identity across admission, the relay and the controller."""
     try:
-        settings = instances.protected_json_file(instances.MAIN.settings, private=False, refusal=ValueError, unique=None)
+        settings = ce_settings.protected_json_file(ce_settings.BROWSER_SETTINGS_PATH, private=False,
+                                                   refusal=ValueError, unique=None)
         if isinstance(settings, dict):
             row = phone_record(settings.get('phones', []))
             if row is not None:
@@ -48,7 +48,7 @@ FOLD_REPLY_NUMBERS = re.compile(
     r'(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])'
     r'|(?<![\w.+\-−])([+\-−]?[0-9]+)(?!\w|\.[0-9])'
 )
-DISPLAY_ZONE = ZoneInfo(getattr(ce_core, 'TIME_ZONE', None) or ce_core._DEPLOY['time_zone'])
+DISPLAY_ZONE = ZoneInfo(ce_settings.display_time_zone())
 FOLD_SETUP_EXPIRY_S = 300
 FOLD_PORT_HINT_TTL_S = 900
 FOLD_READY_PORT = re.compile(

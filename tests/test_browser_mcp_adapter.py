@@ -343,9 +343,9 @@ class AdapterTests(unittest.TestCase):
                     for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
                                  else [node.module or ''] if isinstance(node, ast.ImportFrom) else [])}
         self.assertEqual(imports(ADAPTER_PATH) - sys.stdlib_module_names, {'ce_browser_instances', 'ce_phone_cards'})
-        self.assertFalse(imports(ROOT / 'kit/lib/ce_phone_cards.py') - sys.stdlib_module_names)
-        self.assertFalse(imports(ROOT / 'kit/lib/ce_browser_instances.py') - sys.stdlib_module_names,
-                         'the instance registry must need only the standard library under every account')
+        for module in ('ce_phone_cards', 'ce_browser_instances'):
+            self.assertEqual(imports(ROOT / f'kit/lib/{module}.py') - sys.stdlib_module_names, {'ce_settings'})
+        self.assertFalse(imports(ROOT / 'kit/lib/ce_settings.py') - sys.stdlib_module_names)
 
 
 class IdentityTests(unittest.TestCase):
