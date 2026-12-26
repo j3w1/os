@@ -1,9 +1,11 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
 import json, os, pathlib, socket, subprocess
+from ipaddress import IPv4Network
 
-from ce_core import edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
+from ce_core import WORKSTATIONS, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
 
+TEST_NET_2 = IPv4Network((bytes((198, 51, 100, 0)), 24))  # RFC 5737
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
 
 
@@ -431,8 +433,11 @@ def workstation(name, peers=None):
 
 
 def workstation_probe(peers=None):
-    info = (peers or {}).get('laptop-1', {})
-    ip = (info.get('ips') or ['198.51.100.5'])[0]
+    if not WORKSTATIONS:
+        return Probe('workstation', NA, 'no registered workstation', [], {})
+    name = WORKSTATIONS[0].lower()
+    info = (peers or {}).get(name, {})
+    ip = (info.get('ips') or [str(TEST_NET_2[5])])[0]
     rows = [('tailnet', 'online' if info.get('online') else 'offline/unknown', ip)]
     ssh_state = 'closed'
     if info.get('online'):
@@ -443,14 +448,14 @@ def workstation_probe(peers=None):
             ssh_state = 'closed'
     rows.append(('ssh', 'port 22 ' + ssh_state, 'run Enable-WorkstationSSHServer.ps1 on the workstation to enable' if ssh_state == 'closed' else ''))
     hostname = ''
-    if ssh_state == 'open' and not _ssh_identity('laptop-1'):
-        rows.append(('acceptance', 'ssh laptop-1 hostname → not tested (no SSH identity readable from this context)', ''))
+    if ssh_state == 'open' and not _ssh_identity(name):
+        rows.append(('acceptance', f'ssh {name} hostname → not tested (no SSH identity readable from this context)', ''))
     elif ssh_state == 'open':
-        rc, out, _ = _run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'laptop-1', 'hostname'], timeout=15)
+        rc, out, _ = _run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', name, 'hostname'], timeout=15)
         hostname = out.strip() if rc == 0 else ''
-        rows.append(('acceptance', 'ssh laptop-1 hostname → ' + (hostname or 'FAILED'), ''))
+        rows.append(('acceptance', f'ssh {name} hostname → ' + (hostname or 'FAILED'), ''))
     level = OK if info.get('online') else WARN
-    return Probe('laptop-1', level, ('online' if info.get('online') else 'offline') + f', ssh {ssh_state}',
+    return Probe(name, level, ('online' if info.get('online') else 'offline') + f', ssh {ssh_state}',
                  rows, {'ip': ip, 'online': bool(info.get('online')), 'ssh': ssh_state, 'hostname': hostname})
 
 

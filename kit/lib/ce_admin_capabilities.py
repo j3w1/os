@@ -28,18 +28,22 @@ operation record never holds one. A row says so in two fields:
 
 CE's redaction (ce_redact) still scrubs every stored result, as a second line behind these rules.
 
-Pure data and validation: importing this module touches nothing on the machine.
+The catalogue uses deployment settings and performs no operations on its targets.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from ipaddress import IPv4Network
 from types import MappingProxyType
 
 import ce_agents
 import ce_pm_api as pmapi
 import ce_vault_api as vaultapi
+from ce_core import DEV_HOST, EDGE_HOST, _DEPLOY
 from ce_dev.registry import PINS_UNAVAILABLE
+
+TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 
 CLASSES = ('O', 'R', 'M', 'D')
 CLASS_NAMES = {'O': 'observe', 'R': 'routine repair', 'M': 'change', 'D': 'disruptive'}
@@ -50,8 +54,8 @@ FAMILIES = {
     'git': 'Git pushes',
     'T': 'Task worktrees',
     'P': 'Pod objectives',
-    'D': 'This machine (forge)',
-    'E': 'ce-edge',
+    'D': f'This machine ({DEV_HOST})',
+    'E': EDGE_HOST,
     'A': 'The administrator\'s own controls',
     'X': 'Owner-level execution',
     'R': 'Fixed OS roles',
@@ -620,7 +624,7 @@ _EDGE_DEPS = ('Restricted gateway SSH credential with pinned host key', 'ce-edge
 
 def _observe(cid, summary, argv_note, inputs=None, *, positive=({},), negative=(({'extra': 1}, 'unknown_key'),),
              note='', profile='owner-confined', implemented='M1'):
-    return Capability(cid, 'O', summary, 'O', 'required', inputs or {}, 'this machine (forge) only',
+    return Capability(cid, 'O', summary, 'O', 'required', inputs or {}, f'this machine ({DEV_HOST}) only',
                       profile, 'read only: ' + argv_note, 'the command\'s own JSON or text, with its exit status',
                       peers=_OBSERVE, dependencies=('root-owned /usr/local/bin/omctl',), idempotency='read',
                       positive=positive, negative=negative, implemented=implemented, note=note)
@@ -886,7 +890,7 @@ CAPABILITIES = (
                negative=(({'force': True}, 'unknown_key'),), implemented='4.1.0'),
     Capability('dev.config.replace', 'D', 'Replace or retire hand-edited managed configuration files under j3w1\'s '
                'verified REPLACE confirmation card and exact attached diff.', 'M', 'required',
-               {}, 'hand-edited managed configuration files on forge', 'root',
+               {}, f'hand-edited managed configuration files on {DEV_HOST}', 'root',
                're-verify the exact reviewed unified diff and owner card, save rollback copies, and apply each '
                'listed managed-file write or retirement through the real guarded writers',
                'exact diff SHA-256 applied, rollback paths recorded, and ledger updated',
@@ -933,7 +937,7 @@ CAPABILITIES = (
                     'at the stop refuses. A drain ends panes only by stopping Orca and never parks, retires or edits '
                     'role records or receipts.'),
     Capability('dev.reboot', 'D', 'Reboot this machine.', 'D', 'required',
-               {'consequence': F('line', required=False, max=300)}, 'forge', 'root',
+               {'consequence': F('line', required=False, max=300)}, DEV_HOST, 'root',
                'systemctl reboot after the planner checked no package transaction or release runs; a running CI job '
                'or OS operation needs the consequence stated',
                'a new boot id after return', locks=('release:dev', 'pkg:dev', 'orca'), idempotency='boot-id',
@@ -944,16 +948,16 @@ CAPABILITIES = (
 
     # ---- E: restricted gateway operations ----
     Capability('edge.health', 'E', 'Edge reachability, nginx, TLS renewal, certificate expiry and a pending reboot.', 'O', 'required', {},
-               'ce-edge', 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
+               EDGE_HOST, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
                audience=('gateway-key',), dependencies=_EDGE_DEPS, idempotency='read', positive=({},),
                negative=(({'script': 'x'}, 'unknown_key'),), implemented='M2'),
-    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, 'ce-edge', 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
+    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, EDGE_HOST, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
                dependencies=_EDGE_DEPS, idempotency='read', positive=({},), negative=(({'all': 1}, 'unknown_key'),),
                implemented='M2'),
     Capability('edge.preview.remove', 'E', 'Remove one edge preview route.', 'M', 'required',
                {'id': F('preview_hostname', help='Full preview hostname including the domain.')}, 'one gateway preview', 'govx', 'route.preview.close', 'absence verified by route.list',
                audience=('gateway-key',), dependencies=_EDGE_DEPS, locks=('edge:nginx',), idempotency='record',
-               positive=({'id': 'ce-preview-smoke.dev.example.com'},), negative=(({'id': 'ce-preview-smoke'}, 'format'),), implemented='M2'),
+               positive=({'id': 'ce-preview-smoke.' + _DEPLOY['preview']['address']},), negative=(({'id': 'ce-preview-smoke'}, 'format'),), implemented='M2'),
 
     # ---- A: the administrator's own controls ----
     Capability('admin.op.cancel', 'A', 'Stop one operation: a run ends at its next safe boundary, an owner.exec unit '
@@ -1301,7 +1305,7 @@ CAPABILITIES = (
                           help='The host alone, as secrets.pm.cert.list shows it (an exception covers every port).')},
                'one account\'s certificate exceptions', 'root', 'pm.cert revoke through the secrets broker',
                'the exceptions removed and left', idempotency='source',
-               positive=(dict(_PM_DEMO, host='192.0.2.60'), dict(_PM_DEMO, host='[fd00::5]')),
+               positive=(dict(_PM_DEMO, host=str(TEST_NET_1[60])), dict(_PM_DEMO, host='[fd00::5]')),
                negative=((_PM_DEMO, 'missing'), (dict(_PM_DEMO, host='nas lan'), 'format')), implemented='4.5.1',
                notice='OS revokes this certificate exception: OM Browser warns about that host again until one is '
                       'accepted.'),
@@ -1314,7 +1318,7 @@ CAPABILITIES = (
                positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'GitHub j3w1',
                           'username': 'j3w1', 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
                          {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
-                          'origins': ['http://192.0.2.57']}),
+                          'origins': [f'http://{TEST_NET_1[57]}']}),
                negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'missing'),
                          ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
                            'password': 'y'}, 'unknown_key'),

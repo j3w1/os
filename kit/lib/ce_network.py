@@ -1,6 +1,6 @@
 """DNS preflight preserves DNS status/sections; no silent resolver changes."""
 import argparse,ipaddress,json,os,pathlib,re,subprocess,time
-from ce_core import ROLLBACK,capture,run,atomic,role_of_host,take_apply
+from ce_core import DOMAIN, _DEPLOY, ROLLBACK,capture,run,atomic,role_of_host,take_apply
 from ce_dev.style import echo
 
 
@@ -16,7 +16,7 @@ def parse_dig(text):
     return result
 
 
-def query(server=None,name='example.com',rtype='NS'):
+def query(server=None,name=DOMAIN,rtype='NS'):
     args=['dig','+time=3','+tries=1',name,rtype]
     if server:args+=['@'+server]
     # Allow spawn/load overhead and multiple configured resolvers beyond dig's own wait.
@@ -111,7 +111,7 @@ def main(argv=None):
     argv,applied=take_apply(argv);a=ap.parse_args(argv)
     if a.action=='fix-dns':fix_dns(a.device,a.servers,applied);return 0
     if a.action=='challenge':
-        print(json.dumps(query(a.resolver,'_acme-challenge.dev.example.com','TXT'),indent=2));return 0
+        print(json.dumps(query(a.resolver,'_acme-challenge.' + _DEPLOY['preview']['address'],'TXT'),indent=2));return 0
     d=check(a.quick)
     if a.json:print(json.dumps(d,indent=2))
     else:

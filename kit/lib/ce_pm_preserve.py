@@ -57,7 +57,7 @@ import uuid
 
 import ce_pm_store as pms
 import ce_secrets as s
-from ce_core import (DEV_HOST, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (WORKSTATIONS, DEV_HOST, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host)
 from ce_dev import model
@@ -85,8 +85,8 @@ HEX40 = re.compile(r'[0-9a-f]{40}\Z')
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 NO_RECIPIENT = ('No recovery recipient is configured: put the public age1... line of your recovery identity into '
                 'age_recipient in /etc/ce-dev/hermes.json (sudo vim /etc/ce-dev/hermes.json; the same recipient '
-                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on laptop-1 or '
-                'laptop-2 and keep a copy of it off os: never only in this '
+                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on '
+                f'{" or ".join(WORKSTATIONS) or "a workstation"} and keep a copy of it off os: never only in this '
                 'Password Manager, whose backup it opens (docs/agents/HERMES.md, setup step 6). Nothing was backed up.')
 
 
@@ -102,10 +102,10 @@ class Unverified(ValueError):
 
 BRANCH = FOLDER = 'ce-password-manager'
 PAYLOADS = FOLDER + '/payload'
-README = """# Password Manager backups
+README = f"""# Password Manager backups
 
 This branch of the OM Hermes preservation repository holds encrypted backups of the OS Password Manager's local
-store on forge. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
+store on {DEV_HOST}. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
 (main) or the OM Browser backups (ce-browser).
 
 - `payload/<UTC time>.tar.zst.age` (Git LFS): one backup, age-encrypted to the owner's recovery recipient. It holds
@@ -118,7 +118,7 @@ Cost: GitHub meters Git LFS storage and bandwidth, and a history rewrite never f
 whole encrypted size for good. A backup refuses when the repository would pass `lfs_cap_bytes` less a reserve kept
 for OM Hermes (twice its payload on its branch).
 
-Restore: the recovery identity never goes to forge (docs/secure/SECRETS.md):
+Restore: the recovery identity never goes to {DEV_HOST} (docs/secure/SECRETS.md):
 
     sudo omctl secrets backup restore --import-prepare        # a one-use transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient <age1...> -Identity <file> -Out <file> -Apply
@@ -719,7 +719,7 @@ def commit_backup(repo, settings, folder, name, enc, sidecar) -> tuple:
                + str(sidecar['entries']) + ' passwords; ' + size_text(sidecar['encrypted_bytes']) + ' encrypted; SHA-256 '
                + sidecar['sha256'] + '.\nWritten by omctl secrets backup apply.\n')
     pr.git(repo, folder, '-c', 'user.name=Password Manager backup',
-           '-c', 'user.email=ce-password-manager@forge.invalid', 'commit', '-q', '-F', '-', input=message)
+           '-c', f'user.email=ce-password-manager@{DEV_HOST}.invalid', 'commit', '-q', '-F', '-', input=message)
     return pr.git(repo, folder, 'rev-parse', 'HEAD').stdout.strip(), room
 
 

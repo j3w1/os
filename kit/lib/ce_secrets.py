@@ -27,7 +27,8 @@ import urllib.request
 import ce_pm_api
 import ce_vault_api
 from ce_context import inspect
-from ce_core import WORKSTATIONS, require_host
+from ce_settings import fallback_values
+from ce_core import DEV_HOST, WORKSTATIONS, require_host
 
 CONFIG = pathlib.Path('/etc/ce-dev/secrets/catalog.json')
 BOOTSTRAP = pathlib.Path('/etc/ce-dev/secrets/bootstrap.json')
@@ -391,7 +392,8 @@ def checked_placement_path(kind, path):
         raise Refusal('Unsafe native placement path component.')
     lowered = [p.lower() for p in parts]
     # Retiring a workstation must not make its legacy owner key paths eligible.
-    protected_workstations = {'laptop-1'} | {name.lower() for name in WORKSTATIONS}
+    legacy = fallback_values()['workstations'][0]
+    protected_workstations = {legacy.lower()} | {name.lower() for name in WORKSTATIONS}
     if any(name in part for name in protected_workstations for part in lowered):
         raise Refusal('Workstation key material (' + ', '.join(WORKSTATIONS) + ') is owner-recovery material, never a native placement.')
     # `*.age`, anything in an age folder (such as age/keys.txt) and named age identities.
@@ -855,7 +857,7 @@ def main(argv=None):
     parser.add_argument('args', nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
     try:
-        require_host('forge', root=False)
+        require_host(DEV_HOST, root=False)
         if a.verb == 'domain':
             import ce_secrets_setup
             return ce_secrets_setup.main(['domain', *a.args])

@@ -32,7 +32,7 @@ HELP_FLAGS = ('--help', '-h')
 def detect_role() -> str:
     """Same source of truth as ce_core.require_host: the kernel hostname."""
     host = socket.gethostname().split('.')[0]
-    return next((role for role, name in HOSTS.items() if name == host), registry.DEV)
+    return next((role for role, name in _hosts().items() if name == host), registry.DEV)
 
 
 # ---------- resolution ----------
@@ -162,7 +162,7 @@ def _help_words(spec, rest):
 def wants_help(spec, rest) -> bool:
     """True when a help flag is for us rather than for the tool we would launch.
 
-    `agents run example.com bash --help` means bash's help, not ours: the last
+    `agents run PROJECT bash --help` means bash's help, not ours: the last
     argument is repeating and the required ones are already satisfied.
     Commands with `strict_flags=True` reject inline `--help`/`-h` so mixed or
     unsupported flags always reach strict validation (help stays at `omctl help ...`).
@@ -552,7 +552,16 @@ def group_help(prefix, role: str, short=False, style: Style = PLAIN) -> str:
     return '\n'.join(lines)
 
 
-HOSTS = {registry.DEV: 'forge'}
+def _hosts():
+    from ce_core import DEV_HOST
+    return {registry.DEV: DEV_HOST}
+
+
+def __getattr__(name):
+    # The command reference reads cli.HOSTS. Keep discovery imports lightweight.
+    if name == 'HOSTS':
+        return _hosts()
+    raise AttributeError(name)
 
 
 def _mode_line(spec):
@@ -605,7 +614,7 @@ def elsewhere(spec, role, style: Style = PLAIN) -> list:
     answer with the command and where to run it, never as though it did not exist."""
     if role is None or role in spec.roles:
         return []
-    target = HOSTS.get(spec.roles[0], spec.roles[0])
+    target = _hosts().get(spec.roles[0], spec.roles[0])
     return [style.icon('next') + 'This command runs on: ' + ', '.join(spec.roles),
             'This host is ' + role + '. Run it there, for example:',
             '  ' + style.command('ssh ' + target + ' ' + ('sudo ' if spec.root is True else '')

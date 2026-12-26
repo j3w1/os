@@ -29,7 +29,7 @@ import urllib.request
 import uuid
 
 import ce_hermes_paths as hp
-from ce_core import INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport, preserve_read_transport, run
+from ce_core import DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport, preserve_read_transport, run
 from ce_dev.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
@@ -40,9 +40,9 @@ STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
-RESTORE_TEXT = """# Restoring OM Hermes
+RESTORE_TEXT = f"""# Restoring OM Hermes
 
-This repository holds manually preserved OM Hermes state from forge, written only by
+This repository holds manually preserved OM Hermes state from {DEV_HOST}, written only by
 `omctl host hermes preserve apply`.
 
 - `readable/`: persona (SOUL.md), memories, personal and edited skills, personal scripts and a
@@ -53,7 +53,7 @@ This repository holds manually preserved OM Hermes state from forge, written onl
 - `manifest.json`: what each component holds, its logical digest, what was excluded, and the
   symlinks a restore recreates.
 
-Restore: the private identity never goes to forge. Decrypt on the owner's machine and
+Restore: the private identity never goes to {DEV_HOST}. Decrypt on the owner's machine and
 import (docs/agents/HERMES.md, "Preservation and restore"):
 
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
@@ -85,7 +85,7 @@ def lfs_config(repo: str) -> list[str]:
     return ['-c', 'core.hooksPath=/dev/null', '-c', 'filter.lfs.clean=git-lfs clean -- %f',
             '-c', 'filter.lfs.smudge=git-lfs smudge -- %f', '-c', 'filter.lfs.process=git-lfs filter-process',
             '-c', 'filter.lfs.required=true', '-c', 'lfs.url=ssh://git@github.com/' + repo + '.git',
-            '-c', 'user.name=OM Hermes preservation', '-c', 'user.email=ce-hermes@forge.invalid']
+            '-c', 'user.name=OM Hermes preservation', '-c', f'user.email=ce-hermes@{DEV_HOST}.invalid']
 
 
 #: The git commands that reach the state repository over ssh, and so need the pinned host key.
@@ -170,13 +170,13 @@ def deploy_key_plan(settings) -> list[str]:
 def create_deploy_key(settings, rerun='sudo omctl host hermes preserve apply'):
     hp.KEYS.mkdir(mode=0o700, exist_ok=True)
     os.chmod(hp.KEYS, 0o700)
-    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ce-hermes-preserve@forge', '-f', str(hp.DEPLOY_KEY)],
+    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', f'ce-hermes-preserve@{DEV_HOST}', '-f', str(hp.DEPLOY_KEY)],
         stdout=subprocess.DEVNULL)
     os.chmod(hp.DEPLOY_KEY, 0o600)
     public = hp.DEPLOY_KEY.with_suffix('.pub')
     echo('Created the preservation deploy key. Add its public half, once, from an owner shell:\n\n'
          '  sudo cat ' + str(public) + ' | gh repo deploy-key add - --repo ' + settings['state_repo']
-         + ' --allow-write --title ce-hermes@forge-' + time.strftime('%Y%m%d') + '\n\nthen rerun: ' + rerun)
+         + f' --allow-write --title ce-hermes@{DEV_HOST}-' + time.strftime('%Y%m%d') + '\n\nthen rerun: ' + rerun)
 
 
 # ---------- the preservation checkout ----------

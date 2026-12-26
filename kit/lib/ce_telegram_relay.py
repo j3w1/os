@@ -89,6 +89,7 @@ import urllib.parse
 import urllib.request
 
 import ce_browser_instances as instances
+from ce_core import DEV_HOST, VIEWER_NAME
 from ce_phone_cards import (FOLD_CONNECTION_PORT_TEXT, FOLD_PORT_HEADSUP_TEXT, FOLD_PORT_TIMEOUT_TEXT,
                             FOLD_REPLY_NUMBERS, FOLD_SETUP_CODE_TEXT, FOLD_START_OPTIONS,
                             LEGACY_FOLD_CONNECTION_PORT_TEXTS, LEGACY_FOLD_SETUP_CODE_TEXTS,
@@ -124,7 +125,7 @@ OWNER_QUESTION_WORDS = re.compile(
     r'(?:i|you|we|they|it|he|she|this|that|there)\b)', re.IGNORECASE)
 OWNER_DECISION_HEAD = re.compile(r'(?:🟡|ℹ️|⌛) (?:Answer|Consent|Default|Standing) decision · ')
 CONFIRM_SUBJECTS = {
-    'dev.reboot': 'forge', 'dev.orca.maintain': 'Orca maintenance',
+    'dev.reboot': DEV_HOST, 'dev.orca.maintain': 'Orca maintenance',
     'dev.system.maintain': 'System update', 'dev.release.install': 'Ship release',
     'dev.config.replace': 'Replace config',
     'dev.roles.start': 'Start role',
@@ -142,7 +143,7 @@ NEEDS_YOU_HEADINGS = ('Needs you · Tasks', 'Needs you · More tasks')
 RESOLVED_LABEL = 'Resolved:'
 #: The bottom line of a card since #635: `Asks <project> <task> · <Workboard link>`.
 OWNER_FOOTER = re.compile(r'\nAsks [^\n]+ · [^\n]*Workboard$', re.MULTILINE)
-WORKBOARD = 'https://dev.example.com/'
+WORKBOARD = f'https://{VIEWER_NAME}/'
 TELEGRAM_STATUS = {
     'needs': ('🟡', 'Needs you'), 'working': ('🔵', 'Working'), 'review': ('👀', 'In review'),
     'blocked': ('⛔', 'Blocked'), 'done': ('✅', 'Delivered'), 'failed': ('❌', 'Failed'),

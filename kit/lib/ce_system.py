@@ -9,7 +9,7 @@ import argparse
 import pathlib
 import shutil
 
-from ce_core import VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply
+from ce_core import DEV_HOST, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply
 from ce_dev.style import echo
 from ce_manage import confirm, managed_write
 from ce_policy import slice_text
@@ -67,7 +67,7 @@ def home_main(argv=None) -> int:
     argv, applied = take_apply(argv)
     a = ap.parse_args(argv)
     a.apply = applied
-    require_host('forge', root=a.action == 'finalize')
+    require_host(DEV_HOST, root=a.action == 'finalize')
     ok, out = home_verified()
     echo(('PASS' if ok else 'FAIL') + ' /home: ' + out)
     if a.action == 'status':
@@ -96,7 +96,7 @@ def resources_main(argv=None) -> int:
     argv, applied = take_apply(argv)
     a = ap.parse_args(argv)
     a.apply = applied
-    require_host('forge', root=a.apply)
+    require_host(DEV_HOST, root=a.apply)
     rc, out = resources_status()
     echo(out)
     if a.action == 'configure':

@@ -1488,7 +1488,7 @@ EXAMPLES = {
                             'sudo omctl secrets backup restore --import /root/password-manager-import.age --target scratch apply',
                             'sudo omctl secrets backup restore --import /root/password-manager-import.age --target live apply'),
     ('secrets', 'account'): ('omctl secrets account add password-manager /personal/example/demo/ --label Demo '
-                             '--username demo --origin https://example.com apply',
+                             '--username demo --origin https://{domain} apply',
                              'omctl secrets account move password-manager /personal/example/demo/ '
                              '--to /work/example/demo/ apply'),
     ('secrets', 'password-manager'): ('sudo omctl secrets password-manager PROJECT_ID',
@@ -1576,9 +1576,9 @@ EXAMPLES = {
     ('tasks', 'acknowledge-request'): ('omctl tasks acknowledge-request oq-0123456789abcdef01234567 '
                                       '12345678-1234-4234-8234-123456789abc --json',),
     ('tasks', 'reply'): ("omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json",),
-    ('tasks', 'add'): ('omctl tasks add example.com CE-0102',
+    ('tasks', 'add'): ('omctl tasks add {domain} CE-0102',
                      'omctl tasks add os example-task main --branch-prefix orca apply',
-                     'omctl tasks add example.com CE-0102 main --branch feature/CE-0102 apply'),
+                     'omctl tasks add {domain} CE-0102 main --branch feature/CE-0102 apply'),
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
@@ -1601,8 +1601,8 @@ EXAMPLES = {
     ('agents', 'sessions'): ('omctl agents sessions',),
     ('agents', 'test'): ('omctl agents test os',
                          'omctl agents test os apply'),
-    ('agents', 'run'): ('omctl agents run example.com codex',
-                        'omctl agents run apply example.com codex'),
+    ('agents', 'run'): ('omctl agents run {domain} codex',
+                        'omctl agents run apply {domain} codex'),
 
     ('preview', 'list'): ('omctl preview list',),
     ('preview', 'apply'): ('omctl preview apply /home/j3w1/dev/ce-preview-smoke/.ce/deploy.yaml',),
@@ -1622,7 +1622,7 @@ EXAMPLES = {
                           'sudo omctl host browser restore --import /root/browser-import.age --target scratch apply'),
     ('host', 'hermes'): ('omctl host hermes status',
                          'omctl host hermes chat',
-                         'omctl host hermes chat --project example.com --task fix-footer',
+                         'omctl host hermes chat --project {domain} --task fix-footer',
                          'sudo omctl host hermes restart apply',
                          'sudo omctl host hermes preserve apply',
                          'sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply'),
@@ -1861,6 +1861,9 @@ def workflows_for(group, role):
 
 def examples_for(spec: CommandSpec, role=None) -> tuple:
     examples = EXAMPLES.get(spec.path, ())
+    if any('{domain}' in example for example in examples):
+        from ce_core import DOMAIN
+        return tuple(example.replace('{domain}', DOMAIN) for example in examples)
     return examples
 
 

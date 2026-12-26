@@ -1570,7 +1570,7 @@ def _sudo_process(pid, row, proc) -> bool:
     a non-dumpable setuid-root sudo process returns EACCES; that branch falls back to
     inferred root-sudo identity from euid==0 (/proc/PID/status), comm=='sudo', argv[0]
     basename=='sudo', unchanged /proc/PID/stat before and after, and the caller's use_pty
-    topology. No unprivileged path can forge euid==0, though another root-owned non-dumpable
+    topology. No unprivileged path can fake euid==0, though another root-owned non-dumpable
     executable matching those visible names and topology whose /proc/PID/exe also returns
     EACCES would pass.
     """

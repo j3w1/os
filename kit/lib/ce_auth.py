@@ -1,6 +1,6 @@
 """Interactive provider setup; credential bytes never enter argv or reports."""
 import argparse,errno,getpass,os,pathlib,re,shlex,stat,sys
-from ce_core import HOME,INSTALLED,atomic,run,require_host,require_owner
+from ce_core import DEV_HOST, HOME,INSTALLED,atomic,run,require_host,require_owner
 
 MAX_AUTH_FILE = 64 * 1024
 
@@ -96,7 +96,7 @@ def main(argv=None):
     from ce_dev.registry import PROVIDERS
     ap.add_argument('provider',choices=['status', *PROVIDERS])
     ap.add_argument('--org-id');ap.add_argument('--replace',action='store_true')
-    a=ap.parse_args(argv);require_host('forge',root=False)
+    a=ap.parse_args(argv);require_host(DEV_HOST,root=False)
     from ce_dev.model import Refused
     try:require_owner('omctl auth')
     except ValueError as e:raise Refused(str(e)) from None
