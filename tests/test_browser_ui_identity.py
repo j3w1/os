@@ -30,21 +30,21 @@ from test_browser_ui import (ACCOUNT, HOST, LOGIN, ORIGIN, OWNER_NODE, PEER, SEN
 
 OWN = SETTINGS['self_addresses']
 EDGE = SETTINGS['refused_peers']['ce-edge'][0]
-PHONE = '198.51.100.52'
+PHONE = '100.64.0.52'
 
 
-def status_with_peers(edge_addresses=('198.51.100.50', '2001:db8::50')):
+def status_with_peers(edge_addresses=('100.64.0.50', '2001:db8::50')):
     """tailscale status --json as dev sees it: itself, ce-edge (when given), and the owner's phone and laptop."""
     peers = {'nodekey:phone': {'HostName': "Owner's phone", 'DNSName': 'owners-phone.tail0000.ts.net.',
                                'TailscaleIPs': [PHONE, '2001:db8::51']},
              'nodekey:laptop': {'HostName': 'laptop-1', 'DNSName': 'laptop-1.tail0000.ts.net.',
-                                'TailscaleIPs': ['198.51.100.5']},
+                                'TailscaleIPs': ['100.64.0.5']},
              'nodekey:edge-2': {'HostName': 'ce-edge-old', 'DNSName': 'ce-edge-1.tail0000.ts.net.',
-                                'TailscaleIPs': ['198.51.100.47']}}
+                                'TailscaleIPs': ['100.64.0.47']}}
     if edge_addresses:
         peers['nodekey:edge'] = {'HostName': 'ce-edge', 'DNSName': 'ce-edge.tail0000.ts.net.',
                                  'TailscaleIPs': list(edge_addresses)}
-    return {'Self': {'HostName': 'forge', 'TailscaleIPs': ['198.51.100.33']}, 'Peer': peers}
+    return {'Self': {'HostName': 'forge', 'TailscaleIPs': ['100.64.0.33']}, 'Peer': peers}
 
 
 class ClientAddressTests(Harness):
@@ -54,14 +54,14 @@ class ClientAddressTests(Harness):
         self.assertIn('set-cookie', headers)
 
     async def test_a_request_from_this_machine_itself_is_refused(self):
-        for client in OWN + ['127.0.0.2', '::ffff:198.51.100.10', '::ffff:127.0.0.1', 'FD7A:115C:A1E0::1']:
+        for client in OWN + ['127.0.0.2', '::ffff:100.64.0.10', '::ffff:127.0.0.1', 'FD7A:115C:A1E0::1']:
             with self.subTest(client=client):
                 status, headers, _ = await self.call('GET', '/', forwarded_for=client)
                 self.assertEqual(status, 403)
                 self.assertNotIn('set-cookie', headers)
         refused = [line for line in self.log.lines if 'came from this machine (' in line]
         self.assertEqual(sorted(line.split('(')[1].split(')')[0] for line in refused),
-                         ['198.51.100.10', 'fd7a:115c:a1e0::1', 'loopback'], 'once per address, loopback as one')
+                         ['100.64.0.10', 'fd7a:115c:a1e0::1', 'loopback'], 'once per address, loopback as one')
         await self.call('GET', '/', forwarded_for=OWN[0])
         self.assertEqual(len([line for line in self.log.lines if 'came from this machine (' in line]), len(refused))
 
@@ -145,7 +145,7 @@ class OnePeerUnnamedTests(Harness):
 
 #: ce-edge as `tailscale whois` names it once it is on the tailnet; an address no read of the UI has seen.
 EDGE_NODE = {'name': 'ce-edge.tail0000.ts.net.', 'hostname': 'ce-edge', 'tags': [], 'login': LOGIN}
-NEW = '198.51.100.23'
+NEW = '100.64.0.23'
 REVEAL = {'account': ACCOUNT, 'field': 'PASSWORD'}
 
 
@@ -191,20 +191,20 @@ class WhoisTests(Harness):
                       'the owner', self.log.lines)
 
     async def test_the_kits_machines_by_any_of_their_names_and_tagged_or_other_users_nodes_are_refused(self):
-        refused = {'198.51.100.24': {'name': 'ce-edge-1.tail0000.ts.net.', 'hostname': 'ce-edge'},   # re-enrolled
-                   '198.51.100.25': {'name': 'CE-EDGE.tail0000.ts.net.', 'hostname': 'renamed'},
-                   '198.51.100.26': {'name': 'forge.tail0000.ts.net.', 'hostname': 'renamed'},
-                   '198.51.100.27': {'name': 'forge.tail0000.ts.net.', 'hostname': 'forge'},
-                   '198.51.100.28': {'name': 'other.tail0000.ts.net.', 'hostname': 'forge'},
-                   '198.51.100.29': {'name': 'runner.tail0000.ts.net.', 'hostname': 'runner', 'tags': ['tag:ci'],
+        refused = {'100.64.0.24': {'name': 'ce-edge-1.tail0000.ts.net.', 'hostname': 'ce-edge'},   # re-enrolled
+                   '100.64.0.25': {'name': 'CE-EDGE.tail0000.ts.net.', 'hostname': 'renamed'},
+                   '100.64.0.26': {'name': 'forge.tail0000.ts.net.', 'hostname': 'renamed'},
+                   '100.64.0.27': {'name': 'forge.tail0000.ts.net.', 'hostname': 'forge'},
+                   '100.64.0.28': {'name': 'other.tail0000.ts.net.', 'hostname': 'forge'},
+                   '100.64.0.29': {'name': 'runner.tail0000.ts.net.', 'hostname': 'runner', 'tags': ['tag:ci'],
                                    'login': 'tagged-devices'},
-                   '198.51.100.30': {'name': 'friend.tail0000.ts.net.', 'hostname': 'friend',
+                   '100.64.0.30': {'name': 'friend.tail0000.ts.net.', 'hostname': 'friend',
                                    'login': 'friend@example.com'},
                    # Tagged, whichever user whois reports for it: tags decide on their own.
-                   '198.51.100.31': {'name': 'server.tail0000.ts.net.', 'hostname': 'server', 'tags': ['tag:server']}}
+                   '100.64.0.31': {'name': 'server.tail0000.ts.net.', 'hostname': 'server', 'tags': ['tag:server']}}
         served = {PHONE: OWNER_NODE,
-                  '198.51.100.5': {'name': 'laptop-1.tail0000.ts.net.', 'hostname': 'laptop-1'},
-                  '198.51.100.47': {'name': 'ce-edge-old.tail0000.ts.net.', 'hostname': 'ce-edge-old'}}
+                  '100.64.0.5': {'name': 'laptop-1.tail0000.ts.net.', 'hostname': 'laptop-1'},
+                  '100.64.0.47': {'name': 'ce-edge-old.tail0000.ts.net.', 'hostname': 'ce-edge-old'}}
         for client, node in list(refused.items()) + list(served.items()):
             self.nodes[client] = dict({'tags': [], 'login': LOGIN}, **node)
         cookie, csrf = await self.session()
@@ -217,7 +217,7 @@ class WhoisTests(Harness):
         for client in served:
             with self.subTest(client=client):
                 self.assertEqual((await self.call('GET', '/', forwarded_for=client))[0], 200, "the owner's own device")
-        self.assertIn('ui: refused a request that came from runner.tail0000.ts.net. (198.51.100.29): a tagged node or '
+        self.assertIn('ui: refused a request that came from runner.tail0000.ts.net. (100.64.0.29): a tagged node or '
                       "not the owner's", self.log.lines)
 
     async def test_a_failed_or_slow_whois_refuses_until_a_later_one_names_the_owners_device(self):
@@ -288,7 +288,7 @@ class WhoisReaderTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, returncode, out, b'')
         with patch.object(server.subprocess, 'run', fake):
             try:
-                return server.tailscale_whois('198.51.100.50'), seen
+                return server.tailscale_whois('100.64.0.50'), seen
             except ValueError as e:
                 return e, seen
 
@@ -297,7 +297,7 @@ class WhoisReaderTests(unittest.TestCase):
                                                 'Hostinfo': {'Hostname': 'ce-edge'}},
                                        'UserProfile': {'LoginName': LOGIN}, 'CapMap': {}})
         self.assertEqual(node, {'name': 'ce-edge.tail0000.ts.net.', 'hostname': 'ce-edge', 'tags': [], 'login': LOGIN})
-        self.assertEqual(seen, [(['tailscale', 'whois', '--json', '198.51.100.50'], server.WHOIS_TIMEOUT,
+        self.assertEqual(seen, [(['tailscale', 'whois', '--json', '100.64.0.50'], server.WHOIS_TIMEOUT,
                                  {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})])
         tagged, _ = self.run_with(0, {'Node': {'Name': 'r.ts.net.', 'Tags': ['tag:ci']}, 'UserProfile': {}})
         self.assertEqual(tagged, {'name': 'r.ts.net.', 'hostname': '', 'tags': ['tag:ci'], 'login': ''})
@@ -313,9 +313,9 @@ class WhoisReaderTests(unittest.TestCase):
         app = server.App(FakeFacade(None), SETTINGS, local_addresses=lambda: [],
                          whois=lambda c: asked.append(c) or dict(OWNER_NODE))
         with patch.object(server, 'WHOIS_CACHE', 2):
-            for client in ('198.51.100.37', '198.51.100.38', '198.51.100.41', '198.51.100.37'):
+            for client in ('100.64.0.37', '100.64.0.38', '100.64.0.41', '100.64.0.37'):
                 self.assertEqual(asyncio.run(app.whois_node(client)), OWNER_NODE)
-        self.assertEqual(asked, ['198.51.100.37', '198.51.100.38', '198.51.100.41', '198.51.100.37'])
+        self.assertEqual(asked, ['100.64.0.37', '100.64.0.38', '100.64.0.41', '100.64.0.37'])
         self.assertLessEqual(len(app.whois_answers), 2)
 
     def test_the_kits_machines_are_named_by_host_name_or_dns_label(self):
@@ -342,18 +342,18 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         return web.Request('GET', '/', {'host': HOST, 'tailscale-user-login': LOGIN, 'x-forwarded-for': client}, b'')
 
     async def test_an_address_read_at_start_is_refused_too(self):
-        app = self.app(lambda: ['198.51.100.35', 'not an address', '::1'])
+        app = self.app(lambda: ['100.64.0.35', 'not an address', '::1'])
         await app.refresh_addresses()
-        self.assertEqual(app.started_addresses, {'198.51.100.35': 'this machine', '::1': 'this machine'})
+        self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine', '::1': 'this machine'})
         with self.assertRaises(web.HTTPError) as e, self.assertLogs('ce_browser_ui', 'WARNING'):
-            await app.identity(self.request('198.51.100.35'), SETTINGS)
+            await app.identity(self.request('100.64.0.35'), SETTINGS)
         self.assertEqual(e.exception.status, 403)
         self.assertEqual(await app.identity(self.request(PEER), SETTINGS), LOGIN)
 
     async def test_later_reads_add_addresses_and_a_failed_one_takes_none_away(self):
         """ce-edge may join the tailnet after the UI started, and a read at boot may come before tailscaled answers:
         the UI reads again every REFRESH_SECONDS and only ever adds."""
-        answers = [['198.51.100.35'], ValueError('later'), {'198.51.100.23': 'ce-edge'}]
+        answers = [['100.64.0.35'], ValueError('later'), {'100.64.0.23': 'ce-edge'}]
 
         def reader():
             answer = answers.pop(0)
@@ -364,11 +364,11 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         await app.refresh_addresses()
         with self.assertLogs('ce_browser_ui', 'WARNING'):
             await app.refresh_addresses()
-        self.assertEqual(app.started_addresses, {'198.51.100.35': 'this machine'}, 'a failed read takes nothing away')
+        self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine'}, 'a failed read takes nothing away')
         await app.refresh_addresses()
-        self.assertEqual(app.started_addresses, {'198.51.100.35': 'this machine', '198.51.100.23': 'ce-edge'})
+        self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine', '100.64.0.23': 'ce-edge'})
         with self.assertRaises(web.HTTPError), self.assertLogs('ce_browser_ui', 'WARNING') as refused:
-            await app.identity(self.request('198.51.100.23'), SETTINGS)
+            await app.identity(self.request('100.64.0.23'), SETTINGS)
         self.assertIn('came from ce-edge', refused.output[0])
 
     async def test_serve_reads_again_every_refresh_interval_until_it_stops(self):
@@ -423,7 +423,7 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         which the settings do not hold yet, is refused once the UI started; the owner's phone and a machine whose name
         only resembles ce-edge are not."""
         app = server.App(FakeFacade(None), SETTINGS, whois=lambda c: dict(OWNER_NODE))
-        status = status_with_peers(edge_addresses=('198.51.100.50', '2001:db8::50'))
+        status = status_with_peers(edge_addresses=('100.64.0.50', '2001:db8::50'))
         seen = []
 
         def fake(argv, **kw):
@@ -432,12 +432,12 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.subprocess, 'run', fake):
             await app.refresh_addresses()
         self.assertEqual(seen, [['tailscale', 'status', '--json']])
-        self.assertEqual(app.started_addresses.get('198.51.100.50'), 'ce-edge')
+        self.assertEqual(app.started_addresses.get('100.64.0.50'), 'ce-edge')
         self.assertEqual(app.started_addresses.get('2001:db8::50'), 'ce-edge')
         with self.assertRaises(web.HTTPError), self.assertLogs('ce_browser_ui', 'WARNING') as refused:
-            await app.identity(self.request('198.51.100.50'), SETTINGS)
-        self.assertIn('came from ce-edge (198.51.100.50)', refused.output[0])
-        for client in (PHONE, '198.51.100.5', '198.51.100.47'):
+            await app.identity(self.request('100.64.0.50'), SETTINGS)
+        self.assertIn('came from ce-edge (100.64.0.50)', refused.output[0])
+        for client in (PHONE, '100.64.0.5', '100.64.0.47'):
             with self.subTest(client=client):
                 self.assertEqual(await app.identity(self.request(client), SETTINGS), LOGIN)
 
@@ -486,8 +486,8 @@ class TailscaleAddressTests(unittest.TestCase):
                 return e, seen
 
     def test_it_reads_this_machines_tailnet_addresses_and_adds_loopback(self):
-        found, seen = self.run_with(0, {'Self': {'TailscaleIPs': ['198.51.100.33', 'FD7A:115C:A1E0::7', 'junk']}})
-        self.assertEqual(found, {'198.51.100.33': 'this machine', 'fd7a:115c:a1e0::7': 'this machine',
+        found, seen = self.run_with(0, {'Self': {'TailscaleIPs': ['100.64.0.33', 'FD7A:115C:A1E0::7', 'junk']}})
+        self.assertEqual(found, {'100.64.0.33': 'this machine', 'fd7a:115c:a1e0::7': 'this machine',
                                  '127.0.0.1': 'this machine', '::1': 'this machine'})
         self.assertEqual(seen[0][0], ['tailscale', 'status', '--json'])
         self.assertTrue(seen[0][1])
@@ -500,21 +500,21 @@ class TailscaleAddressTests(unittest.TestCase):
         self.assertNotIn('ce-edge', without_edge.values())
         self.assertIn('INFO:ce_browser_ui:ui: ce-edge is not on the tailnet; no address of it is refused', logs.output)
         self.assertEqual({a: w for a, w in found.items() if w != 'this machine'},
-                         {'198.51.100.50': 'ce-edge', '2001:db8::50': 'ce-edge'})
+                         {'100.64.0.50': 'ce-edge', '2001:db8::50': 'ce-edge'})
         by_label = status_with_peers(edge_addresses=None)
         by_label['Peer']['nodekey:x'] = {'HostName': 'localhost', 'DNSName': 'ce-edge.tail0000.ts.net.',
-                                         'TailscaleIPs': ['198.51.100.44']}
+                                         'TailscaleIPs': ['100.64.0.44']}
         found, _ = self.run_with(0, by_label, peers=('ce-edge',))
-        self.assertEqual(found.get('198.51.100.44'), 'ce-edge', 'the first label of the DNS name counts too')
+        self.assertEqual(found.get('100.64.0.44'), 'ce-edge', 'the first label of the DNS name counts too')
         self.assertNotIn(PHONE, found)
-        self.assertNotIn('198.51.100.47', found, 'ce-edge-1 is not ce-edge')
-        for peer in ({'HostName': 'ce-edge', 'DNSName': 'edge.tail0000.ts.net.', 'TailscaleIPs': ['198.51.100.45']},
-                     {'HostName': 'renamed', 'DNSName': 'CE-EDGE.tail0000.ts.net.', 'TailscaleIPs': ['198.51.100.45']}):
+        self.assertNotIn('100.64.0.47', found, 'ce-edge-1 is not ce-edge')
+        for peer in ({'HostName': 'ce-edge', 'DNSName': 'edge.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']},
+                     {'HostName': 'renamed', 'DNSName': 'CE-EDGE.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']}):
             with self.subTest(peer=peer):
                 one = status_with_peers(edge_addresses=None)
                 one['Peer']['nodekey:x'] = peer
                 found, _ = self.run_with(0, one, peers=('ce-edge',))
-                self.assertEqual(found.get('198.51.100.45'), 'ce-edge', 'the host name alone, or the label in any case')
+                self.assertEqual(found.get('100.64.0.45'), 'ce-edge', 'the host name alone, or the label in any case')
 
     def test_no_address_or_a_failure_is_an_error(self):
         for code, payload in ((1, {}), (0, {'Self': {}}), (0, {'Self': {'TailscaleIPs': ['junk']}})):
@@ -526,10 +526,10 @@ class SettingsTests(unittest.TestCase):
     def test_self_addresses_are_a_short_list_of_canonical_addresses(self):
         self.assertEqual(ui_settings.checked(SETTINGS)['self_addresses'], OWN)
         without = {k: v for k, v in SETTINGS.items() if k != 'self_addresses'}
-        for doc in (without, dict(SETTINGS, self_addresses='198.51.100.10'), dict(SETTINGS, self_addresses=['FD7A::1']),
-                    dict(SETTINGS, self_addresses=['::ffff:198.51.100.10']), dict(SETTINGS, self_addresses=['fe80::1%eth0']),
-                    dict(SETTINGS, self_addresses=['198.51.100.10', '198.51.100.10']), dict(SETTINGS, self_addresses=[7]),
-                    dict(SETTINGS, self_addresses=[['198.51.100.10']]), dict(SETTINGS, frame_ancestors=[['https://a.example']]),
+        for doc in (without, dict(SETTINGS, self_addresses='100.64.0.10'), dict(SETTINGS, self_addresses=['FD7A::1']),
+                    dict(SETTINGS, self_addresses=['::ffff:100.64.0.10']), dict(SETTINGS, self_addresses=['fe80::1%eth0']),
+                    dict(SETTINGS, self_addresses=['100.64.0.10', '100.64.0.10']), dict(SETTINGS, self_addresses=[7]),
+                    dict(SETTINGS, self_addresses=[['100.64.0.10']]), dict(SETTINGS, frame_ancestors=[['https://a.example']]),
                     dict(SETTINGS, self_addresses=['10.0.0.%d' % i for i in range(17)])):
             with self.subTest(doc=doc.get('self_addresses')), self.assertRaises(ui_settings.Invalid):
                 ui_settings.checked(doc)
@@ -540,7 +540,7 @@ class SettingsTests(unittest.TestCase):
         without = {k: v for k, v in SETTINGS.items() if k != 'refused_peers'}
         for doc in (without, dict(SETTINGS, refused_peers=[]), dict(SETTINGS, refused_peers={'CE-EDGE': []}),
                     dict(SETTINGS, refused_peers={'ce-edge.tail0000.ts.net': []}),
-                    dict(SETTINGS, refused_peers={'ce-edge': '198.51.100.16'}),
+                    dict(SETTINGS, refused_peers={'ce-edge': '100.64.0.16'}),
                     dict(SETTINGS, refused_peers={'ce-edge': ['FD7A::2']}),
                     dict(SETTINGS, refused_peers={'m%d' % i: [] for i in range(9)})):
             with self.subTest(doc=doc.get('refused_peers')), self.assertRaises(ui_settings.Invalid):

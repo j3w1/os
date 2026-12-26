@@ -1246,7 +1246,9 @@ class CliTests(unittest.TestCase):
 
     def test_cli_refuses_duplicates_arbitrary_commands_and_client_principals_before_socket(self):
         for raw in (b'{"capability":"owner.exec","capability":"dev.orca.status"}',
-                    b'{"argv":["id"]}', b'{"source":{"kind":"owner-cli"}}'):
+                    b'{"argv":["id"]}', b'{"source":{"kind":"owner-cli"}}',
+                    b'{"capability":"dev.orca.status","args":{},"client_ref":"sweep",'
+                    b'"authority":{"duty":"director-status-sweep"},"preview":true}'):
             with self.subTest(raw=raw), patch.object(cli.sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(raw))), \
                     patch.object(cli, 'exchange') as exchange, patch.object(cli.sys, 'stderr', io.StringIO()):
                 with self.assertRaises(SystemExit):

@@ -1494,7 +1494,7 @@ class LockTests(unittest.TestCase):
         self.lock = json.loads((ROOT / 'theme.lock.json').read_text())
 
     def test_the_lock_records_the_browser_ui_integration(self):
-        self.assertEqual(self.lock['integration'], {'id': 'omctl', 'version': '3', 'kind': 'other'})
+        self.assertEqual(self.lock['integration'], {'id': 'ce-dev', 'version': '3', 'kind': 'other'})
         self.assertTrue(set(GEN.UI_COMPONENTS) <= set(self.lock['components']))
         rows = [d for d in self.lock['deviations'] if d['component'] == GEN.UI_LOCK_COMPONENT]
         self.assertEqual({d['kind'] for d in rows}, {'substituted', 'host-rule', 'omitted'})
@@ -1511,8 +1511,7 @@ class LockTests(unittest.TestCase):
         compact = browser_deviation('compact buttons in the shared bar')
         self.assertEqual(compact['kind'], 'substituted')
         self.assertIn('D82', compact['reason'])
-        for dimension in ('34', '36', '44'):
-            self.assertRegex(compact['applied'], r'\b' + dimension + r'\s*px\b')
+        self.assertIn('40 px switch, control toggle and Stop', compact['applied'])
 
     def test_the_deviation_report_follows_the_themes_format(self):
         report = GEN.deviation_report(self.lock).rstrip('\n').split('\n')

@@ -582,3 +582,7 @@ class RecoverConfirmTests(unittest.TestCase):
         self.assertTrue(d.confirm_refusal(row, state, 1901.0).startswith('card_stale:'))
         wrong_exp = dict(row, expires_in_s=d.HOUR)
         self.assertTrue(d.confirm_refusal(wrong_exp, state, 1100.0).startswith('card_changed:'))
+
+
+if __name__ == '__main__':
+    unittest.main()

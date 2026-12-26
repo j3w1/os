@@ -10707,7 +10707,7 @@ class ProjectionTests(unittest.TestCase):
             result = status.generate(readings(), now=NOW)
         work = by_id(result['board']['work'])
         self.assertEqual(work['os#183']['lane'], 'now')
-        self.assertEqual(work['os#183']['next'], 'Coordinator builds the fix. Lead reviews next.')
+        self.assertEqual(work['os#183']['next'], 'Coordinator builds the fix. Review follows.')
         self.assertEqual(work['os#183']['title'], 'OS naming')
         self.assertEqual(work['os#183']['url'], DEV + '183')
         self.assertEqual(work['os#205']['lane'], 'paused', 'an open objective with no Run is held')
@@ -11016,7 +11016,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual((row['who'], row['next']), ('reviewer', 'Reviewer checks the candidate.'))
         result = status.generate(readings(work=[wrong]), now=NOW)
         row = by_id(result['board']['work'])['os#183']
-        self.assertEqual((row['who'], row['next']), ('coordinator', 'Coordinator builds the fix. Lead reviews next.'))
+        self.assertEqual((row['who'], row['next']), ('coordinator', 'Coordinator builds the fix. Review follows.'))
 
     def test_owed_orca_recovery_remains_visible_without_a_needs_you_notice(self):
         result = status.generate(readings(recovery=['win-0123456789ab'], requests=[]), now=NOW)
@@ -11790,7 +11790,7 @@ class ViewTests(Fixture):
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         row = by_id(page['work'])['os#444']
         self.assertEqual((row['stage'], row['who']), ('working', 'coordinator'))
-        self.assertEqual(row['next'], 'Coordinator builds the fix. Lead reviews next.')
+        self.assertEqual(row['next'], 'Coordinator builds the fix. Review follows.')
         self.assertEqual((row['run'], row['lane']), ('run_bb25e2750880', 'now'))
         self.assertEqual(page['build'][0]['records_at'], '2026-11-14T04:00:00Z')
         self.assertEqual(cache.read_bytes(), before)
@@ -12508,8 +12508,8 @@ class PageFieldTests(Fixture):
                              {**dict.fromkeys(('variant', 'branch', 'issue', 'issue_url', 'issue_title', 'last_active',
                                                'task_status', 'handle', 'handle_short', 'run', 'worktree_status'), ''),
                               'last_output_minutes': None}, row['node'])
-        for row in found['releases']:
-            self.assertEqual((row['date'], row['at']), ('', ''))
+        self.assertEqual([(row['date'], row['at']) for row in found['releases']],
+                         [('', ''), ('', '2026-11-14T11:55:00+08:00')])
         for row in found['steps']:
             self.assertEqual((row['order'], row['blocker']), (0, ''))
         done = by_id(found['work'])['os#407']
@@ -16456,7 +16456,7 @@ class PodWaitsBoardTests(Fixture):
         self.refresh(pod=self._pod_payload(objs, waits=[*named, dict(other, repository='j3w1/os')]))
         build = self.call({'op': 'board.read', 'part': 'page'})['board']['build'][0]
         self.assertEqual([(item['objective'], item['repository']) for item in build['pod_waits']['items']],
-                         [('issue-183', 'os'), ('issue-482', 'theme'), ('issue-482', 'pod')])
+                         [('issue-183', 'os'), ('issue-482', 'pod'), ('issue-482', 'theme')])
         self.assertFalse([gap for gap in build['gaps'] if gap.startswith('Pod waits:')])
 
     def test_unreadable_partial_duplicate_and_budget_truncated_waits_fail_closed_or_mark_omission(self):

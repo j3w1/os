@@ -1,0 +1,5 @@
+schema: pod-project/v1
+review: required
+merge_method: squash
+required_checks:
+  - PR checks passed

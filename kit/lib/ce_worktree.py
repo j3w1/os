@@ -210,8 +210,7 @@ def _release_job_holders(dest: pathlib.Path) -> list[str]:
                     or not isinstance(record.get('id'), str) or not record['id']
                     or record.get('kind') != kind
                     or not isinstance(record.get('state'), str) or record['state'] not in known_states
-                    or (worktree is not None and (not isinstance(worktree, str) or not worktree.startswith('/')))
-                    or (kind in ('focus', 'gate') and record['state'] in jobs.PENDING and worktree is None)):
+                    or (worktree is not None and (not isinstance(worktree, str) or not worktree.startswith('/')))):
                 raise ValueError(
                     f'Release job record {item.name} ({kind}) is malformed; no worktree was removed.'
                 )
@@ -565,44 +564,6 @@ def _orca_agent_holders(dest: pathlib.Path, *, agent_runner=None) -> list[str]:
         if any(_path_matches(path, dest) for path in seen_sessions[session_id])
     )
     return list(dict.fromkeys(holders))
-
-
-@contextlib.contextmanager
-def _release_admission_locks():
-    """Serialize removal with focus/gate release-job admission locks."""
-    import ce_release_jobs as jobs
-
-    fds: list[int] = []
-    try:
-        for kind in ('focus', 'gate'):
-            directory = jobs._directory(kind)
-            if directory.parent.is_symlink() or directory.is_symlink():
-                raise ValueError(f'Release job directory ({kind}) is a symlink; no worktree was removed.')
-            try:
-                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-                fd = os.open(directory / 'start.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            except OSError as exc:
-                raise ValueError(
-                    f'Release admission lock ({kind}) could not be opened ({exc}); no worktree was removed.'
-                ) from None
-            fds.append(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError(
-                    f'Another detached {kind} start is being admitted; no worktree was removed.'
-                ) from None
-            except OSError as exc:
-                raise ValueError(
-                    f'Release admission lock ({kind}) could not be acquired ({exc}); no worktree was removed.'
-                ) from None
-        yield
-    finally:
-        for fd in reversed(fds):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
 
 def _pod_state_homes() -> list[pathlib.Path]:
@@ -1087,7 +1048,7 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
         import ce_project_contract as contract
 
         contract.enforce(contract.WORKTREE_MUTATION)
-        with _release_admission_locks(), _pod_checkout_locks(dest):
+        with _pod_checkout_locks(dest):
             assert_not_role(project, dest)
             rc, state = capture(['git', '-C', str(dest), 'status', '--porcelain', '--untracked-files=all'])
             if rc or state:

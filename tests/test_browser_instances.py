@@ -51,7 +51,12 @@ class TemplateIsolationTests(unittest.TestCase):
         self.assertEqual({p.name for p in templates.glob('ce-browser*')}, set(FROZEN_MAIN_TEXT))
         for name, expected in FROZEN_MAIN_TEXT.items():
             with self.subTest(template=name):
-                expected = expected.replace('ce-devbox', 'omctl')
+                expected = (expected
+                            .replace('/usr/local/lib/ce-devbox/', '/usr/local/lib/ce-dev/')
+                            .replace('/etc/ce-devbox/', '/etc/ce-dev/')
+                            .replace('/.cache/ce-devbox/', '/.cache/ce-dev/')
+                            .replace('ce-devbox', 'omctl'))
+                expected = expected.replace('CE Browser', 'OM Browser').replace('CE Hermes', 'OM Hermes')
                 if name in ('ce-browser-tls.socket', 'ce-browser-ui.socket'):
                     # #776 retargets the guide named in the frozen socket comments.
                     guide = 'BROWSER-UI.md'

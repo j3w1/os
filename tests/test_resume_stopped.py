@@ -344,7 +344,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual([item['objective'] for item in dry['restartable']], ['issue-894'])
         self.assertEqual(dry['restartable'][0]['wait_state'], 'all_met')
 
-    def test_mixed_train_edge_and_legacy_waits_match_watch(self):
+    def test_mixed_train_and_legacy_waits_match_watch(self):
         from ce_release_waits import RETIRED_RELEASE_WAIT_REASON, ready
 
         objective, repo, at = 'issue-894', 'j3w1/os', 1797150000

@@ -307,10 +307,11 @@ export async function mountKeptStates(container, { C = window.CEUI, A = window.C
   A.amMeasure();
 
   // 1. Helper argument values (49 unique / 51 CSS instances)
+  // These names hash to lanes 4 and 5. The main gallery covers only lanes 0 through 3.
   addStateBlock(
     container,
     'repo-lanes-4-5',
-    `<div class="kit-row">${C.repo('demo-client')}${C.repo('theme')}</div>`,
+    `<div class="kit-row">${C.repo('ui-f')}${C.repo('ui-a')}</div>`,
   );
 
   addStateBlock(
@@ -668,7 +669,8 @@ export function mountHelperGallery(container, { C = window.CEUI, A = window.CEAM
   const renderKit = (prefix, width, touch) => {
     const html = [
       C.topBar({ active: 'work', subject: 'work', short: '8 working', long: 'Agents · 8 working', status: 'updated 16:18', tone: 'ok', menu: 'more', inbox: sampleInbox, uid: prefix + '1' }),
-      C.topBar({ active: 'work', subject: 'work', live: 'stale', menu: 'inbox', inbox: { cards: [], posts: [] }, uid: prefix + '3' }),
+      C.topBar({ stopped: true, fill: 'danger', short: 'Stopped', long: 'Agents stopped', menu: 'inbox', inbox: sampleInbox, uid: prefix + '2' }),
+      C.topBar({ active: 'work', subject: 'work', live: 'stale', proved: false, menu: 'inbox', inbox: { cards: [], posts: [] }, uid: prefix + '3' }),
       C.wbTabs('work', { steps: 2, prev: 1, note: 'China time', agents: 8 }),
       C.tabStrip('Screen', [['both', 'Both', 'screen', '']], 'both', '', '200%'),
       C.pwTabs('waits'),
@@ -685,9 +687,20 @@ export function mountHelperGallery(container, { C = window.CEUI, A = window.CEAM
         + C.kindInline('send', 'Telegram', 'telegram') + C.kindInline('file', 'Spec')
         + C.gitSym('merge', 'merged') + C.gitSym('unmerged', 'not merged') + C.gitSym('check', 'done', true)
         + C.diff(12, 3) + C.diff(0, 0)
-        + C.repo('os') + C.repo('pod') + C.repo('project.example.com') + C.repo('demo-app')
+        + C.repo('os') + C.repo('pod') + C.repo('ui-d') + C.repo('ui-e')
         + C.iss('#794 (Carry v3.2.1)')
       }</div>`,
+      `<div class="kit-cell">
+        <span class="brand-chip" data-identity="github">GitHub</span>
+        <div class="kit-do">
+          <span class="kd-l ok">Do</span><div class="kd-x tile">${C.badge('ok', 'Ready')}</div>
+          <span class="kd-l no">Avoid</span><div class="kd-x tile" data-kit-wrong="badge-long">${C.badge('ok', 'All the tasks are ready')}</div>
+        </div>
+      </div>`,
+      ...[true, false].map(on => `<button type="button" class="sw" role="switch" aria-checked="${on}"${on ? '' : ' aria-disabled="true"'}>
+        <span class="t-sw-track" aria-hidden="true"><span class="t-sw-thumb"></span></span>
+        <span>Auto</span><span class="t-sw-st">${on ? 'On' : 'Off'}</span></button>`),
+      '<div class="am-v11"><div class="dcol"><div class="nd side s-you"><span class="dot s-you"></span>Waiting</div></div></div>',
       C.tSelect({ id: prefix + '-sel-open', label: 'Project', options: [['All', 7], ['pod', 2]], value: 'All', open: true }),
       C.tSelect({ id: prefix + '-sel-closed', label: 'Repo', options: [['All', 7], ['pod', 2]], value: 'pod', open: false }),
       C.datePicker({ id: prefix + '-dp-open', label: 'Date', value: '2026-12-03', open: true }),

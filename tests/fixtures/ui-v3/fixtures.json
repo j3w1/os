@@ -1876,53 +1876,53 @@
   },
   "top_worktrees": [
    {
-    "slug": "Review the navigation labels · 71",
-    "issue": "Add a helpful warning · 7",
+    "slug": "741",
+    "issue": "#741 (Agent Map parenting)",
     "usd": 14
    },
    {
-    "slug": "Restore the settings panel · 72",
-    "issue": "Check the recent activity list · 73",
+    "slug": "745",
+    "issue": "#745 (Waiting panel flicker)",
     "usd": 11.4
    },
    {
-    "slug": "Verify keyboard focus · 74",
-    "issue": "Compare the two layouts · 75",
+    "slug": "750",
+    "issue": "#750 (One top-bar style)",
     "usd": 9.8
    },
    {
-    "slug": "Explain a failed preview · 76",
-    "issue": "Add a helpful warning · 77",
+    "slug": "755",
+    "issue": "#755 (Diff markers green/red)",
     "usd": 7.2
    },
    {
-    "slug": "Check the sign-in form · 78",
-    "issue": "Simplify the account list · 79",
+    "slug": "756",
+    "issue": "#756 (Add a helpful warning)",
     "usd": 6.4
    },
    {
-    "slug": "Review a new branch · 80",
-    "issue": "Review the navigation labels · 81",
+    "slug": "748",
+    "issue": "#748 (Agent Map legend below)",
     "usd": 5.3
    },
    {
-    "slug": "Restore the settings panel · 82",
-    "issue": "Check the recent activity list · 83",
+    "slug": "762",
+    "issue": "#762 (Status line aligned)",
     "usd": 4.5
    },
    {
-    "slug": "Verify keyboard focus · 84",
-    "issue": "Compare the two layouts · 85",
+    "slug": "759",
+    "issue": "#759 (Usage quota card)",
     "usd": 3.9
    },
    {
-    "slug": "Explain a failed preview · 86",
-    "issue": "Add a helpful warning · 87",
+    "slug": "742",
+    "issue": "#742 (Check the sign-in form)",
     "usd": 3.4
    },
    {
-    "slug": "Check the sign-in form · 88",
-    "issue": "Simplify the account list · 89",
+    "slug": "88",
+    "issue": "#88 (Simplify the account list)",
     "usd": 3.1
    }
   ],
@@ -1984,7 +1984,7 @@
     "kind": "project"
    },
    {
-    "project": "project-11",
+    "project": "Analysts",
     "usd": 164,
     "claude_share_percent": 19,
     "codex_share_percent": 16,
@@ -1992,7 +1992,7 @@
     "kind": "seat"
    },
    {
-    "project": "project-12",
+    "project": "Leads",
     "usd": 82,
     "claude_share_percent": 10,
     "codex_share_percent": 8,
@@ -2000,19 +2000,11 @@
     "kind": "seat"
    },
    {
-    "project": "project-13",
+    "project": "Director",
     "usd": 64,
     "claude_share_percent": 6,
     "codex_share_percent": 7,
     "antigravity_share_percent": 10,
-    "kind": "seat"
-   },
-   {
-    "project": "project-14",
-    "usd": 55,
-    "claude_share_percent": 7,
-    "codex_share_percent": 6,
-    "antigravity_share_percent": 5,
     "kind": "seat"
    },
    {
@@ -5560,7 +5552,7 @@
          "model": "gpt-6.2-sol",
          "pool": "codex",
          "effort": "high",
-         "st": "queued",
+         "st": "review",
          "since": "16:12",
          "issue": "#755",
          "ln": 0
@@ -6281,7 +6273,7 @@
   ]
  ],
  "issueNames": {
-  "#750": "Review the navigation labels · 1",
+  "#750": "One top-bar style",
   "#745": "Restore the settings panel · 2",
   "#755": "Check the recent activity list · 3",
   "#669": "Verify keyboard focus · 4",

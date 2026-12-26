@@ -131,6 +131,7 @@ class ScrubAndClassificationTests(unittest.TestCase):
         self.assertEqual(comms.classify_kind('dispatch', coord, builder, 'build b6'), 'dispatch')
         self.assertEqual(comms.classify_kind('status', builder, coord, 'tests 9/12'), 'status')
         self.assertEqual(comms.classify_kind('worker_done', builder, coord, 'built clean', {'outcome': 'succeeded'}), 'done')
+        self.assertEqual(comms.classify_kind('merge_ready', coord, director, 'ready to merge'), 'done')
         self.assertEqual(comms.classify_kind('worker_done', reviewer, coord, 'PASS: clean', {'outcome': 'succeeded'}), 'review_pass')
         self.assertEqual(comms.classify_kind('worker_done', reviewer, coord, 'FAIL: 2 findings', {'outcome': 'succeeded'}), 'review_fail')
         self.assertEqual(comms.classify_kind('question', builder, coord, 'which seam?'), 'question')
@@ -5055,13 +5056,13 @@ class LinkLatencyD63Tests(unittest.TestCase):
     def _sample_status():
         return {
             'BackendState': 'Running',
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['198.51.100.11']},
+            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
-                'p1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['198.51.100.12']},
-                'p2': {'HostName': 'laptop-2', 'Online': True, 'TailscaleIPs': ['198.51.100.13']},
-                'p3': {'HostName': 'phone', 'Online': True, 'TailscaleIPs': ['198.51.100.14']},
-                'p4': {'HostName': 'ce-edge', 'Online': True, 'TailscaleIPs': ['198.51.100.15']},
-                'p5': {'HostName': 'unrelated-box', 'Online': True, 'TailscaleIPs': ['198.51.100.36']},
+                'p1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['100.64.0.12']},
+                'p2': {'HostName': 'laptop-2', 'Online': True, 'TailscaleIPs': ['100.64.0.13']},
+                'p3': {'HostName': 'phone', 'Online': True, 'TailscaleIPs': ['100.64.0.14']},
+                'p4': {'HostName': 'ce-edge', 'Online': True, 'TailscaleIPs': ['100.64.0.15']},
+                'p5': {'HostName': 'unrelated-box', 'Online': True, 'TailscaleIPs': ['100.64.0.36']},
             },
         }
 
@@ -5122,7 +5123,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                         elif mode['code'] == 200 and 'GET /localapi/v0/status' in line:
                             body = json.dumps(self._sample_status()).encode('utf-8')
                             writer.write(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode('ascii') + body)
-                        elif mode['code'] == 200 and 'POST /localapi/v0/ping?ip=198.51.100.12&type=disco' in line:
+                        elif mode['code'] == 200 and 'POST /localapi/v0/ping?ip=100.64.0.12&type=disco' in line:
                             body = json.dumps({'LatencySeconds': 0.0182, 'Err': ''}).encode('utf-8')
                             writer.write(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode('ascii') + body)
                         else:
@@ -5136,7 +5137,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 try:
                     st = await link_latency.fetch_localapi_status(sock)
                     self.assertEqual(st['BackendState'], 'Running')
-                    ping = await link_latency.probe_localapi_ping('198.51.100.12', sock)
+                    ping = await link_latency.probe_localapi_ping('100.64.0.12', sock)
                     self.assertEqual(link_latency.parse_ping_result(ping), ('ok', 18.2, ''))
 
                     mode['code'] = 403
@@ -5168,22 +5169,22 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
             async def probe_ping(ip):
                 probed_ips.append(ip)
-                if ip == '198.51.100.12':
+                if ip == '100.64.0.12':
                     return {'LatencySeconds': 0.018, 'Err': ''}
-                if ip == '198.51.100.13':
+                if ip == '100.64.0.13':
                     if not laptop_two_online[0]:
                         raise link_latency.LocalApiError('timeout')
                     return {'LatencySeconds': 0.022, 'Err': ''}
-                if ip == '198.51.100.14':
+                if ip == '100.64.0.14':
                     return {'LatencySeconds': 0.175, 'Err': ''}  # > 150 ms warning
-                if ip == '198.51.100.15':
+                if ip == '100.64.0.15':
                     return {'LatencySeconds': 0.004, 'Err': ''}
                 raise AssertionError(f'Unexpected peer IP probed: {ip}')
 
             sampler = link_latency.LinkLatencySampler(
                 fetch_status=fetch_status,
                 probe_ping=probe_ping,
-                fold_address='198.51.100.14',
+                fold_address='100.64.0.14',
                 clock=lambda: now_m[0],
                 wall_clock=lambda: now_w[0],
             )
@@ -5194,8 +5195,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 now_m[0] += 2.0
                 now_w[0] += 2.0
 
-            self.assertEqual(probed_ips.count('198.51.100.13'), 3)
-            self.assertNotIn('198.51.100.36', probed_ips)
+            self.assertEqual(probed_ips.count('100.64.0.13'), 3)
+            self.assertNotIn('100.64.0.36', probed_ips)
             self.assertEqual(tick['status'], 'ok')
             self.assertEqual(tick['links']['laptop-1']['s'], 'live')
             self.assertEqual(tick['links']['fold']['s'], 'warning')
@@ -5275,7 +5276,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 sampler = link_latency.LinkLatencySampler(
                     fetch_status=fetch_status,
                     probe_ping=probe_ping,
-                    fold_address='198.51.100.14',
+                    fold_address='100.64.0.14',
                     tick_interval_s=0.05,
                 )
                 srv = link_latency.LinkLatencyServer(link_sock, sampler=sampler)
@@ -5302,8 +5303,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
                                 'owner_login': 'j3w1@example.com',
                                 'port': 443,
                                 'frame_ancestors': [],
-                                'self_addresses': ['198.51.100.11'],
-                                'refused_peers': {'ce-edge': ['198.51.100.15']},
+                                'self_addresses': ['100.64.0.11'],
+                                'refused_peers': {'ce-edge': ['100.64.0.15']},
                             },
                             local_addresses=lambda: {},
                         )
@@ -5342,7 +5343,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
                         # 2) Client-supplied probe parameters rejected with 400.
                         with self.assertRaises(ui_web.HTTPError) as bad_scope:
-                            await app.api_om_comms_stream(FakeReq({'scope': ['links'], 'ip': ['198.51.100.12']}), FakeWriter(), app.settings.current())
+                            await app.api_om_comms_stream(FakeReq({'scope': ['links'], 'ip': ['100.64.0.12']}), FakeWriter(), app.settings.current())
                         self.assertEqual(bad_scope.exception.status, 400)
                         with self.assertRaises(ui_web.HTTPError) as bad_scope2:
                             await app.api_om_comms_stream(FakeReq({'scope': ['other']}), FakeWriter(), app.settings.current())
@@ -5414,7 +5415,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 sampler = link_latency.LinkLatencySampler(
                     fetch_status=fetch_status,
                     probe_ping=probe_ping,
-                    fold_address='198.51.100.14',
+                    fold_address='100.64.0.14',
                     tick_interval_s=0.05,
                 )
                 srv = link_latency.LinkLatencyServer(link_sock, sampler=sampler)

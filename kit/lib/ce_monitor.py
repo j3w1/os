@@ -3714,7 +3714,7 @@ def observation(capability) -> dict:
 
 
 #: Edge failures that are the edge's own condition, not the monitor's blind spot.
-EDGE_DOWN = ('edge_unreachable', 'edge_host_key', 'edge_auth', 'edge_command', 'ssh')
+EDGE_DOWN = ('gateway',)
 
 
 def collect_edge(admin_factory, who_factory, *, now=time.time) -> dict:
@@ -6338,7 +6338,7 @@ class Monitor:
         from ce_hermes_broker import canonical_origin_repository
         from ce_core import _open_orca_db_ro
         from ce_pod_reads import SLUG, _in
-        from ce_release_waits import STALE_WAIT_SECONDS, accepted_candidates, bound_run_panes, idle_since, queue_known
+        from ce_release_waits import STALE_WAIT_SECONDS, accepted_candidates, bound_run_panes, idle_since
         from ce_roles_thin import RUN, RoleRecords, _exact_role_pane, placement
 
         def has_budget():
@@ -6411,8 +6411,6 @@ class Monitor:
                 ready = self._idle_lead_has_ready_work(native, repository)
             else:
                 ready = None
-            if ready is False and project == 'os' and not queue_known(watch.get('release_queue'), now):
-                ready = None        # an unread queue is not an empty one
             if ready is None:
                 active[key] = None
                 continue

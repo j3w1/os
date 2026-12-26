@@ -133,15 +133,15 @@ class ValueTests(unittest.TestCase):
 
 class OriginTests(unittest.TestCase):
     ACCEPTED = {
-        'prod': ['https://example.com', 'https://example.com:8443', 'https://192.0.2.57', 'http://192.0.2.57',
+        'prod': ['https://example.com', 'https://example.com:8443', 'https://192.168.99.1', 'http://192.168.99.1',
                  'http://10.0.0.5:8080', 'http://172.31.255.255', 'http://169.254.1.1', 'http://camera.lan',
                  'http://nas.local', 'http://router.home.arpa', 'https://[fd00::1]', 'http://[fd12:3456::1]',
                  'http://[fe80::1]', 'https://[2001:db8::1]:8443'],
         'dev': ['http://localhost', 'http://127.0.0.1:3000'],
     }
-    REFUSED = ['http://172.32.0.1', 'http://198.51.100.10', 'http://8.8.8.8', 'http://lan', 'http://example.com',
+    REFUSED = ['http://172.32.0.1', 'http://100.64.0.10', 'http://8.8.8.8', 'http://lan', 'http://example.com',
                'http://[2001:db8::1]', 'https://[FD00::1]', 'https://[fd00::0001]', 'https://example.com:443',
-               'http://192.0.2.57:80', 'http://192.168.001.001', 'https://Example.com', 'https://example.com/',
+               'http://192.168.99.1:80', 'http://192.168.001.001', 'https://Example.com', 'https://example.com/',
                'http://[fe80::1%25eth0]', 'https://user@example.com', 'ftp://example.com', 'https://', '',
                'http://.lan', 'http://x..lan', 'https://example.com.', None, 'https://' + 'a' * 300]
 
@@ -159,11 +159,11 @@ class OriginTests(unittest.TestCase):
                         a.checked_origin(origin, partition)
 
     def test_private_hosts(self):
-        for host in ('10.1.2.3', '172.16.0.1', '192.0.2.72', '169.254.0.1', 'fd00::1', 'fe80::1',
-                     '::ffff:192.0.2.57', 'printer.local', 'a.b.home.arpa', 'nas.lan'):
+        for host in ('10.1.2.3', '172.16.0.1', '192.168.0.1', '169.254.0.1', 'fd00::1', 'fe80::1',
+                     '::ffff:192.168.99.1', 'printer.local', 'a.b.home.arpa', 'nas.lan'):
             with self.subTest(host=host):
                 self.assertTrue(a.private_host(host))
-        for host in ('198.51.100.10', '198.51.100.8', '8.8.8.8', 'fc00::1', '2001:db8::1', '127.0.0.1', 'localhost',
+        for host in ('100.64.0.10', '100.127.255.254', '8.8.8.8', 'fc00::1', '2001:db8::1', '127.0.0.1', 'localhost',
                      'lan', 'local', 'example.com', 'evil.lan.example.com', 'fe80::1%eth0', '', None):
             with self.subTest(host=host):
                 self.assertFalse(a.private_host(host))
@@ -174,7 +174,7 @@ class SiteTests(unittest.TestCase):
         cases = [
             ('https://www.Example.com/login?x=1', 'https', 'https://www.example.com'),
             ('https://example.com:443/', 'https', 'https://example.com'),
-            ('http://192.0.2.57/', 'private_http', 'http://192.0.2.57'),
+            ('http://192.168.99.1/', 'private_http', 'http://192.168.99.1'),
             ('http://Camera.LAN:8080/a', 'private_http', 'http://camera.lan:8080'),
             ('http://[FD00::0001]/', 'private_http', 'http://[fd00::1]'),
             ('https://bücher.de/', 'https', 'https://xn--bcher-kva.de'),
@@ -182,7 +182,7 @@ class SiteTests(unittest.TestCase):
             ('http://example.com/', 'public_http', None),
             ('android://AbC@com.example.app/', 'non_web', None),
             ('ftp://x.y/', 'non_web', None),
-            ('http://user:pw@192.0.2.57/', 'invalid', None),
+            ('http://user:pw@192.168.99.1/', 'invalid', None),
             ('', 'invalid', None),
             ('not a url', 'invalid', None),
         ]
@@ -194,7 +194,7 @@ class SiteTests(unittest.TestCase):
     def test_suggested_paths(self):
         github = a.site_of('https://www.github.com/login')
         self.assertEqual(a.suggested_path(github, 'j3w1@example.com'), '/web/github-com/j3w1-example-com/')
-        self.assertEqual(a.suggested_path(a.site_of('http://192.0.2.57:8080/'), ''), '/web/192-168-1-1-8080/default/')
+        self.assertEqual(a.suggested_path(a.site_of('http://192.168.99.1:8080/'), ''), '/web/192-168-99-1-8080/default/')
         self.assertEqual(a.suggested_path(github, 'j3w1', {'/web/github-com/j3w1/', '/web/github-com/j3w1-2/'}),
                          '/web/github-com/j3w1-3/')
         self.assertEqual(a.suggested_path(a.site_of('android://x@com.app/'), 'u', name='My App'), '/web/my-app/u/')

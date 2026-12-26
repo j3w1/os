@@ -729,9 +729,12 @@ class BlindSpotTests(MonitorCase):
         self.assertNotIn('INFO', mon.BAD)
 
     def test_an_edge_that_does_not_answer_is_a_fault_and_a_refusal_a_blind_spot(self):
-        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'edge_unreachable',
-                                                    'verdict': 'ce-edge could not be reached at the policy address'}}])
+        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'gateway',
+                                                    'verdict': 'Could not confirm gateway response.'}}])
         self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('FAIL', True))
+        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'local',
+                                                    'verdict': 'Could not prepare the gateway connection on this host; nothing was sent.'}}])
+        self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('UNKNOWN', False))
         found, asked = self.edge([ce_admin.Refusal('stopped', 'Administration is stopped.')])
         self.assertEqual(asked, ['edge.health'])
         self.assertEqual(found['edge/reachable']['level'], 'UNKNOWN')
@@ -2076,10 +2079,10 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(set(service), {'Unit', 'Service'})
         inactive_s = self.seconds(timer['Timer']['OnUnitInactiveSec'][0])
         self.assertGreaterEqual(inactive_s, int(slow_inputs.GITHUB_REFRESH_S))
-        self.assertGreaterEqual(inactive_s, int(slow_inputs.GIT_RELEASE_REFRESH_S))
+        self.assertEqual(inactive_s, 300)
         self.assertEqual(self.seconds(timer['Timer']['AccuracySec'][0]), 1)
         self.assertNotIn('RandomizedDelaySec', timer['Timer'])
-        # OnUnitInactiveSec=300s fires 300s after prior run finishes, so github/git_release are always due on the next tick
+        # OnUnitInactiveSec=300s fires 300s after prior run finishes, so GitHub is always due on the next tick
         t0 = 1_790_000_000.0
         entry_gh = {'observed_at': t0 + 2.0, 'rows': [], 'error': None}
         entry_sleep = {'observed_at': t0 + 2.0, 'summary': {'complete': True, 'failed_repos': [], 'rows': []}, 'error': None}
@@ -3942,7 +3945,7 @@ class WatchIdleLeadTests(WatchCase):
         self.watch(0)
         self.assertEqual(self.idle_mail(), [])
 
-    def test_an_unread_release_queue_is_not_an_empty_one(self):
+    def test_no_ready_work_withdraws_pending_idle_lead_mail_without_release_queue(self):
         self.orca.objectives.clear()
         self.ready.clear()
         lead = self.roles[1]
@@ -3954,13 +3957,13 @@ class WatchIdleLeadTests(WatchCase):
         self.add_idle_pane(lead)
         now = self.clock()
         empty = {'ok': True, 'observed_at': now, 'rows': []}
-        for name, queue, known in (
-                ('empty', empty, True), ('never read', None, False), ('refused', {**empty, 'inventory_ok': False}, False),
-                ('timed out for 15 minutes', {**empty, 'observed_at': now - 901}, False)):
+        for name, queue in (
+                ('empty', empty), ('never read', None), ('refused', {**empty, 'inventory_ok': False}),
+                ('timed out for 15 minutes', {**empty, 'observed_at': now - 901})):
             with self.subTest(name):
                 watch = {'rows': {}, 'seen': {}, 'release_queue': queue}
                 answer = self.monitor.idle_lead_watch(self.orca, watch, Mock(), Mock(), now, ())
-                self.assertEqual(list(answer.values()), [] if known else [None])
+                self.assertEqual(answer, {})
 
     def test_later_idle_period_can_wake_again(self):
         self.orca.objectives.clear()
@@ -4739,7 +4742,7 @@ class WatchLeadMailHookTests(WatchCase):
             self.assertEqual(mail(), (0,))                      # once, not every hour
             round_()                                            # nothing holds it as a whole, still nothing goes
             sent = mail()
-            self.assertEqual(sent[:2], (1, 'run:run_devos'))
+            self.assertEqual(sent[:2], (1, 'run:run_os'))
             self.assertEqual(mail(), (0,))
             first = self.outcome_request
             round_(removed=5)                                   # some went, but the many others still stay: the same fault
@@ -4765,7 +4768,7 @@ class WatchLeadMailHookTests(WatchCase):
             self.assertNotIn('scratch-round:stuck', self.record()['rows'])
             self.outcome.return_value = {'state': 'verified', 'message': 'msg-scratch-round'}
             round_()
-            with patch.object(mon, 'watch_quiet', return_value=({'run_devos'}, set())):
+            with patch.object(mon, 'watch_quiet', return_value=({'run_os'}, set())):
                 self.assertEqual(mail(), (0,))
             self.assertEqual(mail()[0], 1, 'it comes once the quiet is over')
             self.clock.advance(3600)                            # it removed some, then could not tell the live sessions any more
@@ -12787,6 +12790,7 @@ class WatchSweepTests(WatchCase):
                       patch.object(ce_admin, 'hermes_runtime', return_value={'active': False}),
                       patch.object(om_st, '_relay_public_bot', return_value=None),
                       patch.object(om_st, 'generate', side_effect=clean_generate),
+                      patch.object(om_st.Sources, 'release_tool_versions', return_value={}),
                       patch.object(om_st.Sources, 'owner_card_tasks', tasks),
                       patch.object(self.orca, 'pod_objectives', side_effect=on_pod_objectives),
                       patch.object(self.orca, 'call', side_effect=_forbid('Native.call')),
