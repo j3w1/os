@@ -20,7 +20,7 @@ import ce_admin_exec
 import ce_admin_fam_owner as fam
 import ce_delivery as d
 import ce_delivery_admission as admission
-from ce_delivery_policy import LIMITS, read_policy
+from ce_delivery_policy import read_policy
 
 
 class ReadTests(unittest.TestCase):
@@ -226,105 +226,6 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual((reply['run'], reply['result']['verdict']), ('settled', 'Attached: transcript.md'))
 
 
-class PressureCalibrationTests(unittest.TestCase):
-    def setUp(self):
-        self.policy = read_policy()
-        sample = {
-            scope: {resource: {'some': 0.0, 'full': 0.0} for resource in ('memory', 'io')}
-            for scope in ('host', 'workload')
-        }
-        self.receipt = {
-            'schema': 'ce-train-timing/v1', 'mode': 'gate', 'live': False,
-            'pressure': {'start': sample, 'finish': sample},
-            'test_report': {'execution_window': {'boot_id': 'same-boot', 'started_ns': 500, 'finished_ns': 510}},
-            'gate': {
-                'host': 'dev', 'policy_version': self.policy['policy_version'],
-                'jobs': self.policy['train_gate_jobs'], 'chromium_jobs': self.policy['train_chromium_jobs'],
-                'test_mix': 'a' * 64, 'runner_seconds': 100, 'outcome': 'passed',
-            },
-        }
-
-    def observation(self):
-        return admission.calibration_observation(self.receipt, self.policy, 'dev')
-
-    def test_counts_a_complete_gate_and_only_counts_proved_overlap(self):
-        self.assertIs(self.observation(), False)
-        self.receipt['gate'].update(outcome='failed', concurrent_work={
-            'source': 'confirmed_coordinator_turn', 'observed_ns': 501,
-        })
-        self.assertIs(self.observation(), True)
-        self.receipt['gate']['concurrent_work']['observed_ns'] = True
-        self.assertIs(self.observation(), False)
-        self.receipt['gate']['concurrent_work']['observed_ns'] = 511
-        self.assertIs(self.observation(), False)
-
-    def test_excludes_incomplete_reports_and_other_gate_contexts(self):
-        for key, value in (
-            ('host', 'other'), ('policy_version', -1), ('jobs', 4), ('chromium_jobs', 1), ('chromium_jobs', 4),
-            ('test_mix', None), ('runner_seconds', float('nan')), ('outcome', 'interrupted'),
-        ):
-            with self.subTest(key=key), patch.dict(self.receipt['gate'], {key: value}):
-                self.assertIsNone(self.observation())
-        for key, value in (('mode', 'focus-wide'), ('live', True)):
-            with self.subTest(key=key), patch.dict(self.receipt, {key: value}):
-                self.assertIsNone(self.observation())
-        self.receipt['pressure']['finish']['workload']['io']['full'] = None
-        self.assertIsNone(self.observation())
-
-    def test_counts_distinct_gates_across_readback_and_waits_for_overlap(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / admission.CALIBRATION
-
-            def read():
-                return admission.read_calibration(path, owner_uid=os.getuid(), host='dev', policy=self.policy)
-
-            row = read()
-            minimum = self.policy['pressure_calibration_gates']
-            for number in range(1, minimum + 1):
-                self.receipt['started_at_ns'] = number
-                self.receipt['attempt'] = f'{number:032x}'
-                row = admission.record_calibration(row, self.receipt, self.policy, 'dev')
-                self.assertIs(admission.record_calibration(row, self.receipt, self.policy, 'dev'), row)
-            self.assertEqual(row['complete_gates'], minimum)
-            self.assertFalse(admission.calibrated(row, self.policy))
-            path.write_text(json.dumps(row))
-            path.chmod(0o600)
-            row = read()
-            self.receipt['gate']['concurrent_work'] = {'source': 'confirmed_coordinator_turn', 'observed_ns': 505}
-            self.receipt['attempt'] = f'{1:032x}'
-            self.assertIs(admission.record_calibration(row, self.receipt, self.policy, 'dev'), row)
-            for number in range(minimum + 1, minimum + self.policy['pressure_concurrent_gates'] + 1):
-                self.receipt['started_at_ns'] = number - minimum
-                self.receipt['attempt'] = f'{number:032x}'
-                row = admission.record_calibration(row, self.receipt, self.policy, 'dev')
-                self.assertIs(admission.record_calibration(row, self.receipt, self.policy, 'dev'), row)
-            self.assertTrue(admission.calibrated(row, self.policy))
-            path.chmod(0o644)
-            with self.assertRaisesRegex(ValueError, 'Unsafe pressure calibration record'):
-                read()
-
-    def test_calibration_record_reads_back_at_both_policy_maxima(self):
-        counts = {key: LIMITS[key][1] for key in ('pressure_calibration_gates', 'pressure_concurrent_gates')}
-        policy = {**self.policy, **counts}
-        minimum = counts['pressure_calibration_gates']
-        overlap = counts['pressure_concurrent_gates']
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / admission.CALIBRATION
-            row = admission.read_calibration(path, owner_uid=os.getuid(), host='dev', policy=policy)
-            for number in range(minimum + overlap):
-                if number == minimum:
-                    self.receipt['gate']['concurrent_work'] = {
-                        'source': 'confirmed_coordinator_turn', 'observed_ns': 505,
-                    }
-                self.receipt['attempt'] = f'{number:032x}'
-                row = admission.record_calibration(row, self.receipt, policy, 'dev')
-            path.write_text(json.dumps(row) + '\n')
-            path.chmod(0o600)
-            self.assertEqual(admission.read_calibration(path, owner_uid=os.getuid(), host='dev', policy=policy), row)
-            self.assertTrue(admission.calibrated(row, policy))
-            self.assertEqual(len(row['counted_attempts']), minimum + overlap)
-
-
 class BrakedSliceTests(unittest.TestCase):
     """Dec 24: the browser at its own 6 GiB limit made the host read 24%, and no coordinator could start."""
 
@@ -410,8 +311,6 @@ class BrakedSliceTests(unittest.TestCase):
 class PressureDecisionTests(unittest.TestCase):
     def setUp(self):
         self.policy = read_policy()
-        self.calibration = {'complete_gates': self.policy['pressure_calibration_gates'],
-                            'concurrent_gates': self.policy['pressure_concurrent_gates']}
         self.memory = (16 * admission.GIB, 10 * admission.GIB)
         self.sample = {
             scope: {resource: {'some': 0.0, 'full': 0.0} for resource in ('memory', 'io')}
@@ -421,17 +320,14 @@ class PressureDecisionTests(unittest.TestCase):
 
     def observe(self, now, *, boot='boot-a', max_gap=330):
         self.state, result = admission.pressure_decision(
-            self.state, self.calibration, self.sample, self.memory, self.policy,
+            self.state, self.sample, self.memory, self.policy,
             boot_id=boot, now=now, max_gap=max_gap,
         )
         return result
 
-    def test_calibration_is_advisory_and_sustained_pressure_refuses(self):
+    def test_sustained_pressure_refuses_immediately_without_trial_phase(self):
         self.sample['host']['memory']['some'] = 1.0
-        self.calibration['complete_gates'] -= 1
-        self.assertEqual(self.observe(0), {'phase': 'calibrating', 'available': True, 'refusal': None})
-        self.calibration['complete_gates'] += 1
-        self.assertIsNone(self.observe(20)['refusal'])
+        self.assertEqual(self.observe(20), {'available': True, 'refusal': None})
         self.assertFalse(self.observe(19)['available'])
         self.assertFalse(self.observe(20)['available'])
         self.assertIsNone(self.observe(29)['refusal'])
@@ -465,42 +361,45 @@ class PressureDecisionTests(unittest.TestCase):
         self.assertIsNotNone(self.observe(64, boot='boot-b')['refusal'])
         self.assertIsNone(self.observe(65, boot='boot-b')['refusal'])
 
-    def test_missing_calibration_does_not_clear_a_hold_or_waive_recovery(self):
-        self.sample['host']['memory']['some'] = 1
-        self.observe(0)
-        self.assertIsNotNone(self.observe(10)['refusal'])
+    def test_new_install_brake_refuses_under_lasting_pressure_and_ignores_existing_calibration_file(self):
+        from ce_start_ready import _write_state_json
+
         with tempfile.TemporaryDirectory() as tmp:
-            self.calibration = admission.read_calibration(
-                pathlib.Path(tmp) / admission.CALIBRATION, owner_uid=os.getuid(), host='dev', policy=self.policy,
-            )
-        result = self.observe(20)
-        self.assertEqual(result['phase'], 'calibrating')
-        self.assertEqual(result['refusal']['code'], 'pressure_host_memory_some')
-        self.sample['host']['memory']['some'] = 0
-        self.assertIsNotNone(self.observe(30)['refusal'])
-        self.memory = None
-        self.assertIsNotNone(self.observe(100)['refusal'])
-        self.memory = (16 * admission.GIB, 10 * admission.GIB)
-        self.assertIsNotNone(self.observe(101)['refusal'])
-        self.assertIsNone(self.observe(161)['refusal'])
+            root = pathlib.Path(tmp)
+            old_record = root / 'pressure-calibration.json'
+            old_record.write_text('{corrupt old record\n')
+            old_record.chmod(0o644)
+            fd = os.open(root, os.O_DIRECTORY)
+            self.addCleanup(os.close, fd)
+            self.sample['host']['memory']['some'] = 1.0
+            with (patch.object(admission, 'read_memory', return_value=self.memory),
+                  patch.object(admission, 'read_pressure', return_value=self.sample),
+                  patch.object(admission.time, 'monotonic', side_effect=[10, 20, 30, 90])):
+                args = {'boot_id': 'boot-a', 'policy': self.policy, 'write': _write_state_json}
+                first = admission.observe_pressure(fd, os.getuid(), **args)
+                self.assertEqual(first, {'available': True, 'refusal': None})
+                second = admission.observe_pressure(fd, os.getuid(), **args)
+                self.assertEqual(second['refusal'], {
+                    'code': 'pressure_host_memory_some', 'observed': 1.0, 'limit': 1, 'unit': 'percent',
+                })
+                self.sample['host']['memory']['some'] = 0.0
+                self.assertIsNotNone(admission.observe_pressure(fd, os.getuid(), **args)['refusal'])
+                self.assertIsNone(admission.observe_pressure(fd, os.getuid(), **args)['refusal'])
+            # Existing calibration record on a host is ignored, never an error, and never deleted.
+            self.assertEqual(old_record.read_text(), '{corrupt old record\n')
 
     def test_idle_sampling_persists_pressure_and_read_only_sampling_does_not(self):
         from ce_start_ready import _write_state_json
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            calibration_path = root / admission.CALIBRATION
-            row = admission.read_calibration(calibration_path, owner_uid=os.getuid(), host='dev', policy=self.policy)
-            row.update(self.calibration, counted_attempts=[f'{n:032x}' for n in range(self.calibration['complete_gates'])])
-            calibration_path.write_text(json.dumps(row))
-            calibration_path.chmod(0o600)
             fd = os.open(root, os.O_DIRECTORY)
             self.addCleanup(os.close, fd)
             self.sample['host']['memory']['some'] = 1
             with (patch.object(admission, 'read_memory', return_value=self.memory),
                   patch.object(admission, 'read_pressure', return_value=self.sample),
                   patch.object(admission.time, 'monotonic', side_effect=[1, 11, 12])):
-                args = {'calibration_path': calibration_path, 'host': 'dev', 'boot_id': 'boot-a', 'policy': self.policy}
+                args = {'boot_id': 'boot-a', 'policy': self.policy}
                 self.assertIsNone(admission.observe_pressure(fd, os.getuid(), **args, write=_write_state_json)['refusal'])
                 first = admission.read_pressure_state(fd, os.getuid())
                 projected = admission.observe_pressure(fd, os.getuid(), **args)
@@ -540,7 +439,6 @@ class PressureDecisionTests(unittest.TestCase):
 
                 with (patch('ce_start_ready.StartReadyEnv', return_value=env), patch.object(core, 'VAR', root),
                       patch.object(core, 'boot_id', return_value='boot-a'),
-                      patch.object(admission, 'read_calibration', return_value=self.calibration),
                       patch.object(admission, 'read_memory', return_value=self.memory),
                       patch.object(admission, 'read_pressure', return_value=self.sample),
                       patch.object(admission, 'pressure_witness_stamp',
