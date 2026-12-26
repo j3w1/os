@@ -210,8 +210,7 @@ def _release_job_holders(dest: pathlib.Path) -> list[str]:
                     or not isinstance(record.get('id'), str) or not record['id']
                     or record.get('kind') != kind
                     or not isinstance(record.get('state'), str) or record['state'] not in known_states
-                    or (worktree is not None and (not isinstance(worktree, str) or not worktree.startswith('/')))
-                    or (kind in ('focus', 'gate') and record['state'] in jobs.PENDING and worktree is None)):
+                    or (worktree is not None and (not isinstance(worktree, str) or not worktree.startswith('/')))):
                 raise ValueError(
                     f'Release job record {item.name} ({kind}) is malformed; no worktree was removed.'
                 )
@@ -569,12 +568,12 @@ def _orca_agent_holders(dest: pathlib.Path, *, agent_runner=None) -> list[str]:
 
 @contextlib.contextmanager
 def _release_admission_locks():
-    """Serialize removal with focus/gate release-job admission locks."""
+    """Serialize removal with release-job admission locks."""
     import ce_release_jobs as jobs
 
     fds: list[int] = []
     try:
-        for kind in ('focus', 'gate'):
+        for kind in jobs.KINDS:
             directory = jobs._directory(kind)
             if directory.parent.is_symlink() or directory.is_symlink():
                 raise ValueError(f'Release job directory ({kind}) is a symlink; no worktree was removed.')

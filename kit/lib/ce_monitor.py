@@ -6338,7 +6338,7 @@ class Monitor:
         from ce_hermes_broker import canonical_origin_repository
         from ce_core import _open_orca_db_ro
         from ce_pod_reads import SLUG, _in
-        from ce_release_waits import STALE_WAIT_SECONDS, accepted_candidates, bound_run_panes, idle_since, queue_known
+        from ce_release_waits import STALE_WAIT_SECONDS, accepted_candidates, bound_run_panes, idle_since
         from ce_roles_thin import RUN, RoleRecords, _exact_role_pane, placement
 
         def has_budget():
@@ -6411,8 +6411,6 @@ class Monitor:
                 ready = self._idle_lead_has_ready_work(native, repository)
             else:
                 ready = None
-            if ready is False and project == 'os' and not queue_known(watch.get('release_queue'), now):
-                ready = None        # an unread queue is not an empty one
             if ready is None:
                 active[key] = None
                 continue

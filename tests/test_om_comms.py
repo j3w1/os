@@ -131,6 +131,7 @@ class ScrubAndClassificationTests(unittest.TestCase):
         self.assertEqual(comms.classify_kind('dispatch', coord, builder, 'build b6'), 'dispatch')
         self.assertEqual(comms.classify_kind('status', builder, coord, 'tests 9/12'), 'status')
         self.assertEqual(comms.classify_kind('worker_done', builder, coord, 'built clean', {'outcome': 'succeeded'}), 'done')
+        self.assertEqual(comms.classify_kind('merge_ready', coord, director, 'ready to merge'), 'done')
         self.assertEqual(comms.classify_kind('worker_done', reviewer, coord, 'PASS: clean', {'outcome': 'succeeded'}), 'review_pass')
         self.assertEqual(comms.classify_kind('worker_done', reviewer, coord, 'FAIL: 2 findings', {'outcome': 'succeeded'}), 'review_fail')
         self.assertEqual(comms.classify_kind('question', builder, coord, 'which seam?'), 'question')
