@@ -38,7 +38,11 @@ def _write_toml(folder: pathlib.Path, name: str, data: dict, mode: int = 0o644) 
 class ExampleFileTests(unittest.TestCase):
     def test_example_matches_generated_table(self):
         self.assertTrue(s.EXAMPLE_PATH.is_file(), 'settings.example.toml must exist at repository root')
-        self.assertEqual(s.EXAMPLE_PATH.read_text(encoding='utf-8'), s.render_example())
+        text = s.EXAMPLE_PATH.read_text(encoding='utf-8')
+        self.assertEqual(text, s.render_example())
+        self.assertIn('schema sample', text)
+        self.assertIn('built-in core values', text)
+        self.assertIn('--machine --strict-perms', text)
 
     def test_example_has_comment_above_every_setting_line(self):
         lines = s.EXAMPLE_PATH.read_text(encoding='utf-8').splitlines()
@@ -149,10 +153,14 @@ class FileSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(s.SettingsError, 'must be owned by root'):
                 s.load(path, allow_missing=True, owner_uid=0)
 
-    def test_group_and_world_writable_refused_without_fallback(self):
+    def test_group_and_world_writable_and_non_world_readable_refused_without_fallback(self):
         for mode in (0o664, 0o646, 0o666):
             path = _write_toml(self.dir, f'mode-{mode:o}.toml', _example_data(), mode=mode)
             with self.assertRaisesRegex(s.SettingsError, 'must not be writable by group or others'):
+                s.load(path, allow_missing=True, owner_uid=os.getuid(), check_mode=True)
+        for mode in (0o600, 0o640):
+            path = _write_toml(self.dir, f'mode-{mode:o}.toml', _example_data(), mode=mode)
+            with self.assertRaisesRegex(s.SettingsError, 'must be readable by owner, group and others'):
                 s.load(path, allow_missing=True, owner_uid=os.getuid(), check_mode=True)
 
     def test_no_env_var_redirects_load_core(self):
@@ -589,8 +597,9 @@ class CoreIntegrationTests(unittest.TestCase):
                 ce_orca_update.governed_admin()
             req.assert_called_once_with('anvil')
 
+        import ce_dev.cli as cli
         import ce_stage_d
-        with patch.object(ce_kit, 'detect_role', return_value='dev'), \
+        with patch.object(cli, 'detect_role', return_value='dev'), \
                 patch.object(ce_stage_d, 'assert_no_hold'), \
                 patch.object(ce_core, 'DEV_HOST', 'anvil'), \
                 patch.object(ce_core, 'require_host', side_effect=RuntimeError('checked')) as req:

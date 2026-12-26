@@ -67,7 +67,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
     S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
-    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
+    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; must match the built-in value in this version).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
     S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
     S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
     S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws'], core=True),
@@ -322,6 +322,8 @@ def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None
             raise SettingsError(f'{path}: must be owned by root (uid {owner_uid}, found uid {info.st_uid})')
         if check_mode and (info.st_mode & 0o022):
             raise SettingsError(f'{path}: must not be writable by group or others (mode {stat.S_IMODE(info.st_mode):04o})')
+        if check_mode and (info.st_mode & 0o444) != 0o444:
+            raise SettingsError(f'{path}: must be readable by owner, group and others (mode {stat.S_IMODE(info.st_mode):04o}, expected 0644)')
         chunks = bytearray()
         while len(chunks) <= MAX_BYTES and (part := os.read(fd, MAX_BYTES + 1 - len(chunks))):
             chunks.extend(part)
@@ -380,9 +382,11 @@ def _toml_value(value: Any) -> str:
 def render_example() -> str:
     """Render settings.example.toml from SETTINGS with a comment above every line."""
     lines = [
-        '# OS settings example.',
+        '# OS settings schema sample (invented names: alex, forge, example.com).',
         '# Generated from kit/lib/ce_settings.py. Edit that table, not this file.',
-        '# Copy to /etc/ce-dev/settings.toml (owned by root, mode 0644) and edit your values.',
+        '# In this version, /etc/ce-dev/settings.toml must match the built-in core values until step 2 finishes.',
+        '# Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`',
+        '# before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).',
         '# No password, token or private key ever goes in this file.', '',
     ]
     current_section = ''

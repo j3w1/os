@@ -1,6 +1,8 @@
-# OS settings example.
+# OS settings schema sample (invented names: alex, forge, example.com).
 # Generated from kit/lib/ce_settings.py. Edit that table, not this file.
-# Copy to /etc/ce-dev/settings.toml (owned by root, mode 0644) and edit your values.
+# In this version, /etc/ce-dev/settings.toml must match the built-in core values until step 2 finishes.
+# Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`
+# before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).
 # No password, token or private key ever goes in this file.
 
 # What agents call you. [name: 1-32 letters, digits, ., _, -]
@@ -19,7 +21,7 @@ locale = "en_US.UTF-8"
 keyboard = "us"
 # Base domain name for this deployment. [address: domain name]
 domain = "example.com"
-# The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address). [address: domain name or empty]
+# The address where you open OS in your browser (Tailscale only; must match the built-in value in this version). [address: domain name or empty]
 web_address = "dev.example.com"
 # Your GitHub username for repository ownership and releases. [name: GitHub username]
 github_user = "alex"
