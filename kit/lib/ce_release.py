@@ -2753,7 +2753,6 @@ def recovery(role) -> int:
     promotes source, restores the entry point and completion, and verifies the
     result. No package transaction, no tools, no configuration reconcile, no cloud
     action; the ordinary release apply does the rest once omctl works again."""
-    require_host(HOSTS[role])
     inst.require_docker_free_kit(KIT, role, required=True)
     if role == 'dev':
         import ce_stage_d
@@ -2761,6 +2760,7 @@ def recovery(role) -> int:
     echo('Verifying the checkout before repairing the control plane:')
     if not inst.verified_source(KIT.parent):
         raise ValueError('Source checkout failed release verification; nothing repaired.')
+    require_host(HOSTS[role])
     with transaction_lock(role):
         if role == 'dev':
             import ce_stage_d
@@ -2998,14 +2998,14 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
     """Install and reconcile the reviewed release; compose maintenance only on request."""
     scope = for_role(scope, role)
     maintenance = bool(scope)
-    require_host(HOSTS[role])
     if role == 'dev':
         import ce_stage_d
         ce_stage_d.assert_no_hold('release.apply')
+    inst.require_docker_free_kit(KIT, role, required=True)
+    require_host(HOSTS[role])
     inst.owner_and_mount(role, maintenance=False)
     import ce_orca
     with transaction_lock(role):
-        inst.require_docker_free_kit(KIT, role, required=True)
         orca_recovery = False
         retired_effect = None
         if role == 'dev':

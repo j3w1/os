@@ -355,10 +355,11 @@ def write_completions():
     managed_write('/etc/bash_completion.d/ce-dev',script('bash'))
 
 
-def settings_preflight():
+def settings_preflight(path=None):
     """Validate deployment inputs without applying display preferences to the host."""
     import ce_settings
-    data = ce_settings.load(ce_settings.SETTINGS_PATH, allow_missing=False, owner_uid=0,
+    data = ce_settings.load(ce_settings.SETTINGS_PATH if path is None else path,
+                            allow_missing=False, owner_uid=0,
                             check_mode=True, check_machine=True)
     ce_settings.check_not_invented(data)
 

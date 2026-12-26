@@ -43,7 +43,7 @@ EXACT_PINS = {
     'kit/browser/ui/static/ce-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
     'kit/browser/ui/static/ce-ui.js':
-        'a57bb6626ed3a0d4fe8a91faf6351e0116c1a9c88cbf238ecd7f9467f2f7229f',
+        '9be8a6ec1b8f6d07b265996bad8f657b199287d5600c5e87856909af5c85d713',
     'kit/browser/ui/static/ce-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
     'kit/browser/ui/static/ce-agent-map.js':

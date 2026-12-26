@@ -1063,7 +1063,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_orders_for_every_agent(self):
         core = ' '.join((ROOT / self.CORE).read_text().split())
         for rule in ('Show j3w1 short China times (19:02, Wed 19:02, Nov 3), never UTC/ISO.',
-                     'j3w1 uses laptop-1 and laptop-2; machine-facing work must work from both, never hardcode one.',
+                     'Machine-facing work must support all configured workstations. Never hardcode one.',
                      "Browser and phone work, in any browser including Orca's, goes to a scout or scout-deep "
                      "worker (rules: docs/site/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
                      'Never push reserved role branches (e.g. orca/ce-lead) to GitHub.'):

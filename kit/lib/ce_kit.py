@@ -831,8 +831,6 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     """
     argv = list(sys.argv[1:] if argv is None else argv)
     a = update_parser().parse_args(argv)
-    from ce_install import settings_preflight
-    settings_preflight()
     from ce_dev.cli import detect_role
     from ce_dev.model import Refused
     role = detect_role()

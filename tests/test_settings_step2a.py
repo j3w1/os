@@ -39,6 +39,7 @@ class SettingsInstallTests(unittest.TestCase):
         machine = dict(is_dir=lambda _: True, active_swaps=lambda: [], is_block=lambda _: True)
         self.enterContext(patch.object(settings, 'SETTINGS_PATH', path))
         self.enterContext(patch.object(settings, '_default_machine', return_value=machine))
+        self.enterContext(patch.object(install, 'verified_source', return_value=True))
         for action in (lambda: install.main(['dev']), lambda: release.apply('dev'),
                        lambda: release.recovery('dev')):
             for reason, text, home in (('file not found', None, data['home']),
@@ -78,17 +79,14 @@ class SettingsInstallTests(unittest.TestCase):
         self.assertTrue(timers[0])
         self.assertEqual(*timers)
 
-    def test_update_preflight_precedes_checkout_changes(self):
+    def test_update_plan_does_not_read_deployment_settings(self):
         import ce_kit
 
-        with patch('ce_dev.cli.detect_role', return_value='dev'), patch('ce_stage_d.assert_no_hold'), \
-                patch.object(install, 'settings_preflight', side_effect=settings.SettingsError('invalid settings')) as check, \
-                patch.object(ce_kit, 'source_root', return_value=self.folder), \
-                patch.object(ce_kit, 'prepare_checkout', side_effect=AssertionError('checkout changed')) as prepare:
-            with self.assertRaisesRegex(settings.SettingsError, 'invalid settings'):
-                ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
-            check.assert_called_once_with()
-            prepare.assert_not_called()
+        with patch('ce_dev.cli.detect_role', return_value='dev'), \
+                patch.object(install, 'settings_preflight', side_effect=AssertionError('plan read settings')), \
+                patch.object(release, 'plan') as plan, patch.object(release, 'render_plan', return_value='PLAN'):
+            self.assertEqual(ce_kit.update_main(['plan'], here=self.folder), 0)
+            plan.assert_called_once()
 
     def test_step_2a_requires_a_gateway_for_deployment(self):
         data = settings.fallback_values()

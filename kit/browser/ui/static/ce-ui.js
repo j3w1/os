@@ -1104,13 +1104,16 @@
       [name, { name: name + ' ↔ dev', base: i ? 22 : 18, seed: i ? 9 : 5 }])),
     edge: { name: 'dev ↔ ' + deployment.edge, base: 4, seed: 3 },
   };
+  const latLink = link => Object.hasOwn(LAT_LINKS, link)
+    ? LAT_LINKS[link]
+    : { name: link + ' ↔ dev', base: 18, seed: 5 };
   const latRand = seed => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   // the sample stream the deck plays for the phone: a calm minute, a spike over 150 ms, one lost reply
   const LAT_STREAM = (() => { const r = latRand(7), a = []; for (let i = 0; i < 60; i++) a.push(8 + Math.round(r() * 5)); a.splice(34, 4, 168, 214, 190, 156); a[50] = null; return a; })();
-  const latNext = (link, i) => link === 'fold' ? LAT_STREAM[i % LAT_STREAM.length] : LAT_LINKS[link].base - 1 + (i * 7 + LAT_LINKS[link].seed * 3) % 5;
+  const latNext = (link, i) => link === 'fold' ? LAT_STREAM[i % LAT_STREAM.length] : latLink(link).base - 1 + (i * 7 + latLink(link).seed * 3) % 5;
   // WIN + 1 samples: the oldest one sits just off the left edge, so the line reaches the edge while it slides
   const latSample = (state = 'live', link = 'fold') => {
-    const L = LAT_LINKS[link], r = latRand(L.seed), n = LAT.WIN + 1, a = []; for (let i = 0; i < n; i++) a.push(L.base - 1 + Math.round(r() * 5));
+    const L = latLink(link), r = latRand(L.seed), n = LAT.WIN + 1, a = []; for (let i = 0; i < n; i++) a.push(L.base - 1 + Math.round(r() * 5));
     if (link !== 'fold') { if (state === 'offline') a.fill(null); return a; }
     if (state === 'live' || state === 'stale') { a.splice(97, 4, 168, 214, 190, 156); a[122] = null; a[150] = 9; }
     if (state === 'warning') { a[61] = null; a.splice(143, 8, 96, 148, 171, 188, 203, 196, 208, 212); }
@@ -1140,7 +1143,7 @@
   const latAttrs = (link, state, max, live) => `data-lat data-lat-link="${esc(link)}" data-state="${esc(state)}" data-max="${+max}"${live && state === 'live' ? ' data-lat-live' : ''}`;
   // the full meter: the Phone side panel, the System node drawer, and the sheet on the Fold cover
   const latMeter = ({ state = 'live', live = false, link = 'fold', screen = link === 'fold' } = {}) => {
-    const a = latSample(state, link), s = latStats(a), max = latMax(a), now = latNow(a, state), wy = (LAT.WARN / max * 100).toFixed(2), name = LAT_LINKS[link].name;
+    const a = latSample(state, link), s = latStats(a), max = latMax(a), now = latNow(a, state), wy = (LAT.WARN / max * 100).toFixed(2), name = latLink(link).name;
     const stat = (k, v) => `<div><dt>${k}</dt><dd data-lat-${k}>${v == null ? 'none' : v + ' ms'}</dd></div>`;
     return `<section class="lat" ${latAttrs(link, state, max, live)} aria-label="Latency, ${name}">
       <div class="lat-head"><span class="lat-name">${name}</span>${latNowHtml(now)}<span class="lat-note" data-lat-note>${state === 'stale' ? now.text : now.note}</span></div>
@@ -1155,12 +1158,12 @@
   };
   // Fold cover: one 44 px row under the phone keys; it opens the full meter as a sheet
   const latStrip = ({ state = 'live', live = false, open = false, id = 'lat-sheet', link = 'fold' } = {}) => {
-    const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = LAT_LINKS[link].name;
+    const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = latLink(link).name;
     return `<button type="button" class="lat-strip" ${latAttrs(link, state, max, live)} data-lat-mini data-lat-open="${esc(id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${esc(id)}" aria-label="${name} ${now.text}. ${open ? 'Close' : 'Open'} the latency meter"><span class="lat-name">${name}</span>${latNowHtml(now, state === 'stale')}<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>${ic(open ? 'down' : 'up', 'ic-xs')}</button>`;
   };
   // a link label on the System map: the number, and from tablet width the mini graph
   const latChip = ({ link, state = 'live', live = true, num = false, cls = '', style = '' }) => {
-    const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = LAT_LINKS[link].name;
+    const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = latLink(link).name;
     return `<span class="lat-chip${num ? ' num' : ''}${cls ? ' ' + esc(cls) : ''}" ${latAttrs(link, state, max, live)} data-lat-mini${style ? ` style="${esc(style)}"` : ''} role="img" aria-label="${name} ${now.text}">${latNowHtml(now)}${num ? '' : `<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>`}</span>`;
   };
   // the live stream: one 2 s tick for every live meter on the page
@@ -1195,7 +1198,7 @@
     for (const el of scope.querySelectorAll('[data-lat-live]')) {
       if (el._lat) continue;
       const link = el.dataset.latLink;
-      el._lat = { link, name: LAT_LINKS[link].name, a: latSample('live', link), svg: el.querySelector('[data-lat-svg]'), line: el.querySelector('[data-lat-line]'), lost: el.querySelector('[data-lat-lost]'), vis: !LAT_IO, dirty: false, anim: null };
+      el._lat = { link, name: latLink(link).name, a: latSample('live', link), svg: el.querySelector('[data-lat-svg]'), line: el.querySelector('[data-lat-line]'), lost: el.querySelector('[data-lat-lost]'), vis: !LAT_IO, dirty: false, anim: null };
       LAT_RUN.set.add(el); if (LAT_IO) LAT_IO.observe(el);
     }
     for (const el of [...LAT_RUN.set]) if (!el.isConnected) { LAT_RUN.set.delete(el); LAT_IO?.unobserve(el); }

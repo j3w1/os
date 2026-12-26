@@ -1294,9 +1294,9 @@ def edge_failure(rc, err) -> str:
         if 'Host key verification failed.' in text or 'REMOTE HOST IDENTIFICATION HAS CHANGED' in text:
             return 'Gateway SSH host-key verification failed. ' + key_step
         if re.search(r'Connection (?:refused|timed out)|(?:server .* )?not responding|No route to host', text, re.I):
-            return 'The gateway is unreachable over SSH (connection refused, timed out, or server not responding).'
+            return 'ce-edge is unreachable over SSH (connection refused, timed out, or server not responding).'
         if any(re.search(r'(?:^|: )Permission denied(?: \([a-z0-9, -]+\))?\.?$', line, re.I) for line in lines):
-            return 'dev could not log in to the gateway with its dedicated key (permission denied). ' + key_step
+            return 'dev could not log in to ce-edge with its dedicated key (permission denied). ' + key_step
         return 'Gateway SSH connection failed. ' + key_step
     return 'Gateway signing failed (exit ' + str(rc) + ').'
 
@@ -1741,12 +1741,12 @@ def renew(do_apply, force=False) -> int:
         cert = m['certificates'].get(private_label(name)) or {}
         echo(render(m) + '\n\nWould:'
              + '\n  - ' + ('discard the kept certificate and renew the certificate of ' + name
-                           + ' through the gateway: forced (one new order)' if force and cert.get('pending') else
-                           'renew the certificate of ' + name + ' through the gateway: forced (one new order)' if force else
-                           'install the certificate the gateway already issued (no new order)' if cert.get('pending') else
+                           + ' through ce-edge: forced (one new order)' if force and cert.get('pending') else
+                           'renew the certificate of ' + name + ' through ce-edge: forced (one new order)' if force else
+                           'install the certificate ce-edge already issued (no new order)' if cert.get('pending') else
                            'keep the certificate of ' + name + ' (' + str(cert.get('days_left')) + ' days left)'
                            if cert.get('state') == 'valid' else
-                           'renew the certificate of ' + name + ' through the gateway when it is missing, invalid or due '
+                           'renew the certificate of ' + name + ' through ce-edge when it is missing, invalid or due '
                            '(now: ' + str(cert.get('state')) + ')')
              + '\n\nNo changes made. Add apply to renew.')
         return 0
