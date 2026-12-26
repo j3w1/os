@@ -211,13 +211,8 @@ class Machine:
         # Restore guidance reads viewer settings too: never this machine's /etc file.
         e(patch.object(ui_settings, 'PATH', self.root / 'etc/ce-dev/browser-ui.json'))
         e(patch.object(ui_settings, 'OWNER_UID', os.getuid()))
-        def read_settings(repos=None, *, explicit_state_repo=False):
-            values = dict(hp.SETTINGS_DEFAULT, **dict(self.settings, age_recipient=self.recipient or ''))
-            if explicit_state_repo and 'state_repo' not in self.settings:
-                values.pop('state_repo')
-            return values
-
-        e(patch.object(hp, 'read_settings', side_effect=read_settings))
+        e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
+            self.settings, age_recipient=self.recipient or ''))))
         e(patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: self.events.append(('confirm', phrase))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 

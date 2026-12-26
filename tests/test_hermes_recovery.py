@@ -719,7 +719,7 @@ class ImportTests(RecoveryRepoCase):
         e = self.stack.enter_context
         e(patch.object(hp, 'STATE', self.base / 'state'))
         e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))          # any file: the fixture uses file://
-        e(patch.object(hp, 'read_settings', side_effect=lambda *, explicit_state_repo=False: self.settings))
+        e(patch.object(hp, 'read_settings', side_effect=lambda: self.settings))
         e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
         e(patch.object(upd, 'as_hermes', side_effect=self.unit))
         e(patch.object(pr, 'admin_store', return_value=NoAdmin()))
@@ -941,6 +941,16 @@ class ExportScriptTests(unittest.TestCase):
         for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
             self.assertIn(option, command)
         self.assertIn("-Revision " + "a" * 40, command)
+
+    def test_export_repository_guidance_keeps_the_builtin_as_a_placeholder(self):
+        fallback = hp.SETTINGS_DEFAULT['state_repo']
+        for settings in ({}, {'state_repo': fallback}):
+            with self.subTest(settings=settings), patch.object(hp, 'read_settings', lambda: settings):
+                self.assertIn('-Repository "<your state repository>"', hp.restore_repository_option())
+        with patch.object(hp, 'read_settings', side_effect=OSError):
+            self.assertIn('state_repo from /etc/ce-dev/hermes.json', hp.restore_repository_option())
+        with patch.object(hp, 'read_settings', lambda: {'state_repo': 'j3w1/restore-fixture'}):
+            self.assertIn('-Repository j3w1/restore-fixture', hp.restore_repository_option())
 
     def test_it_writes_what_dev_reads(self):
         for field in ("kind='" + pr.EXPORT_KIND + "'", 'schema=1', 'repo=$Repository', 'revision=$Revision',

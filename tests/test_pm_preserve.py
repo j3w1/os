@@ -143,13 +143,8 @@ class Machine:
         e(patch.object(X, 'ce_version', return_value='4.5.0'))
         e(patch.object(X, 'ask_word', side_effect=self.ask_word))
         e(patch.object(X, 'is_root', return_value=True))
-        def read_settings(repos=None, *, explicit_state_repo=False):
-            values = dict(hp.SETTINGS_DEFAULT, **dict(self.settings, age_recipient=self.recipient or ''))
-            if explicit_state_repo and 'state_repo' not in self.settings:
-                values.pop('state_repo')
-            return values
-
-        e(patch.object(hp, 'read_settings', side_effect=read_settings))
+        e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
+            self.settings, age_recipient=self.recipient or ''))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
         def popen(args, *a, **kw):
