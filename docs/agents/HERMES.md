@@ -1098,9 +1098,9 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
 ```
 
 1. Without a deploy key, `apply` creates one (root-only) and prints the command that adds it to
-   `j3w1/private-state`; run that from an owner shell. Then remove the old machine's key, which
-   can still write: `gh repo deploy-key list --repo j3w1/private-state`, then
-   `gh repo deploy-key delete KEY_ID --repo j3w1/private-state`.
+   the configured `state_repo`. Run that command from an owner shell. Use the repository and
+   revocation instructions printed by `recover` to identify and remove the old machine's key,
+   which can still write.
 2. Run `recover apply` again. It finds the latest preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
    folder here and [import it](#restore-decrypt-on-laptop-1-import-here): with `--target scratch` first

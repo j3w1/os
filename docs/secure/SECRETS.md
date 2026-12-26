@@ -1302,9 +1302,9 @@ identity never comes to dev.
 2. `sudo omctl secrets backup restore --import-prepare` makes a one-use transport key, root-only and valid 24
    hours, and prints only its recipient.
 3. First [save the recovery identity as a file](#age-recovery-identity) on your workstation. There,
-   `pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Store password-manager -Recipient
+   `pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Store password-manager -Repository OWNER/REPO -Recipient
    <recipient> -Identity <recovery.txt> -Out <file> [-Payload NAME]` re-encrypts the chosen backup to that
-   recipient. Without `-Apply` it shows the plan; with it, it writes the file and prints `IMPORT SHA-256`. Copy the
+   recipient. Use the configured Hermes `state_repo` for `OWNER/REPO`. Without `-Apply` it shows the plan; with it, it writes the file and prints `IMPORT SHA-256`. Copy the
    file to dev (`scp <file> YOUR_MACHINE_NAME:Downloads/password-manager-import.age`).
 4. `sudo omctl secrets backup restore --import ~/Downloads/password-manager-import.age --target scratch`
    decrypts it in memory and prints the same SHA-256 to compare. It checks every member against the manifest, the

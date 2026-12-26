@@ -392,8 +392,9 @@ def checked_placement_path(kind, path):
     lowered = [p.lower() for p in parts]
     # Retiring a workstation must not make its legacy owner key paths eligible.
     legacy = fallback_values()['workstations']
-    protected_workstations = {name.lower() for name in (*legacy, *WORKSTATIONS)}
-    if any(name in part for name in protected_workstations for part in lowered):
+    owner_key_name = lowered[-1].removeprefix('id_') if kind == 'ssh-key' else ''
+    if (any(name.lower() in part for name in legacy for part in lowered)
+            or any(name.lower() in owner_key_name for name in WORKSTATIONS)):
         raise Refusal('Workstation key material (' + ', '.join(WORKSTATIONS) + ') is owner-recovery material, never a native placement.')
     # `*.age`, anything in an age folder (such as age/keys.txt) and named age identities.
     if any(AGE_WORD.search(p) or 'age-identity' in p or 'age_identity' in p for p in lowered):

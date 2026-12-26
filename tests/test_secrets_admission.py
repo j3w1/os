@@ -219,6 +219,13 @@ class SchemaThree(unittest.TestCase):
         with patch.object(s, 'WORKSTATIONS', ('DESK2',)), self.assertRaises(s.Refusal):
             s.checked_placement_path('ssh-key', '/home/j3w1/.ssh/id_ed25519_dev_laptop-1')
 
+    def test_workstation_names_do_not_match_fixed_placement_directories(self):
+        with patch.object(s, 'WORKSTATIONS', ('home', 'gh')):
+            doc = v3()
+            self.assertIs(s.checked_catalog(doc), doc)
+            doc['native_placements']['gateway-key']['path'] = '/home/j3w1/.ssh/id_ed25519_home'
+            refused(self, doc, 'Workstation key material')
+
     def test_placement_path_refusals(self):
         cases = [
             ('ssh-key', '/home/j3w1/.ssh/id_ed25519_dev_laptop-1', 'laptop-1'),

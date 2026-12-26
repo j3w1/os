@@ -1779,6 +1779,12 @@ class BrowserRestartTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(rel, 'browser_download_cap_blocks_restart', return_value=False))
+        directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.policy = directory / 'installed-policy.json'
+        self.policy.write_text('{}')
+        os.utime(self.policy, (10, 10))
+        self.policy_source = str(inst.BROWSER_POLICY)
+        self.enterContext(patch.object(inst, 'BROWSER_POLICY', self.policy))
 
     def test_controller_starting_between_stage_writes_and_promotion_stays_pending(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1924,6 +1930,48 @@ class BrowserRestartTests(unittest.TestCase):
                 for facts in units.values():
                     facts['started_at_unix'] = base + 300
                 self.assertEqual({r['state'] for r in rel.browser_controller_restarts().values()}, {'current'})
+
+    def test_settings_only_policy_update_keeps_a_busy_controller_pending_until_restart(self):
+        main = instances.MAIN
+        unit = main.unit('-controller')
+        reports = rel.browser_controller_restarts
+        base = time.time() + 100
+        old = {'active': 'active', 'main_pid': 101, 'started_at_unix': base + 10}
+        change = rel.Change(rel.GENERATED_CONFIG, str(self.policy), 'rewrite')
+        mapping = tuple((str(self.policy) if name == self.policy_source else name, units)
+                        for name, units in rel.BROWSER_LOADED)
+
+        def reconcile_policy(*args, **kwargs):
+            self.policy.write_text('{"URLBlocklist":[".viewer.test"]}')
+            os.utime(self.policy, (base + 20, base + 20))
+            return {}
+
+        with tempfile.TemporaryDirectory() as d:
+            installed = pathlib.Path(d)
+            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+                path = installed / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('synthetic installed input')
+            with (Harness(a_plan([change])) as h, patch.object(inst, 'DEST', installed),
+                  patch.object(rel, 'BROWSER_LOADED', mapping),
+                  patch.object(rel, 'iso_now', return_value=datetime.fromtimestamp(base + 20)),
+                  patch.object(rel, '_service_facts', return_value={unit: old}),
+                  patch.object(ce_browser, 'controller_status', return_value={
+                      'source': 'socket', 'controller': {'pid': 101}, 'control': {'mode': 'manual'},
+                  }),
+                  patch.object(ce_browser, 'unit_facts', return_value={unit: old}) as facts):
+                h.mocks['reconcile_config'].side_effect = reconcile_policy
+                h.mocks['browser_controllers'].side_effect = reports
+                self.assertEqual(reports()[main.name]['state'], 'current')
+                self.assertEqual(rel.apply('dev'), 0)
+                tx = h.tx()
+                self.assertEqual(tx['services'][unit]['state'], 'deferred')
+                self.assertEqual(tx['browser_controllers'][main.name]['state'], 'pending')
+                self.assertEqual(tx['browser_controllers'][main.name]['latest_input'], str(self.policy))
+                facts.return_value = {unit: dict(old, main_pid=102, started_at_unix=base + 30)}
+                self.assertEqual(reports()[main.name]['state'], 'current')
+                self.policy.unlink()
+                self.assertEqual(reports()[main.name]['state'], 'unknown')
 
     def test_controller_inputs_use_the_existing_release_map_and_ignore_bytecode(self):
         with tempfile.TemporaryDirectory() as d, patch.object(inst, 'DEST', pathlib.Path(d)):

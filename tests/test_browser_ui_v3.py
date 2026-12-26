@@ -43,7 +43,7 @@ EXACT_PINS = {
     'kit/browser/ui/static/ce-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
     'kit/browser/ui/static/ce-ui.js':
-        '9be8a6ec1b8f6d07b265996bad8f657b199287d5600c5e87856909af5c85d713',
+        '0f2072e2c127817bfefaf9e5c1771f6caf7ef0bd975d5d2d398f37e7c0f36cc7',
     'kit/browser/ui/static/ce-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
     'kit/browser/ui/static/ce-agent-map.js':
@@ -117,6 +117,27 @@ class PinnedDesignAssetsTests(unittest.TestCase):
                 path = ROOT / rel
                 self.assertTrue(path.is_file(), f'missing pinned file: {rel}')
                 self.assertEqual(sha256_file(path), expected)
+
+    def test_latency_labels_escape_configured_workstation_names(self):
+        script = r'''
+import assert from 'node:assert/strict';
+
+const name = 'Desk & "Lab"';
+globalThis.window = {};
+globalThis.document = {
+    querySelector: () => ({ content: JSON.stringify({ workstations: [name] }) }),
+};
+await import('./kit/browser/ui/static/ce-ui.js');
+const { latChip, latMeter, latStrip } = window.CEUI;
+for (const render of [latChip, latMeter, latStrip]) {
+    const markup = render({ link: name });
+    assert.ok(markup.includes('Desk &amp; &quot;Lab&quot;'));
+    assert.ok(!markup.includes(name));
+}
+'''
+        result = subprocess.run(['node', '--input-type=module', '-'], input=script,
+                                cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_ce_font_css_keeps_narrow_l1_url_exception_only(self):
         raw = (ROOT / FONT_CSS_PATH).read_bytes()

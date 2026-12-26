@@ -119,6 +119,7 @@ class SettingsInstallTests(unittest.TestCase):
     def test_step_2a_requires_distinct_dns_labels_for_machine_names(self):
         for key, name in (('machine_name', 'machine'), ('gateway.host', 'phone'),
                           ('gateway.host', 'forge'), ('workstations', 'desk.lab'),
+                          ('workstations', 'klıo'),
                           ('workstations', 'ce-edge')):
             with self.subTest(key=key, name=name):
                 data = settings.fallback_values()

@@ -5756,7 +5756,7 @@ class LauncherTests(AdminCase):
     def test_a_front_from_an_earlier_boot_is_unknown_until_its_readback_proves_it(self):
         import ce_admin_families as families
         self.set_up()
-        op = self.store.create({'capability': 'pod.objective.start', 'state': 'requested', 'steps': []})
+        op = self.store.create({'capability': 'dev.orca.maintain', 'state': 'requested', 'steps': []})
         with patch.object(st, 'boot_id', return_value='boot-earlier'):
             for s in ('planned', 'starting', 'running'):
                 self.store.update(op['id'], lambda o, s=s: o.update(state=s))

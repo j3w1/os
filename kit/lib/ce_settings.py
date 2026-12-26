@@ -27,7 +27,7 @@ _REPO = r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}'
 _P = {
     'owner': r'[A-Za-z0-9._-]{1,32}', 'user': _USER, 'label': _LABEL, 'fqdn': _FQDN,
     'locale': r'[a-z]{2}_[A-Z]{2}\.UTF-8', 'keymap': r'[a-z0-9_-]{1,32}', 'github': _GH,
-    'repo': _REPO, 'ws': rf'(?i:{_LABEL})',
+    'repo': _REPO, 'ws': rf'(?ai:{_LABEL})',
     'tz': r'[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}',
     'login': r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,63}|[A-Za-z0-9][A-Za-z0-9-]{0,62})',
     'ed25519': r'ssh-ed25519 [A-Za-z0-9+/]{68}', 'tg': r'[1-9][0-9]{0,19}',
@@ -278,7 +278,7 @@ def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
     if read_domains := machine.get('catalog_domains'):
         try:
             domains = read_domains()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             errors.append('secrets.main_project: catalog domains not checked because the catalog could not be read.')
         else:
             if domains is not None and domains != frozenset(vault_domains(data)):

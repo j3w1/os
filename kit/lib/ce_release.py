@@ -1015,6 +1015,12 @@ def browser_controller_restart(instance, facts) -> dict:
         loaded = browser_loaded(paths, instance)
         inputs = [((inst.DEST / name).stat().st_mtime, name) for name, units in loaded.items()
                   if out['unit'] in units]
+        if instance == instances.MAIN:
+            policy = inst.BROWSER_POLICY
+            policy_stat = policy.stat()
+            if not stat.S_ISREG(policy_stat.st_mode):
+                raise ValueError('installed browser policy is not a regular file')
+            inputs.append((policy_stat.st_mtime, str(policy)))
         written, latest = max(inputs)
         promoted = inst.DEST.stat().st_ctime
         if not all(math.isfinite(t) for t in (written, promoted)):

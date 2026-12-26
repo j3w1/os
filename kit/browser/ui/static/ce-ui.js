@@ -1145,9 +1145,9 @@
   const latMeter = ({ state = 'live', live = false, link = 'fold', screen = link === 'fold' } = {}) => {
     const a = latSample(state, link), s = latStats(a), max = latMax(a), now = latNow(a, state), wy = (LAT.WARN / max * 100).toFixed(2), name = latLink(link).name;
     const stat = (k, v) => `<div><dt>${k}</dt><dd data-lat-${k}>${v == null ? 'none' : v + ' ms'}</dd></div>`;
-    return `<section class="lat" ${latAttrs(link, state, max, live)} aria-label="Latency, ${name}">
-      <div class="lat-head"><span class="lat-name">${name}</span>${latNowHtml(now)}<span class="lat-note" data-lat-note>${state === 'stale' ? now.text : now.note}</span></div>
-      <div class="lat-plot" role="img" aria-label="${latLabel(name, s, now)}" data-lat-plot>
+    return `<section class="lat" ${latAttrs(link, state, max, live)} aria-label="Latency, ${esc(name)}">
+      <div class="lat-head"><span class="lat-name">${esc(name)}</span>${latNowHtml(now)}<span class="lat-note" data-lat-note>${state === 'stale' ? now.text : now.note}</span></div>
+      <div class="lat-plot" role="img" aria-label="${esc(latLabel(name, s, now))}" data-lat-plot>
         <div class="lat-y" aria-hidden="true"><span style="bottom:100%" data-lat-ymax>${max}</span><span style="bottom:${wy}%" data-lat-ywarn>${LAT.WARN}</span><span style="bottom:0">0</span></div>
         <div class="lat-area"><i class="lat-grid" style="bottom:100%"></i><i class="lat-grid" style="bottom:50%"></i>${latSvg(a, max, LAT.WIN)}<i class="lat-warn" data-lat-warn style="bottom:${wy}%"><span>! ${LAT.WARN} ms</span></i></div>
         <div class="lat-x" aria-hidden="true"><span>5 min ago</span><span>one sample every 2 s</span><span>now</span></div>
@@ -1159,12 +1159,12 @@
   // Fold cover: one 44 px row under the phone keys; it opens the full meter as a sheet
   const latStrip = ({ state = 'live', live = false, open = false, id = 'lat-sheet', link = 'fold' } = {}) => {
     const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = latLink(link).name;
-    return `<button type="button" class="lat-strip" ${latAttrs(link, state, max, live)} data-lat-mini data-lat-open="${esc(id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${esc(id)}" aria-label="${name} ${now.text}. ${open ? 'Close' : 'Open'} the latency meter"><span class="lat-name">${name}</span>${latNowHtml(now, state === 'stale')}<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>${ic(open ? 'down' : 'up', 'ic-xs')}</button>`;
+    return `<button type="button" class="lat-strip" ${latAttrs(link, state, max, live)} data-lat-mini data-lat-open="${esc(id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${esc(id)}" aria-label="${esc(name)} ${now.text}. ${open ? 'Close' : 'Open'} the latency meter"><span class="lat-name">${esc(name)}</span>${latNowHtml(now, state === 'stale')}<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>${ic(open ? 'down' : 'up', 'ic-xs')}</button>`;
   };
   // a link label on the System map: the number, and from tablet width the mini graph
   const latChip = ({ link, state = 'live', live = true, num = false, cls = '', style = '' }) => {
     const a = latSample(state, link), max = latMiniMax(a), now = latNow(a, state), name = latLink(link).name;
-    return `<span class="lat-chip${num ? ' num' : ''}${cls ? ' ' + esc(cls) : ''}" ${latAttrs(link, state, max, live)} data-lat-mini${style ? ` style="${esc(style)}"` : ''} role="img" aria-label="${name} ${now.text}">${latNowHtml(now)}${num ? '' : `<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>`}</span>`;
+    return `<span class="lat-chip${num ? ' num' : ''}${cls ? ' ' + esc(cls) : ''}" ${latAttrs(link, state, max, live)} data-lat-mini${style ? ` style="${esc(style)}"` : ''} role="img" aria-label="${esc(name)} ${now.text}">${latNowHtml(now)}${num ? '' : `<span class="lat-mini">${latSvg(a, max, LAT.MINI)}</span>`}</span>`;
   };
   // the live stream: one 2 s tick for every live meter on the page
   const LAT_RUN = { set: new Set(), timer: 0, i: 0, draws: 0 };
