@@ -17,7 +17,7 @@ import stat
 import subprocess
 import unicodedata
 
-from ce_core import HOME, REPO, INSTALLED, capture, config, name, pod_bin, require_host, require_owner, run, take_apply
+from ce_core import DEV_HOST, HOME, REPO, INSTALLED, capture, config, name, pod_bin, require_host, require_owner, run, take_apply
 from ce_dev.model import Refused
 from ce_dev.style import echo
 
@@ -977,7 +977,7 @@ def main(argv=None) -> int:
     argv, applied = take_apply(argv)
     a = ap.parse_args(argv)
     a.apply = applied
-    require_host('forge', root=False)
+    require_host(DEV_HOST, root=False)
     require_owner()
     if a.action != 'add' and (a.branch is not None or a.branch_prefix is not None):
         ap.error('--branch and --branch-prefix are valid only with add')
