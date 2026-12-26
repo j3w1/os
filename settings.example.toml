@@ -92,6 +92,14 @@ enabled = false
 # Password manager environment. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [choice: prod, staging or dev]
 environment = "prod"
 
+[secrets]
+# Ordinary vault project name. Must match the existing secrets catalog. [name: lowercase label up to 63 characters]
+main_project = "example"
+
+[accounts]
+# DigitalOcean CLI sign-in context. [name: lowercase label up to 63 characters]
+doctl_context = "example"
+
 [disk]
 # Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate). [path: absolute block device path or empty]
 home_device = ""

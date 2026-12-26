@@ -6,6 +6,7 @@ from typing import Any
 
 SETTINGS_PATH = pathlib.Path('/etc/ce-dev/settings.toml')
 BROWSER_SETTINGS_PATH = pathlib.Path('/etc/ce-dev/browser.json')
+SECRETS_CATALOG_PATH = pathlib.Path('/etc/ce-dev/secrets/catalog.json')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
 MAX_BYTES = 64 * 1024
 
@@ -17,6 +18,8 @@ INVENTED_VALUES = (
 
 _UNSET = object()
 _LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_FIXED_VAULT_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+_RESERVED_VAULT_DOMAINS = ('owner-recovery', 'password-manager')
 _FQDN = rf'(?:{_LABEL}\.)+[a-z]{{2,63}}'
 _USER = r'[a-z_][a-z0-9_-]{0,31}'
 _GH = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?'
@@ -102,6 +105,10 @@ SETTINGS: tuple[Setting, ...] = (
     S('backups', 'age_recipient', 'text', 'Public age recipient (age1...) for encrypting backups.' + _INACTIVE, '', 'age1 public key or empty', _P['age'], allow_empty=True),
     S('passwords', 'enabled', 'bool', 'Enable the password manager broker.' + _INACTIVE, False, 'true or false'),
     S('passwords', 'environment', 'choice', 'Password manager environment.' + _INACTIVE, 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
+    S('secrets', 'main_project', 'name', 'Ordinary vault project name. Must match the existing secrets catalog.',
+      'example', 'lowercase label up to 63 characters', _LABEL),
+    S('accounts', 'doctl_context', 'name', 'DigitalOcean CLI sign-in context.',
+      'example', 'lowercase label up to 63 characters', _LABEL),
     S('disk', 'home_device', 'path', 'Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate).', '', 'absolute block device path or empty', allow_empty=True, fixed=True),
     S('disk', 'swap', 'bool', 'Whether swap is enabled (fixed at install; OS requires false).', False, 'false', fixed=True),
 )
@@ -184,6 +191,25 @@ def _check_value(spec: Setting, value: Any) -> str | None:
     return None
 
 
+def vault_domains(data: dict[str, Any]) -> tuple[str, ...]:
+    return (data['secrets']['main_project'], *_FIXED_VAULT_DOMAINS)
+
+
+def _catalog_domains() -> frozenset[str] | None:
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise SettingsError('Duplicate catalog key.')
+        return result
+
+    try:
+        catalog = protected_json_file(SECRETS_CATALOG_PATH, private=False, refusal=SettingsError, unique=unique)
+    except FileNotFoundError:
+        return None
+    domains = catalog.get('domains') if isinstance(catalog, dict) else None
+    return frozenset(domains) if isinstance(domains, dict) else frozenset()
+
+
 def _default_machine() -> dict[str, Any]:
     def user_info(user: str) -> tuple[int, str] | None:
         try:
@@ -204,6 +230,7 @@ def _default_machine() -> dict[str, Any]:
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
         'active_swaps': active_swaps,
+        'catalog_domains': _catalog_domains,
     }
 
 
@@ -248,6 +275,14 @@ def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
         errors.append('disk.swap: cannot read /proc/swaps on this machine')
     elif not data['disk']['swap'] and swaps:
         errors.append(f'disk.swap: swap is false but active swap exists ({", ".join(swaps)})')
+    if read_domains := machine.get('catalog_domains'):
+        try:
+            domains = read_domains()
+        except (OSError, ValueError):
+            errors.append('secrets.main_project: catalog domains not checked because the catalog could not be read.')
+        else:
+            if domains is not None and domains != frozenset(vault_domains(data)):
+                errors.append('secrets.main_project: configured domains do not match the secrets catalog.')
     return errors
 
 
@@ -279,13 +314,19 @@ def validate(
     out = _validate_section(raw, _BY_SECTION[''], '', errors)
     for section in _SECTIONS:
         if section not in raw:
-            errors.append(f'Missing section: [{section}]')
+            if section in ('secrets', 'accounts'):
+                # Step 2a settings files drafted before these names were added retain their built-ins.
+                out[section] = {key: spec.default for key, spec in _BY_SECTION[section].items()}
+            else:
+                errors.append(f'Missing section: [{section}]')
         elif not isinstance(raw[section], dict):
             errors.append(f'[{section}]: expected a table')
         else:
             if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
+    if not errors and out['secrets']['main_project'] in (*_FIXED_VAULT_DOMAINS, *_RESERVED_VAULT_DOMAINS):
+        errors.append('secrets.main_project: name is reserved for another vault project.')
     if not errors:
         taken = {'dev', 'edge', 'fold', 'phone', 'machine'}
         names = [('machine_name', out['machine_name']), ('gateway.host', out['gateway']['host'])]

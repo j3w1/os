@@ -123,14 +123,16 @@ def main(argv=None):
         if not re.fullmatch(r'[A-Za-z0-9_.-]{20,}',key):raise ValueError('Empty/unexpected token format; no file changed.')
         atomic(p,'export NEON_API_KEY='+shlex.quote(key)+'\n',0o600);del key
         install_wrappers();print('Key stored; no browser/OAuth callback used. Run neon me or neon-org projects list --org-id YOUR_REAL_ID.');return 0
-    cmd={'doctl':['doctl','auth','init','--context','example'],
+    from ce_auth_registry import DOCTL_CONTEXT
+
+    cmd={'doctl':['doctl','auth','init','--context',DOCTL_CONTEXT],
          'github':['gh','auth','login','--web','--git-protocol','https'],
          'codex':['codex','login','--device-auth'],'vercel':['vercel','login']}[a.provider]
     old=os.umask(0o077)
     try:
         run(cmd,timeout=None)
         if a.provider=='doctl':
-            run(['doctl','auth','switch','--context','example'])
+            run(['doctl','auth','switch','--context',DOCTL_CONTEXT])
             d=HOME/'.config/doctl';os.chmod(d,0o700);os.chmod(d/'config.yaml',0o600)
         elif a.provider=='github':run(['gh','auth','setup-git'])
     finally:os.umask(old)

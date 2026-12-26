@@ -29,6 +29,30 @@ def catalog():
 
 
 class SecretsTests(unittest.TestCase):
+    def test_catalog_requires_exact_configured_vault_domains(self):
+        import ce_settings
+        import ce_vault_api
+
+        data = ce_settings.fallback_values()
+        data['secrets']['main_project'] = 'team-vault'
+        domains = ce_settings.vault_domains(data)
+        doc = catalog()
+        doc['aliases'] = {}
+        doc['domains']['team-vault'] = doc['domains'].pop('example')
+        with self.assertRaisesRegex(s.Refusal, 'Invalid domain identity boundary'):
+            s.checked_catalog(doc)
+        with patch.object(ce_vault_api, 'DOMAINS', domains):
+            self.assertIs(s.checked_catalog(doc), doc)
+            invalid_domains = (
+                {**doc['domains'], 'extra': '00000000-0000-0000-0000-000000000007'},
+                {key: value for key, value in doc['domains'].items() if key != 'providers'},
+                {**doc['domains'], 'providers': doc['domains']['j3w1']},
+            )
+            for invalid in invalid_domains:
+                with self.subTest(domains=invalid):
+                    with self.assertRaisesRegex(s.Refusal, 'Invalid domain identity boundary'):
+                        s.checked_catalog(dict(doc, domains=invalid))
+
     def test_restricted_get_never_reads_config_or_authenticates(self):
         contexts = [
             ('OM Hermes SERVICE',1), ('OM Hermes TASK SANDBOX',1), ('OM Hermes CHAT',1),

@@ -1971,7 +1971,10 @@ exactly on every read. [SECRETS.md](SECRETS.md#password-manager) has the contrac
 **Ordinary domain writes (PES #148).** The owner, CE ADMIN AGENT units, Hermes typed rows, Orca
 agents and coding workers can list live metadata, plan and create/set/delete exact targets only
 where the owner made a Member grant and recorded it in catalog schema 5. The domain registry alone
-supplies project ids. Unknown or ambiguous targets, reserved bootstrap keys and owner-recovery are
+supplies project ids. The deployment setting `secrets.main_project` names the first ordinary project.
+The catalog must contain exactly that name and the four fixed ordinary names, with five distinct
+project IDs. The machine settings check compares names without printing the catalog.
+Unknown or ambiguous targets, reserved bootstrap keys and owner-recovery are
 refused before authentication, as is a missing writable grant. The controller/owner UI, bare
 ce-hermes account, browser/children, relay, typed executor steps and ambiguous contexts get nothing.
 Explicit ordinary get serves eligible targets and aliases privately, including notes and tags. Hermes
