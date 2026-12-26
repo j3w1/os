@@ -1,13 +1,14 @@
+# Example only. Replace the target, preview domain and LAN address using settings.toml.
 schema_version: 1
 project: ce-preview-smoke
 deployment:
   id: ce-preview-smoke
   type: ephemeral
-  target: forge
-  hostname: ce-preview-smoke.dev.example.com
+  target: "MACHINE_NAME"
+  hostname: ce-preview-smoke.PREVIEW_ADDRESS
   port: 20001
   ttl_minutes: 1440
   health_path: /
   working_directory: .
-  command: ["python", "-m", "http.server", "20001", "--bind", "192.0.2.66", "--directory", "public"]
+  command: ["python", "-m", "http.server", "20001", "--bind", "DEV_LAN", "--directory", "public"]
   access: public

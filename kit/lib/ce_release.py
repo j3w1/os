@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
 from ce_core import (CONFIG, ETC, HOME, HOSTS, ORCA_UNIT, VAR, as_owner, atomic, capture,
-                     iso_now, require_host, update_progress, visible_memory_gib)
+                     iso_now, update_progress, visible_memory_gib)
 from ce_manage import managed_diff, managed_retire_diff
 from ce_dev.style import echo
 from ce_machine_update import ORCA, SYSTEM, for_role, scope_name
@@ -50,7 +50,7 @@ import ce_install as inst
 import ce_browser_instances as instances
 import ce_release_lane as lane
 import ce_telegram_relay_inputs as relay_inputs
-from ce_install import KIT
+from ce_install import KIT, require_host
 from ce_shared_fmt import CHINA
 
 RECORD = VAR / 'release-update-status.json'
@@ -656,7 +656,7 @@ def generated_documents(role) -> dict:
         env = env_values()
         docs[str(ETC / 'environment')] = '\n'.join(k + '="' + v + '"' for k, v in env.items()) + '\n'
         docs['/etc/profile.d/ce-dev.sh'] = inst.profile_text(env)
-        docs[str(ETC / 'AGENTS.md')] = (templates / 'AGENTS.md').read_text()
+        docs[str(ETC / 'AGENTS.md')] = inst.with_owner_rules((templates / 'AGENTS.md').read_text())
         docs[str(ETC / 'PROFILES.md')] = (templates / 'PROFILES.md').read_text()
         docs[str(HOME / '.zshrc')] = (templates / 'zshrc').read_text()
         for path in ('/etc/systemd/journald.conf.d/ce-dev.conf', '/etc/sysctl.d/60-ce-dev.conf'):
