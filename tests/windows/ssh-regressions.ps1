@@ -51,7 +51,7 @@ $script:Spec=@{WorkstationName='TESTSTATION';WindowsUserName='owner';Destination
 $Block=Get-ClientCandidate "# owner comment`r`nHost example`r`n    User someone`r`n" $Spec $false
 Check ($Block.Contains("# owner comment`r`nHost example")) 'Unrelated client settings changed'
 Check ((Get-ClientCandidate $Block $Spec $false) -ceq $Block) 'Client second apply is not byte-idempotent'
-Refuses {Get-ClientCandidate 'Host dev-*' $Spec $false} 'Unmanaged'
+Refuses {Get-ClientCandidate 'Host for*' $Spec $false} 'Unmanaged'
 Refuses {Get-ClientCandidate 'Host=forge' $Spec $false} 'Unmanaged'
 Refuses {Get-ClientCandidate 'Match=exec whoami' $Spec $false} 'Include/Match'
 Refuses {Get-ClientCandidate "Match exec whoami`n" $Spec $false} 'Include/Match'
