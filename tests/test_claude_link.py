@@ -168,6 +168,61 @@ class ClaudeLinkTests(unittest.TestCase):
                 self.assertEqual(self.run_tool(repo, 'make-manifest.py').returncode, 1)
                 self.assertEqual((check_path or (repo / 'AGENTS.md')).read_text(), expected)
 
+    def test_preexisting_boundary_hardening_table(self):
+        outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (outside / 'child.txt').write_bytes(b'outside-child\n')
+        child_digest = hashlib.sha256(b'outside-child\n').hexdigest()
+
+        # 1. a1.2: listed file behind a linked folder fails before reading outside.
+        root = self.release({'AGENTS.md': 'keep\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        git(root, 'add', 'SHA256SUMS')
+        git(root, 'commit', '-q', '-m', 'manifest')
+        unpacked = self.unpack(root)
+        os.symlink(str(outside), unpacked / 'extdir')
+        (unpacked / 'SHA256SUMS').write_text((unpacked / 'SHA256SUMS').read_text() + child_digest + '  extdir/child.txt\n')
+        res_anc = self.run_tool(unpacked, 'verify-release.py', no_git=True)
+        self.assertEqual(res_anc.returncode, 1, res_anc.stdout)
+        self.assertIn('do not match SHA256SUMS: extdir/child.txt', res_anc.stdout)
+
+        # 2. a2.1: hard-linked SHA256SUMS is unlinked before write, preserving the other name.
+        hl_repo = self.release({'AGENTS.md': 'keep-hardlink\n'})
+        os.link(hl_repo / 'AGENTS.md', hl_repo / 'SHA256SUMS')
+        self.assertEqual(self.run_tool(hl_repo, 'make-manifest.py').returncode, 0)
+        self.assertEqual((hl_repo / 'AGENTS.md').read_text(), 'keep-hardlink\n')
+        self.assertEqual(self.run_tool(hl_repo, 'verify-release.py').returncode, 0)
+
+        # 3. a2.2: folder swapped to a symlink between os.walk listing and descent is reported in extra.
+        sub_repo = self.release({'AGENTS.md': 'keep\n', 'sub/a.txt': 'ok\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.assertEqual(self.run_tool(sub_repo, 'make-manifest.py').returncode, 0)
+        git(sub_repo, 'add', 'SHA256SUMS')
+        git(sub_repo, 'commit', '-q', '-m', 'manifest')
+        swapped = self.unpack(sub_repo)
+        listed = {ln.split('  ', 1)[1] for ln in (swapped / 'SHA256SUMS').read_text().splitlines()}
+        verifier = tool('verify-release')
+        real_walk = os.walk
+
+        def swapping_walk(top, **kw):
+            for dirpath, dirnames, filenames in real_walk(top, **kw):
+                yield dirpath, dirnames, filenames
+                if pathlib.Path(dirpath) == swapped and not (swapped / 'sub').is_symlink():
+                    shutil.rmtree(swapped / 'sub')
+                    os.symlink(str(outside), swapped / 'sub')
+
+        with patch.object(verifier, 'ROOT', swapped), patch.object(verifier.os, 'walk', swapping_walk):
+            extra = verifier.unlisted_files(listed)
+        self.assertEqual(extra, ['sub'])
+
+        # 4. a2.3: symlinked .git marker is refused before invoking git (with and without git).
+        gitlink = self.unpack(root)
+        (gitlink / 'stray.py').write_text('')
+        os.symlink(str(root / '.git'), gitlink / '.git')
+        for no_git in (False, True):
+            with self.subTest(no_git=no_git):
+                res_git = self.run_tool(gitlink, 'verify-release.py', no_git=no_git)
+                self.assertEqual(res_git.returncode, 1, res_git.stdout)
+                self.assertIn('symlinked .git', res_git.stdout)
+
     def test_unpack_and_install_with_and_without_link(self):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/ce_demo.py': 'V = 1\n',

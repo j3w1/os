@@ -61,7 +61,9 @@ def main() -> int:
         listed.add(rel)
         path = ROOT / name
         try:
-            if path.is_symlink():
+            if path.parent.resolve() != ROOT / name.parent:
+                ok = False
+            elif path.is_symlink():
                 ok = allowed_symlink(rel, path) and digest == ALLOWED_SYMLINK_DIGEST
             else:
                 ok = (path.is_file()
@@ -132,9 +134,11 @@ def checkout_mode():
     A Git checkout is one whose own top level is ROOT: an archive unpacked somewhere inside
     another repository is still an archive."""
     marker = ROOT / '.git'
+    if marker.is_symlink():
+        return 'broken', 'this tree has a symlinked .git (' + str(marker) + '); verify a real checkout or an unpacked release instead.'
     top = git('rev-parse', '--show-toplevel')
     if top is None or top[0] != 0:
-        if marker.exists() or marker.is_symlink():
+        if marker.exists():
             return 'broken', ('this is a Git checkout (' + str(marker) + '), but '
                               + ('no git executable is installed' if top is None else 'git cannot read it')
                               + '; the tracked-file check cannot run. Verify an unpacked release instead.')
@@ -178,20 +182,31 @@ def unlisted_files(listed):
     """Every file or symlink under ROOT that the manifest does not list, as sorted paths.
 
     A folder that cannot be read counts as unlisted: what it holds would otherwise go unseen."""
-    extra = []
+    extra, skipped_dirs = [], []
     unreadable = lambda error: extra.append(pathlib.Path(error.filename).relative_to(ROOT).as_posix()
                                             + ' (unreadable)')
     for dirpath, dirnames, filenames in os.walk(ROOT, onerror=unreadable):
         here = pathlib.Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not (d == '__pycache__' and bytecode_cache(here / d, listed))]
+        kept = []
+        for d in dirnames:
+            sub = here / d
+            if d == '__pycache__' and bytecode_cache(sub, listed):
+                skipped_dirs.append(sub)
+            else:
+                kept.append(d)
+        dirnames[:] = kept
         for name in dirnames + filenames:
             path = here / name
             if not path.is_symlink() and path.is_dir():
+                skipped_dirs.append(path)
                 continue
             rel = path.relative_to(ROOT).as_posix()
             if rel != 'SHA256SUMS' and (rel not in listed or (path.is_symlink() and not allowed_symlink(rel, path))):
                 extra.append(rel)
-    return sorted(extra)
+    for path in skipped_dirs:
+        if path.is_symlink():
+            extra.append(path.relative_to(ROOT).as_posix())
+    return sorted(set(extra))
 
 if __name__ == '__main__':
     sys.exit(main())

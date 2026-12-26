@@ -58,6 +58,7 @@ def main() -> int:
             print('FAIL manifest: regular ' + rel + ' collides with the reserved symlink digest.')
             return 1
         lines.append(digest + '  ' + rel)
+    MANIFEST.unlink(missing_ok=True)
     MANIFEST.write_text('\n'.join(lines) + '\n')
     print('PASS manifest: wrote ' + str(len(lines)) + ' hashes to SHA256SUMS.')
     return 0
