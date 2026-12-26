@@ -8,6 +8,7 @@ import io
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -204,6 +205,106 @@ class ManifestAndVerifyLinkTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn('./CLAUDE.md', res.stdout)
 
+    def test_regular_claude_file_colliding_with_reserved_symlink_digest_is_refused(self):
+        # Regression for a1.1: make-manifest must not emit ALLOWED_DIGEST for a regular CLAUDE.md.
+        root = self.release({'AGENTS.md': 'rules\n'})
+        (root / 'CLAUDE.md').write_bytes(b'symlink\x00AGENTS.md')
+        git(root, 'add', 'CLAUDE.md')
+        git(root, 'commit', '-q', '-m', 'colliding regular file')
+        made = self.run_tool(root, 'make-manifest.py')
+        self.assertEqual(made.returncode, 1, made.stdout)
+        self.assertIn('CLAUDE.md', made.stdout)
+        self.assertFalse((root / 'SHA256SUMS').exists())
+
+    def test_make_manifest_refuses_symlinked_sha256sums_without_overwriting_targets(self):
+        # Regression for a1.3: SHA256SUMS -> CLAUDE.md -> AGENTS.md or external file must not be overwritten.
+        root = self.release({'AGENTS.md': 'keep-agents\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        os.symlink('CLAUDE.md', root / 'SHA256SUMS')
+        made = self.run_tool(root, 'make-manifest.py')
+        self.assertEqual(made.returncode, 1, made.stdout)
+        self.assertIn('SHA256SUMS', made.stdout)
+        self.assertEqual((root / 'AGENTS.md').read_text(), 'keep-agents\n')
+        self.assertTrue((root / 'CLAUDE.md').is_symlink())
+
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        victim = pathlib.Path(outside.name) / 'victim.txt'
+        victim.write_text('keep-outside\n')
+        root2 = self.release({'AGENTS.md': 'rules\n'})
+        os.symlink(str(victim), root2 / 'SHA256SUMS')
+        made2 = self.run_tool(root2, 'make-manifest.py')
+        self.assertEqual(made2.returncode, 1, made2.stdout)
+        self.assertEqual(victim.read_text(), 'keep-outside\n')
+
+    def test_verify_release_refuses_symlinked_sha256sums_in_archive(self):
+        # Regression for a1.4: a symlinked SHA256SUMS must not pass as an archive manifest.
+        root = self.release({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        git(root, 'add', 'SHA256SUMS')
+        git(root, 'commit', '-q', '-m', 'manifest')
+        unpacked = self.unpack_archive(root)
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        moved = pathlib.Path(outside.name) / 'SHA256SUMS'
+        shutil.move(str(unpacked / 'SHA256SUMS'), str(moved))
+        os.symlink(str(moved), unpacked / 'SHA256SUMS')
+        res = self.run_without_git(unpacked)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('SHA256SUMS', res.stdout)
+
+    def test_verify_release_refuses_linked_ancestors_and_never_dereferences_links(self):
+        # Regression for a1.2: listed path through a symlinked ancestor fails without reading outside,
+        # and archive walk does not dereference or descend into symlinked directories.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        outside_dir = pathlib.Path(outside.name) / 'secret_dir'
+        outside_dir.mkdir()
+        secret = outside_dir / 'child.txt'
+        secret.write_bytes(b'outside-secret\n')
+        secret_digest = hashlib.sha256(b'outside-secret\n').hexdigest()
+
+        for link_name in ('CLAUDE.md', 'dirlink'):
+            with self.subTest(link_name=link_name):
+                root = self.release({'AGENTS.md': 'rules\n'})
+                self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+                git(root, 'add', 'SHA256SUMS')
+                git(root, 'commit', '-q', '-m', 'manifest')
+                unpacked = self.unpack_archive(root)
+                os.symlink(str(outside_dir), unpacked / link_name)
+                (unpacked / 'SHA256SUMS').write_text(
+                    (unpacked / 'SHA256SUMS').read_text() + secret_digest + '  ' + link_name + '/child.txt\n'
+                )
+                res = self.run_without_git(unpacked)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn('do not match SHA256SUMS: ' + link_name + '/child.txt', res.stdout)
+
+        # In-process check: neither verify_entry nor unlisted_files calls stat() or descends into directory links.
+        verifier = tool('verify-release')
+        root = self.release({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        git(root, 'add', 'SHA256SUMS')
+        git(root, 'commit', '-q', '-m', 'manifest')
+        unpacked = self.unpack_archive(root)
+        os.symlink(str(outside_dir), unpacked / 'extdir')
+        listed = {ln.split('  ', 1)[1] for ln in (unpacked / 'SHA256SUMS').read_text().splitlines()}
+        with (patch.object(verifier, 'ROOT', unpacked),
+              patch.object(verifier.os, 'stat', side_effect=AssertionError('must not follow links with stat'))):
+            self.assertTrue(verifier.verify_entry(unpacked, 'CLAUDE.md', ALLOWED_DIGEST))
+            extra = verifier.unlisted_files(listed)
+        self.assertEqual(extra, ['extdir'])
+
+    def test_verify_release_refuses_duplicate_manifest_entries(self):
+        # Regression for a1.7: identical duplicate manifest lines are rejected.
+        root = self.release({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        git(root, 'add', 'SHA256SUMS')
+        git(root, 'commit', '-q', '-m', 'manifest')
+        unpacked = self.unpack_archive(root)
+        (unpacked / 'SHA256SUMS').write_text((unpacked / 'SHA256SUMS').read_text() + ALLOWED_DIGEST + '  CLAUDE.md\n')
+        res = self.run_without_git(unpacked)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('CLAUDE.md (duplicate)', res.stdout)
+
 
 class ProtectedTreeAndInstallLinkTests(unittest.TestCase):
     """ce_protected_tree.materialize and ce_install never follow CLAUDE.md outside the tree."""
@@ -272,7 +373,9 @@ class ProtectedTreeAndInstallLinkTests(unittest.TestCase):
                                   env={'PATH': str(empty), 'HOME': str(empty)})
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
-        # Installing copies only kit/ and docs/<RUNTIME_POLICY_DOCUMENTS>, never root CLAUDE.md.
+        # Installing copies only kit/ and docs/<RUNTIME_POLICY_DOCUMENTS>, never root CLAUDE.md,
+        # and leaves AGENTS.md bytes and mode untouched.
+        agents_mode_before = stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode)
         self.assertNotIn('CLAUDE.md', inst.source_files(out / 'kit'))
         dest, bindir, rollback = self.tmp / 'installed', self.tmp / 'bin', self.tmp / 'rollback'
         bindir.mkdir()
@@ -282,6 +385,8 @@ class ProtectedTreeAndInstallLinkTests(unittest.TestCase):
         self.assertEqual((dest / 'lib/ce_demo.py').read_text(), 'VALUE = 1\n')
         self.assertFalse((dest / 'CLAUDE.md').exists())
         self.assertFalse((dest / 'CLAUDE.md').is_symlink())
+        self.assertEqual((out / 'AGENTS.md').read_text(), 'rules\n')
+        self.assertEqual(stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode), agents_mode_before)
 
     def test_materialize_accepts_regular_claude_file(self):
         repo, head = self.make_repo(files={'CLAUDE.md': '@AGENTS.md\n'})

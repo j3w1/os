@@ -18,6 +18,7 @@ import hashlib
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 
@@ -36,13 +37,65 @@ def allowed_symlink(rel: str, path: pathlib.Path) -> bool:
         return False
 
 
+def read_manifest_text(root: pathlib.Path) -> str:
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open('SHA256SUMS', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('SHA256SUMS is not a regular file')
+        with os.fdopen(fd, 'rb') as stream:
+            fd = -1
+            return stream.read().decode('utf-8')
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def verify_entry(root: pathlib.Path, rel: str, digest: str) -> bool:
+    parts = pathlib.PurePosixPath(rel).parts
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = nxt
+        leaf = parts[-1]
+        info = os.lstat(leaf, dir_fd=dir_fd)
+        if stat.S_ISLNK(info.st_mode):
+            return (rel == ALLOWED_SYMLINK[0]
+                    and os.readlink(leaf, dir_fd=dir_fd) == ALLOWED_SYMLINK[1]
+                    and digest == ALLOWED_SYMLINK_DIGEST)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if rel == ALLOWED_SYMLINK[0] and digest == ALLOWED_SYMLINK_DIGEST:
+            return False
+        fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, 'rb') as stream:
+            fd = -1
+            return hashlib.sha256(stream.read()).hexdigest() == digest
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def main() -> int:
-    if not MANIFEST.is_file():
-        print('FAIL release manifest: SHA256SUMS is missing. Maintainers: python3 tools/make-manifest.py after the tests pass.')
+    if MANIFEST.is_symlink():
+        print('FAIL release manifest: SHA256SUMS must be a regular file, not a symlink.')
         return 1
     listed, errors = set(), []
     try:
-        lines = MANIFEST.read_text().splitlines()
+        lines = read_manifest_text(ROOT).splitlines()
+    except FileNotFoundError:
+        print('FAIL release manifest: SHA256SUMS is missing. Maintainers: python3 tools/make-manifest.py after the tests pass.')
+        return 1
     except (OSError, UnicodeDecodeError) as e:
         print('FAIL release manifest: SHA256SUMS cannot be read (' + type(e).__name__ + ').')
         return 1
@@ -52,18 +105,15 @@ def main() -> int:
             errors.append('line ' + str(n) + ' of SHA256SUMS (malformed)')
             continue
         name = pathlib.PurePosixPath(rel)
-        if name.is_absolute() or '..' in name.parts:
+        if name.is_absolute() or '..' in name.parts or '.' in name.parts or rel != name.as_posix():
             errors.append(rel + ' (unsafe path)')
             continue
+        if rel in listed:
+            errors.append(rel + ' (duplicate)')
+            continue
         listed.add(rel)
-        path = ROOT / name
         try:
-            if path.is_symlink():
-                ok = allowed_symlink(rel, path) and digest == ALLOWED_SYMLINK_DIGEST
-            else:
-                ok = (path.is_file()
-                      and not (rel == ALLOWED_SYMLINK[0] and digest == ALLOWED_SYMLINK_DIGEST)
-                      and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+            ok = verify_entry(ROOT, rel, digest)
         except OSError:
             ok = False
         if not ok:
@@ -174,19 +224,35 @@ def bytecode_cache(folder, listed):
 def unlisted_files(listed):
     """Every file or symlink under ROOT that the manifest does not list, as sorted paths.
 
+    Uses os.scandir with follow_symlinks=False so no symlink is ever dereferenced.
     A folder that cannot be read counts as unlisted: what it holds would otherwise go unseen."""
     extra = []
-    unreadable = lambda error: extra.append(pathlib.Path(error.filename).relative_to(ROOT).as_posix()
-                                            + ' (unreadable)')
-    for dirpath, dirnames, filenames in os.walk(ROOT, onerror=unreadable):
-        here = pathlib.Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not (d == '__pycache__' and bytecode_cache(here / d, listed))]
-        for name in dirnames + filenames:
-            path = here / name
-            if path.is_dir() and not path.is_symlink():
-                continue
+    stack = [ROOT]
+    while stack:
+        here = stack.pop()
+        try:
+            with os.scandir(here) as it:
+                entries = list(it)
+        except OSError:
+            extra.append(here.relative_to(ROOT).as_posix() + ' (unreadable)')
+            continue
+        for entry in entries:
+            path = pathlib.Path(entry.path)
             rel = path.relative_to(ROOT).as_posix()
-            if rel != 'SHA256SUMS' and (rel not in listed or (path.is_symlink() and not allowed_symlink(rel, path))):
+            try:
+                is_link = entry.is_symlink()
+                is_dir = not is_link and entry.is_dir(follow_symlinks=False)
+            except OSError:
+                extra.append(rel + ' (unreadable)')
+                continue
+            if is_dir:
+                if entry.name == '__pycache__' and bytecode_cache(path, listed):
+                    continue
+                stack.append(path)
+                continue
+            if rel == 'SHA256SUMS' and not is_link:
+                continue
+            if rel not in listed or (is_link and not allowed_symlink(rel, path)):
                 extra.append(rel)
     return sorted(extra)
 
