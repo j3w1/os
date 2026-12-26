@@ -184,7 +184,7 @@ def _evaluate_waits(
         return rel_cache['info']
 
     def run_git(*args: str) -> tuple[int, str, str]:
-        repo_dir = getattr(env, 'repo_checkout', None) or (c.HOME / 'dev' / getattr(env, 'project', sr.DEFAULT_PROJECT))
+        repo_dir = env.repo_checkout or (c.HOME / 'dev' / env.project)
         return env.exec(release_wait_git_args(repo_dir, *args), timeout=10)
 
     def run_gh(args: list[str]) -> tuple[int, str, str]:
