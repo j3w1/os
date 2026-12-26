@@ -53,8 +53,6 @@ class ResumeStoppedEnv:
     resume_coordinator: Callable[..., dict[str, Any]] | None = None
     prepare_restart_pane: Callable[..., dict[str, Any]] | None = None
     installed_version_reader: Callable[[], str | None] | None = None
-    installed_issues_reader: Callable[[], set[int] | frozenset[int] | None] | None = None
-    edge_release_reader: Callable[[], dict[str, Any] | None] | None = None
     issue_reader: Callable[[int], dict[str, Any] | None] | None = None
     seat_observer: Callable[[pod_reads.Row, list[dict[str, Any]]], dict[str, Any]] | None = None
     prune_dead_sidebar_row: Callable[[dict[str, Any]], bool] | None = None
@@ -85,11 +83,18 @@ class ResumeStoppedEnv:
     def exec(self, args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
         if self.run_cmd is not None:
             return self.run_cmd(args, timeout=timeout)
+        run_kwargs: dict[str, Any] = {
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'text': True,
+            'timeout': timeout,
+            'check': False,
+        }
+        if args and os.path.basename(args[0]) == 'git':
+            run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
         try:
-            proc = subprocess.run(
-                args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=timeout, check=False,
-            )
+            proc = subprocess.run(args, **run_kwargs)
             return proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
             return 124, '', 'timeout'
@@ -131,20 +136,6 @@ def _read_installed_release_info(env: ResumeStoppedEnv) -> dict[str, Any] | None
         return None
 
 
-def _read_installed_issues(env: ResumeStoppedEnv, release_info: dict[str, Any] | None) -> set[int] | None:
-    if callable(env.installed_issues_reader):
-        val = env.installed_issues_reader()
-        return set(val) if val is not None else None
-    commit = release_info.get('source_commit') if isinstance(release_info, dict) else None
-    if not commit:
-        return None
-    repo_dir = env.repo_checkout or (c.HOME / 'dev' / env.project)
-    rc, out, _ = env.exec(['git', '-C', str(repo_dir), 'show', f'{commit}:CHANGELOG.md'], timeout=10)
-    if rc != 0 or not out:
-        return None
-    return {int(m.group(1)) for m in re.finditer(r'(?<!\d)#([1-9][0-9]{0,6})(?!\d)', out)}
-
-
 def _fetch_issue(num: int, env: ResumeStoppedEnv, cache: dict[int, dict[str, Any] | None]) -> dict[str, Any] | None:
     if num in cache:
         return cache[num]
@@ -164,41 +155,40 @@ def _fetch_issue(num: int, env: ResumeStoppedEnv, cache: dict[int, dict[str, Any
     return cache[num]
 
 
-def _edge_wait_verified(env, installed):
-    if not installed:
-        return False
-    from ce_work.board import _release_evidence
-    from ce_work.projection import read_published
-
-    if env.edge_release_reader:
-        edge = env.edge_release_reader()
-    else:
-        snapshot = read_published()
-        if not snapshot or snapshot.get('stale'):
-            return False
-        build = ((snapshot.get('board') or {}).get('build') or [{}])[0]
-        edge = ((build.get('release_history') or {}).get('current') or {}).get('edge')
-    try:
-        fact = _release_evidence(edge, 'edge')
-    except (TypeError, ValueError, KeyError):
-        return False
-    return (fact['state'] == 'verified' and fact['commit'] == installed['source_commit']
-            and fact['version'] == installed['version'])
-
-
 def _evaluate_waits(
     row: pod_reads.Row,
     env: ResumeStoppedEnv,
     issue_cache: dict[int, dict[str, Any] | None],
     rel_cache: dict[str, Any],
 ) -> tuple[str, str | None]:
-    from ce_release_waits import designer_met_at, issue_number, release_target
+    from ce_release_waits import (
+        RETIRED_RELEASE_TARGETS, RETIRED_RELEASE_WAIT_REASON,
+        commit_in_release, designer_met_at, issue_in_release, issue_number,
+        release_target, release_wait_git_args,
+    )
 
     """Return (state, detail) where state in {'no_waits', 'all_met', 'unmet', 'unknown'}."""
     if row.waits is None:
         return 'unknown', 'unknown_waits'
     if not row.waits:
         return 'no_waits', None
+
+    # Surface retired release wait words before unrelated unmet waits mask them.
+    for wait in row.waits:
+        if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS:
+            return 'unknown', f'release:{wait.value}: {RETIRED_RELEASE_WAIT_REASON}'
+
+    def release_info():
+        if 'info' not in rel_cache:
+            rel_cache['info'] = _read_installed_release_info(env)
+        return rel_cache['info']
+
+    def run_git(*args: str) -> tuple[int, str, str]:
+        repo_dir = env.repo_checkout or (c.HOME / 'dev' / env.project)
+        return env.exec(release_wait_git_args(repo_dir, *args), timeout=10)
+
+    def run_gh(args: list[str]) -> tuple[int, str, str]:
+        return env.exec(args, timeout=15)
 
     has_unknown: str | None = None
     for wait in row.waits:
@@ -223,7 +213,7 @@ def _evaluate_waits(
             if isinstance(target, tuple):
                 if 'ver' not in rel_cache:
                     raw_ver = env.installed_version_reader() if callable(env.installed_version_reader) else (
-                        (rel_cache.setdefault('info', _read_installed_release_info(env)) or {}).get('version')
+                        (release_info() or {}).get('version')
                     )
                     rel_cache['ver'] = _parse_ver(raw_ver)
                 if rel_cache['ver'] is None:
@@ -231,34 +221,30 @@ def _evaluate_waits(
                 elif rel_cache['ver'] < target:
                     return 'unmet', f'wait:release:{wait.value}'
                 continue
-            if target in ('train', 'edge'):
-                mode = target
-                if mode == 'edge':
-                    if 'edge_verified' not in rel_cache:
-                        if 'info' not in rel_cache:
-                            rel_cache['info'] = _read_installed_release_info(env)
-                        rel_cache['edge_verified'] = _edge_wait_verified(env, rel_cache['info'])
-                    if not rel_cache['edge_verified']:
-                        has_unknown = has_unknown or 'installed_edge_evidence_unavailable'
-                        continue
-                try:
-                    target = sr._objective_issue_number(row, env.repo_slug, objectives_dir=env.resolved_pod_objectives_dir(),
-                                                        owner_uid=env.expected_owner_uid())
-                except sr.StartReadyRefused:
-                    target = None
-                if target is None:
-                    has_unknown = has_unknown or 'release_issue_binding_unavailable'
-                    continue
-            if type(target) is int:
-                if 'issues' not in rel_cache:
-                    if 'info' not in rel_cache:
-                        rel_cache['info'] = _read_installed_release_info(env)
-                    info = rel_cache['info']
-                    rel_cache['issues'] = _read_installed_issues(env, info)
-                if rel_cache['issues'] is None:
-                    has_unknown = has_unknown or 'installed_release_evidence_unavailable'
-                elif target not in rel_cache['issues']:
+            if isinstance(target, str):
+                commits = rel_cache.setdefault('commits', {})
+                if target not in commits:
+                    info = release_info()
+                    commits[target] = commit_in_release(target, (info or {}).get('source_commit'), run_git)
+                met, reason = commits[target]
+                if met is False:
                     return 'unmet', f'wait:release:{wait.value}'
+                if met is None:
+                    has_unknown = has_unknown or f'{reason}:{wait.value}'
+                continue
+            if type(target) is int:
+                issues = rel_cache.setdefault('issues', {})
+                if target not in issues:
+                    info = release_info()
+                    issues[target] = issue_in_release(
+                        env.repo_slug, target, (info or {}).get('source_commit'),
+                        run_gh=run_gh, run_git=run_git,
+                    )
+                met, reason = issues[target]
+                if met is False:
+                    return 'unmet', f'wait:release:{wait.value}'
+                if met is None:
+                    has_unknown = has_unknown or f'{reason}:{target}'
                 continue
             has_unknown = has_unknown or f'unknown_wait:release:{wait.value}'
         else:
@@ -864,11 +850,18 @@ def observe_restartable_objectives(
                     cmd = list(args)
                 else:
                     return 126, '', 'unexpected_watch_restart_command'
+                run_kwargs: dict[str, Any] = {
+                    'stdin': subprocess.DEVNULL,
+                    'stdout': subprocess.PIPE,
+                    'stderr': subprocess.PIPE,
+                    'text': True,
+                    'timeout': eff,
+                    'check': False,
+                }
+                if cmd and os.path.basename(cmd[0]) == 'git':
+                    run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
                 try:
-                    proc = subprocess.run(
-                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        text=True, timeout=eff, check=False,
-                    )
+                    proc = subprocess.run(cmd, **run_kwargs)
                     return proc.returncode, proc.stdout, proc.stderr
                 except subprocess.TimeoutExpired:
                     return 124, '', 'timeout'
@@ -914,11 +907,18 @@ def _watch_restart_run_cmd(pod_command: Callable[..., list[str]] | None = None) 
             cmd = list(args)
         else:
             return 126, '', 'unexpected_watch_restart_command'
+        run_kwargs: dict[str, Any] = {
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'text': True,
+            'timeout': float(timeout),
+            'check': False,
+        }
+        if cmd and os.path.basename(cmd[0]) == 'git':
+            run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
         try:
-            proc = subprocess.run(
-                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=float(timeout), check=False,
-            )
+            proc = subprocess.run(cmd, **run_kwargs)
             return proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
             return 124, '', 'timeout'
@@ -1741,11 +1741,8 @@ def _prepare_watch_restart_once(
 
             if sr_env.watch_reservation:
                 issues = sr._list_open_github_issues(sr_env)
-                dependencies = {record['issue']: record['code_dependency'] for record in start_records
-                                if record.get('code_dependency')}
                 start, _ = sr._watch_start_offer(issues, open_by_issue, active_records, live_terminals,
-                                                  sr_env, lead_run, dependencies=dependencies,
-                                                  skip=skip)
+                                                  sr_env, lead_run, skip=skip)
                 if start and priority.rank(start['priority']) < priority.rank(chosen['priority']):
                     return 0, {'ok': True, 'state': 'none'}
             if pending is not None:

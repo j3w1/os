@@ -2033,7 +2033,7 @@ summary line (distinguishing `none` from `unavailable`). The persisted wake body
 `omctl tasks start-ready --issue N` executes a guarded start for one explicit issue from the verified live
 `os` lead. Wait for code dependencies to merge before starting work. Use the read-only
 `--dry-run --waits` view for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
-`on-hold:j3w1`, any GitHub blocked-by relation, and open Pod
+`on-hold:j3w1`, any open or unreadable GitHub blocked-by relation, and open Pod
 objective binding, and checks for live coordinators and registered task worktrees before reserving.
 It refuses duplicates, including in-flight reservations and retained unknown state before the
 new coordinator opens Pod. The number of working coordinators is not limited
@@ -2043,10 +2043,9 @@ The launch needs an eligible route in the permanent fallback chain and a readabl
 no `implement` hold. Linux `MemAvailable` must be at least 12 GiB, with at least 8 GiB of headroom under the
 workload slice's `memory.high` when finite (subtracting reclaimable `inactive_file` page cache from
 `memory.stat`, while keeping `shmem` counted). Unavailable or invalid required memory evidence holds a launch.
-Pressure holds stay advisory during calibration until 10 complete ordinary gates including at least
-3 concurrent overlaps are recorded; once calibrated, sustained host or workload PSI breaches at or
-above 1% memory `some`, 0.1% memory `full`, or 2% I/O `full` (confirmed across a 10-second gap) hold new
-starts until pressure stays continuously healthy for 60 seconds with at least 16 GiB host `MemAvailable`
+Sustained host or workload PSI breaches at or above 1% memory `some`, 0.1% memory `full`, or
+2% I/O `full` (confirmed across a 10-second gap) hold new starts from the first install on,
+until pressure stays continuously healthy for 60 seconds with at least 16 GiB host `MemAvailable`
 and 10 GiB workload memory headroom. A missing or unproved sample appears as unavailable.
 CPU load is reported for context. It refuses any pre-existing `issue-N` worktree path (regular path, symlink
 including dangling, dirty, or apparently safe) without attempting Git or Orca adoption, creates a fresh task
