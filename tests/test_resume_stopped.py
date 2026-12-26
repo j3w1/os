@@ -403,7 +403,11 @@ class ResumeStoppedTests(unittest.TestCase):
 
     def test_release_issue_and_commit_waits_prove_merge_containment_and_fail_closed(self):
         import subprocess
-        from ce_release_waits import CLOSED_WITHOUT_MERGE_REASON, RETIRED_RELEASE_WAIT_REASON
+        from ce_release_waits import (
+            CLOSED_WITHOUT_MERGE_REASON,
+            RETIRED_RELEASE_WAIT_REASON,
+            is_release_wait_git_cmd,
+        )
 
         repo_dir = self.tmp / 'git-os'
         repo_dir.mkdir()
@@ -449,8 +453,10 @@ class ResumeStoppedTests(unittest.TestCase):
                 if reply is None:
                     return 1, '', 'gh unavailable'
                 return 0, json.dumps({'data': {'repository': {'issue': reply}}}), ''
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
-            return proc.returncode, proc.stdout, proc.stderr
+            if is_release_wait_git_cmd(args) and args[4] == str(repo_dir):
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+                return proc.returncode, proc.stdout, proc.stderr
+            raise AssertionError(f'Unexpected command: {args}')
 
         def set_installed(commit):
             self.release_json.write_text(json.dumps({
@@ -3543,10 +3549,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             live_terminals=working_terms,
             prepare_pane=lambda w, r, **kw: {'ok': True, 'terminal': dead_binding},
         )
-        sr_full.calibration_path = cal_path
         sr_full.pressure_reader = lambda: healthy_psi
         sr_full.monotonic = lambda: 300.0
-        sr_full.host = host
         with patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=sr._default_codex_route()):
             code_p, res_p = rs.prepare_watch_restart(self.lead_run, env=env_full, sr_env=sr_full)
         self.assertEqual((code_p, res_p.get('state')), (0, 'prepared'))

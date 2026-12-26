@@ -1476,26 +1476,25 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_leftover_sequenced_record_and_code_dependency_are_ignored(self):
         pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        (self.state_dir / 'issue-950.json').write_text(json.dumps({
-            'schema': start_ready.RECORD_SCHEMA,
-            'project': 'os',
-            'issue': 950,
-            'state': 'sequenced',
-            'code_dependency': pin,
-            'worktree': str(self.worktrees_root / 'os' / 'issue-950'),
-        }), encoding='utf-8')
+        p950 = self._write_record(950, state='sequenced')
+        p950.write_text(json.dumps({**json.loads(p950.read_text()), 'code_dependency': pin}), encoding='utf-8')
         p951 = self._write_record(951, state='failed_no_effect')
         p951.write_text(json.dumps({**json.loads(p951.read_text()), 'code_dependency': pin}), encoding='utf-8')
 
         unready = _gh_issue(950, 'Old sequenced issue', [])
-        env, _, launcher = self._build_env(gh_issues=[unready])
-        records = start_ready._read_state_records_readonly(env)
+        ready_951 = _gh_issue(951, 'Ready with leftover pin', ['ready'])
+        env_only, _, launcher = self._build_env(gh_issues=[unready])
+        records = start_ready._read_state_records_readonly(env_only)
         self.assertEqual([rec['issue'] for rec in records], [951])
-        selection = start_ready.select_ready_issues(env=env)
-        self.assertEqual(selection['eligible'], [])
-        code, res = start_ready.prepare_watch_start(self.lead_run, env=env)
+        self.assertEqual(start_ready.select_ready_issues(env=env_only)['eligible'], [])
+        code, res = start_ready.prepare_watch_start(self.lead_run, env=env_only)
         self.assertEqual((code, res['state']), (0, 'none'))
         launcher.assert_not_called()
+
+        env_both, _, _ = self._build_env(gh_issues=[unready, ready_951])
+        self.assertEqual([item['number'] for item in start_ready.select_ready_issues(env=env_both)['eligible']], [951])
+        chosen = start_ready._watch_candidate(start_ready._list_open_github_issues(env_both), {}, [], env_both)
+        self.assertEqual(chosen['number'], 951)
 
     def test_a_job_left_out_still_counts_in_the_overlap_and_dependency_checks(self):
         """Review a2.1 of #1304: a stuck job is no candidate, but its paths stay known."""
