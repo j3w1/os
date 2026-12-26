@@ -47,7 +47,7 @@ login = "alex@example.com"
 address = "dev.example.com"
 
 [gateway]
-# Switch the optional ce-edge gateway on or off. [bool: true or false]
+# This version requires the ce-edge gateway for deployment. [bool: true or false]
 enabled = false
 # Hostname of the optional ce-edge gateway machine. [name: DNS label or empty]
 host = "ce-edge"
