@@ -1979,7 +1979,7 @@ async function runUsageSummary(screenArg) {
       assert.deepEqual(await projects.locator('[data-row-kind="seat"] .pj-n > :first-child').allTextContents(),
         ['Analysts', 'Leads', 'Director']);
       assert.deepEqual(await projects.locator('[data-row-kind="seat"] .pj-tag').allTextContents(),
-        ['seat', 'seat', 'seat', 'seat']);
+        ['seat', 'seat', 'seat']);
       assert.equal(await projects.locator('[data-row-kind="unattributed"] .pj-n').innerText(), 'Unattributed');
       assert.equal(await projects.locator('[data-by-project-note]').innerText(),
         'Workers count toward the seat that dispatched them. Seat rows are not counted in projects.');

@@ -11,6 +11,7 @@ secret-shaped strings on purpose, to prove the redactor catches them.
 """
 from hashlib import sha256
 from io import BytesIO
+import os
 import pathlib
 import struct
 import subprocess
@@ -50,6 +51,17 @@ FIXED_BINARY_DIAGNOSTICS = {
 }
 FORBIDDEN_SUFFIXES = ('.zip', '.bundle', '.gz', '.key', '.pem', '.p12')
 FORBIDDEN_NAMES = ('auth.json', 'hosts.yml', 'config.yaml')
+ALLOWED_CONFIGS = {'.pod/config.yaml'}
+ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
+
+
+def allowed_symlink(rel: str, path: pathlib.Path) -> bool:
+    if rel != ALLOWED_SYMLINK[0]:
+        return False
+    try:
+        return os.readlink(path) == ALLOWED_SYMLINK[1]
+    except OSError:
+        return False
 
 
 def tracked_files():
@@ -57,7 +69,7 @@ def tracked_files():
     if rc.returncode == 0 and rc.stdout:
         return sorted(p for p in rc.stdout.split('\0') if p)
     return sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob('*')
-                  if p.is_file() and not SKIP & set(p.relative_to(ROOT).parts))
+                  if (p.is_symlink() or p.is_file()) and not SKIP & set(p.relative_to(ROOT).parts))
 
 
 def workbook_text(data):
@@ -227,11 +239,13 @@ def main() -> int:
     for rel in tracked_files():
         path = ROOT / rel
         if path.is_symlink():
-            bad.append(rel + ': unexpected symlink')
+            if not allowed_symlink(rel, path):
+                bad.append(rel + ': unexpected symlink')
             continue
         if not path.is_file():
             continue
-        if (path.suffix in FORBIDDEN_SUFFIXES or path.name in FORBIDDEN_NAMES
+        if (path.suffix in FORBIDDEN_SUFFIXES
+                or (path.name in FORBIDDEN_NAMES and rel not in ALLOWED_CONFIGS)
                 or (path.suffix == '.env' and not path.name.endswith('.env.example'))):
             bad.append(rel + ': file type that must never be released')
         if rel in PINNED_BINARIES:

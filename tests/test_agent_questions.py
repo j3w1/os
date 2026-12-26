@@ -460,8 +460,8 @@ class QuestionHookInstallTests(unittest.TestCase):
             legacy = dict(hook.settings()['hooks'][0], command=legacy_command)
             group = dict(hook.settings(), hooks=[owner, previous, legacy])
             claude.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))
-            codex.write_text('Keep this instruction.\nCE Dev managed questions (#450): Earlier wording.\n'
-                             'Keep this other instruction.\nCE Dev managed questions (#450): Duplicate wording.\n')
+            codex.write_text('Keep this instruction.\nOS managed questions (#450): Earlier wording.\n'
+                             'Keep this other instruction.\nOS managed questions (#450): Duplicate wording.\n')
             self.configure(home)
             groups = json.loads(claude.read_text())['hooks']['PreToolUse']
             self.assertEqual([item for group in groups for item in group['hooks']],

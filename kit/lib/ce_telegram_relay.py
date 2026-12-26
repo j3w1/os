@@ -1454,7 +1454,7 @@ def _label(value, limit) -> str:
     for ch in value:
         o = ord(ch)
         if o < 32 or o == 127 or 0x80 <= o < 0xa0 or 0x200b <= o <= 0x200f or 0x202a <= o <= 0x202e \
-                or 0x2066 <= o <= 0x2069 or o in (0x061c, 0x2028, 0x2029, 0xfeff):
+                or 0x2066 <= o <= 0x2069 or o in (0x061c, 0x2028, 0x2029, 0x2060, 0xfeff):
             raise _Bad('a label holds no control or bidirectional characters')
     return value
 

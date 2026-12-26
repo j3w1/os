@@ -561,17 +561,17 @@ class PreflightTests(unittest.TestCase):
             window = policy.parent / L.CERT_WINDOW_NAME
             host = dict(L.DEFAULT_SETTINGS, native_host='ce.autofill')
             with patch.object(L, '_root_owned', return_value=True):
-                for text in (pm.WINDOW_CLOSED, pm.window_text(['192.0.2.60']), pm.window_text(['fd00::5'])):
+                for text in (pm.WINDOW_CLOSED, pm.window_text(['192.168.99.20']), pm.window_text(['fd00::5'])):
                     with self.subTest(text):
                         window.write_bytes(text)
                         self.run_preflight(lay, settings=host)
                 (policy.parent / ('.' + L.CERT_WINDOW_NAME + '.0a1b.tmp')).write_text('{}')
                 self.run_preflight(lay, settings=host)        # an atomic write in progress
                 (policy.parent / ('.' + L.CERT_WINDOW_NAME + '.0a1b.tmp')).unlink()
-                for name, text in (('two hosts', pm.window_text(['192.0.2.60', 'nas.lan'])),
+                for name, text in (('two hosts', pm.window_text(['192.168.99.20', 'nas.lan'])),
                                    ('another key', json.dumps({'SSLErrorOverrideAllowed': True})),
                                    ('a second key', json.dumps({L.CERT_WINDOW_KEY: [], 'URLAllowlist': ['*']})),
-                                   ('not a list', json.dumps({L.CERT_WINDOW_KEY: '192.0.2.60'})),
+                                   ('not a list', json.dumps({L.CERT_WINDOW_KEY: '192.168.99.20'})),
                                    ('not json', 'nope')):
                     with self.subTest(name):
                         window.write_text(text if isinstance(text, str) else text.decode())
@@ -583,7 +583,7 @@ class PreflightTests(unittest.TestCase):
                 self.run_preflight(lay, settings=host)
                 # PR B review B6: a window that has held a host past its 60 s and the guard's grace stops the start;
                 # a closed one never does, however old.
-                window.write_bytes(pm.window_text(['192.0.2.60']))
+                window.write_bytes(pm.window_text(['192.168.99.20']))
                 old = time.time() - L.CERT_WINDOW_S - L.CERT_WINDOW_GRACE - 5
                 os.utime(window, (old, old))
                 self.refusal(lay, L.EXIT_EXTENSION, settings=host)

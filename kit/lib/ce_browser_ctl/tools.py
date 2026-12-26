@@ -79,7 +79,9 @@ async def _call(ctl, conn, params: dict, ident) -> dict:
             raise Refused('scope_refused', scope_error)
         if name not in policy.ALWAYS and name != 'browser_phone':
             ctl.certs.take_notice(session)       # a tab the certificate guard closed while this agent held the lease
-        if name in policy.CE_TOOL_NAMES:
+        if name == 'browser_phone':
+            result = await phone_tool(ctl, session, args, record)
+        elif name in policy.CE_TOOL_NAMES:
             result = await ce_tool(ctl, conn, name, args, ident)
         elif name in policy.ENGINE_TOOLS:
             result = await engine_tool(ctl, conn, name, args, ident, arrival)

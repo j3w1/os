@@ -1,0 +1,125 @@
+"""Exact single-symlink exception for root CLAUDE.md -> AGENTS.md in unpacking/secrets and commit-credit rules (#6)."""
+import support  # noqa: F401  (first: pins the test environment and sys.path)
+from support import ROOT, git, git_repo, tool
+
+from contextlib import redirect_stdout
+import io
+import os
+import pathlib
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ce_install as inst
+import ce_protected_tree as pt
+
+REFUSED_LINKS = (
+    ('another_name', 'OTHER.md', 'AGENTS.md'),
+    ('target_dot', 'CLAUDE.md', './AGENTS.md'),
+    ('target_other', 'CLAUDE.md', 'README.md'),
+    ('target_parent', 'CLAUDE.md', '../AGENTS.md'),
+    ('target_abs', 'CLAUDE.md', '/etc/passwd'),
+    ('subfolder', 'docs/CLAUDE.md', 'AGENTS.md'),
+)
+
+
+class ClaudeLinkTests(unittest.TestCase):
+    """Exact root CLAUDE.md -> AGENTS.md exception for ce_protected_tree, ce_install, check-secrets and AGENTS.md."""
+
+    def make_repo(self, files, *, symlink=None):
+        repo = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'repo'
+        git_repo(repo, files)
+        if symlink is not None:
+            rel, target = symlink
+            link = repo / rel
+            link.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, link)
+            git(repo, 'add', rel)
+            git(repo, 'commit', '-q', '-m', 'add ' + rel)
+        return repo
+
+    def test_unpack_and_install_with_and_without_link(self):
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/ce_demo.py': 'V = 1\n',
+                'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+                'kit/bin/omctl': '#!/usr/bin/env python3\nprint("ok")\n',
+                **{'docs/' + n: 'Policy\n' for n in inst._inventory.RUNTIME_POLICY_DOCUMENTS}}
+        for label, extra, symlink in (('link', {}, ('CLAUDE.md', 'AGENTS.md')), ('regular', {'CLAUDE.md': '@AGENTS.md\n'}, None)):
+            with self.subTest(label=label):
+                repo = self.make_repo({**base, **extra}, symlink=symlink)
+                os.chmod(repo / 'kit/bin/omctl', 0o755)
+                git(repo, 'add', 'kit/bin/omctl')
+                git(repo, 'commit', '-q', '--allow-empty', '-m', 'exec bit')
+                head = git(repo, 'rev-parse', 'HEAD').stdout.strip()
+                out = tmp / ('out-' + label)
+                chmods, real_chmod = [], os.chmod
+                with patch.object(pt.os, 'chmod', side_effect=lambda p, m, *a, **k: (chmods.append(pathlib.Path(p)), real_chmod(p, m, *a, **k))[1]):
+                    pt.materialize(repo, head, out, as_root=False)
+                self.assertEqual((out / 'CLAUDE.md').is_symlink(), symlink is not None)
+                if symlink is not None:
+                    self.assertEqual(os.readlink(out / 'CLAUDE.md'), 'AGENTS.md')
+                    self.assertNotIn(out / 'CLAUDE.md', chmods)
+                else:
+                    self.assertEqual((out / 'CLAUDE.md').read_bytes(), b'@AGENTS.md\n')
+                mode_before = stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode)
+                self.assertNotIn('CLAUDE.md', inst.source_files(out / 'kit'))
+                dest, bindir = tmp / ('inst-' + label), tmp / ('bin-' + label)
+                bindir.mkdir()
+                with (patch.object(inst, 'KIT', out / 'kit'), patch.object(inst, 'DEST', dest),
+                      patch.object(inst, 'ROLLBACK', tmp / ('rb-' + label)), patch.object(inst, 'BINDIR', bindir)):
+                    inst._sync_source('dev')
+                self.assertEqual((dest / 'lib/ce_demo.py').read_text(), 'V = 1\n')
+                self.assertFalse((dest / 'CLAUDE.md').exists() or (dest / 'CLAUDE.md').is_symlink())
+                self.assertEqual((out / 'AGENTS.md').read_bytes(), b'rules\n')
+                self.assertEqual(stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode), mode_before)
+
+    def test_materialize_and_check_secrets_accept_and_refuse_table(self):
+        scanner = tool('check-secrets')
+
+        def scan(root):
+            buf = io.StringIO()
+            with patch.object(scanner, 'ROOT', root), redirect_stdout(buf):
+                return scanner.main(), buf.getvalue()
+
+        ok_link = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        rc_link, out_link = scan(ok_link)
+        self.assertEqual(rc_link, 0, out_link)
+        self.assertIn('1 text files', out_link)
+
+        ok_reg = self.make_repo({'AGENTS.md': 'rules\n', 'CLAUDE.md': '@AGENTS.md\n'})
+        rc_reg, out_reg = scan(ok_reg)
+        self.assertEqual(rc_reg, 0, out_reg)
+        self.assertIn('2 text files', out_reg)
+
+        unpacked = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'unpacked'
+        unpacked.mkdir()
+        (unpacked / 'AGENTS.md').write_text('rules\n')
+        os.symlink('AGENTS.md', unpacked / 'CLAUDE.md')
+        self.assertEqual(scan(unpacked)[0], 0)
+        os.symlink('/nonexistent-target', unpacked / 'BAD.md')
+        rc_bad, out_bad = scan(unpacked)
+        self.assertEqual(rc_bad, 1, out_bad)
+        self.assertIn('BAD.md: unexpected symlink', out_bad)
+
+        for label, rel, target in REFUSED_LINKS:
+            with self.subTest(label=label):
+                repo = self.make_repo({'AGENTS.md': 'rules\n', 'README.md': 'hi\n'}, symlink=(rel, target))
+                head = git(repo, 'rev-parse', 'HEAD').stdout.strip()
+                out = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'mat'
+                with self.assertRaises(pt.Unverified):
+                    pt.materialize(repo, head, out, as_root=False)
+                self.assertFalse(out.exists())
+                rc, text = scan(repo)
+                self.assertEqual(rc, 1, text)
+                self.assertIn(rel + ': unexpected symlink', text)
+
+    def test_agents_md_holds_commit_credit_rule(self):
+        text = (ROOT / 'AGENTS.md').read_text()
+        for phrase in ('Co-authored-by: Codex <noreply@openai.com>', 'Assisted-by: Antigravity (Gemini 4 Neon)',
+                       'Claude', 'squash', 'email address'):
+            self.assertIn(phrase, text)
+
+
+if __name__ == '__main__':
+    unittest.main()

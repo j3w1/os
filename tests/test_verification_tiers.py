@@ -646,3 +646,7 @@ class InversionRegressionTests(unittest.TestCase):
         for paths in (['README.md'], ['docs/build/REBUILD.md'], []):
             with self.subTest(paths=paths):
                 self.assertIn('test_unknown', planner.guide_tests(self.root, paths))
+
+
+if __name__ == '__main__':
+    unittest.main()

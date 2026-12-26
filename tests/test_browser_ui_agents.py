@@ -593,7 +593,7 @@ class AgentsRouteTests(tbu.Harness):
 
     async def test_encoded_slash_colon_and_long_agent_ids_load_cold_on_real_server(self):
         # R2 (a11.3, a9.6): full board ids containing / and : and 194-char ids load cold with no truncation.
-        base = 'orca:/home/j3w1/worktrees/os/' + 'a' * 131 + ':tab_01:'
+        base = 'orca:/home/j3w1/worktrees/os/' + 'a' * 142 + ':tab_01:'
         id_a = base + 'leaf_alpha00001'
         id_b = base + 'leaf_beta_00002'
         self.assertEqual(len(id_a), 194)
@@ -836,7 +836,7 @@ assert.equal(staleOut.data.director.since, '16:18');
 
     def test_r2_full_194_char_ids_and_encoded_slash_colon_roundtrip(self):
         run_agents_node(self, r"""
-const base = 'orca:/home/j3w1/worktrees/os/' + 'a'.repeat(131) + ':tab_01:';
+const base = 'orca:/home/j3w1/worktrees/os/' + 'a'.repeat(142) + ':tab_01:';
 const idA = base + 'leaf_alpha00001';
 const idB = base + 'leaf_beta_00002';
 assert.equal(idA.length, 194);
@@ -1805,7 +1805,7 @@ class AgentsRealServerChromiumTests(tbu.Harness):
 
         now = 1796285880  # 2026-12-03T16:18:00+08:00
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'snapshot_at': '2026-12-03T16:18:00+08:00', 'stale': False}
-        base194 = 'orca:/home/j3w1/worktrees/os/' + 'a' * 131 + ':tab_01:'
+        base194 = 'orca:/home/j3w1/worktrees/os/' + 'a' * 142 + ':tab_01:'
         long_a = base194 + 'leaf_alpha00001'
         long_b = base194 + 'leaf_beta_00002'
         long_han = board._orca_agent_id('/home/j3w1/worktrees/os/' + '汉' * 180, 'tab:leaf')

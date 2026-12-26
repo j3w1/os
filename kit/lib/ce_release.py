@@ -142,6 +142,7 @@ BROWSER_LOADED = (
     ('lib/ce_core.py', (_CONTROLLER, _TLS)),
     ('lib/ce_settings.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
     (str(inst.BROWSER_POLICY), (_CONTROLLER, _TLS)),
+    ('lib/ce_roles_thin.py', (_CONTROLLER,)),
     ('lib/ce_tailnet.py', (_CONTROLLER,)),
     ('lib/ce_admin_store.py', (_CONTROLLER,)),
     ('templates/ce-browser-tls-renew.service', (_RENEW,)), ('templates/ce-browser-tls-renew.timer', (_TIMER,)),

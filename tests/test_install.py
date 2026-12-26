@@ -365,8 +365,8 @@ class ShellConfigurationTests(unittest.TestCase):
 
         existing = ['example-lib', 'pod', 'theme', 'mine']
         for repos, expected in ((existing, existing),
-                                (existing + ['theme'], existing + ['theme']),
-                                (existing + ['theme', 'theme'], existing + ['theme'])):
+                                (existing + ['extra'], existing + ['extra']),
+                                (existing + ['extra', 'extra'], existing + ['extra'])):
             with self.subTest(repos=repos), patch.object(inst, 'CONFIG') as cfg, \
                     patch.object(inst, 'config', return_value=copy.deepcopy({'repos': repos})):
                 cfg.exists.return_value = True
@@ -1688,7 +1688,7 @@ class BrowserStagingTests(unittest.TestCase):
 
         stale = '/usr/local/lib/ce-devbox/browser/extension'
         installed = '/usr/local/lib/ce-dev/browser/extension'
-        phones = [{'id': 'phone', 'address': '198.51.100.52', 'port': 5900, 'password_id': 'p1'}]
+        phones = [{'id': 'phone', 'address': '100.64.0.52', 'port': 5900, 'password_id': 'p1'}]
         main_doc = {'schema': 1, 'extension': stale, 'native_host': 'com.example.ce_browser', 'phones': phones}
 
         with tempfile.TemporaryDirectory() as tmp:

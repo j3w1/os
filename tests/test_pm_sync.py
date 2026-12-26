@@ -245,7 +245,7 @@ class Present(Harness):
     def test_unsynced_changes_write_nothing(self):
         self.sync()
         self.account.update(totp={'seed': None, 'auto': False}, site='https://other.test/',
-                            cert_exceptions=[{'host': '192.0.2.57'}], revision=9, last_use={'at': NOW})
+                            cert_exceptions=[{'host': '192.168.99.1'}], revision=9, last_use={'at': NOW})
         self.account['history'].append(entry(50, SECOND))
         self.mark()
         self.assertEqual(self.sync()['outcome'], 'unchanged')

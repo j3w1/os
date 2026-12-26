@@ -101,7 +101,6 @@ def os_version_key(version: str | None) -> tuple[int, ...]:
     major, minor, patch = map(int, version.removeprefix('v').split('.'))
     return (0 if (major, minor) == (5, 0) else 1, major, minor, patch)
 
-
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
         import ce_process_tree
@@ -341,11 +340,14 @@ def edge_call(op, params, *, check=False, argv=None, env=None, timeout=120):
                     out.extend(chunk)
                     if len(out) > EDGE_LIMIT or time.monotonic() >= deadline:
                         break
-            except subprocess.TimeoutExpired:
+            except (OSError, subprocess.TimeoutExpired):
                 pass
             finally:
                 if proc.poll() is None:
-                    proc.kill()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
     raise ValueError('Gateway outcome unknown. Read back routes before retrying.')
 
 

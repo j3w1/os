@@ -37,7 +37,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
 
     def start_controller(self):
         config = Config(state=self.root, home=self.root, phone=True,
-                        fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111'))
+                        fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111'))
         self.ctl = Controller(config, log_fn=lambda _: None)
         self.dev, self.fold = self.ctl.phone, self.ctl.fold
         self.view = PhoneView(self.ctl)
@@ -615,7 +615,7 @@ class PhoneRoutesHTTPTests(Harness):
 
     async def test_authenticated_fold_quality_cas_is_independent_of_route_enrollment_and_lease(self):
         ctl = Controller(Config(state=self.tmp, home=self.tmp, phone=True,
-                                fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')),
+                                fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')),
                          log_fn=lambda _: None)
         ctl.fold.adb = SimpleNamespace(paired=Mock(return_value=True), generation=Mock(return_value='adb'),
                                        stop=Mock(), interrupt=Mock())
@@ -669,7 +669,7 @@ class PhoneRoutesHTTPTests(Harness):
 
     async def test_fold_frame_requests_require_enrolled_session_and_scope_before_touching_producer(self):
         ctl = Controller(Config(state=self.tmp, home=self.tmp, phone=True,
-                                fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')),
+                                fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')),
                          log_fn=lambda _: None)
         ctl.fold.adb = SimpleNamespace(paired=Mock(return_value=True), generation=Mock(return_value='adb'),
                                        stop=Mock(), interrupt=Mock())
@@ -728,7 +728,7 @@ class PhoneRoutesHTTPTests(Harness):
         self.assertEqual(PhoneRoutes(store_path).vnc_quality(FOLD), 'mq')
 
         ctl = Controller(Config(state=self.tmp, home=self.tmp, phone=True,
-                                fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')),
+                                fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')),
                          log_fn=lambda _: None)
         async def adb_shell(command, *, before_dispatch, **options):
             await adb_admit(before_dispatch, **options)
@@ -852,7 +852,7 @@ class PhoneRoutesHTTPTests(Harness):
 
     def _make_fold_ctl(self):
         ctl = Controller(Config(state=self.tmp, home=self.tmp, phone=True,
-                                fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')),
+                                fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')),
                          log_fn=lambda _: None)
         ctl.fold.adb = SimpleNamespace(
             paired=Mock(return_value=True), generation=Mock(return_value=('adb', 1)),

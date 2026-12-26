@@ -10,7 +10,7 @@ import {
 
 const [origin, scenario] = process.argv.slice(2);
 const list = '/previews';
-const detail = list + '/example-pr41';
+const detail = list + '/app-pr41';
 const maxId = 'p' + '0123456789'.repeat(3) + 'abcdefghi';
 const maxHost = 'h' + '0123456789'.repeat(6) + 'ab.dev.example.com';
 const maxProject = 'Repo' + '0123456789'.repeat(7) + 'abcdef';

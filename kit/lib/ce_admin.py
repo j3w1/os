@@ -2551,6 +2551,8 @@ class Admin:
             observed = outcome
             if result is not None:
                 self._store_result(op_id, n, result)
+            if o.get('capability') == 'git.push':  # A released ref-only step cannot prove this push.
+                observed = None
             current = o['steps'][-1]
             current.update(state='succeeded' if ok else 'failed', settled_at=c.iso_now().isoformat(),
                            service_result=service_result, outcome=observed)

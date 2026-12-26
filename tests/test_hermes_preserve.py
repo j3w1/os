@@ -1722,17 +1722,22 @@ class PersonaSeedTests(unittest.TestCase):
         return soul.read_text(), 'SOUL.md' in result['seeded']
 
     def test_an_unedited_earlier_seed_follows_the_current_seed_and_an_edit_is_kept(self):
+        import hashlib
+
         current = (self.templates / 'SOUL.md').read_text()
-        for text in (None, self.OLDEST, self.OLDEST + '\n\n', 'Upstream default soul.'):
-            with self.subTest(text=text and text[:24]):
-                if text is None and (self.root / 'home/SOUL.md').exists():
-                    (self.root / 'home/SOUL.md').unlink()
-                soul, seeded = self.persona(text)
-                self.assertEqual((soul, seeded), (current, True))
-        edited = self.OLDEST + ' Also: the owner wrote this line.'
-        soul, seeded = self.persona(edited)
-        self.assertEqual((soul, seeded), (edited, False))
-        self.assertEqual(self.persona(current), (current, False))  # the current seed is never rewritten
+        # Public fixtures have different bytes from the historical installed personas.
+        digest = hashlib.sha256(self.OLDEST.strip().encode()).hexdigest()
+        with patch.object(self.state, 'PRIOR_SEEDS', self.state.PRIOR_SEEDS | {digest}):
+            for text in (None, self.OLDEST, self.OLDEST + '\n\n', 'Upstream default soul.'):
+                with self.subTest(text=text and text[:24]):
+                    if text is None and (self.root / 'home/SOUL.md').exists():
+                        (self.root / 'home/SOUL.md').unlink()
+                    soul, seeded = self.persona(text)
+                    self.assertEqual((soul, seeded), (current, True))
+            edited = self.OLDEST + ' Also: the owner wrote this line.'
+            soul, seeded = self.persona(edited)
+            self.assertEqual((soul, seeded), (edited, False))
+            self.assertEqual(self.persona(current), (current, False))  # the current seed is never rewritten
 
     def test_a_link_in_the_personas_place_is_never_followed_or_replaced(self):
         target = self.root / 'elsewhere.md'
@@ -1767,7 +1772,15 @@ class PersonaSeedTests(unittest.TestCase):
         import hashlib
         current = hashlib.sha256((self.templates / 'SOUL.md').read_text().strip().encode()).hexdigest()
         self.assertNotIn(current, self.state.PRIOR_SEEDS)
-        self.assertIn(hashlib.sha256(self.OLDEST.encode()).hexdigest(), self.state.PRIOR_SEEDS)
+        self.assertEqual(self.state.PRIOR_SEEDS, {
+            'd01e5384696c51d4d069f28adc801ea04cfa29bb1aa84a10f00f178fbd30c132',
+            '098a52fe6f05e95f44e25e918f95f13c1291062dd99902bcc2d649722fbc36a9',
+            'bcb6b5c2ef05fbf099d2415a0b769dff4c6d101bef4d2d0495bd3e70aa804bae',
+            'eb6a9f12782f05b03020eb76bf8159b08c268bb006b07677e9828eb2ab380aac',
+            '96de0347b2e716354ab831a367074f774912cfc863511bf9bec008035d6029ad',
+            'adf5545a1c590f93827affa649861b240285aa42ded84086916c6493ad57aa31',
+            'cf682e89d8eddf1747c7c1ced1826efc619931e53c06a55b09e24e5ade0bb0c3',
+        })
         self.assertTrue(all(len(d) == 64 and int(d, 16) >= 0 for d in self.state.PRIOR_SEEDS))
 
 if __name__ == '__main__':

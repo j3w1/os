@@ -966,7 +966,8 @@ class FixtureTests(unittest.TestCase):
 
     def test_a_fixture_allows_only_its_programs_inside_its_block(self):
         got = run_child('''
-            launch = lambda: subprocess.run(['/usr/lib/chromium/chromium', '--version'])
+            # Keep the stubbed launch independent of any system browser symlink.
+            launch = lambda: subprocess.run(['/usr/lib/fixture/chromium', '--version'])
             before = outcome(launch)['result']
             with g.fixture('chromium', reason='headless Chromium with a temporary profile'):
                 inside = outcome(launch)['result']

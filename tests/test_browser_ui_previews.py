@@ -616,7 +616,13 @@ class PreviewsChromium(tbu.Harness):
             'steps': [], 'build': [],
         })
         fixture = json.loads((support.ROOT / 'tests/fixtures/ui-v3/fixtures.json').read_text())['previews']
-        rows = fixture['items']
+        # Keep the registry routes used by previews.mjs with the matching lifetimes and ports.
+        items = {row['id']: row for row in fixture['items']}
+        rows = [
+            dict(items['preview-1'], id='ce-preview-smoke', hostname='ce-preview-smoke.dev.example.com', project='os'),
+            dict(items['preview-2'], id='app-pr41', hostname='pr-41.dev.example.com', project='example.com'),
+            items['preview-3'], items['preview-4'],
+        ]
         fixture_now = dt.datetime.fromisoformat(fixture['clock'])
         now = dt.datetime.fromisoformat('2026-12-03T16:18:00+08:00')
         # The selection fixture fills the shared bar and tabs.
@@ -701,7 +707,7 @@ class PreviewsChromium(tbu.Harness):
             obs_edge = (now - dt.timedelta(minutes=3)).isoformat()
             fail_since = (now - dt.timedelta(minutes=2)).isoformat()
             rec_by_id = {r['id']: fixture_record(r) for r in rows[:2]}
-            rec_pr41 = rec_by_id['example-pr41']
+            rec_pr41 = rec_by_id['app-pr41']
             rec_smoke = rec_by_id['ce-preview-smoke']
             storage_available = base / 'monitor-storage-available.json'
             ce_monitor.publish_monitor_storage(

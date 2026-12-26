@@ -579,7 +579,7 @@ def check_rows(*, monitor=False, full=False, auth=False, edge=False):
         try:
             summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
         except (OSError, ValueError):
-            add('NOT_TESTED', 'edge:reachable', 'Gateway unavailable.')
+            add('WARN', 'edge:reachable', 'the gateway did not answer')
         else:
             for check, code in summary['checks'].items():
                 add('NOT_TESTED' if code is None else 'WARN' if code else 'PASS', 'edge:'+check,
