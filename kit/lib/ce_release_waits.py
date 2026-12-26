@@ -100,7 +100,7 @@ def issue_merge_graphql_args(repository, number):
         f'query {{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ '
         f'issue(number: {number}) {{ '
         'number state '
-        'closedByPullRequestsReferences(first: 20) { '
+        'closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { '
         'totalCount nodes { merged mergeCommit { oid } repository { nameWithOwner } } '
         '} '
         'timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { '

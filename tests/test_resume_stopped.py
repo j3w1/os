@@ -440,6 +440,7 @@ class ResumeStoppedTests(unittest.TestCase):
             if args[:3] == ['gh', 'api', 'graphql']:
                 self.assertEqual(len(args), 5)
                 self.assertEqual(args[3], '-f')
+                self.assertIn('closedByPullRequestsReferences(first: 20, includeClosedPrs: true)', args[4])
                 match = re.search(r'issue\(number:\s*(\d+)\)', args[4])
                 self.assertIsNotNone(match)
                 num = int(match.group(1))

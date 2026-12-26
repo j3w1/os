@@ -17908,6 +17908,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             if argv[:3] == ['gh', 'api', 'graphql']:
                 self.assertEqual(len(argv), 5)
                 self.assertEqual(argv[3], '-f')
+                self.assertIn('closedByPullRequestsReferences(first: 20, includeClosedPrs: true)', argv[4])
                 match = re.search(r'issue\(number:\s*(\d+)\)', argv[4])
                 self.assertIsNotNone(match)
                 num = int(match.group(1))
