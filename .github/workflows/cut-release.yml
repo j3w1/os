@@ -44,7 +44,7 @@ defaults:
 
 jobs:
   resolve:
-    name: Select green main commit and next version
+    name: Select green main commit and require it to match the dispatch for publication
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -97,6 +97,18 @@ jobs:
             --first-number 630 \
             --require-main-ref \
             --github-output "$GITHUB_OUTPUT"
+      # GitHub signs the dispatch commit, regardless of the ref checked out by the build.
+      - name: Require the selected commit to match GitHub's build proof
+        id: check_provenance
+        env:
+          SELECTED: ${{ steps.select.outputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" != true && "$SELECTED" != "$GITHUB_SHA" ]]; then
+            echo "::error::The newest green commit is $SELECTED. Cut started on main at $GITHUB_SHA. Wait for its checks to pass and start Cut release again."
+            exit 1
+          fi
 
   build:
     name: Build and verify os-0.6.N.tar.gz

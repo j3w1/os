@@ -710,6 +710,22 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('publish-prerelease', raw)
         self.assertIn('--expected-commit "$PREV_SHA"', raw)
 
+    def test_cut_only_publishes_the_commit_github_will_attest(self):
+        steps = self._load_workflow('cut-release.yml')['jobs']['resolve']['steps']
+        step = next(s for s in steps if s.get('id') == 'check_provenance')
+        self.assertEqual(step['env'], {'SELECTED': '${{ steps.select.outputs.sha }}',
+                                       'DRY_RUN': '${{ inputs.dry_run }}'})
+        for selected, dry_run, allowed in ((SHA_A, 'false', True), (SHA_B, 'false', False),
+                                          (SHA_B, 'true', True), ('', 'false', False)):
+            with self.subTest(selected=selected, dry_run=dry_run):
+                result = subprocess.run(['bash', '-c', step['run']], text=True, capture_output=True,
+                                        env={'GITHUB_SHA': SHA_A, 'SELECTED': selected, 'DRY_RUN': dry_run})
+                self.assertEqual(result.returncode == 0, allowed)
+                if not allowed:
+                    self.assertIn(SHA_A, result.stdout)
+                    self.assertIn(selected, result.stdout)
+                    self.assertIn('start Cut release again', result.stdout)
+
     def test_ship_release_workflow_permissions_and_attestation_check(self):
         wf = self._load_workflow('ship-release.yml')
         self.assertEqual(set(self._on_block(wf).keys()), {'workflow_dispatch'})
