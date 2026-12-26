@@ -171,7 +171,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_stale_pre_rename_extension_is_reconciled_preserving_unrelated_settings_for_main(self):
         with Home() as home:
-            phones = [{'id': 'phone', 'address': '198.51.100.52', 'port': 5900, 'password_id': 'p1'}]
+            phones = [{'id': 'phone', 'address': '100.64.0.52', 'port': 5900, 'password_id': 'p1'}]
             main_doc = {'schema': 1, 'extension': B.LEGACY_EXTENSION,
                         'native_host': 'com.example.ce_browser', 'phones': phones}
             self.settings(main_doc)

@@ -489,7 +489,7 @@ class BrokerAudience(unittest.TestCase):
             'pm.purge': writers,                                 # #289: every writer may purge
             'pm.cert': writers | {'controller'}, 'pm.cert_check': {'controller', 'owner_ui'},
             'pm.cert_window': {'controller', 'owner_ui'}})
-        self.assertEqual(b.SERVED_MODES, {*b.RUNTIME_MODES, 'CE BROWSER CONTROLLER'})
+        self.assertEqual(b.SERVED_MODES, {*b.RUNTIME_MODES, 'CE BROWSER CONTROLLER', 'NEIGHBOUR CONTROLLER'})
         self.assertEqual(b.OWNER_AGENT_MODE, ce_context.classify('0::/ce.slice/ce-workloads.slice/ce-admin-fixture.service', 0, 1000))
         self.assertEqual(b.OWNER_MODES, {b.OWNER_MODE, b.OWNER_AGENT_MODE})
         self.assertEqual(set(s.OWNER_MODES), set(b.OWNER_MODES))   # the shell guard and the broker agree

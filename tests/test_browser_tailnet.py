@@ -10,7 +10,7 @@ import support  # noqa: F401
 from ce_browser_ctl.tailnet import TailnetDialTimeout, TailnetTargetRefused, open_tailnet, ping_tailnet
 
 
-ADDRESS = '198.51.100.20'
+ADDRESS = '100.64.0.20'
 PORT = 5555
 WAIT = 3
 UPGRADE = (b'HTTP/1.1 101 Switching Protocols\r\n'
@@ -57,7 +57,7 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
             b'Host: local-tailscaled.sock\r\n'
             b'Connection: upgrade\r\n'
             b'Upgrade: ts-dial\r\n'
-            b'Dial-Host: 198.51.100.20\r\n'
+            b'Dial-Host: 100.64.0.20\r\n'
             b'Dial-Port: 5555\r\n'
             b'Dial-Network: tcp\r\n'
             b'Content-Length: 0\r\n\r\n'
@@ -71,18 +71,18 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ping_uses_the_configured_tailnet_peer_and_accepts_only_its_reply(self):
         for payload, expected in (
-            (b'{"IP":"198.51.100.20","NodeIP":"198.51.100.20","LatencySeconds":0.0352}', 35.2),
-            (b'{"IP":"198.51.100.20","Err":"timeout","LatencySeconds":0}', None),
-            (b'{"IP":"198.51.100.20","NodeIP":"198.51.100.21","LatencySeconds":0.03}', None),
-            (b'{"IP":"198.51.100.20","LatencySeconds":true}', None),
-            (b'{"IP":"198.51.100.20","LatencySeconds":1e999}', None),
+            (b'{"IP":"100.64.0.20","NodeIP":"100.64.0.20","LatencySeconds":0.0352}', 35.2),
+            (b'{"IP":"100.64.0.20","Err":"timeout","LatencySeconds":0}', None),
+            (b'{"IP":"100.64.0.20","NodeIP":"100.64.0.21","LatencySeconds":0.03}', None),
+            (b'{"IP":"100.64.0.20","LatencySeconds":true}', None),
+            (b'{"IP":"100.64.0.20","LatencySeconds":1e999}', None),
         ):
             with self.subTest(payload=payload):
                 check = Mock()
                 ping = asyncio.create_task(ping_tailnet(ADDRESS, path=self.path, before_dispatch=check))
                 peer, daemon = await asyncio.wait_for(self.connections.get(), WAIT)
                 self.assertEqual(await asyncio.wait_for(peer.readuntil(b'\r\n\r\n'), WAIT), (
-                    b'POST /localapi/v0/ping?ip=198.51.100.20&type=TSMP HTTP/1.1\r\n'
+                    b'POST /localapi/v0/ping?ip=100.64.0.20&type=TSMP HTTP/1.1\r\n'
                     b'Host: local-tailscaled.sock\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
                 ))
                 check.assert_called_once_with()

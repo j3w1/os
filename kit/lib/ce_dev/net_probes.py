@@ -1,7 +1,7 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
 import json, os, pathlib, socket, subprocess
 
-from ce_core import edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
+from ce_core import EDGE_SSH, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
 
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
@@ -397,11 +397,37 @@ def _ssh_identity(host) -> bool:
                for line in lines if line.split())
 
 
+EDGE_SSH_CONFIG = pathlib.Path('/etc/ce-edge/client.conf')
+
+
+def _gateway_identity_readable() -> bool:
+    """Whether this context can read the configured gateway SSH entry and its IdentityFile (never reads key content)."""
+    import ce_admin_setup
+    try:
+        if not EDGE_SSH_CONFIG.is_file():
+            return False
+        found = ce_admin_setup.ssh_host(EDGE_SSH_CONFIG.read_text(encoding='utf-8'), EDGE_SSH[-1])
+    except (OSError, UnicodeDecodeError, ce_admin_setup.Skip):
+        return False
+    identity = found.get('identityfile')
+    if not identity:
+        return False
+    path = (HOME / identity[2:]) if identity.startswith('~/') else pathlib.Path(identity)
+    try:
+        return path.is_file() and os.access(path, os.R_OK)
+    except OSError:
+        return False
+
+
 def edge_checks():
     try:
         checks = edge_summary(edge_call)['checks']
-    except (OSError, ValueError):
+    except OSError:
         return Probe('edge', NA, 'gateway status unavailable')
+    except ValueError:
+        if not _gateway_identity_readable():
+            return Probe('edge', NA, 'gateway status unavailable')
+        return Probe('edge', FAIL, 'the gateway did not answer', data={'link': 'down'})
     vals = {key: None if rc is None else str(rc) for key, rc in checks.items()}
     rows = [('unknown' if v is None else 'pass' if v == '0' else 'fail', k, '') for k, v in vals.items()]
     level = FAIL if '1' in vals.values() else NA if None in vals.values() else OK

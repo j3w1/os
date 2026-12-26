@@ -122,6 +122,9 @@ takeover path. Check on these events only.
   base with the committed candidate. To reuse the installed matcher, run
   `python3 /usr/local/lib/ce-dev/lib/ce_review_risk.py BASE CANDIDATE --first-review standard` for an issue
   with verified Standard labels. Use `complex` or `unproved` in place of `standard` when applicable.
+  When no label decision was recorded for that commit, review intake falls back to the issue's verified GitHub
+  label tier (`ce_roles_thin.coordinator_issue_tier`), failing closed to `unproved` (`review-deep` required)
+  when unreadable.
   If you recognize new complexity, still record `pod record --decision 'Coordinator review requires review-deep: FULL_COMMIT REASON'`.
   This applies to every new scope on that commit.
 - Keep each path's first eligible profile for corrections, including removal and restoration. Use separate

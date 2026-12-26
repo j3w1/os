@@ -52,13 +52,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='omctl tasks operation')
     parser.add_argument('action', choices=('request', 'show', 'capabilities'))
     parser.add_argument('id', nargs='?')
-    parser.add_argument('--preview', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     if (args.action == 'show') != bool(args.id):
         parser.error('show takes one exact operation id; request/capabilities take no positional input')
-    if args.preview and args.action != 'request':
-        parser.error('--preview applies only to request')
     sender = {'handle': os.environ.get('ORCA_TERMINAL_HANDLE'), 'pane': os.environ.get('ORCA_PANE_KEY')}
     request = {'v': 1, 'op': 'operation.' + args.action, 'sender': sender}
     if args.action == 'show':
@@ -73,24 +70,19 @@ def main(argv=None):
         try:
             payload = json.loads(raw, object_pairs_hook=no_duplicates)
             if (not isinstance(payload, dict)
-                    or set(payload) - {'capability', 'args', 'client_ref', 'authority', 'ephemeral', 'preview'}
-                    or {'capability', 'args', 'client_ref', 'authority'} - set(payload)
-                    or ('preview' in payload and payload['preview'] is not True)):
+                    or set(payload) - {'capability', 'args', 'client_ref', 'authority', 'ephemeral'}
+                    or {'capability', 'args', 'client_ref', 'authority'} - set(payload)):
                 raise ValueError('shape')
             caps.get(payload['capability'])
         except (ValueError, TypeError, RecursionError, PeerRefusal):
-            parser.error('stdin must hold capability, args, client_ref and authority, with optional ephemeral or '
-                         'preview:true, for an existing typed row')
+            parser.error('stdin must hold capability, args, client_ref and authority, with optional ephemeral, '
+                         'for an existing typed row')
         request.update(payload)
-        if args.preview:
-            request['preview'] = True
     try:
         reply = exchange(SOCKET, request, timeout=180)
     except (OSError, ValueError):
         reply = {'ok': False, 'error': 'operation_unavailable',
-                 'message': ('No answer from OS while previewing; nothing was recorded or sent.'
-                             if request.get('preview') is True else
-                             'The operation reply is unknown; retry the same request and client_ref, never a new action.')}
+                 'message': 'The operation reply is unknown; retry the same request and client_ref, never a new action.'}
     if args.json:
         print(json.dumps(reply, ensure_ascii=False))
     elif reply.get('ok'):

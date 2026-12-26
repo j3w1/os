@@ -177,11 +177,11 @@ class PKI:
 
 
 #: This machine's own tailnet addresses in the fake status, and what enable records from them (with loopback).
-SELF_IPS = ['198.51.100.33', 'fd7a:115c:a1e0::7']
+SELF_IPS = ['100.64.0.33', 'fd7a:115c:a1e0::7']
 OWN = SELF_IPS + ['127.0.0.1', '::1']
 #: The kit's other machine on this tailnet, and the owner's phone, which is never refused.
-EDGE_IPS = ['198.51.100.50', '2001:db8::50']
-PHONE = '198.51.100.52'
+EDGE_IPS = ['100.64.0.50', '2001:db8::50']
+PHONE = '100.64.0.52'
 PEERS = {'ce-edge': EDGE_IPS}
 UNITS = ('ce-browser-tls.socket', 'ce-browser-tls.service', 'ce-browser-tls-renew.timer', 'ce-browser-tls-renew.service')
 EDGE_SIGN = V.edge_sign
@@ -476,12 +476,12 @@ class ViewerTests(Base):
         code, out = self.run_main('status')
         self.assertEqual(code, 0, out)
         self.assertIn('Own addresses      ' + ', '.join(OWN) + ' (requests from this machine itself are refused)', out)
-        self.state(status_doc(ips=SELF_IPS + ['198.51.100.34']))
+        self.state(status_doc(ips=SELF_IPS + ['100.64.0.34']))
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn("this machine's own address 198.51.100.34 not recorded", out)
+        self.assertIn("this machine's own address 100.64.0.34 not recorded", out)
         self.run_main('enable', 'apply')
-        self.assertEqual(json.loads(self.settings.read_text())['self_addresses'], OWN + ['198.51.100.34'])
+        self.assertEqual(json.loads(self.settings.read_text())['self_addresses'], OWN + ['100.64.0.34'])
         self.assertEqual(self.run_main('status')[0], 0)
 
     def test_enable_records_the_kits_other_machines_and_never_the_owners_other_devices(self):
@@ -505,13 +505,13 @@ class ViewerTests(Base):
 
     def test_a_new_address_of_ce_edge_needs_enable_and_an_earlier_one_stays_refused(self):
         self.run_main('enable', 'apply')
-        self.state(status_doc(edge=['198.51.100.51']))
+        self.state(status_doc(edge=['100.64.0.51']))
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn('ce-edge has address(es) 198.51.100.51 not recorded', out)
+        self.assertIn('ce-edge has address(es) 100.64.0.51 not recorded', out)
         self.run_main('enable', 'apply')
         self.assertEqual(json.loads(self.settings.read_text())['refused_peers']['ce-edge'],
-                         EDGE_IPS + ['198.51.100.51'])
+                         EDGE_IPS + ['100.64.0.51'])
         self.assertEqual(self.run_main('status')[0], 0)
 
     def test_settings_of_an_earlier_enable_say_plainly_that_the_ui_refuses_everything_and_enable_adds_the_peers(self):
@@ -560,13 +560,13 @@ class ViewerTests(Base):
     def test_the_owner_s_own_settings_are_kept(self):
         self.settings.write_text(json.dumps({'schema_version': 1, 'owner_login': 'chosen@example.com', 'origin': None,
                                              'port': 8444, 'frame_ancestors': ['https://meta.tail0000.ts.net'],
-                                             'self_addresses': ['198.51.100.47'], 'refused_peers': {}}))
+                                             'self_addresses': ['100.64.0.47'], 'refused_peers': {}}))
         os.chmod(self.settings, 0o644)
         self.run_main('enable', 'apply')
         doc = json.loads(self.settings.read_text())
         self.assertEqual((doc['owner_login'], doc['port'], doc['origin'], doc['frame_ancestors'], doc['self_addresses']),
                          ('chosen@example.com', 8444, 'https://' + HOST + ':8444', ['https://meta.tail0000.ts.net'],
-                          ['198.51.100.47'] + OWN), 'an address the owner added stays; this machine\'s are added')
+                          ['100.64.0.47'] + OWN), 'an address the owner added stays; this machine\'s are added')
         self.assertEqual(self.writes(), [['serve', '--bg', '--https=8444', 'unix:/run/ce-browser-api/ui.sock']])
 
     def test_a_port_changed_after_the_first_enable_moves_the_viewer_on_the_next_enable(self):
@@ -909,7 +909,7 @@ class InstanceViewerTests(NameBase):
     def test_named_enable_updates_refused_peers_without_ordering(self):
         self.configure_name()
         before = self.serve(), list(self.orders)
-        edge_address = '198.51.100.40'
+        edge_address = '100.64.0.40'
         status = self.state()['status']
         status['CertDomains'] = None
         status['Peer']['new-edge-address'] = {'HostName': 'ce-edge', 'TailscaleIPs': [edge_address]}
@@ -1647,7 +1647,7 @@ class LifecycleCorrectionTests(NameBase):
         self.dns[(V.RESOLVERS[1], 'A')] = self.dns[(V.RESOLVERS[1], 'AAAA')] = 'fail'
         self.dns[(V.RESOLVERS[0], 'AAAA')] = ('NOERROR', [SELF_IPS[1]])
         plan = self.run_main('enable')[1]
-        self.assertIn('tailnet (198.51.100.33, fd7a:115c:a1e0::7)', plan)
+        self.assertIn('tailnet (100.64.0.33, fd7a:115c:a1e0::7)', plan)
         self.assertIn('try public DNS again through 1.1.1.1', plan)
         self.run_main('enable', 'apply')
         self.assertTrue(self.forwarding())
@@ -2132,7 +2132,7 @@ class NameStatusTests(NameBase):
                      '  Terminator         ce-browser-tls.socket enabled, active; ce-browser-tls.service disabled, '
                      'inactive',
                      '  Renewal            ce-browser-tls-renew.timer enabled, active',
-                     '  Public DNS         ' + NAME + ': 8.8.8.8 → 198.51.100.33 (tailnet); 1.1.1.1 → 198.51.100.33 (tailnet)'):
+                     '  Public DNS         ' + NAME + ': 8.8.8.8 → 100.64.0.33 (tailnet); 1.1.1.1 → 100.64.0.33 (tailnet)'):
             self.assertIn(line, out)
 
     def test_status_flags_the_wildcards_public_answer_with_the_owner_step(self):
@@ -2142,7 +2142,7 @@ class NameStatusTests(NameBase):
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
         self.assertIn('  ! ' + NAME + ' must resolve only to this machine\'s tailnet address, and resolves 8.8.8.8 → '
-                      '198.51.100.53; 1.1.1.1 → 198.51.100.53: set A dev → 198.51.100.33 in Namecheap '
+                      '198.51.100.53; 1.1.1.1 → 198.51.100.53: set A dev → 100.64.0.33 in Namecheap '
                       'Advanced DNS, outside your maintenance window', out)
         self.assertEqual(json.loads(self.run_main('status', '--json')[1])['dns'][NAME]['1.1.1.1']['state'], 'public')
 
@@ -2153,7 +2153,7 @@ class NameStatusTests(NameBase):
         self.dns[('1.1.1.1', 'AAAA')] = ('NOERROR', ['2001:db8::1'])
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn('resolves 1.1.1.1 → 198.51.100.33, 2001:db8::1: set A dev', out)
+        self.assertIn('resolves 1.1.1.1 → 100.64.0.33, 2001:db8::1: set A dev', out)
         for server in V.RESOLVERS:
             self.dns[(server, 'A')] = self.dns[(server, 'AAAA')] = ('NXDOMAIN', [])
         code, out = self.run_main('status')
@@ -2314,13 +2314,13 @@ class ProbeTests(unittest.TestCase):
     def test_the_probe_sends_a_proxy_header_then_checks_the_certificate_and_the_uis_403(self):
         address, seen = self.terminator()
         for name in (HOST, NAME):
-            self.assertEqual(V.probe(name, name, self.der(name), '198.51.100.10', address=address), 'HTTP/1.1 403 Forbidden')
+            self.assertEqual(V.probe(name, name, self.der(name), '100.64.0.10', address=address), 'HTTP/1.1 403 Forbidden')
         head, request, alpn = seen[0]
         self.assertEqual(head[:12], V.PROXY_SIGNATURE)
         self.assertEqual((head[12], head[13], struct.unpack('!H', head[14:16])[0]), (0x21, 0x11, 12))
         # The terminator accepts only a source in Tailscale's ranges: this machine's own tailnet address, which the UI
         # then refuses as this machine (403).
-        self.assertEqual((socket.inet_ntoa(head[16:20]), socket.inet_ntoa(head[20:24])), ('198.51.100.10', '198.51.100.10'))
+        self.assertEqual((socket.inet_ntoa(head[16:20]), socket.inet_ntoa(head[20:24])), ('100.64.0.10', '100.64.0.10'))
         self.assertEqual(struct.unpack('!H', head[26:28])[0], address[1])
         self.assertTrue(request.startswith(b'GET /browser HTTP/1.1\r\n'), request)
         self.assertIn(b'Host: ' + HOST.encode() + b'\r\n', request)
@@ -2333,10 +2333,10 @@ class ProbeTests(unittest.TestCase):
     def test_another_certificate_or_another_answer_fails_the_probe(self):
         address, _ = self.terminator()
         with self.assertRaisesRegex(ValueError, 'presents another certificate than the installed one'):
-            V.probe(HOST, HOST, self.der(NAME), '198.51.100.10', address=address)
+            V.probe(HOST, HOST, self.der(NAME), '100.64.0.10', address=address)
         address, _ = self.terminator(answer=b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
         with self.assertRaisesRegex(ValueError, "did not answer behind the terminator \\(got 'HTTP/1.1 200 OK'"):
-            V.probe(NAME, NAME, self.der(NAME), '198.51.100.10', address=address)
+            V.probe(NAME, NAME, self.der(NAME), '100.64.0.10', address=address)
 
     def test_a_generic_or_stale_403_cannot_prove_the_controller(self):
         for proof in (b'', b'X-CE-Viewer-Probe: ' + b'0' * 32 + b':main\r\n'):
@@ -2344,12 +2344,12 @@ class ProbeTests(unittest.TestCase):
                 reply = b'HTTP/1.1 403 Forbidden\r\n' + proof + b'Content-Length: 0\r\n\r\n'
                 address, _ = self.terminator(answer=reply)
                 with self.assertRaisesRegex(ValueError, 'no fresh proof from the expected controller'):
-                    V.probe(NAME, NAME, self.der(NAME), '198.51.100.10', address=address)
+                    V.probe(NAME, NAME, self.der(NAME), '100.64.0.10', address=address)
 
     def test_a_fresh_403_from_another_controller_cannot_prove_the_listener(self):
         address, _ = self.terminator(controller='other')
         with self.assertRaisesRegex(ValueError, 'no fresh proof from the expected controller'):
-            V.probe(NAME, NAME, self.der(NAME), '198.51.100.10', address=address)
+            V.probe(NAME, NAME, self.der(NAME), '100.64.0.10', address=address)
 
     def test_prove_terminator_asks_each_origin_with_its_port_and_retries_a_starting_service(self):
         store = self.tmp / 'store'
@@ -2358,7 +2358,7 @@ class ProbeTests(unittest.TestCase):
                 chain, key = self.chains[name]
                 certs.install(label, chain.read_text(), key.read_text(), root=store)
             m = {'origins': ['https://' + NAME + ':8444'],
-                 'node': {'host': HOST, 'addresses': ['fd7a:115c:a1e0::1', '198.51.100.10']}}
+                 'node': {'host': HOST, 'addresses': ['fd7a:115c:a1e0::1', '100.64.0.10']}}
             calls = []
 
             def flaky(name, host, expected, source):
@@ -2368,7 +2368,7 @@ class ProbeTests(unittest.TestCase):
                 return 'HTTP/1.1 403 Forbidden'
             with patch.object(V, 'probe', flaky), patch.object(V.time, 'sleep'):
                 self.assertEqual(V.prove_terminator(m), [NAME + ': HTTP/1.1 403 Forbidden'])
-            self.assertEqual(calls[1:], [(NAME, NAME + ':8444', self.der(NAME), '198.51.100.10')],
+            self.assertEqual(calls[1:], [(NAME, NAME + ':8444', self.der(NAME), '100.64.0.10')],
                              'the probe names this machine\'s tailnet IPv4: the terminator refuses any other source')
             with patch.object(V, 'probe', side_effect=ConnectionRefusedError('down')), patch.object(V.time, 'sleep'):
                 with self.assertRaisesRegex(ValueError, NAME + ': the terminator does not serve \\(ConnectionRefusedError'):
@@ -2457,7 +2457,7 @@ class EdgeCallTests(unittest.TestCase):
         for line in ('Bad owner or permissions on /home/j3w1/.ssh/config',
                      'ssh: Could not resolve hostname ce-edge: Name or service not known',
                      'kex_exchange_identification: read: Connection reset by peer',
-                     'Connection closed by 198.51.100.50 port 22', sentinel):
+                     'Connection closed by 100.64.0.50 port 22', sentinel):
             with self.subTest(line=line):
                 message = V.edge_failure(255, ('ApiKey=' + sentinel + '\n' + line).encode())
                 self.assertEqual(message, 'Gateway SSH connection failed. Check the dedicated key and host pin in '
@@ -2502,7 +2502,7 @@ class EdgeCallTests(unittest.TestCase):
 
     def test_failures_say_what_to_do(self):
         cases = ((255, b'j3w1@ce-edge: Permission denied (publickey).', 'dedicated key and host pin'),
-                 (255, b'ssh: connect to host 198.51.100.50 port 22: Connection timed out',
+                 (255, b'ssh: connect to host 100.64.0.50 port 22: Connection timed out',
                   'ce-edge is unreachable over SSH'),
                  (255, b'Host key verification failed.',
                   'Gateway SSH host-key verification failed. Check the dedicated key and host pin'),

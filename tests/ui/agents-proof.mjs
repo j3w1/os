@@ -679,13 +679,13 @@ async function cmdModels() {
         const start = await legend(page);
         expect(start.summary === 'models · roles · repositories · states · signals', `${label}: summary ${start.summary}`);
         expect(start.firstDt === 'Models', `${label}: first legend row ${start.firstDt}`);
-        expect(JSON.stringify(start.buttons) === JSON.stringify(['Codex 6', 'Neon 6', 'Opus 5', 'Sonnet 2', 'Fable 1']), `${label}: buttons ${start.buttons}`);
+        expect(JSON.stringify(start.buttons) === JSON.stringify(['Codex 6', 'Neon 5', 'Opus 5', 'Fable 1', 'Sonnet 1']), `${label}: buttons ${start.buttons}`);
         expect(!start.filter && !start.focus, `${label}: a filter before any tap`);
 
         await press('opus-5-5');
         const opus = await legend(page);
         expect(opus.filter === 'opus-5-5' && opus.focus, `${label}: Opus tap did not filter`);
-        expect(JSON.stringify(opus.buttons) === JSON.stringify(['Codex 6', 'Neon 6', 'Opus 5*', 'Sonnet 2', 'Fable 1']), `${label}: pressed ${opus.buttons}`);
+        expect(JSON.stringify(opus.buttons) === JSON.stringify(['Codex 6', 'Neon 5', 'Opus 5*', 'Fable 1', 'Sonnet 1']), `${label}: pressed ${opus.buttons}`);
         expect(opus.rel.length > 0 && opus.rel.every(m => m === 'opus-5-5' || m === 'folded'), `${label}: highlighted ${opus.rel}`);
         expect(opus.others > 0, `${label}: nothing dimmed`);
 
@@ -779,8 +779,7 @@ async function cmdModels() {
         await page.locator('[data-am-model="opus-5-5"]').click();
         const after = await legend(page);
         expect(after.rel.includes('opus') && after.rel.includes('opus-5-5'), `${width}: Opus filter missed alias ${after.rel}`);
-        for (const [key, short, label] of [['gemini-4-neon', 'neon', 'Neon'], ['gpt-6.2-sol', 'sol', 'Codex']]) {
-          const expectedCount = key === 'gpt-6.2-sol' && concierge ? 7 : 6;
+        for (const [key, short, label, expectedCount] of [['gemini-4-neon', 'neon', 'Neon', 5], ['gpt-6.2-sol', 'sol', 'Codex', 7]]) {
           expect(before.buttons.filter(b => b === `${label} ${expectedCount}`).length === 1
             && !before.buttons.some(b => b.startsWith(`${short} `)), `${width}: duplicate ${label} chip ${before.buttons}`);
           await page.locator(`[data-am-model="${key}"]`).click();
