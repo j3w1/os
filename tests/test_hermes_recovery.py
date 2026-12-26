@@ -719,7 +719,7 @@ class ImportTests(RecoveryRepoCase):
         e = self.stack.enter_context
         e(patch.object(hp, 'STATE', self.base / 'state'))
         e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))          # any file: the fixture uses file://
-        e(patch.object(hp, 'read_settings', side_effect=lambda: self.settings))
+        e(patch.object(hp, 'read_settings', side_effect=lambda *, explicit_state_repo=False: self.settings))
         e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
         e(patch.object(upd, 'as_hermes', side_effect=self.unit))
         e(patch.object(pr, 'admin_store', return_value=NoAdmin()))
