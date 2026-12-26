@@ -3,6 +3,43 @@
 import datetime
 import re
 
+import ce_browser_instances as instances
+
+
+def phone_record(phones):
+    """Read the single device record from a list or mapping."""
+    if phones == [] or phones == {}:
+        return None
+    if isinstance(phones, dict):
+        phones = [phones] if 'id' in phones else list(phones.values())
+    if not isinstance(phones, list) or len(phones) != 1 or not isinstance(phones[0], dict):
+        raise ValueError('Configure at most one phone record.')
+    row = phones[0]
+    ident = row.get('id')
+    if not isinstance(ident, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', ident):
+        raise ValueError('The phone id must be a short lowercase word.')
+    # These names already hold the dev phone lease and the shared app routes.
+    if ident in ('dev', 'routes'):
+        raise ValueError('The phone id conflicts with an existing state file.')
+    return row
+
+
+def configured_phone_id():
+    """Share one startup identity across admission, the relay and the controller."""
+    try:
+        settings = instances.protected_json_file(instances.MAIN.settings, private=False, refusal=ValueError, unique=None)
+        if isinstance(settings, dict):
+            row = phone_record(settings.get('phones', []))
+            if row is not None:
+                return row['id']
+    except (OSError, ValueError):
+        # The controller separately validates the full record before enabling the phone.
+        pass
+    return 'phone'
+
+
+PHONE_ID = configured_phone_id()
+
 # Skip an IPv4 address but capture the port after its colon. Keep signs on
 # standalone numbers so a negative port fails validation instead of changing value.
 FOLD_REPLY_NUMBERS = re.compile(
@@ -22,7 +59,7 @@ FOLD_READY_PORT = re.compile(
     r'(.*)$',
     re.DOTALL,
 )
-FOLD_START_REFERENCE = 'phone-start-phone'
+FOLD_START_REFERENCE = f'phone-start-{PHONE_ID}'
 FOLD_VNC_START_PROMPT = 'Start droidVNC-NG on phone.'
 FOLD_ADB_START_PROMPT = (
     'On phone, connect to Wi-Fi, then turn on Wireless debugging in Settings → Developer options. '

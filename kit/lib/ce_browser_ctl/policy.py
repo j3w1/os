@@ -29,6 +29,7 @@ import urllib.parse
 import ce_browser_native
 import ce_browser_instances as instances
 from ce_core import VIEWER_NAME
+from ce_phone_cards import PHONE_ID
 
 READ, INPUT = 'read', 'input'
 
@@ -620,7 +621,7 @@ _GUIDE_SLUGS = {
     'extensions under development': ('extensions', ('extension',)),
     'downloads and uploads': ('downloads', ('uploads', 'upload', 'download')),
     'the desktop': ('desktop', ()),
-    'phones and android apps': ('phones', ('phone', 'android', 'fold', 'phone')),
+    'phones and android apps': ('phones', ('phone', 'android', 'fold', PHONE_ID)),
     'raw cdp': ('cdp', ('raw-cdp',)),
     'cookies, storage and file pages': ('cookies', ('storage', 'file', 'files')),
     'logins, 2fa and masking': ('logins', ('login', '2fa', 'auth', 'masking', 'certificates', 'certs')),
