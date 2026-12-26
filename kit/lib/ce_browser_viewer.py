@@ -438,6 +438,7 @@ def certificate_states(names, *, settings_doc=None) -> dict:
     name = names[0]
     label = private_label(name)
     target_dir = resolved_cert_target(name, settings_doc)
+    target_key = str(target_dir) if target_dir is not None else None
     readable = store_readable(target_dir or STORE)
     if readable:
         current = current_pair(name, settings_doc)
@@ -446,7 +447,8 @@ def certificate_states(names, *, settings_doc=None) -> dict:
             state['pending'] = True
     else:
         recorded = recorded_certificates().get(label)
-        state = (recorded_state(recorded, name) if recorded else
+        recorded_target = recorded.get('cert_target') if isinstance(recorded, dict) else None
+        state = (recorded_state(recorded, name) if recorded and recorded_target == target_key else
                  {'state': 'unknown', 'reason': 'the certificate store is readable only with sudo'})
     return {label: dict(state, host=name)}
 
@@ -603,11 +605,12 @@ def attention(m) -> list:
                    'Tailscale Serve and forward raw connections to the UI with a forged owner identity; run sudo '
                    'tailscale set --operator= to remove it')
     peers = (m['settings'] or {}).get('refused_peers') or {}
-    refresh = 'run ' + ENABLE
+    refresh = 'update ' + m['settings_path'] if m.get('door') else 'run ' + ENABLE
     for name, found in m['node']['peers'].items():
         unrecorded = [a for a in found if a not in peers.get(name, [])]
         if m['settings_state'] == 'valid' and name not in peers:
-            out.append(name + ' is not named in refused_peers: the UI refuses every request until you run ' + ENABLE)
+            out.append(name + ' is not named in refused_peers: the UI refuses every request until you '
+                       + ('update ' + m['settings_path'] if m.get('door') else 'run ' + ENABLE))
         elif m['settings_state'] == 'valid' and unrecorded:
             out.append(name + ' has address(es) ' + ', '.join(unrecorded) + ' not recorded: tailscale whois still '
                        'names it for each request, and the recorded addresses are a second line; ' + refresh)
@@ -1031,10 +1034,10 @@ def check_chain(chain, key, name) -> None:
         raise ValueError('the certificate expires within a day')
 
 
-def name_due(name) -> str | None:
+def name_due(name, *, settings_doc=None) -> str | None:
     """Why the private name's certificate must be renewed now (missing, invalid, or a third of its lifetime or less
     left), or None while it is good."""
-    cur = current_pair(name)
+    cur = current_pair(name, settings_doc)
     if not cur:
         return 'there is none'
     try:
@@ -1099,7 +1102,20 @@ def install_received(name, chain, key, *, settings_doc=None) -> None:
                              + '). It is kept in ' + str(pending_dir(name)) + ' and checked again by the next renew, which '
                              'orders nothing new; ' + RENEW + ' --force discards it and orders a new one') from None
     try:
-        target_dir = resolved_cert_target(name, settings_doc)
+        expected_target = resolved_cert_target(name, settings_doc) if settings_doc is not None else None
+        live_doc, live_state = read_settings()
+        if settings_doc is not None:
+            if live_state != 'valid':
+                raise ValueError('viewer settings became unusable during renewal (' + live_state + ')')
+            if name not in ui_settings.names(live_doc):
+                raise ValueError('viewer private name setting changed during renewal')
+            target_dir = resolved_cert_target(name, live_doc)
+            if target_dir != expected_target:
+                raise ValueError('cert_target changed during renewal')
+        else:
+            if live_state not in ('valid', 'absent', 'earlier'):
+                raise ValueError('viewer settings are not usable (' + live_state + ')')
+            target_dir = resolved_cert_target(name, live_doc)
         if target_dir is not None:
             certs.install_pair(target_dir, chain, key)
         else:
@@ -1126,7 +1142,7 @@ def request_for(name, work) -> tuple:
     return key, csr
 
 
-def sign_name(name) -> None:
+def sign_name(name, *, settings_doc=None) -> None:
     """A new key and request for the private name, signed through ce-edge, kept, checked and installed."""
     try:
         prepare_pending(name)
@@ -1144,32 +1160,45 @@ def sign_name(name) -> None:
         for path in (pending_dir(name), pending_dir(name).parent):
             with contextlib.suppress(OSError):
                 path.rmdir()
-    install_received(name, chain, key_text)
+    install_received(name, chain, key_text, settings_doc=settings_doc)
 
 
-def renew_name(name, force=False) -> str:
+def renew_name(name, force=False, *, settings_doc=None) -> str:
     """Install a chain ce-edge already issued, or renew the private name's certificate when it is due (or forced).
     Returns what happened."""
+    if settings_doc is None:
+        doc, state = read_settings()
+        if state not in ('valid', 'absent', 'earlier'):
+            raise ValueError('viewer settings are not usable (' + state + ')')
+        settings_doc = doc
+    resolved_cert_target(name, settings_doc)
     waiting = take_pending(name)
     if waiting and not force:
-        install_received(name, *waiting)
+        install_received(name, *waiting, settings_doc=settings_doc)
         return 'installed the certificate ce-edge had issued earlier (no new order)'
     if waiting:
         drop_pending(name)
-    why = 'forced' if force else name_due(name)
+    why = 'forced' if force else name_due(name, settings_doc=settings_doc)
     if why is None:
-        state = certificate_state(current_pair(name)['chain'], name)
+        state = certificate_state(current_pair(name, settings_doc)['chain'], name)
         return 'kept: ' + str(state['days_left']) + ' of ' + str(state['lifetime_days']) + ' days left'
-    sign_name(name)
+    sign_name(name, settings_doc=settings_doc)
     return 'renewed through ce-edge (' + why + ')'
 
 
-def record_certificates(names, **changes) -> None:
-    states = certificate_states(names)
+def record_certificates(names, *, settings_doc=None, **changes) -> None:
+    states = certificate_states(names, settings_doc=settings_doc)
     stamp = now().isoformat(timespec='seconds')
-    write_record(certificates={label: {'host': s['host'], 'not_after': s['not_after'],
-                                       'lifetime_days': s['lifetime_days'], 'at': stamp}
-                               for label, s in states.items() if s.get('not_after')}, **changes)
+    certificates = {}
+    for label, s in states.items():
+        if s.get('not_after'):
+            entry = {'host': s['host'], 'not_after': s['not_after'],
+                     'lifetime_days': s['lifetime_days'], 'at': stamp}
+            target_dir = resolved_cert_target(s['host'], settings_doc)
+            if target_dir is not None:
+                entry['cert_target'] = str(target_dir)
+            certificates[label] = entry
+    write_record(certificates=certificates, **changes)
 
 
 # ---------- the signing call to ce-edge ----------
@@ -1578,13 +1607,13 @@ def enable_names(m, doc, changes) -> int:
     name = m['names'][0]
     done = []
     try:
-        why = name_due(name)
+        why = name_due(name, settings_doc=m['settings'])
         waiting = take_pending(name)
         if waiting:
-            install_received(name, *waiting)
+            install_received(name, *waiting, settings_doc=m['settings'])
             done.append('installed the certificate ce-edge had issued earlier for ' + name)
         elif why:
-            sign_name(name)
+            sign_name(name, settings_doc=m['settings'])
             done.append('installed a certificate for ' + name + ' signed through ce-edge (' + why + ')')
     except (OSError, ValueError) as e:
         raise ValueError(certificate_failure('the certificate of ' + name, e, m, 'fix what it says, then run '
@@ -1646,6 +1675,8 @@ def certificate_failure(what, error, m, step) -> str:
 
 def disable(do_apply) -> int:
     m = model()
+    if m.get('door'):
+        raise Refused('This page is served by gateway-door.socket (cert_target is set); do not run viewer disable.')
     host = m['node']['host'] or ''
     ports = m['mapping']['ports']
     units = [u for u in stoppable_units() if u in m['units'] and unit_on(m['units'][u])]
@@ -1690,6 +1721,9 @@ def renew(do_apply, force=False) -> int:
     if not host:
         echo('This machine has no tailnet DNS name (is Tailscale up, with MagicDNS?). Nothing to renew.')
         return 0
+    if m['settings_state'] not in ('valid', 'absent', 'earlier'):
+        raise Refused('The settings file is not usable (' + m['settings_state'] + '). Fix or remove '
+                      + m['settings_path'] + ', then run renew again. Nothing was changed.')
     if not m['names']:
         echo('Serve mode: the settings name no private name, and Tailscale renews the certificate it serves itself. '
              'Nothing to renew.')
@@ -1718,13 +1752,14 @@ def renew(do_apply, force=False) -> int:
     record_error = None
     with lock(LOCK, timeout=0):
         try:
-            results.append(name + ': ' + renew_name(name, force))
+            results.append(name + ': ' + renew_name(name, force, settings_doc=m['settings']))
         except (OSError, ValueError) as e:
             problems.append('the certificate of ' + name + ': ' + safe_message(e))
         stamp = now().isoformat(timespec='seconds')
         try:
-            record_certificates(m['names'], renewal={'at': stamp, 'ok': not problems,
-                                                           'message': safe_message('; '.join(problems) or '; '.join(results))})
+            record_certificates(m['names'], settings_doc=m['settings'],
+                                renewal={'at': stamp, 'ok': not problems,
+                                         'message': safe_message('; '.join(problems) or '; '.join(results))})
         except (OSError, ValueError) as e:
             record_error = ('The diagnostic record ' + str(record_path()) + ' could not be written (' + safe_message(e, 250)
                             + '); status has no fresh record. Repair the record before retrying.')

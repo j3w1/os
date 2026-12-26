@@ -1938,6 +1938,62 @@ class RolesThinLifecycleTests(unittest.TestCase):
             (pathlib.Path(temp) / 'worktrees/demo-radio/lead').mkdir(parents=True)
             self.assertTrue(rt.lifecycle('start', 'lead', 'demo-radio', store=self.store, native=native)['ok'])
 
+    def test_first_start_refuses_wrong_worktree_branch_without_creating_terminal(self):
+        self.folders.stop()
+        records = rt.RoleRecords(self.store)
+        with tempfile.TemporaryDirectory() as temp, patch.object(rt.c, 'HOME', pathlib.Path(temp)):
+            dir_wt = pathlib.Path(temp) / 'worktrees/os/director'
+            lead_wt = pathlib.Path(temp) / 'worktrees/pod/lead'
+            subprocess.run(['git', 'init', '-q', '-b', 'orca/ce-director', str(dir_wt)], check=True)
+            subprocess.run(['git', 'init', '-q', '-b', 'os/director', str(lead_wt)], check=True)
+
+            dir_native = FakeNative('os', live=False)
+            dir_res = rt.lifecycle('start', 'director', store=self.store, native=dir_native)
+            self.assertEqual((dir_res['ok'], dir_res['outcome'], dir_res['code']), (False, 'held', 'worktree_unverified'))
+            self.assertEqual(dir_native.calls, [])
+            self.assertIsNone(records.get('director', include_unstarted=True))
+
+            lead_native = FakeNative('pod', live=False)
+            lead_res = rt.lifecycle('start', 'lead', 'pod', store=self.store, native=lead_native)
+            self.assertEqual((lead_res['ok'], lead_res['outcome'], lead_res['code']), (False, 'held', 'worktree_unverified'))
+            self.assertEqual(lead_native.calls, [])
+            self.assertIsNone(records.get('lead', 'pod', include_unstarted=True))
+
+            subprocess.run(['git', '-C', str(dir_wt), 'symbolic-ref', 'HEAD', 'refs/heads/os/director'], check=True)
+            started = rt.lifecycle('start', 'director', store=self.store, native=dir_native)
+            self.assertTrue(started['ok'], started)
+            self.assertEqual(started['record']['branch'], 'os/director')
+
+    def test_pre_switch_saved_director_record_is_held_and_branch_preserved(self):
+        self.folders.stop()
+        records = rt.RoleRecords(self.store)
+        with tempfile.TemporaryDirectory() as temp, patch.object(rt.c, 'HOME', pathlib.Path(temp)):
+            dir_wt = pathlib.Path(temp) / 'worktrees/os/director'
+            subprocess.run(['git', 'init', '-q', '-b', 'os/director', str(dir_wt)], check=True)
+
+            pre_switch = dict(rt.placement('director'), branch='orca/ce-director', state='unstarted',
+                              host='local', run=None, terminal=None)
+            records.change('director', None, lambda row: None, create=pre_switch)
+            native = FakeNative('os', live=False)
+            retry = rt.lifecycle('start', 'director', store=self.store, native=native)
+            self.assertEqual((retry['ok'], retry['outcome'], retry['code']), (False, 'held', 'role_binding_unverified'))
+            self.assertEqual(native.calls, [])
+            self.assertEqual(records.get('director', include_unstarted=True)['branch'], 'orca/ce-director')
+
+            parked = records.change('director', None, lambda row: row.update(
+                state='parked', run='run_pre_1', terminal='term_pre_1', orca_runtime='rt-old'))
+            resumed = rt.lifecycle('resume', 'director', store=self.store, native=native)
+            self.assertEqual((resumed['ok'], resumed['outcome'], resumed['code']),
+                             (False, 'held', 'role_binding_unverified'))
+            self.assertEqual(native.calls, [])
+            self.assertEqual(records.get('director', include_unstarted=True)['branch'], 'orca/ce-director')
+
+            with self.assertRaises(rt.RoleProblem) as direct:
+                rt._launch_role('resume', 'director', 'os', records, native, parked,
+                                rt.placement('director'), rt.default_route('director'))
+            self.assertEqual((direct.exception.outcome, direct.exception.code), ('held', 'role_binding_unverified'))
+            self.assertEqual(native.calls, [])
+
     def stuck_first_launch(self, *, pane=False):
         """A first start whose create reply was lost (demo-radio, Dec 24), or whose pane was gone before its Run request."""
         native = FakeNative('demo-radio', live=False)

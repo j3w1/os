@@ -325,7 +325,7 @@ The shared pair lives in `/var/lib/ce-browser-tls/dev/`, under a root-only direc
 picks up a new certificate pair automatically. When `cert_target` is set in `browser-ui.json` to
 `/etc/ce-edge/certs/<name>`, renewal checks and installs `fullchain.pem` and `privkey.pem` in that
 root-only directory for `gateway-door.socket`, `viewer status` checks `gateway-door.socket` and the
-renewal timer, and `viewer enable` refuses.
+renewal timer, and `viewer enable` and `viewer disable` refuse.
 
 ### The private name's certificate
 

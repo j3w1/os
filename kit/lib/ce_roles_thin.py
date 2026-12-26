@@ -241,6 +241,25 @@ def _role_folder_exists(place) -> bool:
     return os.path.isdir(place['worktree'])
 
 
+def _role_folder_branch_problem(place) -> str | None:
+    """When the reserved role folder is a local Git checkout, require its branch to match `place['branch']`."""
+    wt = pathlib.Path(place['worktree'])
+    if not os.path.isdir(wt):
+        return None
+    try:
+        os.lstat(wt / '.git')
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return f"The folder {place['worktree']} has an unreadable .git entry; expected branch {place['branch']}."
+    from ce_coordinator_launch import _git_current_branch
+    actual = _git_current_branch(wt)
+    if actual != place['branch']:
+        found = actual or 'detached HEAD or unreadable branch'
+        return f"The folder {place['worktree']} is on {found}, expected {place['branch']}. Nothing was started."
+    return None
+
+
 def lead_parent() -> str:
     return 'path:' + placement('director')['worktree']
 
@@ -6802,6 +6821,10 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
     if pending or (existing and existing.get('retire_close')):
         return _result(action, role, project, existing, outcome='held', code='role_operation_pending',
                        message='The prior role operation still needs readback.')
+    if existing is not None and existing.get('branch') != place['branch']:
+        return _result(action, role, project, existing, outcome='held', code='role_binding_unverified',
+                       message=f"The saved {role} record is on branch {existing.get('branch')!r}, expected "
+                               f"{place['branch']!r}. Old saved role records are not converted; nothing was started.")
     if action in ('resume', 'bring-back') and settled_standing_role(existing) and (
             action == 'bring-back' or existing['boot_id'] == st.boot_id()):
         try:
@@ -6968,6 +6991,10 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                        message=f"The folder {place['worktree']} does not exist. Nothing was started. Create it, then start "
                                f"again: omctl tasks add {place['project']} {folder} origin/main "
                                f"--branch {place['branch']} apply")
+    if branch_problem := _role_folder_branch_problem(place):
+        return _result(action, role, project, existing, outcome='held', code='worktree_unverified',
+                       native_state='unstarted' if existing is None else 'unknown',
+                       message=branch_problem)
     if first and not card_check:
         draft, words = _role_launch_spec(action, role, existing, place, route)
         saved = _launch_first_role(role, project, records, adapter, draft, words, existing=existing, action=action)
@@ -7536,8 +7563,11 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  allow_forward_generation: bool = False, recovery: bool = False):
     from ce_admin_fam_pod import _reply_runtime
 
-    if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
-        raise RoleProblem('held', 'role_binding_unverified', 'The role binding does not identify its local reserved worktree.')
+    if (existing.get('worktree') != place['worktree']
+            or existing.get('branch') != place['branch']
+            or existing.get('host') != 'local'):
+        raise RoleProblem('held', 'role_binding_unverified',
+                          'The role binding does not identify its local reserved worktree and branch.')
 
     outgoing = action == 'switch' or outgoing_shell is not None
     bring_back = retained_session is not None
