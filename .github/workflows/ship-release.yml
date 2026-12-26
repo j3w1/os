@@ -169,6 +169,7 @@ jobs:
           ASSET_ID: ${{ needs.prepare.outputs.asset_id }}
           ASSET_SHA256: ${{ needs.prepare.outputs.asset_sha256 }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.prev_tag }}
           ASSET: ${{ needs.prepare.outputs.asset }}
           COMMIT: ${{ needs.prepare.outputs.commit }}
           EXPECTED_NOTES_SHA256: ${{ needs.prepare.outputs.notes_sha256 }}
@@ -179,6 +180,7 @@ jobs:
             --release-id "$RELEASE_ID" \
             --asset-id "$ASSET_ID" \
             --tag "$TAG" \
+            --prev-tag "$PREV_TAG" \
             --asset "$ASSET" \
             --asset-sha256 "$ASSET_SHA256" \
             --commit "$COMMIT" \

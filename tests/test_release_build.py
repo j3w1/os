@@ -732,6 +732,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('RELEASE_ID', raw)
         self.assertIn('ASSET_ID', raw)
         self.assertIn('ASSET_SHA256', raw)
+        self.assertIn('--prev-tag "$PREV_TAG"', raw)
         self.assertNotIn('isLatest', raw)
 
 
@@ -741,42 +742,71 @@ class PublishAndPromoteTests(unittest.TestCase):
             tarball = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             tarball.write_bytes(b'archive-bytes')
             digest = hashlib.sha256(b'archive-bytes').hexdigest()
-            calls: list[tuple[str, str]] = []
 
-            def fake_api(endpoint, *, method='GET', body=None, **kwargs):
-                calls.append((method, endpoint))
-                if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.630'):
-                    return (404, {'message': 'Not Found'}) if len(calls) <= 2 else (
-                        200, {'object': {'type': 'commit', 'sha': SHA_A}}
-                    )
-                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.630'):
-                    return 404, {'message': 'Not Found'}
-                if (method, endpoint) == ('POST', 'repos/j3w1/os/git/refs'):
-                    return 201, {'object': {'type': 'commit', 'sha': SHA_A}}
-                if (method, endpoint) == ('POST', 'repos/j3w1/os/releases'):
-                    self.assertTrue(body['draft'])
-                    self.assertTrue(body['prerelease'])
-                    return 201, {'id': 500}
-                if method == 'POST' and endpoint.endswith('/releases/500/assets?name=os-0.6.630.tar.gz'):
-                    return 201, {'id': 600, 'name': 'os-0.6.630.tar.gz'}
-                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/500'):
-                    return 200, {
-                        'id': 500, 'draft': True, 'prerelease': True, 'tag_name': 'v0.6.630',
-                        'assets': [{'id': 600, 'name': 'os-0.6.630.tar.gz', 'digest': f'sha256:{digest}'}],
-                    }
-                if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/500'):
-                    self.assertFalse(body['draft'])
-                    self.assertTrue(body['prerelease'])
-                    return 200, {'id': 500, 'draft': False, 'prerelease': True}
-                raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+            def make_cut_api(*, draft_digest=f'sha256:{digest}', post_tag_sha=SHA_A):
+                state = {'published': False, 'patch_called': False, 'tag_reads': 0}
 
+                def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.630'):
+                        state['tag_reads'] += 1
+                        if state['tag_reads'] == 1:
+                            return 404, {'message': 'Not Found'}
+                        sha_now = post_tag_sha if state['published'] else SHA_A
+                        return 200, {'object': {'type': 'commit', 'sha': sha_now}}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.630'):
+                        return 404, {'message': 'Not Found'}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/git/refs'):
+                        return 201, {'object': {'type': 'commit', 'sha': SHA_A}}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/releases'):
+                        self.assertTrue(body['draft'])
+                        self.assertTrue(body['prerelease'])
+                        return 201, {'id': 500}
+                    if method == 'POST' and endpoint.endswith('/releases/500/assets?name=os-0.6.630.tar.gz'):
+                        return 201, {'id': 600, 'name': 'os-0.6.630.tar.gz'}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/500'):
+                        return 200, {
+                            'id': 500, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.630',
+                            'assets': [{'id': 600, 'name': 'os-0.6.630.tar.gz', 'digest': draft_digest}],
+                        }
+                    if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/500'):
+                        self.assertFalse(body['draft'])
+                        self.assertTrue(body['prerelease'])
+                        state['patch_called'] = True
+                        state['published'] = True
+                        return 200, {'id': 500, 'draft': False, 'prerelease': True}
+                    raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+
+                return fake_api, state
+
+            api, state = make_cut_api()
             res = build_release.publish_prerelease(
                 repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
                 tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
-                api_request=fake_api,
+                api_request=api,
             )
             self.assertEqual(res['release_id'], 500)
             self.assertEqual(res['asset_id'], 600)
+            self.assertEqual(state['tag_reads'], 3)  # absence + pre-PATCH + post-PATCH
+
+            # a2.1: missing/empty draft asset digest must refuse before PATCH, leaving draft as draft.
+            for missing_digest in (None, ''):
+                api_missing, st_missing = make_cut_api(draft_digest=missing_digest)
+                with self.assertRaisesRegex(build_release.ReleaseError, 'remains a draft'):
+                    build_release.publish_prerelease(
+                        repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                        tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                        api_request=api_missing,
+                    )
+                self.assertFalse(st_missing['patch_called'])
+
+            # a2.3: tag moved between pre-PATCH and post-PATCH readback must fail naming both commits.
+            api_moved, _ = make_cut_api(post_tag_sha=SHA_C)
+            with self.assertRaisesRegex(build_release.ReleaseError, f'{SHA_C}.*{SHA_A}'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                    tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                    api_request=api_moved,
+                )
 
             # Transient 500 on absence probe must refuse, never treat error as 404.
             with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500'):
@@ -803,81 +833,128 @@ class PublishAndPromoteTests(unittest.TestCase):
 
     def test_promote_ship_release_verifies_live_binding_and_latest_readback(self):
         digest = hashlib.sha256(b'payload').hexdigest()
-        promoted = {'done': False}
 
-        def make_api(*, asset_id=201, asset_digest=f'sha256:{digest}', tag_sha=SHA_B, latest_id=101,
-                     latest_tag='v0.6.631', pre_latest_tag='v0.6.630'):
+        def make_api(*, asset_id=201, asset_digest=f'sha256:{digest}', pre_tag_sha=SHA_B, post_tag_sha=SHA_B,
+                     latest_id=101, latest_tag='v0.6.631', pre_latest_status=200, pre_latest_tag='v0.6.630'):
+            state = {'done': False, 'patch_called': False}
+
             def fake_api(endpoint, *, method='GET', body=None, **kwargs):
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/101'):
                     return 200, {
                         'id': 101, 'tag_name': 'v0.6.631', 'draft': False,
-                        'prerelease': not promoted['done'],
+                        'prerelease': not state['done'],
                         'assets': [{'id': asset_id, 'name': 'os-0.6.631.tar.gz', 'digest': asset_digest}],
                     }
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.631'):
-                    return 200, {'object': {'type': 'commit', 'sha': tag_sha}}
+                    sha_now = post_tag_sha if state['done'] else pre_tag_sha
+                    return 200, {'object': {'type': 'commit', 'sha': sha_now}}
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/latest'):
-                    if not promoted['done']:
-                        return 200, {'id': 100, 'tag_name': pre_latest_tag}
+                    if not state['done']:
+                        if pre_latest_status == 404:
+                            return 404, {'message': 'Not Found'}
+                        return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
                     return 200, {'id': latest_id, 'tag_name': latest_tag}
                 if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/101'):
                     self.assertFalse(body['prerelease'])
                     self.assertEqual(body['make_latest'], 'true')
-                    promoted['done'] = True
+                    state['patch_called'] = True
+                    state['done'] = True
                     return 200, {'id': 101}
                 raise AssertionError(f'Unexpected API call: {method} {endpoint}')
-            return fake_api
+            return fake_api, state
 
+        api_ok, _ = make_api()
         res = build_release.promote_ship_release(
             repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
             asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-            notes='notes', api_request=make_api(),
+            notes='notes', prev_tag='v0.6.630', api_request=api_ok,
         )
         self.assertTrue(res['latest_confirmed'])
 
+        # First release (prev_tag='') succeeds when Latest returns 404.
+        api_first, _ = make_api(pre_latest_status=404)
+        res_first = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+            asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='', api_request=api_first,
+        )
+        self.assertTrue(res_first['latest_confirmed'])
+
+        # a2.1: missing/empty asset digest in Ship must refuse before PATCH (no download fallback).
+        for missing_digest in (None, ''):
+            api_nodig, st_nodig = make_api(asset_digest=missing_digest)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'digest missing or mismatched'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                    asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630', api_request=api_nodig,
+                )
+            self.assertFalse(st_nodig['patch_called'])
+
+        # a2.2: stale Ship retry (prepared against v0.6.630, but v0.6.631 is now Latest) must refuse with "prepare again".
+        api_stale, st_stale = make_api(pre_latest_tag='v0.6.631')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_stale,
+            )
+        self.assertFalse(st_stale['patch_called'])
+
+        # a2.2: first release prepared with prev_tag='' when a Latest exists must refuse with "prepare again".
+        api_first_stale, st_first_stale = make_api(pre_latest_status=200, pre_latest_tag='v0.6.630')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='', api_request=api_first_stale,
+            )
+        self.assertFalse(st_first_stale['patch_called'])
+
+        # a2.3: tag moved after PATCH must fail naming both commits.
+        api_post_moved, _ = make_api(post_tag_sha=SHA_C)
+        with self.assertRaisesRegex(build_release.ReleaseError, f'{SHA_C}.*{SHA_B}'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_post_moved,
+            )
+
         # Replaced asset ID must refuse before PATCH.
-        promoted['done'] = False
+        api_id, _ = make_api(asset_id=999)
         with self.assertRaisesRegex(build_release.ReleaseError, 'asset changed'):
             build_release.promote_ship_release(
                 repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-                notes='notes', api_request=make_api(asset_id=999),
+                notes='notes', prev_tag='v0.6.630', api_request=api_id,
             )
 
         # Changed asset digest must refuse before PATCH.
-        promoted['done'] = False
-        with self.assertRaisesRegex(build_release.ReleaseError, 'digest changed'):
+        api_dig, _ = make_api(asset_digest='sha256:' + '0' * 64)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'digest missing or mismatched'):
             build_release.promote_ship_release(
                 repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-                notes='notes', api_request=make_api(asset_digest='sha256:' + '0' * 64),
+                notes='notes', prev_tag='v0.6.630', api_request=api_dig,
             )
 
-        # Moved tag commit must refuse before PATCH.
-        promoted['done'] = False
+        # Moved tag commit before PATCH must refuse before PATCH.
+        api_moved, st_moved = make_api(pre_tag_sha=SHA_C)
         with self.assertRaisesRegex(build_release.ReleaseError, 'moved'):
             build_release.promote_ship_release(
                 repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-                notes='notes', api_request=make_api(tag_sha=SHA_C),
+                notes='notes', prev_tag='v0.6.630', api_request=api_moved,
             )
-
-        # Newer Latest race must refuse downgrade before PATCH.
-        promoted['done'] = False
-        with self.assertRaisesRegex(build_release.ReleaseError, 'refusing downgrade'):
-            build_release.promote_ship_release(
-                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
-                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-                notes='notes', api_request=make_api(pre_latest_tag='v0.6.632'),
-            )
+        self.assertFalse(st_moved['patch_called'])
 
         # Post-ship Latest readback mismatch must fail loudly.
-        promoted['done'] = False
+        api_lat, _ = make_api(latest_id=999, latest_tag='v0.6.630')
         with self.assertRaisesRegex(build_release.ReleaseError, 'Latest release is'):
             build_release.promote_ship_release(
                 repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
-                notes='notes', api_request=make_api(latest_id=999, latest_tag='v0.6.630'),
+                notes='notes', prev_tag='v0.6.630', api_request=api_lat,
             )
 
 

@@ -1284,7 +1284,7 @@ def select_ship_release(
         )
     release_id = target.get('id')
     asset_id = raw_assets[0].get('id')
-    if not isinstance(release_id, int) or release_id <= 0 or not isinstance(asset_id, int) or asset_id <= 0:
+    if type(release_id) is not int or release_id <= 0 or type(asset_id) is not int or asset_id <= 0:
         raise ReleaseError(f'Pre-release {requested} is missing valid release or asset IDs.')
 
     older_published = [(num, rel) for num, rel in published if num < target_num]
@@ -1343,6 +1343,8 @@ def publish_prerelease(
         raise ReleaseError(f'Tag {tag!r} does not match version {version!r}.')
     if not SHA40_RE.fullmatch(sha):
         raise ReleaseError(f'Invalid commit SHA {sha!r}.')
+    if not SHA256_HEX_RE.fullmatch(expected_sha256):
+        raise ReleaseError(f'Invalid expected SHA-256 {expected_sha256!r}.')
     if not tarball_path.is_file() or tarball_path.name != f'os-{version}.tar.gz':
         raise ReleaseError(f'Missing or misnamed tarball {tarball_path}.')
     actual_sha256 = _sha256_file(tarball_path)
@@ -1388,7 +1390,7 @@ def publish_prerelease(
             'make_latest': 'false',
         },
     )
-    if draft_status != 201 or not isinstance(draft_data, dict) or not isinstance(draft_data.get('id'), int):
+    if draft_status != 201 or not isinstance(draft_data, dict) or type(draft_data.get('id')) is not int or draft_data['id'] <= 0:
         raise ReleaseError(f'Draft release creation failed for {tag} (HTTP {draft_status}).')
     release_id = draft_data['id']
 
@@ -1400,19 +1402,16 @@ def publish_prerelease(
         input_file=tarball_path,
         content_type='application/gzip',
     )
-    if up_status != 201 or not isinstance(up_data, dict) or not isinstance(up_data.get('id'), int):
+    if up_status != 201 or not isinstance(up_data, dict) or type(up_data.get('id')) is not int or up_data['id'] <= 0:
         raise ReleaseError(f'Asset upload failed for draft release {release_id} (HTTP {up_status}).')
     asset_id = up_data['id']
 
-    # 5. Verify both the tag commit and the draft release + single asset before making it public.
-    live_sha = _resolve_live_tag_commit(repo, tag, api_request)
-    if live_sha != sha:
-        raise ReleaseError(f'Tag {tag} points to {live_sha}, expected {sha}; leaving release as draft.')
-
+    # 5. Verify draft release, single asset, required SHA-256 digest, and live tag directly before PATCH.
     chk_status, chk_data = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
     if chk_status != 200 or not isinstance(chk_data, dict):
-        raise ReleaseError(f'Could not inspect draft release {release_id} (HTTP {chk_status}).')
-    chk_assets = [a for a in (chk_data.get('assets') or ()) if isinstance(a, dict)]
+        raise ReleaseError(f'Could not inspect draft release {release_id} (HTTP {chk_status}); release remains a draft.')
+    raw_chk_assets = chk_data.get('assets')
+    chk_assets = [a for a in raw_chk_assets if isinstance(a, dict)] if isinstance(raw_chk_assets, list) else []
     if (
         chk_data.get('id') != release_id
         or chk_data.get('draft') is not True
@@ -1422,10 +1421,17 @@ def publish_prerelease(
         or chk_assets[0].get('id') != asset_id
         or chk_assets[0].get('name') != asset_name
     ):
-        raise ReleaseError(f'Draft release {release_id} failed pre-publish verification.')
+        raise ReleaseError(f'Draft release {release_id} failed pre-publish verification; release remains a draft.')
     reported_digest = chk_assets[0].get('digest')
-    if reported_digest and reported_digest != f'sha256:{expected_sha256}':
-        raise ReleaseError(f'Draft asset digest {reported_digest!r} != sha256:{expected_sha256}.')
+    if reported_digest != f'sha256:{expected_sha256}':
+        raise ReleaseError(
+            f'Draft asset digest missing or mismatched ({reported_digest!r} != sha256:{expected_sha256}); '
+            f'release {release_id} remains a draft.'
+        )
+
+    live_sha = _resolve_live_tag_commit(repo, tag, api_request)
+    if live_sha != sha:
+        raise ReleaseError(f'Tag {tag} points to {live_sha}, expected {sha}; release {release_id} remains a draft.')
 
     # 6. Publish the verified draft as a pre-release (never Latest).
     pub_status, pub_data = api_request(
@@ -1435,8 +1441,30 @@ def publish_prerelease(
     )
     if pub_status != 200 or not isinstance(pub_data, dict):
         raise ReleaseError(f'Failed to publish pre-release {release_id} (HTTP {pub_status}).')
-    if pub_data.get('draft') is not False or pub_data.get('prerelease') is not True:
-        raise ReleaseError(f'Unexpected state after publishing pre-release {release_id}.')
+
+    # 7. Post-publish readback of release by ID and public tag ref (detects moved tag; no auto-undo).
+    post_status, post_rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
+    if post_status != 200 or not isinstance(post_rel, dict):
+        raise ReleaseError(f'Post-publish readback failed for release {release_id} (HTTP {post_status}).')
+    raw_post_assets = post_rel.get('assets')
+    post_assets = [a for a in raw_post_assets if isinstance(a, dict)] if isinstance(raw_post_assets, list) else []
+    if (
+        post_rel.get('id') != release_id
+        or post_rel.get('tag_name') != tag
+        or post_rel.get('draft') is not False
+        or post_rel.get('prerelease') is not True
+        or len(post_assets) != 1
+        or post_assets[0].get('id') != asset_id
+        or post_assets[0].get('name') != asset_name
+        or post_assets[0].get('digest') != f'sha256:{expected_sha256}'
+    ):
+        raise ReleaseError(f'Unexpected post-publish state for release {release_id}.')
+
+    post_sha = _resolve_live_tag_commit(repo, tag, api_request)
+    if post_sha != sha:
+        raise ReleaseError(
+            f'Post-publish tag {tag} points to {post_sha}, expected {sha}; tag moved during publication.'
+        )
 
     return {
         'release_id': release_id,
@@ -1458,19 +1486,21 @@ def promote_ship_release(
     asset_sha256: str,
     commit: str,
     notes: str,
+    prev_tag: str = '',
     api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
 ) -> dict[str, Any]:
-    """Re-verify the exact pre-release, single asset, digest, and tag commit, then promote by ID.
+    """Re-verify the exact pre-release, single asset digest, Latest==prev_tag, and tag commit, then promote by ID.
 
-    Reads back both the release by ID and `releases/latest` (never unsupported `isLatest`).
+    Reads back the release by ID, `releases/latest` (never unsupported `isLatest`), and the public tag ref.
     """
-    target_num = parse_tag_number(tag)
-    if target_num is None:
+    if parse_tag_number(tag) is None:
         raise ReleaseError(f'Invalid tag {tag!r}.')
+    if prev_tag and parse_tag_number(prev_tag) is None:
+        raise ReleaseError(f'Invalid prev_tag {prev_tag!r}.')
     if not SHA40_RE.fullmatch(commit) or not SHA256_HEX_RE.fullmatch(asset_sha256):
         raise ReleaseError('Invalid commit or asset SHA-256 for Ship promotion.')
 
-    # 1. Re-fetch live pre-release by exact release_id.
+    # 1. Re-fetch live pre-release by exact release_id and require exact digest (no fallback).
     rel_status, rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
     if rel_status != 200 or not isinstance(rel, dict):
         raise ReleaseError(f'Could not read release ID {release_id} (HTTP {rel_status}).')
@@ -1479,45 +1509,33 @@ def promote_ship_release(
     if rel.get('draft') is not False or rel.get('prerelease') is not True:
         raise ReleaseError(f'Release {tag} (ID {release_id}) is no longer an open pre-release.')
 
-    assets = [a for a in (rel.get('assets') or ()) if isinstance(a, dict)]
+    raw_assets = rel.get('assets')
+    assets = [a for a in raw_assets if isinstance(a, dict)] if isinstance(raw_assets, list) else []
     if len(assets) != 1 or assets[0].get('id') != asset_id or assets[0].get('name') != asset_name:
         raise ReleaseError(
             f'Release {tag} (ID {release_id}) asset changed since prepare; refusing to ship.'
         )
     live_digest = assets[0].get('digest')
-    if live_digest:
-        if live_digest != f'sha256:{asset_sha256}':
-            raise ReleaseError(
-                f'Release {tag} asset digest changed ({live_digest!r} != sha256:{asset_sha256}); refusing to ship.'
-            )
-    else:
-        dl_status, raw_bytes = api_request(
-            f'repos/{repo}/releases/assets/{asset_id}',
-            method='GET',
-            accept='application/octet-stream',
-            raw_response=True,
+    if live_digest != f'sha256:{asset_sha256}':
+        raise ReleaseError(
+            f'Release {tag} asset digest missing or mismatched ({live_digest!r} != sha256:{asset_sha256}); refusing to ship.'
         )
-        if dl_status != 200 or not isinstance(raw_bytes, (bytes, bytearray)):
-            raise ReleaseError(f'Could not re-verify asset {asset_id} bytes (HTTP {dl_status}).')
-        actual = hashlib.sha256(raw_bytes).hexdigest()
-        if actual != asset_sha256:
-            raise ReleaseError(f'Asset {asset_id} bytes changed since prepare; refusing to ship.')
 
-    # 2. Re-verify live tag still resolves to the exact checked commit.
+    # 2. Directly before PATCH: Latest must still match prepared prev_tag (or 404 for the first release).
+    lat_status, lat_data = api_request(f'repos/{repo}/releases/latest', method='GET')
+    if not prev_tag:
+        if lat_status != 404:
+            got = lat_data.get('tag_name') if isinstance(lat_data, dict) and lat_status == 200 else f'HTTP {lat_status}'
+            raise ReleaseError(f'Expected no Latest release before first Ship, found {got!r}; prepare again.')
+    else:
+        if lat_status != 200 or not isinstance(lat_data, dict) or lat_data.get('tag_name') != prev_tag:
+            got = lat_data.get('tag_name') if isinstance(lat_data, dict) and lat_status == 200 else f'HTTP {lat_status}'
+            raise ReleaseError(f'Latest release is {got!r}, expected {prev_tag!r}; prepare again.')
+
+    # 3. Directly before PATCH: re-verify live tag still resolves to the exact checked commit.
     live_commit = _resolve_live_tag_commit(repo, tag, api_request)
     if live_commit != commit:
         raise ReleaseError(f'Tag {tag} moved from {commit} to {live_commit}; refusing to ship.')
-
-    # 3. Re-verify no newer release became Latest between prepare and ship.
-    lat_status, lat_data = api_request(f'repos/{repo}/releases/latest', method='GET')
-    if lat_status == 200 and isinstance(lat_data, dict):
-        lat_num = parse_tag_number(str(lat_data.get('tag_name') or ''))
-        if lat_num is not None and target_num <= lat_num:
-            raise ReleaseError(
-                f'Release {tag} is not newer than current Latest {lat_data.get("tag_name")}; refusing downgrade.'
-            )
-    elif lat_status != 404:
-        raise ReleaseError(f'Could not check current Latest release (HTTP {lat_status}).')
 
     # 4. Promote by exact release_id.
     edit_status, _ = api_request(
@@ -1528,11 +1546,12 @@ def promote_ship_release(
     if edit_status != 200:
         raise ReleaseError(f'Failed to promote release {release_id} (HTTP {edit_status}).')
 
-    # 5. Verified readback via supported REST endpoints (release by ID + releases/latest).
+    # 5. Verified post-ship readback: release by ID, releases/latest, and public tag ref.
     post_status, post_rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
     if post_status != 200 or not isinstance(post_rel, dict):
         raise ReleaseError(f'Post-ship readback failed for release {release_id} (HTTP {post_status}).')
-    post_assets = [a for a in (post_rel.get('assets') or ()) if isinstance(a, dict)]
+    raw_post_assets = post_rel.get('assets')
+    post_assets = [a for a in raw_post_assets if isinstance(a, dict)] if isinstance(raw_post_assets, list) else []
     if (
         post_rel.get('id') != release_id
         or post_rel.get('tag_name') != tag
@@ -1541,6 +1560,7 @@ def promote_ship_release(
         or len(post_assets) != 1
         or post_assets[0].get('id') != asset_id
         or post_assets[0].get('name') != asset_name
+        or post_assets[0].get('digest') != f'sha256:{asset_sha256}'
     ):
         raise ReleaseError(f'Unexpected post-ship state for release {release_id}.')
 
@@ -1551,6 +1571,12 @@ def promote_ship_release(
         raise ReleaseError(
             f"Latest release is {latest_rel.get('tag_name')!r} (ID {latest_rel.get('id')!r}), "
             f'expected {tag} (ID {release_id}).'
+        )
+
+    post_commit = _resolve_live_tag_commit(repo, tag, api_request)
+    if post_commit != commit:
+        raise ReleaseError(
+            f'Post-ship tag {tag} points to {post_commit}, expected {commit}; tag moved during promotion.'
         )
 
     return {
@@ -1918,6 +1944,7 @@ def _cmd_promote_ship(args: argparse.Namespace) -> int:
         asset_sha256=args.asset_sha256,
         commit=args.commit,
         notes=notes_path.read_text(encoding='utf-8'),
+        prev_tag=args.prev_tag,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -2066,6 +2093,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prom.add_argument('--asset', required=True)
     p_prom.add_argument('--asset-sha256', required=True)
     p_prom.add_argument('--commit', required=True)
+    p_prom.add_argument('--prev-tag', default='')
     p_prom.add_argument('--notes-file', required=True)
     p_prom.add_argument('--expected-notes-sha256', required=True)
     p_prom.add_argument('--require-main-ref', action='store_true')
