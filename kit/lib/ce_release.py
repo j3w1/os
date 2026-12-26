@@ -684,7 +684,7 @@ def generated_documents(role) -> dict:
     return docs
 
 
-def active_managed_paths(role) -> frozenset[str]:
+def active_managed_paths(role, *, ledger=()) -> frozenset[str]:
     """Every path that any active managed-file writer for `role` may record in the drift ledger.
 
     Broader than generated_documents(role), which is a partial planning preview: includes
@@ -696,6 +696,7 @@ def active_managed_paths(role) -> frozenset[str]:
         raise ValueError('Unknown machine role: ' + role)
     paths = set(generated_documents(role))
     if role == 'dev':
+        import ce_browser_launch as launch
         import ce_hermes_paths as hp
         import ce_orca
         templates = KIT / 'templates'
@@ -711,6 +712,17 @@ def active_managed_paths(role) -> frozenset[str]:
         paths.update('/etc/systemd/system/' + unit for unit in inst.OPTIONAL_DEV_UNITS)
         # Include memory-sized browser slices even if visible_memory_gib() failed in generated_documents().
         paths.update(inst.browser_documents(templates, visible_gib=16))
+        # A retained browser.json can select the native host from an earlier release.
+        native_dir = inst.NATIVE_MESSAGING_HOSTS
+        try:
+            with instances.selected(instances.MAIN):
+                native_host = launch.read_settings(instances.MAIN.settings)['native_host']
+        except (launch.Refusal, OSError):
+            # Without a trusted selection, none of this directory's recorded files are safe to retire.
+            paths.update(path for path in ledger if pathlib.Path(path).parent == native_dir)
+        else:
+            if native_host is not None:
+                paths.add(str(native_dir / (native_host + '.json')))
         # Retired Orca drop-ins still on disk (or uninspectable) belong to stage-policy's own fenced cleanup.
         for name in ce_orca.RETIRED_ORCA_DROPINS:
             dropin = ce_orca.DROP / name
@@ -758,7 +770,7 @@ def config_changes(role) -> list:
     except (OSError, ValueError):
         ledger = None
     if isinstance(ledger, dict) and ledger:
-        active = active_managed_paths(role)
+        active = active_managed_paths(role, ledger=ledger)
         retire_detail = {
             'forget': 'retired; already absent (drop record)',
             'remove': 'retired generated file',
@@ -1821,7 +1833,7 @@ def reconcile_retired_config(role, *, candidates=None) -> dict:
     ledger = json.loads(ce_manage.STATE.read_text())
     if not isinstance(ledger, dict) or not ledger:
         return {'removed': [], 'forgotten': [], 'retained': []}
-    active = active_managed_paths(role)
+    active = active_managed_paths(role, ledger=ledger)
     results = {'removed': [], 'forgotten': [], 'retained': []}
     reserved = {path for path in ledger if _reserved_retirement_file(role, path)
                 and (candidates is None or path in candidates)}
@@ -2026,7 +2038,7 @@ def replace_plan_data(role: str = 'dev') -> dict:
     if not isinstance(ledger, dict):
         raise ValueError('Managed file ledger is malformed.')
     docs, orca_retired = _replace_targets(role, ledger)
-    active = active_managed_paths(role)
+    active = active_managed_paths(role, ledger=ledger)
     entries, diffs, unsupported = [], {}, []
     total_raw = 0
     total_diff = 0
@@ -2183,7 +2195,7 @@ def apply_replace_plan(entries, *, check=None, role: str = 'dev', on_progress=No
         if not isinstance(ledger, dict):
             raise ReplaceBatchError('replace_failed', 'Managed file ledger is malformed.')
         docs, orca_retired = _replace_targets(role, ledger)
-        active = active_managed_paths(role)
+        active = active_managed_paths(role, ledger=ledger)
         _, required_effects = _live_effects_for_entries(ordered_by_path, role)
         # Re-verify every target and on-disk file BEFORE touching the first file.
         for item in ordered_by_path:

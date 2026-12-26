@@ -3690,6 +3690,50 @@ class RetiredManagedConfigTests(unittest.TestCase):
             ):
                 self.assertNotIn(retired, dev_active)
 
+    def test_native_messaging_retirement_respects_existing_browser_settings(self):
+        import ce_browser_launch as launch
+        import ce_manage
+
+        legacy_host = 'com.example.previous_helper'
+        new_host = inst.NATIVE_MESSAGING_MANIFEST.stem
+        for configured, kept in ((legacy_host, True), (new_host, False), ('invalid', True), (None, False)):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as d:
+                root = pathlib.Path(d)
+                native_dir = root / 'native-messaging-hosts'
+                native_dir.mkdir()
+                legacy = native_dir / (legacy_host + '.json')
+                new = native_dir / (new_host + '.json')
+                state = root / 'install-files.json'
+                settings_file = root / 'browser.json'
+                legacy.write_text('previous manifest')
+                state.write_text(json.dumps({str(legacy): self._sha(legacy.read_bytes())}))
+                if configured == 'invalid':
+                    settings_file.write_text('{')
+                elif configured is not None:
+                    settings_file.write_text(json.dumps({'schema': 1, 'native_host': configured}))
+                read_settings = launch.read_settings
+
+                def install_new_manifest():
+                    documents = inst.browser_documents(rel.KIT / 'templates', visible_gib=16)
+                    ce_manage.managed_write(new, documents[str(new)])
+
+                with (patch.object(ce_manage, 'STATE', state),
+                      patch.object(inst, 'NATIVE_MESSAGING_HOSTS', native_dir),
+                      patch.object(inst, 'NATIVE_MESSAGING_MANIFEST', new),
+                      patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'),
+                      patch.object(inst, 'write_sudoers'),
+                      patch.object(inst, 'dev_configure', side_effect=install_new_manifest),
+                      patch.object(rel, 'generated_documents', return_value={}),
+                      patch.object(launch, 'read_settings',
+                                   side_effect=lambda _: read_settings(settings_file, trusted_uid=os.getuid()))):
+                    rel.reconcile_config('dev')
+
+                self.assertTrue(new.is_file())
+                installed = json.loads(state.read_text())
+                self.assertIn(str(new), installed)
+                self.assertEqual(legacy.exists(), kept)
+                self.assertEqual(str(legacy) in installed, kept)
+
     def test_plan_and_apply_reconcile_retired_config_on_dev(self):
         import ce_manage
         real_reconcile = rel.reconcile_config
