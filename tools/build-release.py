@@ -1,0 +1,2168 @@
+#!/usr/bin/env python3
+"""Release build, verification, container trial, and release-notes tool for OS.
+
+Subcommands:
+  select-commit   Pick the newest main commit with a passing full Main Verification run
+                  and compute the next 0.6.N version (starting at 0.6.630).
+  build-archive   Build deterministic os-0.6.N.tar.gz from a commit via `git archive`,
+                  embedding VERSION, RELEASE.json and a fresh SHA256SUMS.
+  verify-archive  Validate a built os-0.6.N.tar.gz structure, metadata and SHA256SUMS.
+  run-trial       Run the throwaway Arch Linux + systemd PID 1 recovery install/upgrade
+                  trial (and negative-control failed-install check).
+  select-ship     Validate an open v0.6.N pre-release to promote with Ship.
+  render-notes    Render release notes in the agreed order: previous release link,
+                  headline, new, fixes by topic, and every pull request with author
+                  and number.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import tomllib
+from typing import Any, Callable
+
+# Use the checked-out settings table, never Python from an archive being inspected.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
+import ce_settings
+
+FIRST_NUMBER = 630
+VERSION_RE = re.compile(r'^0\.6\.([0-9]+)$')
+TAG_RE = re.compile(r'^v(0\.6\.([0-9]+))$')
+ARCHIVE_RE = re.compile(r'^os-(0\.6\.[0-9]+)\.tar\.gz$')
+SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
+
+# Only full runs on main count; pull_request and workflow_call short runs never qualify.
+MAIN_WORKFLOW_EVENTS = frozenset({'push', 'workflow_dispatch'})
+REQUIRED_JOB_NAMES = frozenset({'static', 'Check the full test inventory'})
+
+# Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
+ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
+
+# Single authoritative list of installer files: install.sh, the installing/recovery kit,
+# release verification/build scripts, settings example, machine assets, and runtime policy
+# documents installed into /usr/local/lib/ce-dev/docs. When in doubt, a file belongs here.
+INSTALLER_FILE_PATTERNS = (
+    'install.sh',
+    'kit/**',
+    'settings.example.toml',
+    'machines/**',
+    'tools/verify-release.py',
+    'tools/make-manifest.py',
+    'tools/build-release.py',
+    'docs/agents/ROLES.md',
+    'docs/run/ADMIN.md',
+    'docs/agents/HERMES.md',
+    'docs/site/BROWSER.md',
+    'docs/agents/MODEL-STRATEGY.md',
+    'docs/run/PROJECTS.md',
+    'docs/run/MAINTAIN.md',
+    'docs/run/PREVIEWS.md',
+    'docs/secure/SECRETS.md',
+    'docs/run/TRAPS.md',
+    'docs/agents/ORCA.md',
+)
+
+FIX_LABELS = frozenset({'bug', 'fix', 'bugfix', 'regression', 'security', 'hotfix'})
+NEW_LABELS = frozenset({'feature', 'enhancement', 'new'})
+GENERIC_LABELS = frozenset({'bug', 'fix', 'bugfix', 'regression', 'feature', 'enhancement', 'new', 'complex', 'standard'})
+FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|prevents|stop|stops|harden|correct|corrects)\b', re.IGNORECASE)
+RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
+NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
+HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+
+
+class ReleaseError(RuntimeError):
+    """Fail-closed release error."""
+
+
+def _run(argv: list[str], *, cwd: pathlib.Path | None = None, input_bytes: bytes | None = None,
+         env: dict[str, str] | None = None, timeout: int | None = 300,
+         binary: bool = False) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            argv,
+            cwd=str(cwd) if cwd is not None else None,
+            input=input_bytes,
+            env=env,
+            capture_output=True,
+            text=not binary,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReleaseError(f'Command failed ({argv[0]}): {type(exc).__name__}: {exc}') from None
+
+
+def _git(git_dir: pathlib.Path, *args: str, binary: bool = False, timeout: int = 120) -> subprocess.CompletedProcess:
+    return _run(['git', '-C', str(git_dir), *args], binary=binary, timeout=timeout)
+
+
+def _gh_api_request(
+    endpoint: str,
+    *,
+    method: str = 'GET',
+    body: dict[str, Any] | None = None,
+    input_file: pathlib.Path | None = None,
+    content_type: str | None = None,
+    accept: str | None = None,
+    raw_response: bool = False,
+) -> tuple[int, Any]:
+    """Execute one GitHub REST API call via `gh api -i`, returning (http_status, parsed_body).
+
+    Never treats a network/CLI/server error as 404: missing HTTP status raises ReleaseError.
+    """
+    cmd = ['gh', 'api', '-i', '--method', method]
+    if content_type:
+        cmd.extend(['-H', f'Content-Type: {content_type}'])
+    if accept:
+        cmd.extend(['-H', f'Accept: {accept}'])
+    payload_bytes: bytes | None = None
+    if input_file is not None:
+        cmd.extend(['--input', str(input_file)])
+    elif body is not None:
+        cmd.extend(['--input', '-'])
+        payload_bytes = json.dumps(body).encode('utf-8')
+    cmd.append(endpoint)
+    proc = _run(cmd, input_bytes=payload_bytes, binary=True, timeout=180)
+    raw = proc.stdout or b''
+    if not raw.startswith(b'HTTP/'):
+        err = (proc.stderr or raw).decode('utf-8', 'replace').strip().splitlines()
+        msg = err[-1][:240] if err else f'exit {proc.returncode}'
+        raise ReleaseError(f'GitHub API transport error for {method} {endpoint}: {msg}')
+
+    # Strip one or more HTTP header blocks (e.g. 100 Continue / redirects) to reach the final response.
+    rest = raw
+    status_code: int | None = None
+    while rest.startswith(b'HTTP/'):
+        sep_idx = rest.find(b'\r\n\r\n')
+        sep_len = 4
+        lf_idx = rest.find(b'\n\n')
+        if lf_idx != -1 and (sep_idx == -1 or lf_idx < sep_idx):
+            sep_idx = lf_idx
+            sep_len = 2
+        if sep_idx == -1:
+            raise ReleaseError(f'Malformed HTTP response headers from GitHub API for {method} {endpoint}.')
+        header_block = rest[:sep_idx].decode('iso-8859-1', 'replace')
+        first_line = header_block.splitlines()[0] if header_block.splitlines() else ''
+        m = re.match(r'^HTTP/[0-9.]+\s+([0-9]{3})\b', first_line)
+        if not m:
+            raise ReleaseError(f'Unparseable HTTP status line for {method} {endpoint}: {first_line!r}')
+        status_code = int(m.group(1))
+        rest = rest[sep_idx + sep_len:]
+        if status_code not in (100, 301, 302, 303, 307, 308):
+            break
+
+    if status_code is None:
+        raise ReleaseError(f'Missing HTTP status for {method} {endpoint}.')
+    if raw_response:
+        return status_code, rest
+    if not rest.strip():
+        return status_code, None
+    try:
+        return status_code, json.loads(rest.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        if status_code >= 400:
+            return status_code, {'message': rest.decode('utf-8', 'replace')[:240]}
+        raise ReleaseError(f'GitHub API returned invalid JSON for {method} {endpoint}: {exc}') from None
+
+
+def _gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
+    cmd = ['gh', 'api']
+    if paginate:
+        cmd.extend(['--paginate', '--slurp'])
+    cmd.append(endpoint)
+    proc = _run(cmd, timeout=120)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        msg = detail[-1][:240] if detail else f'exit {proc.returncode}'
+        raise ReleaseError(f'GitHub API failed for {endpoint}: {msg}')
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        raise ReleaseError(f'GitHub API returned invalid JSON for {endpoint}: {exc}') from None
+
+
+def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int | None = None) -> list[dict]:
+    if max_pages is not None:
+        items: list[dict] = []
+        sep = '&' if '?' in endpoint else '?'
+        for page_num in range(1, max_pages + 1):
+            page = _gh_api_json(f'{endpoint}{sep}page={page_num}')
+            rows = page if key is None else (page.get(key) if isinstance(page, dict) else None)
+            if not isinstance(rows, list):
+                raise ReleaseError(f'Unexpected GitHub API payload for {endpoint} page {page_num}.')
+            dict_rows = [row for row in rows if isinstance(row, dict)]
+            items.extend(dict_rows)
+            if len(rows) < 100:
+                break
+        return items
+    pages = _gh_api_json(endpoint, paginate=True)
+    items = []
+    if not isinstance(pages, list):
+        raise ReleaseError(f'Unexpected paginated GitHub API payload for {endpoint}.')
+    for page in pages:
+        if key is None:
+            if not isinstance(page, list):
+                raise ReleaseError(f'Expected list page for {endpoint}.')
+            items.extend(row for row in page if isinstance(row, dict))
+        else:
+            if not isinstance(page, dict) or not isinstance(page.get(key), list):
+                raise ReleaseError(f'Expected object with {key!r} list for {endpoint}.')
+            items.extend(row for row in page[key] if isinstance(row, dict))
+    return items
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_version_number(version: str) -> int:
+    match = VERSION_RE.fullmatch(version or '')
+    if not match:
+        raise ReleaseError(f'Invalid version {version!r}; expected 0.6.N.')
+    return int(match.group(1))
+
+
+def parse_tag_number(tag: str) -> int | None:
+    match = TAG_RE.fullmatch(tag or '')
+    return int(match.group(2)) if match else None
+
+
+TEST_SHARD_RE = re.compile(r'^Tests ([0-9]+) of ([0-9]+)$')
+
+
+def is_full_green_run(jobs: list[dict]) -> bool:
+    """Return True only when every job in the run succeeded and proves a complete full main run."""
+    if not jobs:
+        return False
+    names: set[str] = set()
+    shard_totals: set[int] = set()
+    shard_parts: set[int] = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            return False
+        if job.get('status') != 'completed' or job.get('conclusion') != 'success':
+            return False
+        name = str(job.get('name') or '')
+        names.add(name)
+        m = TEST_SHARD_RE.fullmatch(name)
+        if m:
+            shard_parts.add(int(m.group(1)))
+            shard_totals.add(int(m.group(2)))
+    if not REQUIRED_JOB_NAMES.issubset(names):
+        return False
+    if len(shard_totals) != 1:
+        return False
+    total = next(iter(shard_totals))
+    return total >= 1 and shard_parts == set(range(1, total + 1))
+
+
+def select_green_commit(
+    *,
+    main_commits: list[str],
+    runs: list[dict],
+    jobs_for_run: Callable[[int], list[dict]],
+    existing_tags: dict[str, str],
+    existing_releases: list[dict],
+    is_ancestor: Callable[[str, str], bool],
+    tree_for_commit: Callable[[str], str],
+    branch: str = 'main',
+    first_number: int = FIRST_NUMBER,
+) -> dict[str, Any]:
+    """Select the newest main commit with a passing full Main Verification run and next 0.6.N."""
+    if not main_commits:
+        raise ReleaseError('No commits found on main.')
+    for sha in main_commits:
+        if not SHA40_RE.fullmatch(sha):
+            raise ReleaseError(f'Invalid commit SHA on main: {sha!r}')
+
+    runs_by_sha: dict[str, list[dict]] = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        sha = str(run.get('head_sha') or '')
+        if (
+            SHA40_RE.fullmatch(sha)
+            and run.get('head_branch') == branch
+            and run.get('event') in MAIN_WORKFLOW_EVENTS
+            and run.get('status') == 'completed'
+            and run.get('conclusion') == 'success'
+        ):
+            runs_by_sha.setdefault(sha, []).append(run)
+
+    selected_sha: str | None = None
+    selected_run: dict | None = None
+    for sha in main_commits:
+        for run in runs_by_sha.get(sha, ()):
+            run_id = run.get('id')
+            if not isinstance(run_id, int):
+                continue
+            if is_full_green_run(jobs_for_run(run_id)):
+                selected_sha = sha
+                selected_run = run
+                break
+        if selected_sha is not None:
+            break
+
+    if selected_sha is None or selected_run is None:
+        raise ReleaseError(
+            f'No {branch} commit has a passing full Main Verification run; no release cut.'
+        )
+
+    existing_numbers: list[int] = []
+    versioned_tags: dict[int, tuple[str, str]] = {}
+    for tag_name, tag_sha in existing_tags.items():
+        num = parse_tag_number(tag_name)
+        if num is not None:
+            existing_numbers.append(num)
+            versioned_tags[num] = (tag_name, tag_sha)
+
+    release_tags: set[str] = set()
+    for rel in existing_releases:
+        if not isinstance(rel, dict):
+            continue
+        tag_name = str(rel.get('tag_name') or '')
+        if tag_name:
+            release_tags.add(tag_name)
+            num = parse_tag_number(tag_name)
+            if num is not None:
+                existing_numbers.append(num)
+
+    next_number = first_number if not existing_numbers else max(max(existing_numbers) + 1, first_number)
+    version = f'0.6.{next_number}'
+    tag = f'v{version}'
+
+    if tag in existing_tags or tag in release_tags:
+        raise ReleaseError(f'Tag or release {tag} already exists; refusing to overwrite.')
+
+    for _, (old_tag, old_sha) in sorted(versioned_tags.items(), reverse=True):
+        if old_sha == selected_sha:
+            raise ReleaseError(
+                f'Newest green commit {selected_sha} is already released as {old_tag}; nothing new to cut.'
+            )
+
+    if versioned_tags:
+        highest_num = max(versioned_tags)
+        highest_tag, highest_sha = versioned_tags[highest_num]
+        if SHA40_RE.fullmatch(highest_sha) and is_ancestor(selected_sha, highest_sha):
+            raise ReleaseError(
+                f'Newest green commit {selected_sha} is not newer than existing release {highest_tag} ({highest_sha}).'
+            )
+
+    # Previous version for the upgrade trial: prefer highest published (non-prerelease) v0.6.N,
+    # falling back to highest non-draft pre-release v0.6.N if none has been shipped yet.
+    non_draft_versioned: list[tuple[int, dict]] = []
+    for rel in existing_releases:
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        num = parse_tag_number(str(rel.get('tag_name') or ''))
+        if num is not None:
+            non_draft_versioned.append((num, rel))
+
+    published = [(num, rel) for num, rel in non_draft_versioned if not rel.get('prerelease')]
+    candidates = published if published else non_draft_versioned
+    prev_tag = ''
+    prev_version = ''
+    prev_sha = ''
+    if candidates:
+        prev_num, prev_rel = max(candidates, key=lambda pair: pair[0])
+        prev_tag = str(prev_rel['tag_name'])
+        prev_version = f'0.6.{prev_num}'
+        prev_sha = str(existing_tags.get(prev_tag) or '')
+        if not SHA40_RE.fullmatch(prev_sha):
+            raise ReleaseError(
+                f'Previous release {prev_tag} has no valid commit tag in git; cannot bind upgrade trial.'
+            )
+        expected_asset = f'os-{prev_version}.tar.gz'
+        asset_names = {
+            str(a.get('name') or '')
+            for a in (prev_rel.get('assets') or ())
+            if isinstance(a, dict)
+        }
+        if expected_asset not in asset_names:
+            raise ReleaseError(
+                f'Previous release {prev_tag} is missing required archive asset {expected_asset}.'
+            )
+
+    tree_sha = tree_for_commit(selected_sha)
+    if not SHA40_RE.fullmatch(tree_sha):
+        raise ReleaseError(f'Could not resolve tree SHA for {selected_sha}.')
+
+    return {
+        'sha': selected_sha,
+        'tree': tree_sha,
+        'version': version,
+        'tag': tag,
+        'prev_tag': prev_tag,
+        'prev_version': prev_version,
+        'prev_sha': prev_sha,
+        'run_id': str(selected_run['id']),
+        'run_url': str(selected_run.get('html_url') or ''),
+    }
+
+
+def is_installer_file(path: str) -> bool:
+    """Return True if a repository-relative POSIX path matches INSTALLER_FILE_PATTERNS."""
+    norm = path.strip().lstrip('./')
+    if not norm:
+        return False
+    for pattern in INSTALLER_FILE_PATTERNS:
+        if pattern.endswith('/**'):
+            prefix = pattern[:-2]  # keep trailing slash
+            if norm.startswith(prefix):
+                return True
+        elif norm == pattern:
+            return True
+    return False
+
+
+def detect_installer_changes(
+    *,
+    prev_tag: str,
+    selected_sha: str,
+    changed_files_fn: Callable[[str, str], list[str] | None],
+) -> dict[str, Any]:
+    """Decide whether `Recovery install in a container` must run for this release.
+
+    Fail-closed: runs on the first release (no prev_tag), when the changed-file list
+    cannot be read, or when any changed path matches INSTALLER_FILE_PATTERNS.
+    """
+    if not prev_tag:
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'first-release',
+            'matched_files': [],
+        }
+    try:
+        changed = changed_files_fn(prev_tag, selected_sha)
+    except Exception:
+        changed = None
+    if changed is None or not isinstance(changed, list):
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'unreadable-diff',
+            'matched_files': [],
+        }
+    matched = sorted({p for p in changed if isinstance(p, str) and is_installer_file(p)})
+    if matched:
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'installer-files-changed',
+            'matched_files': matched,
+        }
+    return {
+        'installer_files_changed': False,
+        'recovery_install_required': False,
+        'recovery_install_reason': 'no-installer-files-changed',
+        'matched_files': [],
+    }
+
+
+def check_publish_gate(
+    *,
+    resolve_result: str,
+    build_result: str,
+    update_result: str,
+    recovery_result: str,
+    prev_tag: str,
+    installer_files_changed: str,
+    recovery_install_required: str,
+) -> dict[str, Any]:
+    """Fail-closed publish gate verifying both container jobs before anything is published.
+
+    - `resolve` and `build` must succeed.
+    - `Update in a container` must succeed on every release except the very first (prev_tag == '').
+    - `Recovery install in a container` accepts `success`, or `skipped` ONLY when `resolve`
+      succeeded and explicitly proved installer files did not change since `prev_tag`.
+      `failure`, `cancelled`, or any wrongful `skipped` stops publishing.
+    """
+    if resolve_result != 'success':
+        raise ReleaseError(f'Resolve job did not succeed ({resolve_result!r}); refusing to publish.')
+    if build_result != 'success':
+        raise ReleaseError(f'Build job did not succeed ({build_result!r}); refusing to publish.')
+    if installer_files_changed not in ('true', 'false'):
+        raise ReleaseError(
+            f'installer_files_changed output is unreadable ({installer_files_changed!r}); refusing to publish.'
+        )
+    if recovery_install_required not in ('true', 'false'):
+        raise ReleaseError(
+            f'recovery_install_required output is unreadable ({recovery_install_required!r}); refusing to publish.'
+        )
+
+    is_first = not prev_tag.strip()
+    if is_first and recovery_install_required != 'true':
+        raise ReleaseError('First release requires Recovery install in a container; refusing to publish.')
+    if installer_files_changed == 'true' and recovery_install_required != 'true':
+        raise ReleaseError('Installer files changed requires Recovery install in a container; refusing to publish.')
+
+    if is_first:
+        if update_result not in ('skipped', 'success'):
+            raise ReleaseError(
+                f'Update in a container ended with {update_result!r} on first release; refusing to publish.'
+            )
+    else:
+        if update_result != 'success':
+            raise ReleaseError(
+                f'Update in a container did not succeed ({update_result!r}); refusing to publish.'
+            )
+
+    if recovery_result == 'success':
+        recovery_verdict = 'ran-and-passed'
+    elif recovery_result == 'skipped':
+        if is_first or installer_files_changed != 'false' or recovery_install_required != 'false':
+            raise ReleaseError(
+                'Recovery install in a container was skipped without a passing "not changed" comparison; '
+                'refusing to publish.'
+            )
+        recovery_verdict = 'skipped-not-changed'
+    else:
+        raise ReleaseError(
+            f'Recovery install in a container did not pass ({recovery_result!r}); refusing to publish.'
+        )
+
+    return {
+        'ok': True,
+        'first_release': is_first,
+        'update_result': update_result,
+        'recovery_result': recovery_result,
+        'recovery_verdict': recovery_verdict,
+    }
+
+
+def _safe_relpath(raw_name: str, *, strip_prefix: str = '') -> str:
+    """Validate and normalize a tar member path.
+
+    Returns '' ONLY for the exact root directory entry (`strip_prefix` with or without
+    trailing slash, never `./` or `/.` aliases) so the caller can enforce that it is a
+    directory and appears at most once. Rejects empty names, absolute paths, `//`, `.` or
+    `..` components, NUL bytes, and `.git` at any depth.
+    """
+    if not raw_name or '\x00' in raw_name or raw_name.startswith('/') or '//' in raw_name:
+        raise ReleaseError(f'Unsafe archive path: {raw_name!r}')
+    name = raw_name
+    if strip_prefix:
+        root_name = strip_prefix.rstrip('/')
+        if name == root_name or name == strip_prefix:
+            return ''
+        if not name.startswith(strip_prefix):
+            raise ReleaseError(f'Archive entry {raw_name!r} is outside expected prefix {strip_prefix!r}.')
+        name = name[len(strip_prefix):]
+    name = name.rstrip('/')
+    if not name:
+        raise ReleaseError(f'Unsafe archive path: {raw_name!r}')
+    raw_parts = name.split('/')
+    if any(part in ('', '.', '..') for part in raw_parts):
+        raise ReleaseError(f'Unsafe archive path: {raw_name!r}')
+    if '.git' in raw_parts:
+        raise ReleaseError(f'Release archive must not contain .git path: {raw_name!r}')
+    return '/'.join(raw_parts)
+
+
+def _write_sha256sums(root: pathlib.Path) -> int:
+    lines: list[str] = []
+    for path in sorted(root.rglob('*'), key=lambda p: p.relative_to(root).as_posix()):
+        rel = path.relative_to(root).as_posix()
+        if rel == 'SHA256SUMS':
+            continue
+        if path.is_symlink():
+            target = os.readlink(path)
+            if ALLOWED_SYMLINKS.get(rel) != target:
+                raise ReleaseError(f'Unexpected symlink in staged release: {rel} -> {target}')
+            continue
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ReleaseError(f'Unexpected non-regular file in staged release: {rel}')
+        lines.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {rel}')
+    if not lines:
+        raise ReleaseError('Refusing to write an empty SHA256SUMS manifest.')
+    (root / 'SHA256SUMS').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return len(lines)
+
+
+SHA256_HEX_RE = re.compile(r'^[0-9a-f]{64}$')
+
+
+def verify_manifest_tree(root: pathlib.Path) -> int:
+    """Trusted archive-mode manifest verification: never executes code from the archive.
+
+    Verifies SHA256SUMS format, every listed regular file's SHA-256 digest, and that no
+    unlisted files, `.git` entries, or disallowed symlinks exist anywhere under `root`.
+    """
+    sums_path = root / 'SHA256SUMS'
+    if sums_path.is_symlink() or not sums_path.is_file():
+        raise ReleaseError('Archive is missing regular file SHA256SUMS.')
+    try:
+        lines = sums_path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReleaseError(f'SHA256SUMS cannot be read: {exc}') from None
+    if not lines:
+        raise ReleaseError('SHA256SUMS is empty.')
+
+    listed: dict[str, str] = {}
+    for lineno, line in enumerate(lines, 1):
+        digest, sep, rel = line.partition('  ')
+        if not sep or not SHA256_HEX_RE.fullmatch(digest):
+            raise ReleaseError(f'Malformed SHA256SUMS line {lineno}.')
+        norm = _safe_relpath(rel)
+        if norm != rel or norm == 'SHA256SUMS':
+            raise ReleaseError(f'Unsafe or invalid SHA256SUMS path on line {lineno}: {rel!r}')
+        if norm in listed:
+            raise ReleaseError(f'Duplicate SHA256SUMS entry: {norm}')
+        listed[norm] = digest
+
+    for required in ('VERSION', 'RELEASE.json'):
+        if required not in listed:
+            raise ReleaseError(f'SHA256SUMS does not list {required}.')
+
+    mismatched: list[str] = []
+    for rel, expected_digest in sorted(listed.items()):
+        path = root / rel
+        try:
+            ok = (not path.is_symlink() and path.is_file()
+                  and hashlib.sha256(path.read_bytes()).hexdigest() == expected_digest)
+        except OSError:
+            ok = False
+        if not ok:
+            mismatched.append(rel)
+    if mismatched:
+        raise ReleaseError('Manifest checksum mismatch: ' + ', '.join(mismatched[:20]))
+
+    def _walk_err(exc: OSError) -> None:
+        raise ReleaseError(f'Unreadable directory in archive: {exc}')
+
+    extra: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_err):
+        here = pathlib.Path(dirpath)
+        for name in dirnames + filenames:
+            if name == '.git':
+                raise ReleaseError('Archive contains forbidden .git entry.')
+            path = here / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                target = os.readlink(path)
+                if ALLOWED_SYMLINKS.get(rel) != target:
+                    extra.append(f'{rel} -> {target}')
+                continue
+            if path.is_dir():
+                continue
+            if rel != 'SHA256SUMS' and rel not in listed:
+                extra.append(rel)
+    if extra:
+        raise ReleaseError('Archive contains unlisted files or disallowed symlinks: ' + ', '.join(sorted(extra)[:20]))
+    return len(listed)
+
+
+def build_archive(
+    git_dir: pathlib.Path,
+    commit: str,
+    version: str,
+    out_path: pathlib.Path,
+    *,
+    run_verifier: bool = True,
+) -> dict[str, Any]:
+    """Build deterministic os-0.6.N.tar.gz from `git archive` of `commit`."""
+    if not SHA40_RE.fullmatch(commit or ''):
+        raise ReleaseError(f'Expected 40-hex commit SHA, got {commit!r}.')
+    parse_version_number(version)
+    expected_name = f'os-{version}.tar.gz'
+    if out_path.name != expected_name:
+        raise ReleaseError(f'Archive file name must be {expected_name}, got {out_path.name!r}.')
+
+    rev_commit = _git(git_dir, 'rev-parse', '--verify', f'{commit}^{{commit}}')
+    if rev_commit.returncode != 0:
+        raise ReleaseError(f'Commit {commit} not found in {git_dir}.')
+    commit_sha = rev_commit.stdout.strip()
+    if commit_sha != commit:
+        raise ReleaseError(f'Commit mismatch: expected {commit}, resolved {commit_sha}.')
+
+    rev_tree = _git(git_dir, 'rev-parse', '--verify', f'{commit_sha}^{{tree}}')
+    if rev_tree.returncode != 0 or not SHA40_RE.fullmatch(rev_tree.stdout.strip()):
+        raise ReleaseError(f'Could not resolve tree for {commit_sha}.')
+    tree_sha = rev_tree.stdout.strip()
+
+    ts_proc = _git(git_dir, 'show', '-s', '--format=%ct', commit_sha)
+    if ts_proc.returncode != 0 or not ts_proc.stdout.strip().isdigit():
+        raise ReleaseError(f'Could not read commit timestamp for {commit_sha}.')
+    commit_ts = int(ts_proc.stdout.strip())
+
+    arch_proc = _git(git_dir, 'archive', '--format=tar', commit_sha, binary=True, timeout=300)
+    if arch_proc.returncode != 0:
+        err = arch_proc.stderr.decode('utf-8', 'replace').strip()
+        raise ReleaseError(f'git archive failed for {commit_sha}: {err}')
+
+    prefix = f'os-{version}'
+    with tempfile.TemporaryDirectory(prefix='os-release-build-') as tmp:
+        stage_root = pathlib.Path(tmp) / prefix
+        stage_root.mkdir(mode=0o755)
+        extracted_files = 0
+        symlinks: dict[str, str] = {}
+
+        with tarfile.open(fileobj=io.BytesIO(arch_proc.stdout), mode='r:') as tar:
+            for member in tar.getmembers():
+                if member.name == 'pax_global_header':
+                    continue
+                rel = _safe_relpath(member.name)
+                dest = stage_root / rel
+                if member.isdir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                    os.chmod(dest, 0o755)
+                elif member.issym():
+                    if ALLOWED_SYMLINKS.get(rel) != member.linkname:
+                        raise ReleaseError(
+                            f'Refusing disallowed symlink in commit {commit_sha}: {rel} -> {member.linkname}'
+                        )
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(member.linkname, dest)
+                    symlinks[rel] = member.linkname
+                elif member.isreg():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    extracted = tar.extractfile(member)
+                    if extracted is None:
+                        raise ReleaseError(f'Could not read regular file {rel} from git archive.')
+                    dest.write_bytes(extracted.read())
+                    os.chmod(dest, 0o755 if (member.mode & 0o111) else 0o644)
+                    extracted_files += 1
+                else:
+                    raise ReleaseError(f'Refusing unsupported tar entry type for {rel}.')
+
+        if extracted_files == 0:
+            raise ReleaseError(f'git archive produced no files for {commit_sha}.')
+
+        # Write release version, commit metadata, and regenerated manifest inside the archive only.
+        version_file = stage_root / 'VERSION'
+        version_file.write_text(f'{version}\n', encoding='utf-8')
+        os.chmod(version_file, 0o644)
+
+        release_meta = {
+            'schema_version': 1,
+            'version': version,
+            'commit': commit_sha,
+            'tree': tree_sha,
+        }
+        release_json = stage_root / 'RELEASE.json'
+        release_json.write_text(json.dumps(release_meta, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        os.chmod(release_json, 0o644)
+
+        manifest_count = _write_sha256sums(stage_root)
+        os.chmod(stage_root / 'SHA256SUMS', 0o644)
+
+        if run_verifier:
+            verify_manifest_tree(stage_root)
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_out = out_path.with_name(f'.{out_path.name}.{os.getpid()}.tmp')
+        try:
+            with tmp_out.open('wb') as raw_out:
+                with gzip.GzipFile(filename='', mode='wb', fileobj=raw_out, mtime=0) as gz:
+                    with tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as out_tar:
+                        root_info = tarfile.TarInfo(name=prefix)
+                        root_info.type = tarfile.DIRTYPE
+                        root_info.mode = 0o755
+                        root_info.mtime = commit_ts
+                        root_info.uid = 0
+                        root_info.gid = 0
+                        root_info.uname = 'root'
+                        root_info.gname = 'root'
+                        out_tar.addfile(root_info)
+
+                        entries = sorted(stage_root.rglob('*'), key=lambda p: p.relative_to(stage_root).as_posix())
+                        for path in entries:
+                            rel = path.relative_to(stage_root).as_posix()
+                            arcname = f'{prefix}/{rel}'
+                            info = tarfile.TarInfo(name=arcname)
+                            info.mtime = commit_ts
+                            info.uid = 0
+                            info.gid = 0
+                            info.uname = 'root'
+                            info.gname = 'root'
+                            if path.is_symlink():
+                                info.type = tarfile.SYMTYPE
+                                info.linkname = os.readlink(path)
+                                info.mode = 0o777
+                                out_tar.addfile(info)
+                            elif path.is_dir():
+                                info.type = tarfile.DIRTYPE
+                                info.mode = 0o755
+                                out_tar.addfile(info)
+                            elif path.is_file():
+                                data = path.read_bytes()
+                                info.type = tarfile.REGTYPE
+                                info.size = len(data)
+                                info.mode = 0o755 if (path.stat().st_mode & 0o111) else 0o644
+                                out_tar.addfile(info, io.BytesIO(data))
+            os.replace(tmp_out, out_path)
+        finally:
+            if tmp_out.exists():
+                tmp_out.unlink(missing_ok=True)
+
+    return {
+        'archive': str(out_path),
+        'name': out_path.name,
+        'version': version,
+        'commit': commit_sha,
+        'tree': tree_sha,
+        'sha256': _sha256_file(out_path),
+        'size': out_path.stat().st_size,
+        'files': manifest_count,
+        'symlinks': symlinks,
+    }
+
+
+def verify_archive(
+    archive_path: pathlib.Path,
+    *,
+    expected_version: str | None = None,
+    expected_commit: str | None = None,
+    run_verifier: bool = True,
+) -> dict[str, Any]:
+    """Safely inspect, unpack to a temp dir, and verify os-0.6.N.tar.gz."""
+    if not archive_path.is_file():
+        raise ReleaseError(f'Archive not found: {archive_path}')
+    match = ARCHIVE_RE.fullmatch(archive_path.name)
+    if not match:
+        raise ReleaseError(f'Unexpected archive name {archive_path.name!r}; expected os-0.6.N.tar.gz.')
+    version = match.group(1)
+    if expected_version is not None and version != expected_version:
+        raise ReleaseError(f'Archive version {version} does not match expected {expected_version}.')
+
+    prefix = f'os-{version}/'
+    seen: set[str] = set()
+    saw_root = False
+    symlinks: dict[str, str] = {}
+
+    with tempfile.TemporaryDirectory(prefix='os-release-verify-') as tmp:
+        stage_root = pathlib.Path(tmp) / f'os-{version}'
+        stage_root.mkdir(mode=0o755)
+        file_count = 0
+
+        try:
+            with tarfile.open(archive_path, mode='r:gz') as tar:
+                for member in tar.getmembers():
+                    rel = _safe_relpath(member.name, strip_prefix=prefix)
+                    if rel == '':
+                        if saw_root:
+                            raise ReleaseError(f'Duplicate root directory entry in archive: {member.name!r}')
+                        if not member.isdir():
+                            raise ReleaseError(f'Archive root entry {member.name!r} must be a directory.')
+                        saw_root = True
+                        continue
+                    if rel in seen:
+                        raise ReleaseError(f'Duplicate archive member: {rel}')
+                    seen.add(rel)
+                    dest = stage_root / rel
+                    if member.isdir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        os.chmod(dest, 0o755)
+                    elif member.issym():
+                        if ALLOWED_SYMLINKS.get(rel) != member.linkname:
+                            raise ReleaseError(f'Disallowed symlink in archive: {rel} -> {member.linkname}')
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.symlink(member.linkname, dest)
+                        symlinks[rel] = member.linkname
+                    elif member.isreg():
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        extracted = tar.extractfile(member)
+                        if extracted is None:
+                            raise ReleaseError(f'Unreadable archive member: {rel}')
+                        dest.write_bytes(extracted.read())
+                        os.chmod(dest, 0o755 if (member.mode & 0o111) else 0o644)
+                        file_count += 1
+                    else:
+                        raise ReleaseError(f'Unsupported tar entry in archive: {rel}')
+        except (tarfile.TarError, OSError, EOFError) as exc:
+            raise ReleaseError(f'Corrupt or unreadable archive {archive_path.name}: {exc}') from None
+
+        version_file = stage_root / 'VERSION'
+        if not version_file.is_file() or version_file.is_symlink():
+            raise ReleaseError('Archive is missing VERSION.')
+        actual_version = version_file.read_text(encoding='utf-8').strip()
+        if actual_version != version:
+            raise ReleaseError(f'Archive VERSION {actual_version!r} does not match {version!r}.')
+
+        meta_file = stage_root / 'RELEASE.json'
+        if not meta_file.is_file() or meta_file.is_symlink():
+            raise ReleaseError('Archive is missing RELEASE.json.')
+        try:
+            meta = json.loads(meta_file.read_text(encoding='utf-8'))
+        except ValueError as exc:
+            raise ReleaseError(f'RELEASE.json is malformed: {exc}') from None
+        if not isinstance(meta, dict) or set(meta) != {'schema_version', 'version', 'commit', 'tree'}:
+            raise ReleaseError('RELEASE.json must have exact keys: schema_version, version, commit, tree.')
+        if meta['schema_version'] != 1 or meta['version'] != version:
+            raise ReleaseError('RELEASE.json schema_version or version mismatch.')
+        if not SHA40_RE.fullmatch(str(meta['commit'])) or not SHA40_RE.fullmatch(str(meta['tree'])):
+            raise ReleaseError('RELEASE.json commit or tree is not a 40-hex SHA.')
+        if expected_commit is not None and meta['commit'] != expected_commit:
+            raise ReleaseError(f"RELEASE.json commit {meta['commit']} does not match expected {expected_commit}.")
+
+        if run_verifier:
+            verify_manifest_tree(stage_root)
+
+    return {
+        'archive': str(archive_path),
+        'version': version,
+        'commit': meta['commit'],
+        'tree': meta['tree'],
+        'sha256': _sha256_file(archive_path),
+        'size': archive_path.stat().st_size,
+        'files': file_count,
+        'symlinks': symlinks,
+    }
+
+
+def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], str | None]:
+    """Prepare a container-only copy of the archive's generated example."""
+    fixed = ce_settings.fallback_values()
+    defaults = dict(owner=fixed['linux_user'], home=fixed['home'],
+                    dev_host=fixed['machine_name'], domain=fixed['domain'])
+    match = ARCHIVE_RE.fullmatch(archive_path.name)
+    if not match:
+        return defaults, None
+    target_member = f'os-{match.group(1)}/settings.example.toml'
+    with tarfile.open(archive_path, mode='r:gz') as tar:
+        try:
+            member = tar.getmember(target_member)
+        except KeyError:
+            return defaults, None
+        if not member.isreg():
+            raise ReleaseError('Expected a regular settings.example.toml.')
+        extracted = tar.extractfile(member)
+        if extracted is None:
+            raise ReleaseError('Cannot read settings.example.toml.')
+        raw = extracted.read().decode('utf-8')
+    data = tomllib.loads(raw)
+    # These must still agree with the platform's built-in account during migration.
+    for name in ('owner_name', 'linux_user', 'home', 'github_user'):
+        if name not in data:
+            raise ReleaseError(f'Missing trial setting: {name}')
+        data[name] = fixed[name]
+    # The original loader pins all core values. Its successor requires the gateway
+    # and rejects deployment placeholders, even inside a disposable container.
+    if hasattr(ce_settings, 'check_not_invented'):
+        data.update(machine_name='os-trial', domain='trial.invalid', web_address='dev.trial.invalid',
+                    workstations=['trial-one', 'trial-two'], dev_lan='198.18.0.10',
+                    esxi_lan='198.18.0.11', public_ipv4='203.0.113.10')
+        data['preview']['address'] = 'dev.trial.invalid'
+        data['tailscale']['login'] = 'operator@trial.invalid'
+        data['gateway'].update(enabled=True, lan='198.18.0.12')
+        ce_settings.check_not_invented(data)
+    else:
+        data['machine_name'] = fixed['machine_name']
+    ce_settings.validate(data)
+    # Keep the archive's own sections and keys when testing an older version.
+    lines = [f'{key} = {json.dumps(value)}' for key, value in data.items() if not isinstance(value, dict)]
+    for section, fields in data.items():
+        if isinstance(fields, dict):
+            lines.append(f'[{section}]')
+            lines.extend(f'{key} = {json.dumps(value)}' for key, value in fields.items())
+    expected = dict(owner=data['linux_user'], home=data['home'],
+                    dev_host=data['machine_name'], domain=data['domain'])
+    return expected, '\n'.join(lines) + '\n'
+
+
+def run_trial(
+    archive_path: pathlib.Path,
+    *,
+    version: str,
+    commit: str,
+    prev_archive: pathlib.Path | None = None,
+    prev_version: str | None = None,
+    image: str = 'archlinux:base',
+) -> dict[str, Any]:
+    """Run the throwaway Arch Linux + systemd PID 1 recovery trial and negative control."""
+    if not shutil.which('docker'):
+        raise ReleaseError('docker is required to run the throwaway Arch container trial.')
+
+    new_settings, new_settings_raw = _read_archive_settings(archive_path)
+    prev_settings, prev_settings_raw = (
+        _read_archive_settings(prev_archive) if prev_archive is not None else (new_settings, None)
+    )
+    if prev_archive is not None and prev_settings['dev_host'] != new_settings['dev_host']:
+        raise ReleaseError(
+            f"Upgrade trial dev hostname mismatch: previous={prev_settings['dev_host']!r}, "
+            f"new={new_settings['dev_host']!r}."
+        )
+    dev_host = new_settings['dev_host']
+    accounts = {(s['owner'], s['home']) for s in (prev_settings, new_settings)}
+    container = f'os-release-trial-{os.getpid()}-{secrets.token_hex(4)}'
+
+    def dexec(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
+        proc = _run(['docker', 'exec', container, *cmd], timeout=timeout)
+        if check and proc.returncode != 0:
+            raise ReleaseError(
+                f'Container step failed ({cmd[0]} exit {proc.returncode}):\n'
+                f'stdout:\n{proc.stdout[-2000:]}\nstderr:\n{proc.stderr[-2000:]}'
+            )
+        return proc
+
+    def dcp(src: pathlib.Path, dest: str) -> None:
+        proc = _run(['docker', 'cp', str(src), f'{container}:{dest}'], timeout=120)
+        if proc.returncode != 0:
+            raise ReleaseError(f'docker cp failed for {src}: {proc.stderr.strip()}')
+
+    start = _run(
+        [
+            'docker', 'run', '-d',
+            '--name', container,
+            '--hostname', dev_host,
+            '--privileged',
+            '--cgroupns=private',
+            '--tmpfs', '/run',
+            '--tmpfs', '/run/lock',
+            '--tmpfs', '/tmp',
+            '--stop-signal=SIGRTMIN+3',
+            image,
+            '/usr/lib/systemd/systemd',
+        ],
+        timeout=180,
+    )
+    if start.returncode != 0:
+        raise ReleaseError(f'Failed to start Arch container ({image}): {start.stderr.strip()}')
+
+    try:
+        # 1. Wait for PID 1 systemd to finish booting.
+        pid1 = ''
+        systemd_state = ''
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            pid1 = dexec(['cat', '/proc/1/comm'], check=False, timeout=10).stdout.strip()
+            st = dexec(['systemctl', 'is-system-running'], check=False, timeout=10)
+            systemd_state = (st.stdout or st.stderr).strip().splitlines()[0] if (st.stdout or st.stderr).strip() else ''
+            if pid1 == 'systemd' and systemd_state in ('running', 'degraded'):
+                break
+            time.sleep(1)
+        if pid1 != 'systemd' or systemd_state not in ('running', 'degraded'):
+            raise ReleaseError(f'Container did not boot systemd as PID 1 (pid1={pid1!r}, state={systemd_state!r}).')
+
+        # 2. Install minimal Python runtime and create invented owner account(s).
+        dexec(['pacman', '-Sy', '--noconfirm', '--needed', 'python'], timeout=300)
+        for user, home in sorted(accounts):
+            dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s /bin/bash -- "$1"',
+                   'trial', user, home])
+
+        dexec(['mkdir', '-p', '/opt/release-trial', '/etc/ce-dev'])
+
+        def seed_settings(raw: str | None) -> None:
+            if raw is None:
+                dexec(['rm', '-f', '/etc/ce-dev/settings.toml'])
+                return
+            with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False) as handle:
+                handle.write(raw)
+                tmp_path = pathlib.Path(handle.name)
+            try:
+                dcp(tmp_path, '/etc/ce-dev/settings.toml')
+                dexec(['chown', 'root:root', '/etc/ce-dev/settings.toml'])
+                dexec(['chmod', '0644', '/etc/ce-dev/settings.toml'])
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+        # 3. Previous version install when upgrading; fresh install on the very first release.
+        mode = 'fresh'
+        if prev_archive is not None and prev_version:
+            mode = f'upgrade:{prev_version}->{version}'
+            seed_settings(prev_settings_raw)
+            dcp(prev_archive, f'/opt/release-trial/{prev_archive.name}')
+            dexec(['mkdir', '-p', '/opt/release-trial/prev'])
+            dexec(['tar', '-xzf', f'/opt/release-trial/{prev_archive.name}', '-C', '/opt/release-trial/prev'])
+            dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/prev'])
+            dexec(['bash', f'/opt/release-trial/prev/os-{prev_version}/install.sh', 'dev', 'recovery', '--yes'])
+            got_prev = dexec(['cat', '/usr/local/lib/ce-dev/VERSION']).stdout.strip()
+            if got_prev != prev_version:
+                raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
+            dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+
+        # 4. Install / upgrade to the new release archive.
+        seed_settings(new_settings_raw)
+        dcp(archive_path, f'/opt/release-trial/{archive_path.name}')
+        dexec(['mkdir', '-p', '/opt/release-trial/new'])
+        dexec(['tar', '-xzf', f'/opt/release-trial/{archive_path.name}', '-C', '/opt/release-trial/new'])
+        dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/new'])
+        dexec(['bash', f'/opt/release-trial/new/os-{version}/install.sh', 'dev', 'recovery', '--yes'])
+
+        # 5. Read back version, settings, integrity, rollback backup, and systemd/services.
+        expect_settings_toml = new_settings_raw is not None
+        readback_script = r'''
+import glob, json, pathlib, subprocess, sys
+sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
+import ce_core
+
+version_text = pathlib.Path('/usr/local/lib/ce-dev/VERSION').read_text(encoding='utf-8').strip()
+release_json = json.loads(pathlib.Path('/usr/local/lib/ce-dev/release.json').read_text(encoding='utf-8'))
+archive_meta = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+expect_settings = sys.argv[2] == '1'
+rollbacks = sorted(glob.glob('/var/lib/ce-dev/rollback/kit-*'))
+rollback_versions = []
+for rb_dir in rollbacks:
+    vpath = pathlib.Path(rb_dir) / 'VERSION'
+    if vpath.is_file() and not vpath.is_symlink():
+        rollback_versions.append(vpath.read_text(encoding='utf-8').strip())
+templates = sorted(
+    p.name for p in pathlib.Path('/usr/local/lib/ce-dev/templates').iterdir()
+    if p.suffix in ('.service', '.timer', '.socket', '.slice')
+)
+units = subprocess.run(
+    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager', 'ce-*', 'orca-*'],
+    capture_output=True, text=True, check=False,
+)
+settings_ok = False if expect_settings else None
+settings_path = pathlib.Path('/etc/ce-dev/settings.toml')
+if expect_settings:
+    if settings_path.is_symlink() or not settings_path.is_file():
+        print('expected /etc/ce-dev/settings.toml to be a regular file', file=sys.stderr)
+        sys.exit(2)
+    try:
+        import ce_settings
+        if not hasattr(ce_settings, 'load_core'):
+            print('ce_settings.load_core is missing', file=sys.stderr)
+            sys.exit(2)
+        loaded = ce_settings.load_core()
+        if loaded['home'] != str(ce_core.HOME):
+            raise ValueError('installed home does not match the settings')
+        settings_ok = True
+    except Exception as exc:
+        print(f'settings check failed: {exc}', file=sys.stderr)
+        sys.exit(2)
+
+print(json.dumps({
+    'version': version_text,
+    'release_json': release_json,
+    'archive_meta': archive_meta,
+    'owner': ce_core.OWNER,
+    'dev_host': ce_core.DEV_HOST,
+    'domain': ce_core.DOMAIN,
+    'settings_toml_checked': settings_ok,
+    'rollback_count': len(rollbacks),
+    'rollback_versions': rollback_versions,
+    'unit_templates_count': len(templates),
+    'systemd_units_installed': [line.strip() for line in units.stdout.splitlines() if line.strip()],
+}, sort_keys=True))
+'''
+        rb = dexec([
+            'python3', '-c', readback_script,
+            f'/opt/release-trial/new/os-{version}/RELEASE.json',
+            '1' if expect_settings_toml else '0',
+        ])
+        readback = json.loads(rb.stdout)
+        if readback['version'] != version:
+            raise ReleaseError(f"Installed VERSION {readback['version']!r} != {version!r}.")
+        if readback['release_json'].get('version') != version:
+            raise ReleaseError(f"release.json version {readback['release_json'].get('version')!r} != {version!r}.")
+        if readback['archive_meta'].get('commit') != commit:
+            raise ReleaseError(f"RELEASE.json commit {readback['archive_meta'].get('commit')!r} != {commit!r}.")
+        if expect_settings_toml and readback.get('settings_toml_checked') is not True:
+            raise ReleaseError(
+                'Settings readback failed: archive includes settings.example.toml but '
+                '/etc/ce-dev/settings.toml was not verified through ce_settings.'
+            )
+        if (
+            readback['owner'] != new_settings['owner']
+            or readback['dev_host'] != new_settings['dev_host']
+            or readback['domain'] != new_settings['domain']
+        ):
+            raise ReleaseError(
+                f"Settings readback mismatch: got owner={readback['owner']!r}, host={readback['dev_host']!r}, "
+                f"domain={readback['domain']!r}; expected owner={new_settings['owner']!r}, "
+                f"host={new_settings['dev_host']!r}, domain={new_settings['domain']!r}."
+            )
+        if prev_archive is not None and prev_version:
+            rb_versions = readback.get('rollback_versions') or []
+            if prev_version not in rb_versions:
+                raise ReleaseError(
+                    f'Upgrade trial expected a rollback snapshot with VERSION {prev_version!r} '
+                    f'under /var/lib/ce-dev/rollback/kit-*, found {rb_versions!r}.'
+                )
+        if readback['unit_templates_count'] < 1:
+            raise ReleaseError('Installed kit templates contain no systemd unit definitions.')
+
+        integrity = dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+        if 'PASS' not in integrity.stdout:
+            raise ReleaseError(f'omctl host update integrity did not report PASS: {integrity.stdout.strip()}')
+
+        # 6. Negative control: prove a failed install stops on manifest failure for VERSION
+        #    and leaves the installed tree intact.
+        dexec(['rm', '-rf', '/opt/release-trial/tampered'])
+        dexec(['cp', '-a', '/opt/release-trial/new', '/opt/release-trial/tampered'])
+        dexec([
+            'bash', '-c',
+            'printf "tampered\\n" >> "$1"', 'trial',
+            f'/opt/release-trial/tampered/os-{version}/VERSION',
+        ])
+        bad = dexec(
+            ['bash', f'/opt/release-trial/tampered/os-{version}/install.sh', 'dev', 'recovery', '--yes'],
+            check=False,
+        )
+        bad_output = (bad.stdout or '') + '\n' + (bad.stderr or '')
+        if bad.returncode == 0:
+            raise ReleaseError('Negative control FAILED: tampered release archive was accepted by install.sh dev recovery.')
+        if bad.returncode != 1 or 'FAIL release manifest' not in bad_output or 'VERSION' not in bad_output:
+            raise ReleaseError(
+                f'Negative control FAILED: expected manifest failure for VERSION (exit 1), '
+                f'got exit {bad.returncode}: {bad_output.strip()[:240]}'
+            )
+        after_ver = dexec(['cat', '/usr/local/lib/ce-dev/VERSION']).stdout.strip()
+        if after_ver != version:
+            raise ReleaseError(f'Negative control damaged installed VERSION: got {after_ver!r}, expected {version!r}.')
+        dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+
+        return {
+            'mode': mode,
+            'image': image,
+            'pid1': pid1,
+            'systemd_state': systemd_state,
+            'readback': readback,
+            'negative_control': {
+                'tampered_exit_code': bad.returncode,
+                'installed_tree_intact': True,
+            },
+            'does_not_prove': [
+                'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
+                'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
+                'Does not test server-side release download and build-provenance verification (covered in Part B).',
+            ],
+        }
+    finally:
+        _run(['docker', 'rm', '-f', container], timeout=60)
+
+
+def select_ship_release(
+    releases: list[dict],
+    *,
+    requested_tag: str = '',
+) -> dict[str, Any]:
+    """Validate and select an open v0.6.N pre-release newer than the highest shipped release."""
+    requested = requested_tag.strip()
+    if requested and parse_tag_number(requested) is None:
+        raise ReleaseError(f'Invalid release tag {requested!r}; expected v0.6.N.')
+
+    non_draft = [r for r in releases if isinstance(r, dict) and not r.get('draft')]
+    prereleases: list[tuple[int, dict]] = []
+    published: list[tuple[int, dict]] = []
+    by_tag: dict[str, dict] = {}
+    for rel in non_draft:
+        tag_name = str(rel.get('tag_name') or '')
+        num = parse_tag_number(tag_name)
+        if num is None:
+            continue
+        by_tag[tag_name] = rel
+        if rel.get('prerelease'):
+            prereleases.append((num, rel))
+        else:
+            published.append((num, rel))
+
+    highest_published_num = max((num for num, _ in published), default=None)
+
+    if requested:
+        target = by_tag.get(requested)
+        if target is None:
+            raise ReleaseError(f'Release {requested} does not exist (or is a draft).')
+        if not target.get('prerelease'):
+            raise ReleaseError(f'Release {requested} is already shipped (not a pre-release).')
+        target_num = parse_tag_number(requested)
+        assert target_num is not None
+        if highest_published_num is not None and target_num <= highest_published_num:
+            raise ReleaseError(
+                f'Pre-release {requested} is not newer than highest shipped release '
+                f'v0.6.{highest_published_num}; refusing downgrade.'
+            )
+    else:
+        eligible = [
+            (num, rel) for num, rel in prereleases
+            if highest_published_num is None or num > highest_published_num
+        ]
+        if not eligible:
+            if highest_published_num is not None:
+                raise ReleaseError(
+                    f'No open v0.6.N pre-release newer than highest shipped release '
+                    f'v0.6.{highest_published_num} found to ship.'
+                )
+            raise ReleaseError('No open v0.6.N pre-release found to ship.')
+        if len(eligible) > 1:
+            names = ', '.join(rel['tag_name'] for _, rel in sorted(eligible))
+            raise ReleaseError(
+                f'Multiple open pre-releases exist ({names}); specify the tag input explicitly.'
+            )
+        target_num, target = eligible[0]
+        requested = str(target['tag_name'])
+
+    version = f'0.6.{target_num}'
+    expected_asset = f'os-{version}.tar.gz'
+    raw_assets = [a for a in (target.get('assets') or ()) if isinstance(a, dict)]
+    assets = [str(a.get('name') or '') for a in raw_assets]
+    if assets != [expected_asset]:
+        raise ReleaseError(
+            f'Pre-release {requested} must have exactly one asset {expected_asset}, found {assets!r}.'
+        )
+    release_id = target.get('id')
+    asset_id = raw_assets[0].get('id')
+    if type(release_id) is not int or release_id <= 0 or type(asset_id) is not int or asset_id <= 0:
+        raise ReleaseError(f'Pre-release {requested} is missing valid release or asset IDs.')
+
+    older_published = [(num, rel) for num, rel in published if num < target_num]
+    prev_tag = max(older_published, key=lambda pair: pair[0])[1]['tag_name'] if older_published else ''
+
+    return {
+        'tag': requested,
+        'version': version,
+        'asset': expected_asset,
+        'release_id': str(release_id),
+        'asset_id': str(asset_id),
+        'prev_tag': str(prev_tag),
+    }
+
+
+def _resolve_live_tag_commit(
+    repo: str,
+    tag: str,
+    api_request: Callable[..., tuple[int, Any]],
+) -> str:
+    status, data = api_request(f'repos/{repo}/git/ref/tags/{tag}', method='GET')
+    if status != 200 or not isinstance(data, dict):
+        raise ReleaseError(f'Could not read tag ref {tag} (HTTP {status}).')
+    obj = data.get('object') if isinstance(data.get('object'), dict) else {}
+    obj_type = obj.get('type')
+    obj_sha = str(obj.get('sha') or '')
+    if obj_type == 'commit' and SHA40_RE.fullmatch(obj_sha):
+        return obj_sha
+    if obj_type == 'tag' and SHA40_RE.fullmatch(obj_sha):
+        t_status, t_data = api_request(f'repos/{repo}/git/tags/{obj_sha}', method='GET')
+        if t_status == 200 and isinstance(t_data, dict):
+            peeled = t_data.get('object') if isinstance(t_data.get('object'), dict) else {}
+            peeled_sha = str(peeled.get('sha') or '')
+            if peeled.get('type') == 'commit' and SHA40_RE.fullmatch(peeled_sha):
+                return peeled_sha
+    raise ReleaseError(f'Tag {tag} does not resolve to a valid commit SHA.')
+
+
+def publish_prerelease(
+    *,
+    repo: str,
+    tag: str,
+    version: str,
+    sha: str,
+    tarball_path: pathlib.Path,
+    expected_sha256: str,
+    notes: str,
+    api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
+) -> dict[str, Any]:
+    """Confirm absence (HTTP 404), atomically reserve the tag, upload to a draft, verify, then publish.
+
+    Never treats a transient API error as absence and never lets `gh release create` reuse an
+    existing tag pointing at another commit.
+    """
+    if parse_tag_number(tag) is None or tag != f'v{version}':
+        raise ReleaseError(f'Tag {tag!r} does not match version {version!r}.')
+    if not SHA40_RE.fullmatch(sha):
+        raise ReleaseError(f'Invalid commit SHA {sha!r}.')
+    if not SHA256_HEX_RE.fullmatch(expected_sha256):
+        raise ReleaseError(f'Invalid expected SHA-256 {expected_sha256!r}.')
+    if not tarball_path.is_file() or tarball_path.name != f'os-{version}.tar.gz':
+        raise ReleaseError(f'Missing or misnamed tarball {tarball_path}.')
+    actual_sha256 = _sha256_file(tarball_path)
+    if actual_sha256 != expected_sha256:
+        raise ReleaseError(f'Archive digest mismatch: expected {expected_sha256}, got {actual_sha256}.')
+
+    # 1. Require confirmed HTTP 404 for both tag ref and release.
+    tag_status, _ = api_request(f'repos/{repo}/git/ref/tags/{tag}', method='GET')
+    if tag_status == 200:
+        raise ReleaseError(f'Tag {tag} already exists; refusing to overwrite.')
+    if tag_status != 404:
+        raise ReleaseError(f'Could not confirm tag {tag} is absent (HTTP {tag_status}); refusing to publish.')
+
+    rel_status, _ = api_request(f'repos/{repo}/releases/tags/{tag}', method='GET')
+    if rel_status == 200:
+        raise ReleaseError(f'Release {tag} already exists; refusing to overwrite.')
+    if rel_status != 404:
+        raise ReleaseError(f'Could not confirm release {tag} is absent (HTTP {rel_status}); refusing to publish.')
+
+    # 2. Atomically create the tag ref on the exact tested commit (create-only; 422 if raced).
+    ref_status, ref_data = api_request(
+        f'repos/{repo}/git/refs',
+        method='POST',
+        body={'ref': f'refs/tags/{tag}', 'sha': sha},
+    )
+    if ref_status != 201 or not isinstance(ref_data, dict):
+        raise ReleaseError(f'Create-only tag reservation failed for {tag} (HTTP {ref_status}).')
+    created_sha = str(((ref_data.get('object') or {}) if isinstance(ref_data.get('object'), dict) else {}).get('sha') or '')
+    if created_sha != sha:
+        raise ReleaseError(f'Reserved tag {tag} resolved to {created_sha!r}, expected {sha}.')
+
+    # 3. Create a draft pre-release first so nothing becomes public until upload + verification pass.
+    draft_status, draft_data = api_request(
+        f'repos/{repo}/releases',
+        method='POST',
+        body={
+            'tag_name': tag,
+            'target_commitish': sha,
+            'name': tag,
+            'body': notes,
+            'draft': True,
+            'prerelease': True,
+            'make_latest': 'false',
+        },
+    )
+    if draft_status != 201 or not isinstance(draft_data, dict) or type(draft_data.get('id')) is not int or draft_data['id'] <= 0:
+        raise ReleaseError(f'Draft release creation failed for {tag} (HTTP {draft_status}).')
+    release_id = draft_data['id']
+
+    # 4. Upload the single archive asset directly to this exact draft release ID.
+    asset_name = f'os-{version}.tar.gz'
+    up_status, up_data = api_request(
+        f'https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={asset_name}',
+        method='POST',
+        input_file=tarball_path,
+        content_type='application/gzip',
+    )
+    if up_status != 201 or not isinstance(up_data, dict) or type(up_data.get('id')) is not int or up_data['id'] <= 0:
+        raise ReleaseError(f'Asset upload failed for draft release {release_id} (HTTP {up_status}).')
+    asset_id = up_data['id']
+
+    # 5. Verify draft release, single asset, required SHA-256 digest, and live tag directly before PATCH.
+    chk_status, chk_data = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
+    if chk_status != 200 or not isinstance(chk_data, dict):
+        raise ReleaseError(f'Could not inspect draft release {release_id} (HTTP {chk_status}); release remains a draft.')
+    raw_chk_assets = chk_data.get('assets')
+    chk_assets = [a for a in raw_chk_assets if isinstance(a, dict)] if isinstance(raw_chk_assets, list) else []
+    if (
+        chk_data.get('id') != release_id
+        or chk_data.get('draft') is not True
+        or chk_data.get('prerelease') is not True
+        or chk_data.get('tag_name') != tag
+        or len(chk_assets) != 1
+        or chk_assets[0].get('id') != asset_id
+        or chk_assets[0].get('name') != asset_name
+    ):
+        raise ReleaseError(f'Draft release {release_id} failed pre-publish verification; release remains a draft.')
+    reported_digest = chk_assets[0].get('digest')
+    if reported_digest != f'sha256:{expected_sha256}':
+        raise ReleaseError(
+            f'Draft asset digest missing or mismatched ({reported_digest!r} != sha256:{expected_sha256}); '
+            f'release {release_id} remains a draft.'
+        )
+
+    live_sha = _resolve_live_tag_commit(repo, tag, api_request)
+    if live_sha != sha:
+        raise ReleaseError(f'Tag {tag} points to {live_sha}, expected {sha}; release {release_id} remains a draft.')
+
+    # 6. Publish the verified draft as a pre-release (never Latest).
+    pub_status, pub_data = api_request(
+        f'repos/{repo}/releases/{release_id}',
+        method='PATCH',
+        body={'draft': False, 'prerelease': True, 'make_latest': 'false'},
+    )
+    if pub_status != 200 or not isinstance(pub_data, dict):
+        raise ReleaseError(f'Failed to publish pre-release {release_id} (HTTP {pub_status}).')
+
+    # 7. Post-publish readback of release by ID and public tag ref (detects moved tag; no auto-undo).
+    post_status, post_rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
+    if post_status != 200 or not isinstance(post_rel, dict):
+        raise ReleaseError(f'Post-publish readback failed for release {release_id} (HTTP {post_status}).')
+    raw_post_assets = post_rel.get('assets')
+    post_assets = [a for a in raw_post_assets if isinstance(a, dict)] if isinstance(raw_post_assets, list) else []
+    if (
+        post_rel.get('id') != release_id
+        or post_rel.get('tag_name') != tag
+        or post_rel.get('draft') is not False
+        or post_rel.get('prerelease') is not True
+        or len(post_assets) != 1
+        or post_assets[0].get('id') != asset_id
+        or post_assets[0].get('name') != asset_name
+        or post_assets[0].get('digest') != f'sha256:{expected_sha256}'
+    ):
+        raise ReleaseError(f'Unexpected post-publish state for release {release_id}.')
+
+    post_sha = _resolve_live_tag_commit(repo, tag, api_request)
+    if post_sha != sha:
+        raise ReleaseError(
+            f'Post-publish tag {tag} points to {post_sha}, expected {sha}; tag moved during publication.'
+        )
+
+    return {
+        'release_id': release_id,
+        'asset_id': asset_id,
+        'tag': tag,
+        'sha': sha,
+        'asset': asset_name,
+        'sha256': expected_sha256,
+    }
+
+
+def promote_ship_release(
+    *,
+    repo: str,
+    release_id: int,
+    asset_id: int,
+    tag: str,
+    asset_name: str,
+    asset_sha256: str,
+    commit: str,
+    notes: str,
+    prev_tag: str = '',
+    api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
+) -> dict[str, Any]:
+    """Re-verify the exact pre-release, single asset digest, Latest==prev_tag, and tag commit, then promote by ID.
+
+    Reads back the release by ID, `releases/latest` (never unsupported `isLatest`), and the public tag ref.
+    """
+    if parse_tag_number(tag) is None:
+        raise ReleaseError(f'Invalid tag {tag!r}.')
+    if prev_tag and parse_tag_number(prev_tag) is None:
+        raise ReleaseError(f'Invalid prev_tag {prev_tag!r}.')
+    if not SHA40_RE.fullmatch(commit) or not SHA256_HEX_RE.fullmatch(asset_sha256):
+        raise ReleaseError('Invalid commit or asset SHA-256 for Ship promotion.')
+
+    # 1. Re-fetch live pre-release by exact release_id and require exact digest (no fallback).
+    rel_status, rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
+    if rel_status != 200 or not isinstance(rel, dict):
+        raise ReleaseError(f'Could not read release ID {release_id} (HTTP {rel_status}).')
+    if rel.get('id') != release_id or rel.get('tag_name') != tag:
+        raise ReleaseError(f'Release ID {release_id} no longer matches expected tag {tag}.')
+    if rel.get('draft') is not False or rel.get('prerelease') is not True:
+        raise ReleaseError(f'Release {tag} (ID {release_id}) is no longer an open pre-release.')
+
+    raw_assets = rel.get('assets')
+    assets = [a for a in raw_assets if isinstance(a, dict)] if isinstance(raw_assets, list) else []
+    if len(assets) != 1 or assets[0].get('id') != asset_id or assets[0].get('name') != asset_name:
+        raise ReleaseError(
+            f'Release {tag} (ID {release_id}) asset changed since prepare; refusing to ship.'
+        )
+    live_digest = assets[0].get('digest')
+    if live_digest != f'sha256:{asset_sha256}':
+        raise ReleaseError(
+            f'Release {tag} asset digest missing or mismatched ({live_digest!r} != sha256:{asset_sha256}); refusing to ship.'
+        )
+
+    # 2. Directly before PATCH: Latest must still match prepared prev_tag (or 404 for the first release).
+    lat_status, lat_data = api_request(f'repos/{repo}/releases/latest', method='GET')
+    if not prev_tag:
+        if lat_status != 404:
+            got = lat_data.get('tag_name') if isinstance(lat_data, dict) and lat_status == 200 else f'HTTP {lat_status}'
+            raise ReleaseError(f'Expected no Latest release before first Ship, found {got!r}; prepare again.')
+    else:
+        if lat_status != 200 or not isinstance(lat_data, dict) or lat_data.get('tag_name') != prev_tag:
+            got = lat_data.get('tag_name') if isinstance(lat_data, dict) and lat_status == 200 else f'HTTP {lat_status}'
+            raise ReleaseError(f'Latest release is {got!r}, expected {prev_tag!r}; prepare again.')
+
+    # 3. Directly before PATCH: re-verify live tag still resolves to the exact checked commit.
+    live_commit = _resolve_live_tag_commit(repo, tag, api_request)
+    if live_commit != commit:
+        raise ReleaseError(f'Tag {tag} moved from {commit} to {live_commit}; refusing to ship.')
+
+    # 4. Promote by exact release_id.
+    edit_status, _ = api_request(
+        f'repos/{repo}/releases/{release_id}',
+        method='PATCH',
+        body={'prerelease': False, 'make_latest': 'true', 'body': notes},
+    )
+    if edit_status != 200:
+        raise ReleaseError(f'Failed to promote release {release_id} (HTTP {edit_status}).')
+
+    # 5. Verified post-ship readback: release by ID, releases/latest, and public tag ref.
+    post_status, post_rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
+    if post_status != 200 or not isinstance(post_rel, dict):
+        raise ReleaseError(f'Post-ship readback failed for release {release_id} (HTTP {post_status}).')
+    raw_post_assets = post_rel.get('assets')
+    post_assets = [a for a in raw_post_assets if isinstance(a, dict)] if isinstance(raw_post_assets, list) else []
+    if (
+        post_rel.get('id') != release_id
+        or post_rel.get('tag_name') != tag
+        or post_rel.get('draft') is not False
+        or post_rel.get('prerelease') is not False
+        or len(post_assets) != 1
+        or post_assets[0].get('id') != asset_id
+        or post_assets[0].get('name') != asset_name
+        or post_assets[0].get('digest') != f'sha256:{asset_sha256}'
+    ):
+        raise ReleaseError(f'Unexpected post-ship state for release {release_id}.')
+
+    latest_status, latest_rel = api_request(f'repos/{repo}/releases/latest', method='GET')
+    if latest_status != 200 or not isinstance(latest_rel, dict):
+        raise ReleaseError(f'Post-ship Latest readback failed (HTTP {latest_status}).')
+    if latest_rel.get('id') != release_id or latest_rel.get('tag_name') != tag:
+        raise ReleaseError(
+            f"Latest release is {latest_rel.get('tag_name')!r} (ID {latest_rel.get('id')!r}), "
+            f'expected {tag} (ID {release_id}).'
+        )
+
+    post_commit = _resolve_live_tag_commit(repo, tag, api_request)
+    if post_commit != commit:
+        raise ReleaseError(
+            f'Post-ship tag {tag} points to {post_commit}, expected {commit}; tag moved during promotion.'
+        )
+
+    return {
+        'release_id': release_id,
+        'asset_id': asset_id,
+        'tag': tag,
+        'asset': asset_name,
+        'latest_confirmed': True,
+    }
+
+
+def _extract_release_note_line(body: str) -> str:
+    if not body:
+        return ''
+    match = RELEASE_NOTE_HEADING_RE.search(body)
+    if not match:
+        return ''
+    rest = body[match.end():]
+    next_heading = NEXT_HEADING_RE.search(rest)
+    section = rest[:next_heading.start()] if next_heading else rest
+    section = HTML_COMMENT_RE.sub('', section)
+    for raw in section.splitlines():
+        line = raw.strip().lstrip('-*').strip()
+        if line and line.lower() not in ('none', 'n/a', 'none.'):
+            return line
+    return ''
+
+
+def _pr_topic(pr: dict) -> str:
+    labels = [
+        str(lbl.get('name') if isinstance(lbl, dict) else lbl).strip()
+        for lbl in (pr.get('labels') or ())
+    ]
+    for label in labels:
+        low = label.lower()
+        for prefix in ('topic:', 'area:'):
+            if low.startswith(prefix) and len(label) > len(prefix):
+                return label[len(prefix):].strip().capitalize()
+    for label in labels:
+        low = label.lower()
+        if low and low not in GENERIC_LABELS:
+            return label.capitalize()
+    title = str(pr.get('title') or '').strip()
+    if ':' in title:
+        head = title.split(':', 1)[0].strip()
+        if 1 <= len(head) <= 32 and re.fullmatch(r'[A-Za-z0-9 _/-]+', head):
+            return head[:1].upper() + head[1:]
+    return 'General'
+
+
+def _is_fix_pr(pr: dict) -> bool:
+    labels = {
+        str(lbl.get('name') if isinstance(lbl, dict) else lbl).strip().lower()
+        for lbl in (pr.get('labels') or ())
+    }
+    if labels & FIX_LABELS:
+        return True
+    if labels & NEW_LABELS:
+        return False
+    title = str(pr.get('title') or '')
+    return bool(FIX_TITLE_RE.search(title))
+
+
+def render_notes(
+    *,
+    repo: str,
+    tag: str,
+    commit: str,
+    prs: list[dict],
+    prev_tag: str = '',
+    headline: str = '',
+) -> str:
+    """Render release notes in the agreed order:
+    1. Link to the version before
+    2. Headline
+    3. New
+    4. Fixes by topic
+    5. Every pull request with author and number
+    """
+    num = parse_tag_number(tag)
+    if num is None:
+        raise ReleaseError(f'Invalid tag {tag!r}; expected v0.6.N.')
+    if not SHA40_RE.fullmatch(commit or ''):
+        raise ReleaseError(f'Invalid commit SHA {commit!r}.')
+    version = f'0.6.{num}'
+
+    unique_prs: dict[int, dict] = {}
+    for pr in prs:
+        if not isinstance(pr, dict) or not isinstance(pr.get('number'), int):
+            continue
+        unique_prs[pr['number']] = pr
+    ordered_prs = [unique_prs[n] for n in sorted(unique_prs)]
+
+    # 1. Link to the version before
+    if prev_tag:
+        prev_line = (
+            f'Previous release: [{prev_tag}](https://github.com/{repo}/releases/tag/{prev_tag}) · '
+            f'[Full diff](https://github.com/{repo}/compare/{prev_tag}...{tag}) · '
+            f'Commit `{commit}`'
+        )
+    else:
+        prev_line = f'First public release of OS · Commit `{commit}`'
+
+    # 2. Headline
+    clean_headline = ' '.join(headline.strip().split())
+    if not clean_headline:
+        count = len(ordered_prs)
+        noun = 'pull request' if count == 1 else 'pull requests'
+        clean_headline = f'OS {version} bundles {count} merged {noun}.'
+
+    # 3. New & 4. Fixes by topic
+    new_items: list[str] = []
+    fixes_by_topic: dict[str, list[str]] = {}
+    for pr in ordered_prs:
+        number = pr['number']
+        title = ' '.join(str(pr.get('title') or '').strip().split())
+        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
+        entry = f'- {summary} (#{number})'
+        if _is_fix_pr(pr):
+            topic = _pr_topic(pr)
+            fixes_by_topic.setdefault(topic, []).append(entry)
+        else:
+            new_items.append(entry)
+
+    lines: list[str] = [prev_line, '', clean_headline, '', '## New', '']
+    if new_items:
+        lines.extend(new_items)
+    else:
+        lines.append('- No new features in this release.')
+
+    lines.extend(['', '## Fixes', ''])
+    if fixes_by_topic:
+        topics = sorted((t for t in fixes_by_topic if t != 'General'), key=str.lower)
+        if 'General' in fixes_by_topic:
+            topics.append('General')
+        for idx, topic in enumerate(topics):
+            if idx:
+                lines.append('')
+            lines.append(f'### {topic}')
+            lines.append('')
+            lines.extend(fixes_by_topic[topic])
+    else:
+        lines.append('- No bug fixes in this release.')
+
+    # 5. Every pull request with author and number
+    lines.extend(['', '## Pull requests', ''])
+    if ordered_prs:
+        for pr in ordered_prs:
+            number = pr['number']
+            title = ' '.join(str(pr.get('title') or '').strip().split())
+            user = pr.get('user')
+            author = str(user.get('login') if isinstance(user, dict) else pr.get('author') or 'unknown').strip()
+            lines.append(f'- {title} by @{author} in #{number}')
+    else:
+        lines.append('- Initial release commit (no pull requests in range).')
+
+    return '\n'.join(lines) + '\n'
+
+
+def _write_github_output(path: pathlib.Path, values: dict[str, str]) -> None:
+    with path.open('a', encoding='utf-8') as handle:
+        for key, value in values.items():
+            if '\n' in str(value) or '\r' in str(value):
+                raise ReleaseError(f'GitHub output value for {key!r} must be single-line.')
+            handle.write(f'{key}={value}\n')
+
+
+def _cmd_select_commit(args: argparse.Namespace) -> int:
+    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ReleaseError(
+            f"Cut release must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
+        )
+    git_dir = pathlib.Path(args.git_dir)
+    rev_list = _git(git_dir, 'rev-list', '--first-parent', '-n', str(args.limit), 'HEAD')
+    if rev_list.returncode != 0:
+        raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
+    main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+
+    tag_proc = _git(
+        git_dir,
+        'for-each-ref',
+        '--format=%(refname:short)%09%(*objecttype)%09%(*objectname)%09%(objecttype)%09%(objectname)',
+        'refs/tags',
+    )
+    if tag_proc.returncode != 0:
+        raise ReleaseError(f'git for-each-ref failed: {tag_proc.stderr.strip()}')
+    existing_tags: dict[str, str] = {}
+    for line in tag_proc.stdout.splitlines():
+        parts = line.split('\t')
+        if len(parts) != 5:
+            continue
+        tag_name, peeled_type, peeled_sha, obj_type, obj_sha = parts
+        if peeled_type == 'commit' and SHA40_RE.fullmatch(peeled_sha):
+            existing_tags[tag_name] = peeled_sha
+        elif obj_type == 'commit' and SHA40_RE.fullmatch(obj_sha):
+            existing_tags[tag_name] = obj_sha
+
+    runs = _gh_paginated_list(
+        f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&status=completed&per_page=100',
+        key='workflow_runs',
+        max_pages=3,
+    )
+    releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+
+    def jobs_for_run(run_id: int) -> list[dict]:
+        return _gh_paginated_list(
+            f'repos/{args.repo}/actions/runs/{run_id}/jobs?per_page=100',
+            key='jobs',
+        )
+
+    def is_ancestor(older: str, newer: str) -> bool:
+        proc = _git(git_dir, 'merge-base', '--is-ancestor', older, newer)
+        if proc.returncode not in (0, 1):
+            raise ReleaseError(f'git merge-base failed comparing {older} and {newer}.')
+        return proc.returncode == 0
+
+    def tree_for_commit(sha: str) -> str:
+        proc = _git(git_dir, 'rev-parse', '--verify', f'{sha}^{{tree}}')
+        if proc.returncode != 0:
+            raise ReleaseError(f'git rev-parse tree failed for {sha}.')
+        return proc.stdout.strip()
+
+    result = select_green_commit(
+        main_commits=main_commits,
+        runs=runs,
+        jobs_for_run=jobs_for_run,
+        existing_tags=existing_tags,
+        existing_releases=releases,
+        is_ancestor=is_ancestor,
+        tree_for_commit=tree_for_commit,
+        branch=args.branch,
+        first_number=args.first_number,
+    )
+
+    def changed_files(_prev_tag: str, sha: str) -> list[str] | None:
+        base_sha = result.get('prev_sha') or ''
+        if not SHA40_RE.fullmatch(base_sha):
+            return None
+        proc = _git(git_dir, 'diff', '--no-renames', '--name-only', '-z', base_sha, sha)
+        if proc.returncode != 0:
+            return None
+        return [p for p in proc.stdout.split('\0') if p]
+
+    installer_check = detect_installer_changes(
+        prev_tag=result['prev_tag'],
+        selected_sha=result['sha'],
+        changed_files_fn=changed_files,
+    )
+    result['installer_files_changed'] = 'true' if installer_check['installer_files_changed'] else 'false'
+    result['recovery_install_required'] = 'true' if installer_check['recovery_install_required'] else 'false'
+    result['recovery_install_reason'] = installer_check['recovery_install_reason']
+
+    if args.github_output:
+        _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
+    if args.json:
+        print(json.dumps({**result, 'matched_installer_files': installer_check['matched_files']}, indent=2, sort_keys=True))
+    else:
+        print(
+            f"Selected {result['tag']} at {result['sha']} (run {result['run_id']}, "
+            f"recovery_install_required={result['recovery_install_required']}: {result['recovery_install_reason']})"
+        )
+    return 0
+
+
+def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
+    verdict = check_publish_gate(
+        resolve_result=args.resolve_result,
+        build_result=args.build_result,
+        update_result=args.update_result,
+        recovery_result=args.recovery_result,
+        prev_tag=args.prev_tag,
+        installer_files_changed=args.installer_files_changed,
+        recovery_install_required=args.recovery_install_required,
+    )
+    print(json.dumps(verdict, sort_keys=True))
+    return 0
+
+
+def _cmd_build_archive(args: argparse.Namespace) -> int:
+    result = build_archive(
+        pathlib.Path(args.git_dir),
+        args.commit,
+        args.version,
+        pathlib.Path(args.out),
+        run_verifier=not args.no_verify,
+    )
+    if args.github_output:
+        _write_github_output(pathlib.Path(args.github_output), {
+            'archive': result['archive'],
+            'name': result['name'],
+            'sha256': result['sha256'],
+            'size': str(result['size']),
+        })
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"Built {result['name']} ({result['size']} bytes, sha256={result['sha256']})")
+    return 0
+
+
+def _cmd_verify_archive(args: argparse.Namespace) -> int:
+    result = verify_archive(
+        pathlib.Path(args.archive),
+        expected_version=args.expected_version or None,
+        expected_commit=args.expected_commit or None,
+        run_verifier=not args.no_verify,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"PASS archive {result['version']} ({result['commit']}, sha256={result['sha256']})")
+    return 0
+
+
+def _cmd_run_trial(args: argparse.Namespace) -> int:
+    result = run_trial(
+        pathlib.Path(args.archive),
+        version=args.version,
+        commit=args.commit,
+        prev_archive=pathlib.Path(args.prev_archive) if args.prev_archive else None,
+        prev_version=args.prev_version or None,
+        image=args.image,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
+    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ReleaseError(
+            f"Publish requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
+        )
+    result = publish_prerelease(
+        repo=args.repo,
+        tag=args.tag,
+        version=args.version,
+        sha=args.sha,
+        tarball_path=pathlib.Path(args.archive),
+        expected_sha256=args.expected_sha256,
+        notes=args.notes,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_promote_ship(args: argparse.Namespace) -> int:
+    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ReleaseError(
+            f"Ship promotion requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
+        )
+    notes_path = pathlib.Path(args.notes_file)
+    if not notes_path.is_file():
+        raise ReleaseError(f'Missing notes file {notes_path}.')
+    actual_notes_sha = _sha256_file(notes_path)
+    if actual_notes_sha != args.expected_notes_sha256:
+        raise ReleaseError(
+            f'Release notes digest mismatch: expected {args.expected_notes_sha256}, got {actual_notes_sha}.'
+        )
+    result = promote_ship_release(
+        repo=args.repo,
+        release_id=args.release_id,
+        asset_id=args.asset_id,
+        tag=args.tag,
+        asset_name=args.asset,
+        asset_sha256=args.asset_sha256,
+        commit=args.commit,
+        notes=notes_path.read_text(encoding='utf-8'),
+        prev_tag=args.prev_tag,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_select_ship(args: argparse.Namespace) -> int:
+    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ReleaseError(
+            f"Ship must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
+        )
+    releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+    result = select_ship_release(releases, requested_tag=args.tag)
+    git_dir = pathlib.Path(args.git_dir)
+    rev = _git(git_dir, 'rev-parse', '--verify', f"refs/tags/{result['tag']}^{{commit}}")
+    if rev.returncode != 0 or not SHA40_RE.fullmatch(rev.stdout.strip()):
+        raise ReleaseError(f"Could not resolve commit for tag {result['tag']}.")
+    commit = rev.stdout.strip()
+    anc = _git(git_dir, 'merge-base', '--is-ancestor', commit, 'HEAD')
+    if anc.returncode != 0:
+        raise ReleaseError(f"Tag {result['tag']} ({commit}) is not on main.")
+    result['commit'] = commit
+
+    if args.github_output:
+        _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"Selected pre-release {result['tag']} ({commit})")
+    return 0
+
+
+def _cmd_render_notes(args: argparse.Namespace) -> int:
+    git_dir = pathlib.Path(args.git_dir)
+    if args.prs_json:
+        prs = json.loads(pathlib.Path(args.prs_json).read_text(encoding='utf-8'))
+        commit = args.commit
+    else:
+        rev = _git(git_dir, 'rev-parse', '--verify', f'refs/tags/{args.tag}^{{commit}}')
+        if rev.returncode != 0:
+            raise ReleaseError(f'Tag {args.tag} not found locally.')
+        commit = args.commit or rev.stdout.strip()
+        rev_range = f'refs/tags/{args.prev_tag}..refs/tags/{args.tag}' if args.prev_tag else f'refs/tags/{args.tag}'
+        log_proc = _git(git_dir, 'rev-list', '--first-parent', rev_range)
+        if log_proc.returncode != 0:
+            raise ReleaseError(f'git rev-list failed for {rev_range}: {log_proc.stderr.strip()}')
+        commits = [line.strip() for line in log_proc.stdout.splitlines() if line.strip()]
+        prs_by_num: dict[int, dict] = {}
+        for sha in commits:
+            found = _gh_api_json(f'repos/{args.repo}/commits/{sha}/pulls')
+            if isinstance(found, list):
+                for pr in found:
+                    if isinstance(pr, dict) and isinstance(pr.get('number'), int) and pr.get('merged_at'):
+                        prs_by_num[pr['number']] = pr
+        prs = [prs_by_num[n] for n in sorted(prs_by_num)]
+
+    notes = render_notes(
+        repo=args.repo,
+        tag=args.tag,
+        commit=commit,
+        prs=prs,
+        prev_tag=args.prev_tag,
+        headline=args.headline,
+    )
+    if args.out:
+        out_path = pathlib.Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(notes, encoding='utf-8')
+        if args.github_output:
+            _write_github_output(pathlib.Path(args.github_output), {
+                'notes_sha256': _sha256_file(out_path),
+            })
+    else:
+        sys.stdout.write(notes)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest='command', required=True)
+
+    p_sel = sub.add_parser('select-commit', help='Select newest main commit with a passing full run')
+    p_sel.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_sel.add_argument('--workflow', default='main.yml')
+    p_sel.add_argument('--branch', default='main')
+    p_sel.add_argument('--git-dir', default='.')
+    p_sel.add_argument('--first-number', type=int, default=FIRST_NUMBER)
+    p_sel.add_argument('--limit', type=int, default=100)
+    p_sel.add_argument('--require-main-ref', action='store_true')
+    p_sel.add_argument('--github-output', default='')
+    p_sel.add_argument('--json', action='store_true')
+    p_sel.set_defaults(func=_cmd_select_commit)
+
+    p_build = sub.add_parser('build-archive', help='Build deterministic os-0.6.N.tar.gz from commit')
+    p_build.add_argument('--commit', required=True)
+    p_build.add_argument('--version', required=True)
+    p_build.add_argument('--out', required=True)
+    p_build.add_argument('--git-dir', default='.')
+    p_build.add_argument('--no-verify', action='store_true')
+    p_build.add_argument('--github-output', default='')
+    p_build.add_argument('--json', action='store_true')
+    p_build.set_defaults(func=_cmd_build_archive)
+
+    p_ver = sub.add_parser('verify-archive', help='Verify a built os-0.6.N.tar.gz archive')
+    p_ver.add_argument('--archive', required=True)
+    p_ver.add_argument('--expected-version', default='')
+    p_ver.add_argument('--expected-commit', default='')
+    p_ver.add_argument('--no-verify', action='store_true')
+    p_ver.add_argument('--json', action='store_true')
+    p_ver.set_defaults(func=_cmd_verify_archive)
+
+    p_trial = sub.add_parser('run-trial', help='Run throwaway Arch Linux + systemd PID 1 trial')
+    p_trial.add_argument('--archive', required=True)
+    p_trial.add_argument('--version', required=True)
+    p_trial.add_argument('--commit', required=True)
+    p_trial.add_argument('--prev-archive', default='')
+    p_trial.add_argument('--prev-version', default='')
+    p_trial.add_argument('--image', default='archlinux:base')
+    p_trial.set_defaults(func=_cmd_run_trial)
+
+    p_gate = sub.add_parser('check-publish-gate', help='Verify container trial results before publishing')
+    p_gate.add_argument('--resolve-result', required=True)
+    p_gate.add_argument('--build-result', required=True)
+    p_gate.add_argument('--update-result', required=True)
+    p_gate.add_argument('--recovery-result', required=True)
+    p_gate.add_argument('--prev-tag', default='')
+    p_gate.add_argument('--installer-files-changed', default='')
+    p_gate.add_argument('--recovery-install-required', default='')
+    p_gate.set_defaults(func=_cmd_check_publish_gate)
+
+    p_pub = sub.add_parser('publish-prerelease', help='Reserve tag, upload draft, verify, and publish pre-release')
+    p_pub.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_pub.add_argument('--tag', required=True)
+    p_pub.add_argument('--version', required=True)
+    p_pub.add_argument('--sha', required=True)
+    p_pub.add_argument('--archive', required=True)
+    p_pub.add_argument('--expected-sha256', required=True)
+    p_pub.add_argument('--notes', required=True)
+    p_pub.add_argument('--require-main-ref', action='store_true')
+    p_pub.set_defaults(func=_cmd_publish_prerelease)
+
+    p_prom = sub.add_parser('promote-ship', help='Re-verify exact pre-release and promote to Latest by ID')
+    p_prom.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_prom.add_argument('--release-id', type=int, required=True)
+    p_prom.add_argument('--asset-id', type=int, required=True)
+    p_prom.add_argument('--tag', required=True)
+    p_prom.add_argument('--asset', required=True)
+    p_prom.add_argument('--asset-sha256', required=True)
+    p_prom.add_argument('--commit', required=True)
+    p_prom.add_argument('--prev-tag', default='')
+    p_prom.add_argument('--notes-file', required=True)
+    p_prom.add_argument('--expected-notes-sha256', required=True)
+    p_prom.add_argument('--require-main-ref', action='store_true')
+    p_prom.set_defaults(func=_cmd_promote_ship)
+
+    p_ship = sub.add_parser('select-ship', help='Validate and select open pre-release to ship')
+    p_ship.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_ship.add_argument('--tag', default='')
+    p_ship.add_argument('--git-dir', default='.')
+    p_ship.add_argument('--require-main-ref', action='store_true')
+    p_ship.add_argument('--github-output', default='')
+    p_ship.add_argument('--json', action='store_true')
+    p_ship.set_defaults(func=_cmd_select_ship)
+
+    p_notes = sub.add_parser('render-notes', help='Render release notes in the agreed order')
+    p_notes.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_notes.add_argument('--tag', required=True)
+    p_notes.add_argument('--prev-tag', default='')
+    p_notes.add_argument('--commit', default='')
+    p_notes.add_argument('--headline', default='')
+    p_notes.add_argument('--git-dir', default='.')
+    p_notes.add_argument('--prs-json', default='')
+    p_notes.add_argument('--out', default='')
+    p_notes.add_argument('--github-output', default='')
+    p_notes.set_defaults(func=_cmd_render_notes)
+
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except ReleaseError as exc:
+        print(f'FAIL release: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,1397 @@
+"""Tests for tools/build-release.py and the hosted Cut release / Ship workflows."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401
+from support import ROOT, tool
+import ce_settings
+import yaml
+
+build_release = tool('build-release')
+
+SHA_A = 'a' * 40
+SHA_B = 'b' * 40
+SHA_C = 'c' * 40
+TREE_A = '1' * 40
+TREE_B = '2' * 40
+
+
+def _full_jobs():
+    return [
+        {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
+        *[{'name': f'Tests {i} of 8', 'status': 'completed', 'conclusion': 'success'} for i in range(1, 9)],
+        {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
+    ]
+
+
+def _git(repo: pathlib.Path, *args: str) -> str:
+    env = {
+        'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+        'GIT_AUTHOR_NAME': 'Test',
+        'GIT_AUTHOR_EMAIL': 'test@example.invalid',
+        'GIT_COMMITTER_NAME': 'Test',
+        'GIT_COMMITTER_EMAIL': 'test@example.invalid',
+        'GIT_CONFIG_NOSYSTEM': '1',
+        'GIT_CONFIG_GLOBAL': '/dev/null',
+    }
+    proc = subprocess.run(
+        ['git', '-C', str(repo), '-c', 'commit.gpgsign=false', *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+class SelectGreenCommitTests(unittest.TestCase):
+    def test_selects_newest_green_main_commit_starting_at_630(self):
+        runs = [
+            {
+                'id': 102,
+                'head_sha': SHA_C,
+                'head_branch': 'main',
+                'event': 'push',
+                'status': 'completed',
+                'conclusion': 'failure',
+                'html_url': 'https://github.com/j3w1/os/actions/runs/102',
+            },
+            {
+                'id': 101,
+                'head_sha': SHA_B,
+                'head_branch': 'main',
+                'event': 'push',
+                'status': 'completed',
+                'conclusion': 'success',
+                'html_url': 'https://github.com/j3w1/os/actions/runs/101',
+            },
+        ]
+        result = build_release.select_green_commit(
+            main_commits=[SHA_C, SHA_B, SHA_A],
+            runs=runs,
+            jobs_for_run=lambda run_id: _full_jobs() if run_id == 101 else [],
+            existing_tags={},
+            existing_releases=[],
+            is_ancestor=lambda _a, _b: False,
+            tree_for_commit=lambda _sha: TREE_B,
+        )
+        self.assertEqual(result['sha'], SHA_B)
+        self.assertEqual(result['tree'], TREE_B)
+        self.assertEqual(result['version'], '0.6.630')
+        self.assertEqual(result['tag'], 'v0.6.630')
+        self.assertEqual(result['prev_tag'], '')
+        self.assertEqual(result['prev_version'], '')
+        self.assertEqual(result['run_id'], '101')
+
+    def test_rejects_pull_request_and_partial_runs(self):
+        runs = [
+            {
+                'id': 201,
+                'head_sha': SHA_B,
+                'head_branch': 'main',
+                'event': 'pull_request',
+                'status': 'completed',
+                'conclusion': 'success',
+            },
+            {
+                'id': 202,
+                'head_sha': SHA_B,
+                'head_branch': 'main',
+                'event': 'workflow_call',
+                'status': 'completed',
+                'conclusion': 'success',
+            },
+            {
+                'id': 203,
+                'head_sha': SHA_B,
+                'head_branch': 'main',
+                'event': 'push',
+                'status': 'completed',
+                'conclusion': 'success',
+            },
+        ]
+        # Run 203 is missing 'Check the full test inventory' (partial run).
+        partial_jobs = [
+            {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Tests 1 of 1', 'status': 'completed', 'conclusion': 'success'},
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'No main commit'):
+            build_release.select_green_commit(
+                main_commits=[SHA_B],
+                runs=runs,
+                jobs_for_run=lambda run_id: partial_jobs if run_id == 203 else _full_jobs(),
+                existing_tags={},
+                existing_releases=[],
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+
+    def test_increments_version_and_picks_previous_published_release(self):
+        runs = [
+            {
+                'id': 301,
+                'head_sha': SHA_C,
+                'head_branch': 'main',
+                'event': 'workflow_dispatch',
+                'status': 'completed',
+                'conclusion': 'success',
+                'html_url': 'https://github.com/j3w1/os/actions/runs/301',
+            },
+        ]
+        releases = [
+            {
+                'tag_name': 'v0.6.630',
+                'draft': False,
+                'prerelease': False,
+                'assets': [{'name': 'os-0.6.630.tar.gz'}],
+            },
+            {
+                'tag_name': 'v0.6.631',
+                'draft': False,
+                'prerelease': True,
+                'assets': [{'name': 'os-0.6.631.tar.gz'}],
+            },
+        ]
+        result = build_release.select_green_commit(
+            main_commits=[SHA_C, SHA_B, SHA_A],
+            runs=runs,
+            jobs_for_run=lambda _id: _full_jobs(),
+            existing_tags={'v0.6.630': SHA_A, 'v0.6.631': SHA_B},
+            existing_releases=releases,
+            is_ancestor=lambda older, newer: (older, newer) in {(SHA_A, SHA_B), (SHA_B, SHA_C)},
+            tree_for_commit=lambda _sha: TREE_A,
+        )
+        self.assertEqual(result['version'], '0.6.632')
+        self.assertEqual(result['tag'], 'v0.6.632')
+        self.assertEqual(result['prev_tag'], 'v0.6.630')
+        self.assertEqual(result['prev_version'], '0.6.630')
+        self.assertEqual(result['prev_sha'], SHA_A)
+
+    def test_refuses_incomplete_shard_set_and_missing_prev_tag_commit(self):
+        # Incomplete shard set (only 2 of 8 shards) must not qualify as a full green run.
+        incomplete_jobs = [
+            {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Tests 1 of 8', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Tests 2 of 8', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
+        ]
+        self.assertFalse(build_release.is_full_green_run(incomplete_jobs))
+
+        # Previous release whose git tag SHA is missing cannot bind the upgrade trial.
+        runs = [{
+            'id': 302, 'head_sha': SHA_B, 'head_branch': 'main',
+            'event': 'push', 'status': 'completed', 'conclusion': 'success',
+        }]
+        releases = [{
+            'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False,
+            'assets': [{'name': 'os-0.6.630.tar.gz'}],
+        }]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'no valid commit tag'):
+            build_release.select_green_commit(
+                main_commits=[SHA_B, SHA_A],
+                runs=runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={},
+                existing_releases=releases,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+
+    def test_refuses_already_released_or_older_commit(self):
+        runs = [
+            {
+                'id': 401,
+                'head_sha': SHA_A,
+                'head_branch': 'main',
+                'event': 'push',
+                'status': 'completed',
+                'conclusion': 'success',
+            },
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'already released'):
+            build_release.select_green_commit(
+                main_commits=[SHA_B, SHA_A],
+                runs=runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.630': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+            )
+
+        with self.assertRaisesRegex(build_release.ReleaseError, 'not newer'):
+            build_release.select_green_commit(
+                main_commits=[SHA_B, SHA_A],
+                runs=runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.630': SHA_B},
+                existing_releases=[],
+                is_ancestor=lambda older, newer: older == SHA_A and newer == SHA_B,
+                tree_for_commit=lambda _sha: TREE_A,
+            )
+
+    def test_refuses_previous_release_missing_archive_asset(self):
+        runs = [
+            {
+                'id': 501,
+                'head_sha': SHA_B,
+                'head_branch': 'main',
+                'event': 'push',
+                'status': 'completed',
+                'conclusion': 'success',
+            },
+        ]
+        releases = [
+            {
+                'tag_name': 'v0.6.630',
+                'draft': False,
+                'prerelease': False,
+                'assets': [],
+            },
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'missing required archive asset'):
+            build_release.select_green_commit(
+                main_commits=[SHA_B, SHA_A],
+                runs=runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.630': SHA_A},
+                existing_releases=releases,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+
+
+class BuildArchiveTests(unittest.TestCase):
+    def _make_repo(self, base: pathlib.Path, *, claude_symlink: bool = False) -> tuple[pathlib.Path, str]:
+        repo = base / 'repo'
+        repo.mkdir()
+        _git(repo, 'init', '-q')
+        (repo / 'AGENTS.md').write_text('# Agents\n', encoding='utf-8')
+        if claude_symlink:
+            os.symlink('AGENTS.md', repo / 'CLAUDE.md')
+        else:
+            (repo / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+        (repo / 'VERSION').write_text('5.0.630\n', encoding='utf-8')
+        (repo / 'kit').mkdir()
+        script = repo / 'kit' / 'run.sh'
+        script.write_text('#!/usr/bin/env bash\necho ok\n', encoding='utf-8')
+        os.chmod(script, 0o755)
+        (repo / 'tools').mkdir()
+        if claude_symlink:
+            # Minimal verifier matching the CLAUDE.md -> AGENTS.md allowance.
+            (repo / 'tools' / 'verify-release.py').write_text(
+                'import hashlib, os, pathlib, sys\n'
+                'root = pathlib.Path(__file__).resolve().parents[1]\n'
+                'listed = {}\n'
+                'for line in (root / "SHA256SUMS").read_text().splitlines():\n'
+                '    h, rel = line.split("  ", 1)\n'
+                '    listed[rel] = h\n'
+                'for rel, h in listed.items():\n'
+                '    p = root / rel\n'
+                '    assert not p.is_symlink() and p.is_file()\n'
+                '    assert hashlib.sha256(p.read_bytes()).hexdigest() == h\n'
+                'link = root / "CLAUDE.md"\n'
+                'assert link.is_symlink() and os.readlink(link) == "AGENTS.md"\n'
+                'print("PASS")\n',
+                encoding='utf-8',
+            )
+        else:
+            shutil.copyfile(ROOT / 'tools' / 'verify-release.py', repo / 'tools' / 'verify-release.py')
+        _git(repo, 'add', '-A')
+        _git(repo, 'commit', '-q', '-m', 'Initial fixture')
+        commit = _git(repo, 'rev-parse', 'HEAD')
+        return repo, commit
+
+    def test_builds_deterministic_archive_ignoring_dirty_and_untracked_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, commit = self._make_repo(base)
+            # Dirty working tree + untracked file must never enter the release archive.
+            (repo / 'UNTRACKED.txt').write_text('secret-junk\n', encoding='utf-8')
+            (repo / 'AGENTS.md').write_text('dirty edit\n', encoding='utf-8')
+
+            out1 = base / 'out1' / 'os-0.6.630.tar.gz'
+            out2 = base / 'out2' / 'os-0.6.630.tar.gz'
+            res1 = build_release.build_archive(repo, commit, '0.6.630', out1)
+            res2 = build_release.build_archive(repo, commit, '0.6.630', out2)
+
+            self.assertEqual(res1['sha256'], res2['sha256'])
+            self.assertEqual(out1.read_bytes(), out2.read_bytes())
+            # Repository VERSION stays untouched on disk (nothing committed to main).
+            self.assertEqual((repo / 'VERSION').read_text(encoding='utf-8').strip(), '5.0.630')
+
+            verified = build_release.verify_archive(out1, expected_version='0.6.630', expected_commit=commit)
+            self.assertEqual(verified['commit'], commit)
+            self.assertEqual(verified['version'], '0.6.630')
+
+            with tarfile.open(out1, mode='r:gz') as tar:
+                names = set(tar.getnames())
+                self.assertNotIn('os-0.6.630/UNTRACKED.txt', names)
+                self.assertIn('os-0.6.630/VERSION', names)
+                self.assertIn('os-0.6.630/RELEASE.json', names)
+                self.assertIn('os-0.6.630/SHA256SUMS', names)
+                agents = tar.extractfile('os-0.6.630/AGENTS.md').read().decode('utf-8')
+                self.assertEqual(agents, '# Agents\n')
+                meta = json.loads(tar.extractfile('os-0.6.630/RELEASE.json').read().decode('utf-8'))
+                self.assertEqual(
+                    meta,
+                    {
+                        'schema_version': 1,
+                        'version': '0.6.630',
+                        'commit': commit,
+                        'tree': _git(repo, 'rev-parse', f'{commit}^{{tree}}'),
+                    },
+                )
+                run_sh = tar.getmember('os-0.6.630/kit/run.sh')
+                self.assertEqual(run_sh.mode, 0o755)
+
+    def test_preserves_claude_md_symlink_and_rejects_other_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, commit = self._make_repo(base, claude_symlink=True)
+            out = base / 'os-0.6.630.tar.gz'
+            res = build_release.build_archive(repo, commit, '0.6.630', out)
+            self.assertEqual(res['symlinks'], {'CLAUDE.md': 'AGENTS.md'})
+
+            with tarfile.open(out, mode='r:gz') as tar:
+                member = tar.getmember('os-0.6.630/CLAUDE.md')
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, 'AGENTS.md')
+
+            verified = build_release.verify_archive(out, expected_version='0.6.630', expected_commit=commit)
+            self.assertEqual(verified['symlinks'], {'CLAUDE.md': 'AGENTS.md'})
+
+            # Any other symlink in the commit must be refused.
+            os.symlink('AGENTS.md', repo / 'OTHER.md')
+            _git(repo, 'add', 'OTHER.md')
+            _git(repo, 'commit', '-q', '-m', 'Add disallowed symlink')
+            bad_commit = _git(repo, 'rev-parse', 'HEAD')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'disallowed symlink'):
+                build_release.build_archive(repo, bad_commit, '0.6.631', base / 'os-0.6.631.tar.gz')
+
+    def test_verify_archive_rejects_tampered_file_and_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, commit = self._make_repo(base)
+            good = base / 'os-0.6.630.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.630', good)
+
+            # Rebuild a tampered copy with AGENTS.md modified after SHA256SUMS was written.
+            tampered = base / 'tampered' / 'os-0.6.630.tar.gz'
+            tampered.parent.mkdir()
+            with tarfile.open(good, 'r:gz') as src, tarfile.open(tampered, 'w:gz') as dst:
+                for member in src.getmembers():
+                    if member.name == 'os-0.6.630/AGENTS.md':
+                        payload = b'tampered\n'
+                        member.size = len(payload)
+                        dst.addfile(member, io.BytesIO(payload))
+                    elif member.isreg():
+                        dst.addfile(member, src.extractfile(member))
+                    else:
+                        dst.addfile(member)
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Manifest checksum mismatch'):
+                build_release.verify_archive(tampered, expected_version='0.6.630', expected_commit=commit)
+
+            # Unsafe traversal entry is refused before running anything.
+            escape = base / 'escape' / 'os-0.6.630.tar.gz'
+            escape.parent.mkdir()
+            with tarfile.open(escape, 'w:gz') as dst:
+                info = tarfile.TarInfo('os-0.6.630/../evil.txt')
+                data = b'bad'
+                info.size = len(data)
+                dst.addfile(info, io.BytesIO(data))
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Unsafe archive path'):
+                build_release.verify_archive(escape)
+
+    def test_verify_archive_never_executes_archive_verifier_and_catches_tampered_verifier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, commit = self._make_repo(base)
+            good = base / 'os-0.6.630.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.630', good)
+
+            marker = base / 'pwned.marker'
+            evil_verifier = (
+                f'import pathlib\n'
+                f'pathlib.Path({str(marker)!r}).write_text("executed")\n'
+                f'print("PASS")\n'
+            ).encode('utf-8')
+            tampered = base / 'evil' / 'os-0.6.630.tar.gz'
+            tampered.parent.mkdir()
+            with tarfile.open(good, 'r:gz') as src, tarfile.open(tampered, 'w:gz') as dst:
+                for member in src.getmembers():
+                    if member.name == 'os-0.6.630/AGENTS.md':
+                        payload = b'tampered\n'
+                        member.size = len(payload)
+                        dst.addfile(member, io.BytesIO(payload))
+                    elif member.name == 'os-0.6.630/tools/verify-release.py':
+                        member.size = len(evil_verifier)
+                        dst.addfile(member, io.BytesIO(evil_verifier))
+                    elif member.isreg():
+                        dst.addfile(member, src.extractfile(member))
+                    else:
+                        dst.addfile(member)
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Manifest checksum mismatch'):
+                build_release.verify_archive(tampered, expected_version='0.6.630', expected_commit=commit)
+            self.assertFalse(marker.exists(), 'verify_archive must never execute untrusted archive code')
+
+    def test_verify_archive_rejects_root_symlink_hardlink_aliases_and_nested_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, commit = self._make_repo(base)
+            good = base / 'os-0.6.630.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.630', good)
+
+            def copy_with_extra(name: str, extra: tarfile.TarInfo, *, drop_root: bool = False) -> pathlib.Path:
+                out = base / name / 'os-0.6.630.tar.gz'
+                out.parent.mkdir()
+                with tarfile.open(good, 'r:gz') as src, tarfile.open(out, 'w:gz') as dst:
+                    dst.addfile(extra)
+                    for member in src.getmembers():
+                        if drop_root and member.name.rstrip('/') == 'os-0.6.630':
+                            continue
+                        if member.isreg():
+                            dst.addfile(member, src.extractfile(member))
+                        else:
+                            dst.addfile(member)
+                return out
+
+            root_sym = tarfile.TarInfo('os-0.6.630')
+            root_sym.type = tarfile.SYMTYPE
+            root_sym.linkname = '/etc'
+            with self.assertRaisesRegex(build_release.ReleaseError, 'must be a directory'):
+                build_release.verify_archive(copy_with_extra('rootsym', root_sym, drop_root=True))
+
+            root_lnk = tarfile.TarInfo('os-0.6.630')
+            root_lnk.type = tarfile.LNKTYPE
+            root_lnk.linkname = 'os-0.6.630/AGENTS.md'
+            with self.assertRaisesRegex(build_release.ReleaseError, 'must be a directory'):
+                build_release.verify_archive(copy_with_extra('rootlnk', root_lnk, drop_root=True))
+
+            dup_root = tarfile.TarInfo('os-0.6.630/')
+            dup_root.type = tarfile.DIRTYPE
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Duplicate root'):
+                build_release.verify_archive(copy_with_extra('duproot', dup_root))
+
+            dot_alias = tarfile.TarInfo('os-0.6.630/.')
+            dot_alias.type = tarfile.DIRTYPE
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Unsafe archive path'):
+                build_release.verify_archive(copy_with_extra('dotalias', dot_alias))
+
+            nested_git = tarfile.TarInfo('os-0.6.630/kit/.git')
+            nested_git.type = tarfile.DIRTYPE
+            with self.assertRaisesRegex(build_release.ReleaseError, r'\.git'):
+                build_release.verify_archive(copy_with_extra('nestedgit', nested_git))
+
+
+class ShipAndNotesTests(unittest.TestCase):
+    def test_select_ship_release_rules(self):
+        releases = [
+            {
+                'id': 100,
+                'tag_name': 'v0.6.630',
+                'draft': False,
+                'prerelease': False,
+                'assets': [{'id': 200, 'name': 'os-0.6.630.tar.gz'}],
+            },
+            {
+                'id': 101,
+                'tag_name': 'v0.6.631',
+                'draft': False,
+                'prerelease': True,
+                'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz'}],
+            },
+        ]
+        chosen = build_release.select_ship_release(releases)
+        self.assertEqual(chosen, {
+            'tag': 'v0.6.631',
+            'version': '0.6.631',
+            'asset': 'os-0.6.631.tar.gz',
+            'release_id': '101',
+            'asset_id': '201',
+            'prev_tag': 'v0.6.630',
+        })
+
+        # Already shipped release is refused.
+        with self.assertRaisesRegex(build_release.ReleaseError, 'already shipped'):
+            build_release.select_ship_release(releases, requested_tag='v0.6.630')
+
+        # Multiple pre-releases without explicit tag are refused.
+        releases.append({
+            'id': 102,
+            'tag_name': 'v0.6.632',
+            'draft': False,
+            'prerelease': True,
+            'assets': [{'id': 202, 'name': 'os-0.6.632.tar.gz'}],
+        })
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Multiple open pre-releases'):
+            build_release.select_ship_release(releases)
+
+        # Extra asset on pre-release is refused.
+        bad_assets = [
+            {
+                'id': 103,
+                'tag_name': 'v0.6.633',
+                'draft': False,
+                'prerelease': True,
+                'assets': [
+                    {'id': 203, 'name': 'os-0.6.633.tar.gz'},
+                    {'id': 204, 'name': 'extra.txt'},
+                ],
+            },
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'exactly one asset'):
+            build_release.select_ship_release(bad_assets, requested_tag='v0.6.633')
+
+    def test_select_ship_release_refuses_downgrade_blank_and_explicit(self):
+        # v0.6.631 is already shipped; stale v0.6.630 pre-release must never be promoted.
+        releases = [
+            {
+                'id': 100,
+                'tag_name': 'v0.6.630',
+                'draft': False,
+                'prerelease': True,
+                'assets': [{'id': 200, 'name': 'os-0.6.630.tar.gz'}],
+            },
+            {
+                'id': 101,
+                'tag_name': 'v0.6.631',
+                'draft': False,
+                'prerelease': False,
+                'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz'}],
+            },
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'newer than highest shipped'):
+            build_release.select_ship_release(releases, requested_tag='')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'refusing downgrade'):
+            build_release.select_ship_release(releases, requested_tag='v0.6.630')
+
+    def test_render_notes_keeps_exact_agreed_order(self):
+        prs = [
+            {
+                'number': 12,
+                'title': 'Releases: add one-button cut and ship workflows',
+                'user': {'login': 'alex'},
+                'labels': [{'name': 'feature'}, {'name': 'releases'}],
+                'body': '## ELI5\nTest.\n\n## Release note\n<!-- comment -->\nOne-button release cuts and Ship promotion.\n\n## AI assistance\nNone\n',
+            },
+            {
+                'number': 15,
+                'title': 'Browser: fix stale socket cleanup',
+                'user': {'login': 'sam'},
+                'labels': [{'name': 'bug'}],
+                'body': '',
+            },
+            {
+                'number': 18,
+                'title': 'Settings: fix missing hostname check',
+                'user': {'login': 'alex'},
+                'labels': [{'name': 'fix'}, {'name': 'area:settings'}],
+                'body': '',
+            },
+        ]
+        notes = build_release.render_notes(
+            repo='j3w1/os',
+            tag='v0.6.631',
+            prev_tag='v0.6.630',
+            commit=SHA_B,
+            prs=prs,
+            headline='One-button releases and key bug fixes.',
+        )
+
+        # Verify exact agreed order:
+        # 1. Link to previous version -> 2. Headline -> 3. New -> 4. Fixes by topic -> 5. Every PR with author & number
+        idx_prev = notes.index('https://github.com/j3w1/os/releases/tag/v0.6.630')
+        idx_compare = notes.index('https://github.com/j3w1/os/compare/v0.6.630...v0.6.631')
+        idx_headline = notes.index('One-button releases and key bug fixes.')
+        idx_new = notes.index('## New')
+        idx_new_item = notes.index('One-button release cuts and Ship promotion. (#12)')
+        idx_fixes = notes.index('## Fixes')
+        idx_topic_browser = notes.index('### Browser')
+        idx_topic_settings = notes.index('### Settings')
+        idx_prs = notes.index('## Pull requests')
+        idx_pr12 = notes.index('- Releases: add one-button cut and ship workflows by @alex in #12')
+        idx_pr15 = notes.index('- Browser: fix stale socket cleanup by @sam in #15')
+        idx_pr18 = notes.index('- Settings: fix missing hostname check by @alex in #18')
+
+        self.assertLess(idx_prev, idx_compare)
+        self.assertLess(idx_compare, idx_headline)
+        self.assertLess(idx_headline, idx_new)
+        self.assertLess(idx_new, idx_new_item)
+        self.assertLess(idx_new_item, idx_fixes)
+        self.assertLess(idx_fixes, idx_topic_browser)
+        self.assertLess(idx_topic_browser, idx_topic_settings)
+        self.assertLess(idx_topic_settings, idx_prs)
+        self.assertLess(idx_prs, idx_pr12)
+        self.assertLess(idx_pr12, idx_pr15)
+        self.assertLess(idx_pr15, idx_pr18)
+
+    def test_render_notes_first_release_has_all_sections_in_order(self):
+        notes = build_release.render_notes(
+            repo='j3w1/os',
+            tag='v0.6.630',
+            prev_tag='',
+            commit=SHA_A,
+            prs=[],
+        )
+        self.assertIn('First public release of OS', notes)
+        self.assertLess(notes.index('First public release of OS'), notes.index('## New'))
+        self.assertLess(notes.index('## New'), notes.index('## Fixes'))
+        self.assertLess(notes.index('## Fixes'), notes.index('## Pull requests'))
+
+
+class ReleaseWorkflowPolicyTests(unittest.TestCase):
+    def _load_workflow(self, name: str) -> dict:
+        path = ROOT / '.github' / 'workflows' / name
+        self.assertTrue(path.is_file(), f'Missing workflow {path}')
+        data = yaml.safe_load(path.read_text(encoding='utf-8'))
+        self.assertIsInstance(data, dict)
+        return data
+
+    def _on_block(self, data: dict):
+        return data[True] if True in data else data['on']
+
+    def _iter_uses(self, data: dict) -> list[str]:
+        found = []
+        for job in (data.get('jobs') or {}).values():
+            if not isinstance(job, dict):
+                continue
+            for step in job.get('steps') or ():
+                if isinstance(step, dict) and 'uses' in step:
+                    found.append(str(step['uses']))
+        return found
+
+    def test_cut_release_workflow_permissions_and_gating(self):
+        wf = self._load_workflow('cut-release.yml')
+        self.assertEqual(set(self._on_block(wf).keys()), {'workflow_dispatch'})
+        self.assertEqual(wf.get('permissions'), {'contents': 'read'})
+
+        jobs = wf['jobs']
+        self.assertEqual(jobs['trial_update']['name'], 'Update in a container')
+        self.assertEqual(jobs['trial_recovery']['name'], 'Recovery install in a container')
+
+        for readonly_job in ('resolve', 'build', 'trial_update', 'trial_recovery', 'gate'):
+            perms = jobs[readonly_job].get('permissions') or {}
+            self.assertTrue(all(v == 'read' for v in perms.values()), f'{readonly_job} must be read-only: {perms}')
+
+        publish = jobs['publish']
+        needs = publish['needs'] if isinstance(publish['needs'], list) else [publish['needs']]
+        for required in ('resolve', 'build', 'trial_update', 'trial_recovery', 'gate'):
+            self.assertIn(required, needs)
+        self.assertEqual(
+            publish['permissions'],
+            {'contents': 'write', 'id-token': 'write', 'attestations': 'write'},
+        )
+
+        uses = self._iter_uses(wf)
+        self.assertTrue(any(u.startswith('actions/attest-build-provenance@') for u in uses))
+        for ref in uses:
+            self.assertRegex(ref, r'^[^@]+@[0-9a-f]{40}$', f'Action not pinned by 40-hex SHA: {ref}')
+
+        raw = (ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8')
+        self.assertIn('refs/heads/main', raw)
+        self.assertIn('Recovery install in a container', raw)
+        self.assertIn('Update in a container', raw)
+        self.assertNotIn('empty machine', raw.lower())
+        self.assertNotIn('clean install', raw.lower())
+        self.assertIn('check-publish-gate', raw)
+        self.assertIn('publish-prerelease', raw)
+        self.assertIn('--expected-commit "$PREV_SHA"', raw)
+
+    def test_cut_only_publishes_the_commit_github_will_attest(self):
+        steps = self._load_workflow('cut-release.yml')['jobs']['resolve']['steps']
+        step = next(s for s in steps if s.get('id') == 'check_provenance')
+        self.assertEqual(step['env'], {'SELECTED': '${{ steps.select.outputs.sha }}',
+                                       'DRY_RUN': '${{ inputs.dry_run }}'})
+        for selected, dry_run, allowed in ((SHA_A, 'false', True), (SHA_B, 'false', False),
+                                          (SHA_B, 'true', True), ('', 'false', False)):
+            with self.subTest(selected=selected, dry_run=dry_run):
+                result = subprocess.run(['bash', '-c', step['run']], text=True, capture_output=True,
+                                        env={'GITHUB_SHA': SHA_A, 'SELECTED': selected, 'DRY_RUN': dry_run})
+                self.assertEqual(result.returncode == 0, allowed)
+                if not allowed:
+                    self.assertIn(SHA_A, result.stdout)
+                    self.assertIn(selected, result.stdout)
+                    self.assertIn('start Cut release again', result.stdout)
+
+    def test_ship_release_workflow_permissions_and_attestation_check(self):
+        wf = self._load_workflow('ship-release.yml')
+        self.assertEqual(set(self._on_block(wf).keys()), {'workflow_dispatch'})
+        self.assertEqual(wf.get('permissions'), {'contents': 'read'})
+
+        jobs = wf['jobs']
+        prepare_perms = jobs['prepare'].get('permissions') or {}
+        self.assertTrue(all(v == 'read' for v in prepare_perms.values()))
+        self.assertEqual(jobs['ship']['needs'], 'prepare')
+        self.assertEqual(jobs['ship']['permissions'], {'contents': 'write'})
+
+        for ref in self._iter_uses(wf):
+            self.assertRegex(ref, r'^[^@]+@[0-9a-f]{40}$', f'Action not pinned by 40-hex SHA: {ref}')
+
+        raw = (ROOT / '.github/workflows/ship-release.yml').read_text(encoding='utf-8')
+        self.assertIn('gh attestation verify', raw)
+        self.assertIn('--deny-self-hosted-runners', raw)
+        self.assertIn('promote-ship', raw)
+        self.assertIn('RELEASE_ID', raw)
+        self.assertIn('ASSET_ID', raw)
+        self.assertIn('ASSET_SHA256', raw)
+        self.assertIn('--prev-tag "$PREV_TAG"', raw)
+        self.assertNotIn('isLatest', raw)
+
+
+class PublishAndPromoteTests(unittest.TestCase):
+    def test_publish_prerelease_reserves_tag_creates_draft_verifies_and_publishes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tarball = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            tarball.write_bytes(b'archive-bytes')
+            digest = hashlib.sha256(b'archive-bytes').hexdigest()
+
+            def make_cut_api(*, draft_digest=f'sha256:{digest}', post_tag_sha=SHA_A):
+                state = {'published': False, 'patch_called': False, 'tag_reads': 0}
+
+                def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.630'):
+                        state['tag_reads'] += 1
+                        if state['tag_reads'] == 1:
+                            return 404, {'message': 'Not Found'}
+                        sha_now = post_tag_sha if state['published'] else SHA_A
+                        return 200, {'object': {'type': 'commit', 'sha': sha_now}}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.630'):
+                        return 404, {'message': 'Not Found'}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/git/refs'):
+                        return 201, {'object': {'type': 'commit', 'sha': SHA_A}}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/releases'):
+                        self.assertTrue(body['draft'])
+                        self.assertTrue(body['prerelease'])
+                        return 201, {'id': 500}
+                    if method == 'POST' and endpoint.endswith('/releases/500/assets?name=os-0.6.630.tar.gz'):
+                        return 201, {'id': 600, 'name': 'os-0.6.630.tar.gz'}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/500'):
+                        return 200, {
+                            'id': 500, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.630',
+                            'assets': [{'id': 600, 'name': 'os-0.6.630.tar.gz', 'digest': draft_digest}],
+                        }
+                    if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/500'):
+                        self.assertFalse(body['draft'])
+                        self.assertTrue(body['prerelease'])
+                        state['patch_called'] = True
+                        state['published'] = True
+                        return 200, {'id': 500, 'draft': False, 'prerelease': True}
+                    raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+
+                return fake_api, state
+
+            api, state = make_cut_api()
+            res = build_release.publish_prerelease(
+                repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                api_request=api,
+            )
+            self.assertEqual(res['release_id'], 500)
+            self.assertEqual(res['asset_id'], 600)
+            self.assertEqual(state['tag_reads'], 3)  # absence + pre-PATCH + post-PATCH
+
+            # a2.1: missing/empty draft asset digest must refuse before PATCH, leaving draft as draft.
+            for missing_digest in (None, ''):
+                api_missing, st_missing = make_cut_api(draft_digest=missing_digest)
+                with self.assertRaisesRegex(build_release.ReleaseError, 'remains a draft'):
+                    build_release.publish_prerelease(
+                        repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                        tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                        api_request=api_missing,
+                    )
+                self.assertFalse(st_missing['patch_called'])
+
+            # a2.3: tag moved between pre-PATCH and post-PATCH readback must fail naming both commits.
+            api_moved, _ = make_cut_api(post_tag_sha=SHA_C)
+            with self.assertRaisesRegex(build_release.ReleaseError, f'{SHA_C}.*{SHA_A}'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                    tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                    api_request=api_moved,
+                )
+
+            # Transient 500 on absence probe must refuse, never treat error as 404.
+            with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                    tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                    api_request=lambda ep, **kw: (500, {'message': 'boom'}),
+                )
+
+            # Raced create-only ref (422) must stop before creating any release.
+            def raced_ref(ep, *, method='GET', **kw):
+                if method == 'GET':
+                    return 404, {}
+                if method == 'POST' and ep.endswith('/git/refs'):
+                    return 422, {'message': 'Reference already exists'}
+                raise AssertionError(f'Should not reach {method} {ep}')
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Create-only tag reservation failed'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.630', version='0.6.630', sha=SHA_A,
+                    tarball_path=tarball, expected_sha256=digest, notes='Pre-release',
+                    api_request=raced_ref,
+                )
+
+    def test_promote_ship_release_verifies_live_binding_and_latest_readback(self):
+        digest = hashlib.sha256(b'payload').hexdigest()
+
+        def make_api(*, asset_id=201, asset_digest=f'sha256:{digest}', pre_tag_sha=SHA_B, post_tag_sha=SHA_B,
+                     latest_id=101, latest_tag='v0.6.631', pre_latest_status=200, pre_latest_tag='v0.6.630'):
+            state = {'done': False, 'patch_called': False}
+
+            def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/101'):
+                    return 200, {
+                        'id': 101, 'tag_name': 'v0.6.631', 'draft': False,
+                        'prerelease': not state['done'],
+                        'assets': [{'id': asset_id, 'name': 'os-0.6.631.tar.gz', 'digest': asset_digest}],
+                    }
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.631'):
+                    sha_now = post_tag_sha if state['done'] else pre_tag_sha
+                    return 200, {'object': {'type': 'commit', 'sha': sha_now}}
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/latest'):
+                    if not state['done']:
+                        if pre_latest_status == 404:
+                            return 404, {'message': 'Not Found'}
+                        return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
+                    return 200, {'id': latest_id, 'tag_name': latest_tag}
+                if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/101'):
+                    self.assertFalse(body['prerelease'])
+                    self.assertEqual(body['make_latest'], 'true')
+                    state['patch_called'] = True
+                    state['done'] = True
+                    return 200, {'id': 101}
+                raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+            return fake_api, state
+
+        api_ok, _ = make_api()
+        res = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+            asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='v0.6.630', api_request=api_ok,
+        )
+        self.assertTrue(res['latest_confirmed'])
+
+        # First release (prev_tag='') succeeds when Latest returns 404.
+        api_first, _ = make_api(pre_latest_status=404)
+        res_first = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+            asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='', api_request=api_first,
+        )
+        self.assertTrue(res_first['latest_confirmed'])
+
+        # a2.1: missing/empty asset digest in Ship must refuse before PATCH (no download fallback).
+        for missing_digest in (None, ''):
+            api_nodig, st_nodig = make_api(asset_digest=missing_digest)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'digest missing or mismatched'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                    asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630', api_request=api_nodig,
+                )
+            self.assertFalse(st_nodig['patch_called'])
+
+        # a2.2: stale Ship retry (prepared against v0.6.630, but v0.6.631 is now Latest) must refuse with "prepare again".
+        api_stale, st_stale = make_api(pre_latest_tag='v0.6.631')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_stale,
+            )
+        self.assertFalse(st_stale['patch_called'])
+
+        # a2.2: first release prepared with prev_tag='' when a Latest exists must refuse with "prepare again".
+        api_first_stale, st_first_stale = make_api(pre_latest_status=200, pre_latest_tag='v0.6.630')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='', api_request=api_first_stale,
+            )
+        self.assertFalse(st_first_stale['patch_called'])
+
+        # a2.3: tag moved after PATCH must fail naming both commits.
+        api_post_moved, _ = make_api(post_tag_sha=SHA_C)
+        with self.assertRaisesRegex(build_release.ReleaseError, f'{SHA_C}.*{SHA_B}'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_post_moved,
+            )
+
+        # Replaced asset ID must refuse before PATCH.
+        api_id, _ = make_api(asset_id=999)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'asset changed'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_id,
+            )
+
+        # Changed asset digest must refuse before PATCH.
+        api_dig, _ = make_api(asset_digest='sha256:' + '0' * 64)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'digest missing or mismatched'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_dig,
+            )
+
+        # Moved tag commit before PATCH must refuse before PATCH.
+        api_moved, st_moved = make_api(pre_tag_sha=SHA_C)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'moved'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_moved,
+            )
+        self.assertFalse(st_moved['patch_called'])
+
+        # Post-ship Latest readback mismatch must fail loudly.
+        api_lat, _ = make_api(latest_id=999, latest_tag='v0.6.630')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Latest release is'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631',
+                asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_lat,
+            )
+
+
+class InstallerFilesAndPublishGateTests(unittest.TestCase):
+    def test_installer_file_list_covers_inventory_install_sensitive(self):
+        import ce_inventory
+
+        for pattern in ce_inventory.INSTALL_SENSITIVE:
+            sample = pattern[:-3] + '/example.py' if pattern.endswith('/**') else pattern
+            self.assertTrue(
+                build_release.is_installer_file(sample),
+                f'INSTALLER_FILE_PATTERNS must cover ce_inventory.INSTALL_SENSITIVE entry {pattern!r}',
+            )
+        for extra in ('tools/verify-release.py', 'tools/build-release.py', 'settings.example.toml', 'machines/windows/a.ps1'):
+            self.assertTrue(build_release.is_installer_file(extra), f'Expected installer file: {extra}')
+        for non_installer in ('README.md', 'tests/test_release_build.py', '.github/workflows/main.yml', 'docs/build/NETWORK.md'):
+            self.assertFalse(build_release.is_installer_file(non_installer), f'Unexpected installer file: {non_installer}')
+
+    def test_detect_installer_changes_changed_not_changed_unreadable_and_first_release(self):
+        # 1. Installer files changed -> recovery install runs.
+        changed = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/ce_install.py'],
+        )
+        self.assertTrue(changed['installer_files_changed'])
+        self.assertTrue(changed['recovery_install_required'])
+        self.assertEqual(changed['recovery_install_reason'], 'installer-files-changed')
+        self.assertEqual(changed['matched_files'], ['kit/lib/ce_install.py'])
+
+        # 2. Installer files not changed -> recovery install may skip.
+        unchanged = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: ['README.md', 'tests/test_release_build.py'],
+        )
+        self.assertFalse(unchanged['installer_files_changed'])
+        self.assertFalse(unchanged['recovery_install_required'])
+        self.assertEqual(unchanged['recovery_install_reason'], 'no-installer-files-changed')
+        self.assertEqual(unchanged['matched_files'], [])
+
+        # 3. Unreadable diff list (None or exception) -> fail closed, recovery install runs.
+        unreadable_none = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: None,
+        )
+        self.assertTrue(unreadable_none['installer_files_changed'])
+        self.assertTrue(unreadable_none['recovery_install_required'])
+        self.assertEqual(unreadable_none['recovery_install_reason'], 'unreadable-diff')
+
+        def boom(_p, _s):
+            raise OSError('git unreadable')
+
+        unreadable_err = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=boom,
+        )
+        self.assertTrue(unreadable_err['recovery_install_required'])
+        self.assertEqual(unreadable_err['recovery_install_reason'], 'unreadable-diff')
+
+        # 4. First release (no prev_tag) -> recovery install runs.
+        first = build_release.detect_installer_changes(
+            prev_tag='',
+            selected_sha=SHA_A,
+            changed_files_fn=lambda _p, _s: [],
+        )
+        self.assertTrue(first['installer_files_changed'])
+        self.assertTrue(first['recovery_install_required'])
+        self.assertEqual(first['recovery_install_reason'], 'first-release')
+
+    def test_publish_gate_allows_valid_pass_and_proved_skip(self):
+        # First release: update skipped, recovery succeeded.
+        first = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='skipped',
+            recovery_result='success',
+            prev_tag='',
+            installer_files_changed='true',
+            recovery_install_required='true',
+        )
+        self.assertTrue(first['ok'])
+        self.assertTrue(first['first_release'])
+
+        # Subsequent release with installer files changed: both jobs succeeded.
+        both = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='success',
+            recovery_result='success',
+            prev_tag='v0.6.630',
+            installer_files_changed='true',
+            recovery_install_required='true',
+        )
+        self.assertTrue(both['ok'])
+        self.assertEqual(both['recovery_verdict'], 'ran-and-passed')
+
+        # Subsequent release with installer files NOT changed: update succeeded, recovery proved-skipped.
+        skipped_ok = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='success',
+            recovery_result='skipped',
+            prev_tag='v0.6.630',
+            installer_files_changed='false',
+            recovery_install_required='false',
+        )
+        self.assertTrue(skipped_ok['ok'])
+        self.assertEqual(skipped_ok['recovery_verdict'], 'skipped-not-changed')
+
+    def test_publish_gate_stops_on_failed_cancelled_and_wrongly_skipped(self):
+        cases = [
+            # Recovery failed or cancelled
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='failure', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='cancelled', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped when installer files changed
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped on first release
+            dict(resolve_result='success', build_result='success', update_result='skipped',
+                 recovery_result='skipped', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped when comparison output is unreadable / missing
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='', recovery_install_required='false'),
+            # Recovery skipped when resolve job itself did not succeed
+            dict(resolve_result='failure', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='false', recovery_install_required='false'),
+            # Update failed, cancelled, or wrongly skipped on a non-first release
+            dict(resolve_result='success', build_result='success', update_result='failure',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='cancelled',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='skipped',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Update failed or cancelled on first release
+            dict(resolve_result='success', build_result='success', update_result='failure',
+                 recovery_result='success', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='cancelled',
+                 recovery_result='success', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Build did not succeed
+            dict(resolve_result='success', build_result='failure', update_result='success',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+        ]
+        for idx, kwargs in enumerate(cases):
+            with self.subTest(case=idx, **kwargs):
+                with self.assertRaises(build_release.ReleaseError):
+                    build_release.check_publish_gate(**kwargs)
+
+
+class RunTrialOrchestrationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixed = ce_settings.fallback_values()
+        self.accounts = {self.fixed['linux_user']: (1000, self.fixed['home'])}
+        migrated = hasattr(ce_settings, 'check_not_invented')
+        self.host = 'os-trial' if migrated else self.fixed['machine_name']
+        self.domain = 'trial.invalid' if migrated else self.fixed['domain']
+
+    def test_trial_seed_passes_the_real_settings_loader_for_both_archives(self):
+        example = (ROOT / 'settings.example.toml').read_bytes()
+        self.assertEqual(example.decode(), ce_settings.render_example())
+        with tempfile.TemporaryDirectory() as tmp:
+            for version in ('0.6.630', '0.6.631'):
+                archive = pathlib.Path(tmp) / f'os-{version}.tar.gz'
+                self._make_tiny_archive(archive, version, with_settings=True)
+                expected, raw = build_release._read_archive_settings(archive)
+                seed = pathlib.Path(tmp) / 'settings.toml'
+                seed.write_text(raw, encoding='utf-8')
+                seed.chmod(0o644)
+                data = ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                                        machine={'user_info': self.accounts.get})
+                self.assertEqual(expected['owner'], data['linux_user'])
+                self.assertEqual(expected['home'], data['home'])
+                self.assertEqual(expected['dev_host'], data['machine_name'])
+                self.assertEqual(expected['domain'], data['domain'])
+                self.assertEqual(ce_settings.validate(tomllib.loads(raw)), data)
+                if hasattr(ce_settings, 'check_not_invented'):
+                    ce_settings.check_not_invented(data)
+                    self.assertTrue(data['gateway']['enabled'])
+                self.assertEqual(data['machine_name'], self.host)
+                self.assertEqual(data['domain'], self.domain)
+                with self.assertRaises(ce_settings.SettingsError):
+                    ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                                     machine={'user_info': lambda _: (1000, '/wrong-home')})
+                with tarfile.open(archive) as tar:
+                    self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
+
+    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False) -> None:
+        with tarfile.open(path, 'w:gz') as tar:
+            if with_settings:
+                raw = (ROOT / 'settings.example.toml').read_bytes()
+                info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+
+    def test_run_trial_fresh_runs_systemd_readback_negative_control_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            self._make_tiny_archive(archive, '0.6.630', with_settings=True)
+            calls: list[list[str]] = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(list(argv))
+                if argv[:2] == ['docker', 'exec']:
+                    inner = argv[3:]
+                    if inner == ['cat', '/proc/1/comm']:
+                        return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                    if inner == ['systemctl', 'is-system-running']:
+                        return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                    if inner[:2] == ['python3', '-c']:
+                        payload = json.dumps({
+                            'version': '0.6.630',
+                            'release_json': {'version': '0.6.630'},
+                            'archive_meta': {'commit': SHA_A},
+                            'owner': self.fixed['linux_user'],
+                            'dev_host': self.host,
+                            'domain': self.domain,
+                            'settings_toml_checked': True,
+                            'rollback_count': 0,
+                            'unit_templates_count': 4,
+                            'systemd_units_installed': [],
+                        })
+                        return subprocess.CompletedProcess(argv, 0, payload, '')
+                    if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                        return subprocess.CompletedProcess(argv, 0, 'PASS installed source and managed configuration checked.\n', '')
+                    if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                        return subprocess.CompletedProcess(
+                            argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
+                        )
+                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                 patch.object(build_release, '_run', side_effect=fake_run):
+                result = build_release.run_trial(archive, version='0.6.630', commit=SHA_A)
+
+            self.assertEqual(calls[0][calls[0].index('--hostname') + 1], self.host)
+            account = next(c for c in calls if any('useradd ' in word for word in c))
+            self.assertEqual(account[-2:], [self.fixed['linux_user'], self.fixed['home']])
+            self.assertEqual(result['mode'], 'fresh')
+            self.assertEqual(result['pid1'], 'systemd')
+            self.assertEqual(result['negative_control']['tampered_exit_code'], 1)
+            self.assertTrue(result['negative_control']['installed_tree_intact'])
+            self.assertEqual(calls[0][:3], ['docker', 'run', '-d'])
+            self.assertIn('/usr/lib/systemd/systemd', calls[0])
+            self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
+
+    def test_run_trial_rejects_missing_settings_check_domain_mismatch_and_unrelated_neg_control_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            self._make_tiny_archive(archive, '0.6.630', with_settings=True)
+
+            def run_with(*, domain=None, settings_checked=True, neg_rc=1,
+                         neg_out='FAIL release manifest: these files do not match SHA256SUMS: VERSION\n'):
+                def fake_run(argv, **kwargs):
+                    if argv[:2] == ['docker', 'exec']:
+                        inner = argv[3:]
+                        if inner == ['cat', '/proc/1/comm']:
+                            return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                        if inner == ['systemctl', 'is-system-running']:
+                            return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                        if inner[:2] == ['python3', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                                'version': '0.6.630',
+                                'release_json': {'version': '0.6.630'},
+                                'archive_meta': {'commit': SHA_A},
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain if domain is None else domain,
+                                'settings_toml_checked': settings_checked,
+                                'rollback_count': 0,
+                                'rollback_versions': [],
+                                'unit_templates_count': 4,
+                                'systemd_units_installed': [],
+                            }), '')
+                        if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                            return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                        if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                            return subprocess.CompletedProcess(argv, neg_rc, neg_out, '')
+                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                            return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+
+                with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                     patch.object(build_release, '_run', side_effect=fake_run):
+                    return build_release.run_trial(archive, version='0.6.630', commit=SHA_A)
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'settings.toml was not verified'):
+                run_with(settings_checked=None)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Settings readback mismatch'):
+                run_with(domain='wrong.invalid')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'expected manifest failure for VERSION'):
+                run_with(neg_rc=125, neg_out='docker daemon error\n')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'expected manifest failure for VERSION'):
+                run_with(neg_rc=1, neg_out='unrelated shell error\n')
+
+    def test_run_trial_upgrade_verifies_previous_install_and_rollback_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            new_archive = pathlib.Path(tmp) / 'os-0.6.631.tar.gz'
+            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True)
+            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True)
+
+            def run_upgrade(*, rollback_versions):
+                installed_ver = {'v': ''}
+                seeded = []
+
+                def fake_run(argv, **kwargs):
+                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
+                        # docker cp reads a private temporary file. The container sets mode 0644.
+                        data = tomllib.loads(pathlib.Path(argv[2]).read_text(encoding='utf-8'))
+                        config = ce_settings.validate(data, check_account=True,
+                                                      machine={'user_info': self.accounts.get})
+                        seeded.append(config['machine_name'])
+                    if argv[:2] == ['docker', 'exec']:
+                        inner = argv[3:]
+                        if inner == ['cat', '/proc/1/comm']:
+                            return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                        if inner == ['systemctl', 'is-system-running']:
+                            return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                        if inner == ['bash', '/opt/release-trial/prev/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                            installed_ver['v'] = '0.6.630'
+                            return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+                        if inner == ['bash', '/opt/release-trial/new/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
+                            installed_ver['v'] = '0.6.631'
+                            return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                            return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
+                        if inner[:2] == ['python3', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                                'version': '0.6.631',
+                                'release_json': {'version': '0.6.631'},
+                                'archive_meta': {'commit': SHA_B},
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain,
+                                'settings_toml_checked': True,
+                                'rollback_count': 1,
+                                'rollback_versions': rollback_versions,
+                                'unit_templates_count': 4,
+                                'systemd_units_installed': [],
+                            }), '')
+                        if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                            return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                        if inner == ['bash', '/opt/release-trial/tampered/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
+                            return subprocess.CompletedProcess(
+                                argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
+                            )
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+
+                with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                     patch.object(build_release, '_run', side_effect=fake_run):
+                    result = build_release.run_trial(
+                        new_archive, version='0.6.631', commit=SHA_B,
+                        prev_archive=prev_archive, prev_version='0.6.630',
+                    )
+                self.assertEqual(seeded, [self.host, self.host])
+                return result
+
+            ok = run_upgrade(rollback_versions=['0.6.630'])
+            self.assertEqual(ok['mode'], 'upgrade:0.6.630->0.6.631')
+            # Empty kit-* dir (no rollback VERSION matching prev_version) must be refused.
+            with self.assertRaisesRegex(build_release.ReleaseError, 'rollback snapshot with VERSION'):
+                run_upgrade(rollback_versions=[])
+
+    def test_run_trial_fails_closed_if_tampered_install_succeeds_and_still_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            self._make_tiny_archive(archive, '0.6.630', with_settings=False)
+            calls: list[list[str]] = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(list(argv))
+                if argv[:2] == ['docker', 'exec']:
+                    inner = argv[3:]
+                    if inner == ['cat', '/proc/1/comm']:
+                        return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                    if inner == ['systemctl', 'is-system-running']:
+                        return subprocess.CompletedProcess(argv, 0, 'degraded\n', '')
+                    if inner[:2] == ['python3', '-c']:
+                        payload = json.dumps({
+                            'version': '0.6.630',
+                            'release_json': {'version': '0.6.630'},
+                            'archive_meta': {'commit': SHA_A},
+                            'owner': 'j3w1',
+                            'dev_host': 'forge',
+                            'domain': 'example.com',
+                            'settings_toml_checked': None,
+                            'rollback_count': 0,
+                            'unit_templates_count': 4,
+                            'systemd_units_installed': [],
+                        })
+                        return subprocess.CompletedProcess(argv, 0, payload, '')
+                    if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                        return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                 patch.object(build_release, '_run', side_effect=fake_run):
+                with self.assertRaisesRegex(build_release.ReleaseError, 'Negative control FAILED'):
+                    build_release.run_trial(archive, version='0.6.630', commit=SHA_A)
+
+            self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
+
+
+if __name__ == '__main__':
+    unittest.main()
