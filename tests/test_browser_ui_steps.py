@@ -1180,7 +1180,7 @@ with tempfile.TemporaryDirectory() as tmp:
     // Navigating in-page to the cached step detail keeps its text and local Copy available.
     await page.locator('a[data-step-nav="writer-step-183"]').click();
     await page.locator('[data-step-detail-view]').waitFor();
-    assert.match(await page.locator('[data-step-detail-view]').textContent(), /ce-dev status/);
+    assert.match(await page.locator('[data-step-detail-view]').textContent(), /omctl status/);
     assert.equal(await page.locator('[data-step-copy]:enabled').count(), 1, 'cached detail can copy its visible command');
 
     assert.deepEqual(unexpectedPageErrors, [], `pageErrors: ${unexpectedPageErrors}`);
@@ -1595,7 +1595,7 @@ async function runTaskCoverage() {
       assert.match(await page.locator('[data-two-fail]').textContent(), /2 reviews failed.*card is open/);
       assert.match(await page.locator('[data-round="1"]').textContent(), /Review summary/);
       const stage = page.locator('[data-task-time]');
-      assert.match(await stage.textContent(), /queuedUnknown.*on the trainUnknown/s);
+      assert.match(await stage.textContent(), /queuedUnknown.*awaiting publicationUnknown/s);
       assert.match(await stage.textContent(), /Earlier time and gaps are unknown/);
       const cost = page.locator('[data-task-cost="ok"]');
       assert.match(await cost.textContent(), /\$1\.25.*rolling 7-day.*partial/s);

@@ -436,14 +436,15 @@ def allowed_argv(argv):
             or len(a) > 16384 for a in argv) or not os.path.isabs(argv[0])):
         return False
     agent = pathlib.Path(argv[0]).name
+    flag_count = len(CODEX_NO_MCP_FLAGS)
     if agent == 'codex' and argv[1:2] == ['resume']:
-        if len(argv) not in (9, 13) or not UUID.fullmatch(argv[2]):
+        if len(argv) not in (9, 9 + flag_count) or not UUID.fullmatch(argv[2]):
             return False
         argv = [argv[0], *argv[3:]]
     if argv[1:2] != ['--model'] or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,119}', argv[2]):
         return False
-    if agent == 'codex' and len(argv) in (7, 11) and argv[3] == argv[5] == '--config':
-        if len(argv) == 11 and tuple(argv[7:]) != CODEX_NO_MCP_FLAGS:
+    if agent == 'codex' and len(argv) in (7, 7 + flag_count) and argv[3] == argv[5] == '--config':
+        if len(argv) == 7 + flag_count and tuple(argv[7:]) != CODEX_NO_MCP_FLAGS:
             return False
         try:
             return (re.fullmatch(r'model_reasoning_effort="(?:low|medium|high|xhigh|max)"', argv[4]) is not None
@@ -8698,8 +8699,10 @@ def _stage_coordinator_agy_config(worktree, *, nonce=None):
                 out.flush()
         global_cfg = _ensure_owner_dir(c.HOME / '.gemini' / 'config', owner_uid=owner_uid)
         _safe_copy_regular_file(global_cfg / 'hooks.json', seat_dir / 'hooks.json', owner_uid=owner_uid)
-        ce_plugin_src = global_cfg / 'plugins' / 'omctl'
-        ce_plugin_dst = seat_dir / 'plugins' / 'omctl'
+        import ce_install
+        agy_plugin_name = pathlib.Path(ce_install.AGY_PLUGIN_DIR).name
+        ce_plugin_src = global_cfg / 'plugins' / agy_plugin_name
+        ce_plugin_dst = seat_dir / 'plugins' / agy_plugin_name
         if _safe_copy_regular_file(ce_plugin_src / 'plugin.json', ce_plugin_dst / 'plugin.json', owner_uid=owner_uid):
             _safe_copy_regular_file(
                 ce_plugin_src / 'rules' / 'AGENTS.md',

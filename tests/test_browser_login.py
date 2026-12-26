@@ -66,7 +66,7 @@ T = 'http://127.0.0.1:9400'           # a site with automatic TOTP
 EVIL = 'http://127.0.0.1:9999'
 SOLO = 'http://127.0.0.1:9600'        # a site exactly one account lists
 APP = 'https://app.example.test'      # a production site (https)
-LAN = 'http://192.0.2.60:8080'      # a device on the owner's network, by address
+LAN = 'http://192.168.99.20:8080'      # a device on the owner's network, by address
 NAS = 'http://nas.lan'                # one by name
 SECOND = 'S3ntinel-Second-Pass-33Lm'  # a history entry's password
 PROD = 'password-manager'
@@ -603,16 +603,16 @@ PAGES = {
     'app-login': {'origin': APP, 'fields': [field(162, 'username'), field(163, 'password')], 'submit': correct},
     'second-login': {'origin': A, 'fields': [field(164, 'username'), field(165, 'password')],
                      'submit': lambda site, tab, node: correct(site, tab, node, want=SECOND)},
-    'lan-login': {'origin': LAN, 'address': '192.0.2.60', 'fields': [field(170, 'username'), field(171, 'password')],
+    'lan-login': {'origin': LAN, 'address': '192.168.99.20', 'fields': [field(170, 'username'), field(171, 'password')],
                   'submit': lambda site, tab, node: correct(site, tab, node, ok='lan-home')},
-    'lan-home': {'origin': LAN, 'address': '192.0.2.60', 'fields': [], 'signals': {'signed_in': True}},
-    'lan-error': {'origin': LAN, 'address': '192.0.2.60', 'fields': [field(172, 'username'), field(173, 'password')],
+    'lan-home': {'origin': LAN, 'address': '192.168.99.20', 'fields': [], 'signals': {'signed_in': True}},
+    'lan-error': {'origin': LAN, 'address': '192.168.99.20', 'fields': [field(172, 'username'), field(173, 'password')],
                   'submit': 'error'},
     'lan-code': {'origin': LAN, 'address': None, 'fields': [field(174, 'code')], 'submit': 'lan-home'},
     'nas-login': {'origin': NAS, 'address': 'fd12:3456::7', 'fields': [field(175, 'username'), field(176, 'password')],
                   'submit': lambda site, tab, node: correct(site, tab, node, ok='nas-home')},
     'nas-home': {'origin': NAS, 'fields': [], 'signals': {'signed_in': True}},
-    'lan-framed': {'origin': LAN, 'address': '192.0.2.60', 'submit': 'lan-home', 'fields': [
+    'lan-framed': {'origin': LAN, 'address': '192.168.99.20', 'submit': 'lan-home', 'fields': [
         field(177, 'username', frame='FRAME-NAS', origin=NAS, address='203.0.113.50'),
         field(178, 'password', frame='FRAME-NAS', origin=NAS, address='203.0.113.50')]},
     # Sites the extension's tests sign up on (a new account is saved for them).
@@ -2703,7 +2703,7 @@ class LanTests(Case):
 
     def world(self, body, tabs=None, listen=False):
         async def lan(w):
-            w.lan = w.vault.add('/web/192-168-1-20-8080/demo/', [LAN], alias=PROD, label='Router')
+            w.lan = w.vault.add('/web/192-168-99-20-8080/demo/', [LAN], alias=PROD, label='Router')
             w.nas = w.vault.add('/web/nas-lan/demo/', [NAS], alias=PROD, label='NAS')
             await body(w)
         super().world(lan, tabs, listen)
@@ -2724,7 +2724,7 @@ class LanTests(Case):
     def test_a_public_or_unknown_address_is_refused_before_anything_is_filled(self):
         async def body(w):
             cases = (('T1', None, 'address_unknown'), ('T1', '203.0.113.7', 'address_public'),
-                     ('T1', '198.51.100.38', 'address_public'),          # the tailnet is not the private network
+                     ('T1', '100.64.0.38', 'address_public'),          # the tailnet is not the private network
                      ('T1', 'fe80::1%eth0', 'address_public'),        # never with a zone
                      ('T1', '[fd00::9]', None),                       # brackets are only notation
                      ('T2', '198.51.100.4', 'address_public'))        # a .lan name that resolved to a public address
@@ -2755,7 +2755,7 @@ class LanTests(Case):
             self.assertEqual(w.relay.asked(), [])
             # An account that lists a public plain http origin (no broker accepts one) is never filled there either.
             w.vault.add('/web/example-test/demo/', ['http://example.test'], alias=PROD, label='Public http')
-            w.site.pages['public-http'] = dict(PAGES['lan-login'], origin='http://example.test', address='192.0.2.71')
+            w.site.pages['public-http'] = dict(PAGES['lan-login'], origin='http://example.test', address='192.168.99.31')
             w.site.tabs['T5'] = Tab('T5', 'public-http')
             r = await w.login(w.session('orca_agent'), tab='T5', task_label='t')
             self.assertEqual((r['outcome'], r['signal']), ('refused', 'address_public'))
@@ -4028,13 +4028,13 @@ class SharedExistingPMTests(Case):
         import ce_browser_tls as tls
         from ce_browser_ui import server as ui_server
         from test_browser_ui import SETTINGS, OWNER_NODE, PEER, request_bytes, read_response
-        instance = w.config.instance
+        instance = instances.MAIN
         doc = dict(SETTINGS, port=443, names=[instance.private_name])
         host = instance.private_name
         app = ui_server.App(facade.UiFacade(w.ctl), doc, transport='proxy', instance=instance,
             downloads=w.config.downloads, local_addresses=lambda: [], whois=lambda client: dict(OWNER_NODE))
         path = str(w.d / 'fixture-ui.sock')
-        prefix = tls.Proxy(socket.AF_INET, PEER, '198.51.100.10', 50000, 443).header(instance.private_name)
+        prefix = tls.Proxy(socket.AF_INET, PEER, '100.64.0.10', 50000, 443).header(instance.private_name)
         async def call(data):
             reader, writer = await asyncio.open_unix_connection(path)
             try:

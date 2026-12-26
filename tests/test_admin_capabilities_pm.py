@@ -50,7 +50,7 @@ NOTE = 'note-sentinel: synthetic memo\nsecond line'
 GH1, GH2 = 'P@ss-5-sentinel', 'P@ss-6-sentinel'
 SENTINELS = (PASS1, PASS2, GIVEN, TELEGRAM, NOTE, GH1, GH2)
 CSV = ('name,url,username,password\nExample,https://example.test,user1,P@ss-7-sentinel\n'
-       'Router,http://192.0.2.57,admin,P@ss-8-sentinel\n')
+       'Router,http://192.168.99.1,admin,P@ss-8-sentinel\n')
 CSV_VALUES = ('P@ss-7-sentinel', 'P@ss-8-sentinel')
 CSV_SHA = hashlib.sha256(CSV.encode()).hexdigest()
 
@@ -581,7 +581,7 @@ class RowTests(unittest.TestCase):
             cap.validate({'alias': 'password-manager', 'account': DEMO, 'label': 'x',
                           'login_url': 'https://user:hunter2@example.com/login'}, {})
         self.assertEqual(e.exception.code, 'secret_shaped')
-        for origin, ok in (('https://example.test', True), ('http://192.0.2.57', True), ('http://nas.lan:8080', True),
+        for origin, ok in (('https://example.test', True), ('http://192.168.99.1', True), ('http://nas.lan:8080', True),
                            ('http://[fd00::1]', True), ('http://example.test', False), ('https://Example.test', False),
                            ('http://localhost:3000', False)):
             with self.subTest(origin):
@@ -685,10 +685,10 @@ class BrokerRequestTests(Case):
              [{'operation': 'pm.write', 'alias': 'password-manager', 'action': 'note', 'account': GITHUB,
                'note_b64': None}]),
             ('secrets.pm.account.add', {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
-                                        'origins': ['http://192.0.2.57'], 'auth': 'password'}, None,
+                                        'origins': ['http://192.168.99.1'], 'auth': 'password'}, None,
              [{'operation': 'pm.write', 'alias': 'password-manager', 'action': 'add_account',
                'account': '/home/router/admin/',
-               'record': {'label': 'Router', 'origins': ['http://192.0.2.57'], 'auth': 'password'}}]),
+               'record': {'label': 'Router', 'origins': ['http://192.168.99.1'], 'auth': 'password'}}]),
             ('secrets.pm.account.edit', {'alias': 'password-manager', 'account': GITHUB, 'username': 'user9',
                                          'clear': ['login_url']}, None,
              [{'operation': 'pm.write', 'alias': 'password-manager', 'action': 'meta', 'account': GITHUB,
@@ -1235,13 +1235,13 @@ class RemovalTests(Case):
     def test_certificate_exceptions_are_listed_and_revoked_with_a_notice(self):
         """R8 (PR B): Hermes lists and revokes private-host certificate exceptions with typed rows; accepting one is
         browser_cert_accept, on the tab that shows the certificate."""
-        exception = {'host': '192.0.2.60', 'sha256': 'a' * 64, 'error': 'net::ERR_CERT_AUTHORITY_INVALID',
+        exception = {'host': '192.168.99.20', 'sha256': 'a' * 64, 'error': 'net::ERR_CERT_AUTHORITY_INVALID',
                      'accepted_by': {'principal': 'owner_ui'}, 'accepted_at': NOW}
         self.broker.accounts[DEMO_ID]['cert_exceptions'] = [dict(exception), dict(exception, host='fd00::5')]
         listed = self.row('secrets.pm.cert.list')
         rows = listed['result']['data']['exceptions']
         self.assertEqual([(r['account']['id'], r['host'], r['sha256']) for r in rows],
-                         [(DEMO_ID, '192.0.2.60', 'a' * 64), (DEMO_ID, 'fd00::5', 'a' * 64)])
+                         [(DEMO_ID, '192.168.99.20', 'a' * 64), (DEMO_ID, 'fd00::5', 'a' * 64)])
         one = self.row('secrets.pm.cert.list', {'account': GITHUB})
         self.assertEqual(one['result']['data']['exceptions'], [])
         before = len(self.relay.notices())
@@ -1253,7 +1253,7 @@ class RemovalTests(Case):
         self.assertEqual({k: v for k, v in sent.items() if k != 'label'},
                          {'operation': 'pm.cert', 'alias': 'password-manager', 'account': DEMO, 'action': 'revoke',
                           'host': 'fd00::5'})
-        self.assertEqual([e['host'] for e in self.broker.accounts[DEMO_ID]['cert_exceptions']], ['192.0.2.60'])
+        self.assertEqual([e['host'] for e in self.broker.accounts[DEMO_ID]['cert_exceptions']], ['192.168.99.20'])
         again = self.row('secrets.pm.cert.revoke', {'alias': 'password-manager', 'account': DEMO, 'host': 'fd00::5'})
         self.assertEqual(self.admin.result(again['op']['id'], 1)['code'], 'not_found')
         self.assertClean(listed, one, reply, again)

@@ -344,7 +344,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks roles report` | Read-only seat recovery report for roles, coordinators and Lab Analysts. | `--json` | sudo |
 | `omctl tasks roles temporary` | View active seat-route exceptions and Pod temporary rules, or record one. (mutating verb) | `--json`, `--record`, `--role <role>`, `--seat <id>`, `--route <agent/model/effort>`, `--issue <owner/repo#N>`, `--reason <text>` | sudo |
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
-| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--waits`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
+| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--waits`, `--issue <number>`, `--after <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
 | `omctl tasks status` | The generated OS OM status view, read from its cache. | `--json` | j3w1 |
 | `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | j3w1 |
 
@@ -2033,6 +2033,7 @@ omctl tasks start-ready [OPTIONS]
 | `--dry-run` | List eligible and excluded ready GitHub issues without changing Git, GitHub, Pod, Orca or OS state (exclusive with --issue). |
 | `--waits` | With start-ready --dry-run, show every open coordinator and the recorded wait or idle finding. |
 | `--issue <number>` | Start one explicit eligible GitHub issue as the verified os lead on the issue tier (exclusive with --dry-run). |
+| `--after <number>` | Name the predecessor issue as the verified os lead. |
 | `--freeze-window <name>` | As lead, freeze Watch starts and restarts, save a snapshot and notify coordinator Runs. |
 | `--cleanup-window <name>` | As lead, record disconnected or orphaned panes and missing worker terminals. Leave all panes and dispatches untouched. |
 | `--release-window <name>` | As lead, release only the named Watch freeze. |

@@ -342,6 +342,10 @@ class MachineUpdateTests(unittest.TestCase):
             update._verified_versions(root / 'kit', {'tools': {'npm': {}}})
         self.assertIn('cannot name the kit it locks', str(caught.exception))
 
+    @staticmethod
+    def system_plan(packages):
+        return {'packages': packages, 'tools': {'npm': {}, 'oh_my_zsh': 'a' * 40}}
+
     def test_unreadable_history_refuses_before_package_mutation(self):
         with tempfile.TemporaryDirectory() as folder:
             pending = pathlib.Path(folder) / 'pending.json'
@@ -349,29 +353,14 @@ class MachineUpdateTests(unittest.TestCase):
             state = pathlib.Path(folder) / 'state.json'
             state.write_text(json.dumps({'phase': 'accepted', 'updated_at': 'previous-run'}))
             with patch.object(update, 'PENDING', pending), patch.object(update, 'STATE', state), \
+                    patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
                     patch.object(update, 'run') as run:
                 with self.assertRaises(ValueError):
-                    update.apply(pathlib.Path(folder), 'edge', {'packages': []})
+                    update.apply(pathlib.Path(folder), 'dev', self.system_plan([]), {update.SYSTEM})
                 run.assert_not_called()
             # PES #102 review F4: the refusal is recorded as a preflight failure, never left as the last run's.
             recorded = json.loads(state.read_text())
             self.assertEqual((recorded['phase'], recorded['failed_phase']), ('failed', 'preflight'))
-
-    def test_edge_runs_full_transaction(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with patch.object(update, 'PENDING', root / 'pending'), \
-                 patch.object(update, 'LOCK', root / 'lock'), \
-                 patch.object(update, 'STATE', root / 'state'), \
-                 patch('ce_network.query', return_value={'healthy': True}), \
-                 patch.object(update, 'run') as run, \
-                 patch.object(update, 'confirm') as confirm, \
-                 patch.object(update, 'package_versions', return_value={'git': '2.0'}):
-                update.apply(root, 'edge', {'packages': ['git'], 'tools': {}})
-                run.assert_called_once_with(['pacman', '-Syu', '--needed', 'git'], timeout=None)
-                self.assertEqual(confirm.call_args.args[1], 'PACKAGES')
-                self.assertEqual(json.loads((root / 'lock').read_text())['arch_packages']['git'], '2.0')
-                self.assertEqual(json.loads((root / 'state').read_text())['phase'], 'accepted')
 
     def test_dev_requires_drained_before_stopping_orca_or_pacman(self):
         import ce_orca_update
@@ -448,9 +437,10 @@ class MachineUpdateTests(unittest.TestCase):
                  patch.object(update, 'LOCK', root / 'lock'), \
                  patch('ce_network.query', return_value={'healthy': True}), \
                  patch.object(update, 'confirm'), \
+                 installed(), patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
                  patch.object(update, 'run', side_effect=RuntimeError('pacman failed')):
                 with self.assertRaises(RuntimeError):
-                    update.apply(root, 'edge', {'packages': ['git'], 'tools': {}})
+                    update.apply(root, 'dev', self.system_plan(['git']), {update.SYSTEM})
             self.assertEqual(json.loads((root / 'state').read_text())['phase'], 'failed')
             self.assertFalse((root / 'lock').exists())
 
@@ -681,7 +671,7 @@ class ScopeTests(unittest.TestCase):
             stack.enter_context(patch.object(ce_kit, 'INSTALLED', self.installed))
             stack.enter_context(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
             stack.enter_context(patch('ce_network.query', return_value={'healthy': True}))
-            stack.enter_context(patch.object(update, 'run', side_effect=run))
+            self.run_command = stack.enter_context(patch.object(update, 'run', side_effect=run))
             stack.enter_context(patch.object(update, 'capture', side_effect=capture))
             stack.enter_context(patch.object(update, 'confirm', side_effect=lambda msg, phrase: self.phrases.append(phrase)))
             stack.enter_context(patch.object(update, 'authorize'))
@@ -1001,16 +991,16 @@ class ScopeTests(unittest.TestCase):
     def test_the_candidate_holds_only_pins_that_differ_and_reproduces_the_proposal(self):
         self.run_scope(update.ALL)
         record = self.candidate()
-        # The fixture reads claude 9.0.0, junie 999.1, Oh My Zsh a*40 and Orca v9.9.9; pnpm
+        # The fixture reads claude 9.0.0, Oh My Zsh a*40 and Orca v9.9.9; pnpm
         # cannot be read at all, and an unreadable version is never proposed.
         self.assertEqual(sorted(tuple(p['path']) for p in record['pins']),
-                         [('claude',), ('junie_build',), ('oh_my_zsh', 'commit'), ('orca',)])
+                         [('claude',), ('oh_my_zsh', 'commit'), ('orca',)])
         proposed = update.with_pins(PINNED, record['pins'])
-        self.assertEqual((proposed['claude'], proposed['junie_build'], proposed['oh_my_zsh']['commit'],
-                          proposed['orca']), ('9.0.0', '999.1', 'a' * 40, 'v9.9.9'))
+        self.assertEqual((proposed['claude'], proposed['oh_my_zsh']['commit'],
+                          proposed['orca']), ('9.0.0', 'a' * 40, 'v9.9.9'))
         self.assertEqual(proposed['pnpm'], PINNED['pnpm'])
         self.assertEqual(proposed['oh_my_zsh']['repo'], PINNED['oh_my_zsh']['repo'])
-        changed = ('claude', 'junie_build', 'orca', 'oh_my_zsh')
+        changed = ('claude', 'orca', 'oh_my_zsh')
         self.assertEqual({k: v for k, v in proposed.items() if k not in changed},
                          {k: v for k, v in PINNED.items() if k not in changed},
                          'nothing outside the candidate pins changes')
@@ -1021,6 +1011,13 @@ class ScopeTests(unittest.TestCase):
     def assert_checkout_untouched(self):
         self.assertEqual(support.git(self.root, 'status', '--porcelain').stdout, '')
         self.assertEqual(json.loads((self.kit / 'templates/toolchain.json').read_text()), PINNED)
+
+    def test_dev_runs_full_transaction(self):
+        lock, state = self.run_scope({update.SYSTEM})
+        self.run_command.assert_called_once_with(['pacman', '-Syu', '--needed', 'git'], timeout=None)
+        self.assertEqual(self.phrases, ['PACKAGES'])
+        self.assertEqual(lock['arch_packages']['git'], '2.0')
+        self.assertEqual(state['phase'], 'accepted')
 
     def test_system_asks_packages_even_when_orca_is_not_running(self):
         """Before, PACKAGES was asked only inside `if running:`, so a dev machine with Orca
@@ -1208,8 +1205,10 @@ class ScopePlanTests(unittest.TestCase):
 
     def test_a_system_plan_resolves_exact_identities_with_their_digests(self):
         result, _ = self.plan({update.SYSTEM}, AssertionError('asked orca'))
-        self.assertEqual({k: result['tools'][k] for k in ('claude', 'claude_sha256', 'junie', 'junie_sha256')},
-                         {'claude': '2.2.0', 'claude_sha256': 'c' * 64, 'junie': '3500.1', 'junie_sha256': 'd' * 64})
+        self.assertEqual({k: result['tools'][k] for k in ('claude', 'claude_sha256', 'agy', 'agy_sha512')},
+                         {'claude': '2.2.0', 'claude_sha256': 'c' * 64, 'agy': '1.6.0', 'agy_sha512': 'e' * 128})
+        self.assertNotIn('junie', result['tools'])
+        self.assertNotIn('junie_sha256', result['tools'])
 
     def test_a_system_plan_never_asks_orca(self):
         result, orca = self.plan({update.SYSTEM}, AssertionError('asked Orca'))
@@ -2613,10 +2612,10 @@ class MissingComponentTests(unittest.TestCase):
     def test_only_proven_absent_tools_install_and_nothing_present_moves(self):
         import ce_toolchain as tc
         f = self.found(missing=(), observed={'claude': tc.missing('absent'), 'pod': tc.missing('absent'),
-                                             'junie': tc.unknown('not inspectable here'),
+                                             'agy': tc.unknown('not inspectable here'),
                                              'codex': tc.seen('9.9.9', 'metadata')})
         self.assertEqual(f['tools'], ['claude', 'pod'])
-        self.assertIn('junie', f['not_inspectable'][0])
+        self.assertEqual(f['not_inspectable'][0], 'agy: not inspectable here')
         # One npm tool missing while another sits at another version: the reviewed lock would move it.
         f = self.found(missing=(), observed={'vercel': tc.missing('absent'), 'codex': tc.seen('9.9.9', 'metadata')})
         self.assertEqual(f['tools'], [])

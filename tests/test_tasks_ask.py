@@ -2239,38 +2239,38 @@ class PriorAnswerLookupTests(unittest.TestCase):
             'recorded': fixtures.NOW - 3600,
             'forwarded': False,
             'via_bot': False,
-            'owner_words': 'Add project ABC2, project name and expected sample direct chat both Example Test Team',
+            'owner_words': 'Add project S042, project name and expected sample direct chat both Example Test Team',
         }]
 
     def test_s002_replay_shows_earlier_telegram_words_and_still_sends_card(self):
         self.service.ingress_reader = self._s002_ingress
         with patch.object(self.admin, 'relay', return_value={'ok': True}) as relay:
             code, out, err = self._run_cli([
-                'demo-contact', 'What is the sample direct chat for project ABC2?',
-                '--option', 'Provide sample contact', '--option', 'Skip project ABC2', '--recommend', '1',
+                'demo-contact', 'What is the sample direct chat for project S042?',
+                '--option', 'Provide sample contact', '--option', 'Skip project S042', '--recommend', '1',
             ])
         self.assertEqual((code, err), (0, ''))
-        self.assertIn('Add project ABC2, project name and expected sample direct chat both Example Test Team', out)
+        self.assertIn('Add project S042, project name and expected sample direct chat both Example Test Team', out)
         self.assertIn('Telegram message (update 250260500)', out)
         self.assertIn('card still created', out)
         self.assertEqual(len(self.requests.rows()), 1)
         relay.assert_called_once()
 
-        # JSON output on a new ABC2 advisory match also carries earlier_answers verbatim and sends the card.
+        # JSON output on a new S042 advisory match also carries earlier_answers verbatim and sends the card.
         code_j, out_j, err_j = self._run_cli([
-            'demo-contact-2', 'Confirm sample direct chat for project ABC2?',
-            '--option', 'Provide sample contact', '--option', 'Skip project ABC2', '--recommend', '1', '--json',
+            'demo-contact-2', 'Confirm sample direct chat for project S042?',
+            '--option', 'Provide sample contact', '--option', 'Skip project S042', '--recommend', '1', '--json',
         ])
         self.assertEqual((code_j, err_j), (0, ''))
         payload = json.loads(out_j)
         self.assertTrue(payload['ok'])
         self.assertEqual(len(payload['earlier_answers']), 1)
         hit = payload['earlier_answers'][0]
-        self.assertEqual(hit['answer'], 'Add project ABC2, project name and expected sample direct chat both Example Test Team')
+        self.assertEqual(hit['answer'], 'Add project S042, project name and expected sample direct chat both Example Test Team')
         self.assertEqual(hit['source'], 'Telegram message (update 250260500)')
         self.assertEqual(hit['match_strength'], 'advisory')
         self.assertTrue(hit['time'])
-        self.assertIn('store:ABC2', hit['matched_keys'])
+        self.assertIn('store:S042', hit['matched_keys'])
         shown = payload['request']['prior_answers_shown']
         self.assertFalse(shown['override'])
         self.assertEqual(shown['count'], 1)

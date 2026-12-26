@@ -31,7 +31,7 @@ from test_browser_ui import HOST, LOGIN, PEER, SETTINGS, Harness
 
 NAME = ui_settings.PRIVATE_NAMES[0]
 SELF = SETTINGS['self_addresses'][0]          # this machine's tailnet IPv4 in the UI's settings
-DENIED = '198.51.100.46'                          # a retained address which is no longer this machine's
+DENIED = '100.64.0.46'                          # a retained address which is no longer this machine's
 
 
 @unittest.skipIf(shutil.which('openssl') is None, 'openssl is not installed')
@@ -79,7 +79,7 @@ class NameEndToEndTests(Harness):
         context = ssl.create_default_context(cafile=str(self.chains[NAME]))
         context.set_alpn_protocols(['http/1.1'])
         with socket.create_connection(address or self.address, timeout=5) as raw:
-            raw.sendall(V.proxy_header((source, 50000), ('198.51.100.10', 443)))
+            raw.sendall(V.proxy_header((source, 50000), ('100.64.0.10', 443)))
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 self.assertEqual(tls.selected_alpn_protocol(), 'http/1.1')
                 tls.sendall(request)

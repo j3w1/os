@@ -31,11 +31,11 @@ Initialize-ServerRecovery # Compile actual SCM interop; never invoke Windows API
     Check ($null -ne [IO.FileSystemAclExtensions].GetMethod('Create',$Signature)) 'Missing documented ACL-aware Create API'
     if (-not $IsWindows) {Refuses {Open-ClientProtectedFile 'unused' 'unused'} 'requires Windows .NET ACL support'}
 }
-foreach ($Ip in @('198.51.100.10','198.51.100.7')) {Assert-ClientTailnetIp $Ip;Assert-ServerIp $Ip}
-foreach ($Ip in @('100.1.2.3','100.128.0.1','192.0.2.59','::','100.064.1.1',"198.51.100.37`n")) {
+foreach ($Ip in @('100.64.0.10','100.127.255.254')) {Assert-ClientTailnetIp $Ip;Assert-ServerIp $Ip}
+foreach ($Ip in @('100.1.2.3','100.128.0.1','192.168.99.3','::','100.064.1.1',"100.64.0.37`n")) {
     Refuses {Assert-ClientTailnetIp $Ip} 'verified';Refuses {Assert-ServerIp $Ip} 'tailnet'
 }
-foreach ($Source in @('100.64.0.0','198.51.100.38','198.51.100.6','198.51.100.8')) {
+foreach ($Source in @('100.64.0.0','100.64.0.38','100.64.0.255','100.127.255.255')) {
     $Ranges=@(Get-ServerOtherSources $Source)
     Check ($Ranges.Count -eq 2) 'Source complement must contain exactly two ranges'
     function Convert-TestIp([string]$Ip) {
@@ -47,18 +47,18 @@ foreach ($Source in @('100.64.0.0','198.51.100.38','198.51.100.6','198.51.100.8'
     $High=@($Ranges[1].Split('-') | ForEach-Object {Convert-TestIp $_})
     Check ($Low[0] -eq 0 -and $Low[1] -eq $Peer-1 -and $High[0] -eq $Peer+1 -and $High[1] -eq 4294967295) 'Source complement has a gap, overlap, or includes the admitted peer'
 }
-$script:Spec=@{WorkstationName='TESTSTATION';WindowsUserName='owner';Destination='forge';DestinationUser='j3w1';VerifiedTailnetIp='198.51.100.38';IdentityFile='C:\Users\owner\.ssh\id_dev';ConfigPath='C:\Users\owner\.ssh\config';KnownHostsPath='C:\Users\owner\.ssh\known_hosts';VerifiedHostKeyFingerprint=('SHA256:'+('a'*43))}
+$script:Spec=@{WorkstationName='TESTSTATION';WindowsUserName='owner';Destination='forge';DestinationUser='j3w1';VerifiedTailnetIp='100.64.0.38';IdentityFile='C:\Users\owner\.ssh\id_dev';ConfigPath='C:\Users\owner\.ssh\config';KnownHostsPath='C:\Users\owner\.ssh\known_hosts';VerifiedHostKeyFingerprint=('SHA256:'+('a'*43))}
 $Block=Get-ClientCandidate "# owner comment`r`nHost example`r`n    User someone`r`n" $Spec $false
 Check ($Block.Contains("# owner comment`r`nHost example")) 'Unrelated client settings changed'
 Check ((Get-ClientCandidate $Block $Spec $false) -ceq $Block) 'Client second apply is not byte-idempotent'
-Refuses {Get-ClientCandidate 'Host dev-*' $Spec $false} 'Unmanaged'
+Refuses {Get-ClientCandidate 'Host for*' $Spec $false} 'Unmanaged'
 Refuses {Get-ClientCandidate 'Host=forge' $Spec $false} 'Unmanaged'
 Refuses {Get-ClientCandidate 'Match=exec whoami' $Spec $false} 'Include/Match'
 Refuses {Get-ClientCandidate "Match exec whoami`n" $Spec $false} 'Include/Match'
 Refuses {Get-ClientCandidate "Include C:/other`n" $Spec $false} 'Include/Match'
 Refuses {Get-ClientCandidate ($Block.Replace('Port 22','Port 2222')) $Spec $false} 'differs'
 Refuses {Get-ClientCandidate ($Block+"`n# END CE DEVBOX: forge") $Spec $false} 'markers'
-$ServerSpec=@{WorkstationName='TESTSTATION';WindowsUserName='owner';VerifiedTailnetIp='198.51.100.41';VerifiedSourceTailnetIp='198.51.100.38';AuthorizedKeysPath='C:\ProgramData\ssh\administrators_authorized_keys'}
+$ServerSpec=@{WorkstationName='TESTSTATION';WindowsUserName='owner';VerifiedTailnetIp='100.64.0.41';VerifiedSourceTailnetIp='100.64.0.38';AuthorizedKeysPath='C:\ProgramData\ssh\administrators_authorized_keys'}
 $ServerOriginal="# untouched`r`nSubsystem sftp sftp-server.exe`r`nMatch Group administrators`r`n    AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys`r`n"
 $ServerBlock=Get-ServerCandidate $ServerOriginal $ServerSpec.VerifiedTailnetIp
 Check ($ServerBlock.EndsWith($ServerOriginal)) 'Unrelated sshd settings changed'
@@ -67,7 +67,7 @@ foreach ($Bad in @('PasswordAuthentication yes','ListenAddress 0.0.0.0','ListenA
     Refuses {Get-ServerCandidate ($Bad.Replace('`n',"`n")+"`n"+$ServerOriginal) $ServerSpec.VerifiedTailnetIp} 'Conflicting|Conditional|Include|legacy'
 }
 Refuses {Get-ServerCandidate ($ServerBlock.Replace('PasswordAuthentication no','PasswordAuthentication yes')) $ServerSpec.VerifiedTailnetIp} 'differs'
-$Effective=@('port 22','addressfamily inet','listenaddress 198.51.100.41:22','authenticationmethods publickey','pubkeyauthentication yes','passwordauthentication no','kbdinteractiveauthentication no','permitemptypasswords no','hostbasedauthentication no','gssapiauthentication no','allowagentforwarding no','allowtcpforwarding no','x11forwarding no','authorizedkeysfile __PROGRAMDATA__/ssh/administrators_authorized_keys')
+$Effective=@('port 22','addressfamily inet','listenaddress 100.64.0.41:22','authenticationmethods publickey','pubkeyauthentication yes','passwordauthentication no','kbdinteractiveauthentication no','permitemptypasswords no','hostbasedauthentication no','gssapiauthentication no','allowagentforwarding no','allowtcpforwarding no','x11forwarding no','authorizedkeysfile __PROGRAMDATA__/ssh/administrators_authorized_keys')
 $env:ProgramData='C:\ProgramData'
 Assert-ServerEffective $Effective $ServerSpec
 Refuses {Assert-ServerEffective ($Effective+@('listenaddress 0.0.0.0:22')) $ServerSpec} 'exactly one'
@@ -1015,7 +1015,7 @@ try {
     $Rule.App.Program='Any';$Rule.Service.Service='Any';$Rule.Address.RemoteAddress=@('239.255.255.254')
     $Classified=Get-ServerFirewall $ServerSpec $WindowsSshd
     Check ($Classified.Managed.Count -eq 0 -and $Classified.Disable.Count -eq 0 -and $Rule.Enabled -eq 'True') 'Multicast-only source rule changed or treated as unicast SSH'
-    foreach ($Case in @(@{Remote=@('239.255.255.254','Any')},@{Remote=@('239.255.255.254','198.51.100.38')},@{Remote=@('unknown')},@{Remote=@('224.0.0.0/4')})) {
+    foreach ($Case in @(@{Remote=@('239.255.255.254','Any')},@{Remote=@('239.255.255.254','100.64.0.38')},@{Remote=@('unknown')},@{Remote=@('224.0.0.0/4')})) {
         $Rule.Address.RemoteAddress=$Case.Remote
         Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).CoveredAllows.Count -eq 1) 'Non-multicast ordinary allow must require the source block'
     }

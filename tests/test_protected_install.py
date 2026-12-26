@@ -63,6 +63,7 @@ class ProtectedCase(unittest.TestCase):
     def release_repo(self, root):
         root.mkdir(parents=True)
         files = {'VERSION': '3.0.0\n', 'kit/lib/ce_demo.py': 'A = 1\n', 'docs/README.md': 'docs\n',
+                 'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
                  'kit/bin/omctl': '#!/usr/bin/env python3\nprint("protected")\n',
                  'tools/verify-release.py': (ROOT / 'tools/verify-release.py').read_text()}
         files.update({'docs/' + name: 'Reviewed policy: ' + name + '\n'
@@ -223,10 +224,11 @@ class LyingCheckoutTests(ProtectedCase):
         self.assertEqual(record['state'], 'failed')
         self.assertIn('kit/lib/ce_demo.py', record['reason'])
 
-    def test_unprivileged_runs_and_edge_hand_over_to_the_checkout_itself(self):
+    def test_unprivileged_dev_uses_checkout_and_root_refuses_unsupported_role(self):
         self.assertEqual(ce_kit.handover_root(self.checkout, 'dev'), self.checkout)
         with patch.object(ce_kit.os, 'geteuid', return_value=0):
-            self.assertEqual(ce_kit.handover_root(self.checkout, 'edge'), self.checkout)
+            with self.assertRaisesRegex(ValueError, 'Unsupported update role'):
+                ce_kit.handover_root(self.checkout, 'edge')
         self.assertFalse(ce_kit.PROTECTED.exists())
         self.assertNotIn('release-src', os.environ.get('CE_KIT_SOURCE', ''))
 

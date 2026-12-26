@@ -551,8 +551,8 @@ class ConfinedDiscoveryTests(unittest.TestCase):
         return dict(reviewed['hermes'], tag='v2026.10.1', commit='c' * 40)
 
     def full(self, **hermes):
-        tools = {'npm': dict(self.npm), 'claude': '2.1.300', 'claude_sha256': 'a' * 64, 'junie': '1.0.5',
-                 'junie_sha256': 'b' * 64, 'agy': '1.5.14',
+        tools = {'npm': dict(self.npm), 'claude': '2.1.300', 'claude_sha256': 'a' * 64,
+                 'agy': '1.5.14',
                  'agy_url': mu.AGY_URL_PREFIX + '1.5.14-123/linux-x64/cli_linux_x64.tar.gz',
                  'agy_sha512': 'e' * 128, 'oh_my_zsh': 'd' * 40}
         plan = hermes or {'action': 'current', 'detail': 'installed release is the latest stable', 'pin': self.hermes_pin()}

@@ -2511,7 +2511,7 @@ class PhoneProducerLifecycleTests(Harness):
         adb = SimpleNamespace(paired=lambda: True, generation=lambda: ('adb', 1),
                               shell=shell, stop=lambda: None, interrupt=lambda: None,
                               remember_debugging_port=self._noop, remembered_debugging_port=lambda: None)
-        spec = FoldSpec('198.51.100.20', 5900, 'fixture')
+        spec = FoldSpec('100.64.0.20', 5900, 'fixture')
         fold = FoldPhone(Config(state=self.tmp, fold=spec), None, adb=adb)
         self.facade.ctl = SimpleNamespace(phone=None, phones={fold.name: fold}, journal=Mock())
         cookie, csrf = await self.session()

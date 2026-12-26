@@ -27,6 +27,7 @@ class WeeklyQuotaTests(unittest.TestCase):
             result = {'generated_at': 1000, 'board': {'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
             with patch('ce_work.projection._read_usage_projection', return_value={}), \
+                    patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), \
                     patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
@@ -123,6 +124,7 @@ class WeeklyQuotaTests(unittest.TestCase):
             generated = {'generated_at': now + 600, 'board': {'work': [], 'agents': []}, 'text': 'status', 'digest': 'd'}
             with patch.object(roles, 'CODEX_SESSIONS', shared_sessions), \
                     patch.object(projection, '_git_output', return_value=''), \
+                    patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=generated), \
                     patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status, 'concierge_agent', return_value={'id': 'role:concierge'}), \
@@ -149,6 +151,7 @@ class ConciergeTests(unittest.TestCase):
             result = {'generated_at': 1000, 'board': {'agents': [], 'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
             with patch('ce_work.projection._read_usage_projection', return_value={}), \
+                    patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                     patch.object(status, 'workboard_usage', return_value={}), \
@@ -172,6 +175,7 @@ class ConciergeTests(unittest.TestCase):
             result = {'generated_at': 1000, 'board': {'agents': [], 'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
             with patch('ce_work.projection._read_usage_projection', return_value={}), \
+                    patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                     patch.object(status, 'workboard_usage', return_value={}), \

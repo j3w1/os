@@ -50,12 +50,12 @@ SENTINEL = 'S3NT1NEL-pw-é-never-shown'
 SENTINEL_CODE = '918273'
 ACCOUNT = '/personal/example/demo/'
 #: The client address Tailscale Serve writes for the owner's device, a tailnet peer; not one of this machine's own.
-PEER = '198.51.100.3'
+PEER = '100.64.0.3'
 #: What a stand-in `tailscale whois` names for the owner's device: untagged, the owner's, not one of the kit's machines.
 OWNER_NODE = {'name': 'owners-phone.tail0000.ts.net.', 'hostname': "Owner's phone", 'tags': [], 'login': LOGIN}
 SETTINGS = {'schema_version': 1, 'owner_login': LOGIN, 'origin': ORIGIN, 'port': 443, 'frame_ancestors': [],
-            'self_addresses': ['198.51.100.10', 'fd7a:115c:a1e0::1', '127.0.0.1', '::1'],
-            'refused_peers': {'ce-edge': ['198.51.100.16']}}
+            'self_addresses': ['100.64.0.10', 'fd7a:115c:a1e0::1', '127.0.0.1', '::1'],
+            'refused_peers': {'ce-edge': ['100.64.0.16']}}
 SERVER_INIT = struct.pack('>HH', 1024, 768) + bytes(16) + struct.pack('>I', 4) + b'ce47'
 UI = ROOT / 'kit' / 'browser' / 'ui'
 #: The Passwords page's ids (ce_pm_store's forms), a proposal's old password and its nonce (which never reaches a page).
@@ -336,18 +336,18 @@ class FakeFacade:
     async def pm_cert_list(self):
         self.pm_calls.append(('pm_cert_list',))
         return {'accounts': [{'id': ACCOUNT_ID, 'path': ACCOUNT, 'label': 'NAS', 'alias': 'password-manager-dev',
-                              'partition': 'dev', 'cert_exceptions': [{'host': '192.0.2.60', 'sha256': 'a' * 64}],
+                              'partition': 'dev', 'cert_exceptions': [{'host': '192.168.99.20', 'sha256': 'a' * 64}],
                               'password': SENTINEL, 'note': SENTINEL}]}
 
     async def cert_tabs(self):
         self.pm_calls.append(('cert_tabs',))
-        return {'tabs': [{'tab': 'TAB1', 'host': '192.0.2.60', 'sha256': 'a' * 64, 'error': 'net::ERR_CERT_AUTHORITY_INVALID',
+        return {'tabs': [{'tab': 'TAB1', 'host': '192.168.99.20', 'sha256': 'a' * 64, 'error': 'net::ERR_CERT_AUTHORITY_INVALID',
                           'private': True, 'accounts': [{'alias': 'password-manager', 'id': ACCOUNT_ID, 'label': 'NAS',
                                                          'path': ACCOUNT, 'username': 'user1', 'password': SENTINEL}]}]}
 
     async def cert_accept(self, tab, account):
         self.pm_calls.append(('cert_accept', tab, account))
-        return {'host': '192.0.2.60', 'sha256': 'a' * 64, 'account': {'id': account, 'label': 'NAS'},
+        return {'host': '192.168.99.20', 'sha256': 'a' * 64, 'account': {'id': account, 'label': 'NAS'},
                 'accepted': 'added', 'proceeded': True, 'why': 'proceeded', 'page_shown': True, 'value': SENTINEL}
 
     async def pm_cert_revoke(self, account, host):
@@ -822,13 +822,13 @@ class OneFrameHttpTests(Harness):
         nonce = 'a' * 32
         main_cfg = dict(SETTINGS, names=['dev.example.com'])
         main_app = server.App(self.facade, main_cfg, transport='proxy', instance=instances.MAIN)
-        with patch.object(server, 'tailscale_addresses', return_value={'198.51.100.10': 'this machine'}):
+        with patch.object(server, 'tailscale_addresses', return_value={'100.64.0.10': 'this machine'}):
             for app, cfg, host, target, expected_proof in (
                     (main_app, main_cfg, 'dev.example.com', '/browser', nonce + ':main'),
                     (main_app, main_cfg, 'dev.example.com', '/', None)):
                 with self.subTest(instance=app.instance.name, target=target):
                     req = web.Request('GET', target, {'host': host, web.VIEWER_PROBE_HEADER: nonce}, b'')
-                    req.proxy = ui_settings.address('198.51.100.10'), 'dev.example.com'
+                    req.proxy = ui_settings.address('100.64.0.10'), 'dev.example.com'
                     with self.assertRaises(web.HTTPError) as caught:
                         await app.identity(req, cfg)
                     self.assertEqual(caught.exception.status, 403)
@@ -921,14 +921,14 @@ class ViewerSelfOriginTests(Harness):
         from ce_browser_ctl.fold import FoldSpec
 
         facade = super().make_facade()
-        fold = FoldSpec('198.51.100.4', 5900, ACCOUNT_ID)
+        fold = FoldSpec('100.64.0.4', 5900, ACCOUNT_ID)
         facade.ctl = SimpleNamespace(config=SimpleNamespace(fold=fold))
         self.fold_ip = fold.address
         self.fold_ipv6 = 'fd7a:115c:a1e0::104'
         return facade
 
     async def test_browser_self_navigation_stays_refused_without_starting_a_session(self):
-        source = '198.51.100.10'
+        source = '100.64.0.10'
         status, headers, body = await self.call('GET', '/browser', forwarded_for=source)
         self.assertEqual((status, body), (403, self.notice))
         self.assertEqual(headers['content-type'], ['text/plain; charset=utf-8'])
@@ -956,7 +956,7 @@ class ViewerSelfOriginTests(Harness):
     async def test_browser_address_change_uses_current_self_before_refresh(self):
         from test_browser_ui_proxy import NAME, proxy_frame
 
-        source = '198.51.100.18'
+        source = '100.64.0.18'
         self.fake_whois = lambda client: dict(OWNER_NODE, hostname='forge') if client == source else dict(OWNER_NODE)
 
         async def request(path):
@@ -979,7 +979,7 @@ class ViewerSelfOriginTests(Harness):
                     status, _, body = await request('/')
                     self.assertEqual((status, body), (403, b'Forbidden\n'))
                     current.assert_called_once_with()
-                with patch.object(server, 'tailscale_addresses', return_value={'198.51.100.19': 'this machine'}):
+                with patch.object(server, 'tailscale_addresses', return_value={'100.64.0.19': 'this machine'}):
                     status, headers, body = await request('/browser')
                     self.assertEqual((status, body), (403, b'Forbidden\n'))
                     self.assertNotIn('set-cookie', headers)
@@ -1052,7 +1052,7 @@ class ViewerSelfOriginTests(Harness):
         self.transport = 'proxy'
         self.settings = dict(SETTINGS, names=[NAME])
         await self.restart_ui()
-        for path, source in (('/browser', '198.51.100.10'), ('/phone/device', self.fold_ip)):
+        for path, source in (('/browser', '100.64.0.10'), ('/phone/device', self.fold_ip)):
             request = request_bytes('GET', path, host=NAME, login=None, forwarded_for=None)
             status, headers, body = await self.raw(proxy_frame(source) + request)
             self.assertEqual((status, body), (403, self.notice))
@@ -1323,8 +1323,8 @@ class RefusalLogTests(Harness):
 
     async def test_identity_refusals_keep_logging_bounded_client_classes(self):
         path = '/api/auth/waits'
-        for client, login, label in (('198.51.100.10', LOGIN, 'dev'), ('198.51.100.10', LOGIN, 'dev'),
-                                     ('198.51.100.16', LOGIN, 'edge'), (PEER, 'other@example.com', 'other')):
+        for client, login, label in (('100.64.0.10', LOGIN, 'dev'), ('100.64.0.10', LOGIN, 'dev'),
+                                     ('100.64.0.16', LOGIN, 'edge'), (PEER, 'other@example.com', 'other')):
             status, _, body = await self.call('GET', path, forwarded_for=client, login=login, cookie=SENTINEL_CODE)
             self.assertEqual((status, body), (403, b'Forbidden\n'))
             self.assertEqual(self.refusal_lines()[-1], f'ui: GET {path} 403 client={label} reason=identity')
@@ -1333,7 +1333,7 @@ class RefusalLogTests(Harness):
         self.assertEqual(self.refusal_lines()[-1], 'ui: GET - 403 client=other reason=identity')
         self.transport = 'proxy'
         await self.restart_ui()
-        with patch.object(server, 'read_proxy', AsyncMock(return_value=(ui_settings.address('198.51.100.16'), HOST))):
+        with patch.object(server, 'read_proxy', AsyncMock(return_value=(ui_settings.address('100.64.0.16'), HOST))):
             self.assertEqual((await self.call('GET', path))[0], 403)
         self.assertEqual(self.refusal_lines()[-1], 'ui: request-head 403 client=edge reason=identity')
 
@@ -3164,9 +3164,9 @@ class EvidenceApiTests(Harness):
                 patch.object(self.evidence, 'read_file', wraps=self.evidence.read_file) as spy_read:
             for path in paths:
                 for label, kw in (
-                    ('dev-tailnet', {'forwarded_for': '198.51.100.10', 'cookie': cookie, 'csrf': csrf}),
+                    ('dev-tailnet', {'forwarded_for': '100.64.0.10', 'cookie': cookie, 'csrf': csrf}),
                     ('dev-loopback', {'forwarded_for': '127.0.0.1', 'cookie': cookie, 'csrf': csrf}),
-                    ('edge', {'forwarded_for': '198.51.100.16', 'cookie': cookie, 'csrf': csrf}),
+                    ('edge', {'forwarded_for': '100.64.0.16', 'cookie': cookie, 'csrf': csrf}),
                     ('wrong-login', {'login': 'other@example.com', 'cookie': cookie, 'csrf': csrf}),
                     ('no-login', {'login': None, 'cookie': cookie, 'csrf': csrf}),
                     ('no-session', {'csrf': csrf}),
@@ -3417,7 +3417,7 @@ NEW_ENDPOINTS = (
     ('GET', '/api/pm/cert/list', None),
     ('GET', '/api/pm/cert/tabs', None),
     ('POST', '/api/pm/cert/accept', {'tab': 'TAB1', 'account': ACCOUNT_ID}),
-    ('POST', '/api/pm/cert/revoke', {'account': ACCOUNT_ID, 'host': '192.0.2.60'}),
+    ('POST', '/api/pm/cert/revoke', {'account': ACCOUNT_ID, 'host': '192.168.99.20'}),
 )
 #: The answers that carry a value (R19: copy, reveal and proposal answers); every other one is scrubbed.
 VALUE_ANSWERS = ('/api/pm/value', '/api/pm/proposal')
@@ -3446,9 +3446,9 @@ class PasswordsPageMatrixTests(Harness):
             'cross-site': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'headers': [('Sec-Fetch-Site', 'cross-site')]},
             'same-site': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'headers': [('Sec-Fetch-Site', 'same-site')]},
             'another login': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'login': 'intruder@example.com'},
-            'Orca or Hermes on dev': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '198.51.100.10'},
+            'Orca or Hermes on dev': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '100.64.0.10'},
             'loopback on dev': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '127.0.0.1'},
-            'ce-edge': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '198.51.100.16'},
+            'ce-edge': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '100.64.0.16'},
         }
         post_only = {
             'no origin': {'cookie': cookie, 'csrf': csrf},
@@ -4462,12 +4462,12 @@ let stage = 'accepted';
 globalThis.__answer = async call => {
   if (call.path === '/api/pm/tree') return { ok: true, tree: TREE };
   if (call.path === '/api/pm/cert/tabs') return { ok: true, tabs: [
-    { tab: 'TAB1', host: '192.0.2.60', private: true, sha256: 'a'.repeat(64),
+    { tab: 'TAB1', host: '192.168.99.20', private: true, sha256: 'a'.repeat(64),
       accounts: [{ ...one, label: 'NAS' }, { ...two, label: 'NAS backup' }] },
     { tab: 'TAB2', host: 'public.example', private: false, sha256: 'b'.repeat(64), accounts: [one] },
   ] };
   if (call.path === '/api/pm/cert/accept') return stage === 'refused' ? { ok: false, code: 'public_host' }
-    : { ok: true, result: { host: '192.0.2.60', proceeded: stage === 'accepted',
+    : { ok: true, result: { host: '192.168.99.20', proceeded: stage === 'accepted',
         why: 'window_timeout', account: { label: 'NAS backup' } } };
   return { ok: true };
 };
@@ -4475,7 +4475,7 @@ await import('./static/ce-passwords.js'); await sleep(30);
 const box = $('cert-tabs');
 const shown = text(box);
 const acceptNames = box.querySelectorAll('button').filter(button => text(button) === 'Accept this certificate');
-const apply = () => click(find('Accept this certificate of 192.0.2.60', box));
+const apply = () => click(find('Accept this certificate of 192.168.99.20', box));
 const chooseBackup = async () => {
   await click(find('Account', box));
   await click(find('NAS backup — ' + two.username + ' (' + two.path + ')', box));
@@ -4494,9 +4494,9 @@ import { $, calls, click, done, find, sleep, text } from './dom.mjs';
 const account = TREE.accounts[0];
 let revoked = false, empty = false;
 const records = [
-  { host: '192.0.2.60', sha256: 'a'.repeat(64), error: 'net::ERR_CERT_AUTHORITY_INVALID',
+  { host: '192.168.99.20', sha256: 'a'.repeat(64), error: 'net::ERR_CERT_AUTHORITY_INVALID',
     accepted_at: '2026-10-16T05:00:00Z', accepted_by: { principal: 'owner_ui' } },
-  { host: '192.0.2.60', sha256: 'b'.repeat(64), accepted_at: '2026-10-16T06:00:00Z',
+  { host: '192.168.99.20', sha256: 'b'.repeat(64), accepted_at: '2026-10-16T06:00:00Z',
     accepted_by: { principal: 'controller', on_behalf: 'orca_agent', label: 'nas task' } },
   { host: 'nas.lan', sha256: 'c'.repeat(64), accepted_at: '2026-10-16T07:00:00Z',
     accepted_by: { principal: 'hermes' } },
@@ -4517,7 +4517,7 @@ const box = $('certificates-list');
 await click(document.querySelector('[data-pw-tab="certs"]'));
 const shown = text(box);
 const names = box.querySelectorAll('[aria-label]').map(node => node.getAttribute('aria-label'));
-await click(find('Revoke the certificate exceptions for 192.0.2.60', box));
+await click(find('Revoke the certificate exceptions for 192.168.99.20', box));
 const after = text($('cert-outcome'));
 const rereads = calls.filter(call => call.path === '/api/pm/cert/list').length;
 empty = true;
@@ -4596,7 +4596,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(calls[:2], [{'tab': 'TAB1', 'account': out['two']}] * 2)
         self.assertEqual(calls[2], {'tab': 'TAB1', 'account': out['one']}, 'redraw selects the first eligible account')
         self.assertEqual(out['acceptsOffered'], 1)
-        for phrase in ('192.0.2.60', 'Public host', 'never accepts an exception', 'aaaaaaaa…aaaaaaaa'):
+        for phrase in ('192.168.99.20', 'Public host', 'never accepts an exception', 'aaaaaaaa…aaaaaaaa'):
             self.assertIn(phrase, out['shown'])
         self.assertIn('the page is open', out['outcome'])
         self.assertIn('Accepted for NAS backup, but the page did not open (window_timeout)', out['second'])
@@ -4605,13 +4605,13 @@ class PanelTests(unittest.TestCase):
     def test_an_accounts_exceptions_are_listed_by_host_with_revoke_and_no_value(self):
         out = self.run_panel('certificate-revoke')
         calls = [call['body'] for call in out['calls'] if call['path'] == '/api/pm/cert/revoke']
-        self.assertEqual(calls, [{'account': out['id'], 'host': '192.0.2.60'}])
+        self.assertEqual(calls, [{'account': out['id'], 'host': '192.168.99.20'}])
         self.assertEqual(out['rereads'], 2)
-        for phrase in ('192.0.2.60', 'nas.lan', 'aaaaaaaa…aaaaaaaa', 'net::ERR_CERT_AUTHORITY_INVALID',
+        for phrase in ('192.168.99.20', 'nas.lan', 'aaaaaaaa…aaaaaaaa', 'net::ERR_CERT_AUTHORITY_INVALID',
                        'OM Browser for an Orca agent (nas task)', 'accepted by Hermes', 'every port and scheme'):
             self.assertIn(phrase, out['shown'])
         self.assertIn('Revoke the certificate exceptions for nas.lan', out['names'])
-        self.assertIn('Revoked 2 exceptions for 192.0.2.60', out['after'])
+        self.assertIn('Revoked 2 exceptions for 192.168.99.20', out['after'])
         self.assertIn('No certificate exceptions', out['empty'])
 
     def test_a_save_answer_stays_on_view_after_the_list_is_drawn_again(self):

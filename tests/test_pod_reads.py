@@ -813,7 +813,7 @@ class MatchTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'pod_repository_mismatch')
 
     def test_run_or_worktree_listed_elsewhere_or_twice_never_reads_as_absent(self):
-        worktree = '/home/j3w1/worktrees/demo.example.com/site-refresh-154'
+        worktree = '/home/j3w1/worktrees/demo.example.com/example-154'
         for given in ({'run': 'run_834cc3a9dd55'}, {'worktree': worktree}):
             with self.subTest(given=given), self.assertRaises(r.Problem) as caught:
                 r.match(self.rows, repository='j3w1/os', **given)

@@ -1719,13 +1719,13 @@ def disable(do_apply) -> int:
 
 def renew(do_apply, force=False) -> int:
     m = model()
+    if m['settings_state'] not in ('valid', 'absent', 'earlier'):
+        raise Refused('The settings file is not usable (' + m['settings_state'] + '). Fix or remove '
+                      + m['settings_path'] + ', then run renew again. Nothing was changed.')
     host = m['node']['host']
     if not host:
         echo('This machine has no tailnet DNS name (is Tailscale up, with MagicDNS?). Nothing to renew.')
         return 0
-    if m['settings_state'] not in ('valid', 'absent', 'earlier'):
-        raise Refused('The settings file is not usable (' + m['settings_state'] + '). Fix or remove '
-                      + m['settings_path'] + ', then run renew again. Nothing was changed.')
     if not m['names']:
         echo('Serve mode: the settings name no private name, and Tailscale renews the certificate it serves itself. '
              'Nothing to renew.')
