@@ -998,6 +998,67 @@ def _verified_pod_versions():
     return {'Pod': version} if version else {}
 
 
+def _os_catalog(native):
+    """Read only on the slow timer. Keep remote prose out of the shared snapshot."""
+    import ce_kit
+    from ce_monitor import Monitor
+    releases = ce_kit.release_catalog()
+    latest = None
+    if any(row.get('prerelease') is False for row in releases):
+        latest = _dict(ce_kit._release_api('releases/latest')).get('tag_name')
+        if not any(r['tag_name'] == latest and r.get('prerelease') is False for r in releases):
+            raise ValueError('Inconsistent GitHub Latest release')
+    rows = []
+    for item in releases[:RELEASE_NOTE_LIMIT]:
+        version = item['tag_name'][1:]
+        at = _record_time(item.get('published_at'))
+        commit = _hex(item.get('target_commitish'), 40)
+        if not at or type(item.get('prerelease')) is not bool or not commit:
+            raise ValueError('Incomplete GitHub release identity')
+        label = 'Pre-release' if item['prerelease'] else 'Latest' if item['tag_name'] == latest else 'Published'
+        rows.append(dict(version=version, commit=commit, label=label, date=at.date().isoformat()))
+    installed = ce_kit.installed_release()
+    if installed['state'] == 'ok' and rows:
+        main = ce_kit.release_ref('heads/main')
+        live = main == installed['source_commit']
+        if not live:
+            live = Monitor._release_commit_live(native, main, {'installed': installed})
+        rows[0].update(main=main, installed=installed['source_commit'],
+                       disposition='released' if live else 'merged' if live is False else 'not checked')
+    return rows
+
+
+def _add_os_catalog(board, rows, current, gap):
+    """Only a verified local receipt can mark a catalog row as installed."""
+    installed = current.get('version') if current.get('state') == 'verified' else None
+    catalog = []
+    for row in rows:
+        if (not isinstance(row, dict) or not _version(row.get('version')) or not _hex(row.get('commit'), 40)
+                or not isinstance(row.get('date'), str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', row['date'])):
+            continue
+        version = row['version']
+        label = row.get('label')
+        if label not in ('Latest', 'Published', 'Pre-release'):
+            continue
+        active = installed == version and current.get('commit') == row['commit']
+        if installed == version and not active:
+            board['release_catalog_gap'] = 'Release catalog: installed commit differs from GitHub.'
+            continue
+        title = ('Last seen as ' if gap else '') + label + ' · ' + row['commit'][:12]
+        if (not gap and installed and row.get('installed') == current.get('commit')
+                and _hex(row.get('main'), 40) and row.get('disposition') in ('merged', 'released', 'not checked')):
+            title += ' · main ' + row['main'][:12] + ' ' + row['disposition']
+        entry = dict(id='os:' + version, product='OS', version=version, date=row.get('date'),
+                     title=title, summary=title, issues=[], dev='now' if active else None)
+        if not gap:
+            entry['publication'] = 'prepared' if label == 'Pre-release' else 'published'
+            entry['prerelease'] = label == 'Pre-release'
+        catalog.append(entry)
+    if any(row['dev'] == 'now' for row in catalog):
+        board['release_rows'] = [row for row in board['release_rows'] if row['product'] != 'OS']
+    board['release_rows'].extend(catalog)
+
+
 class Sources:
     # The retired report API still returns an empty compatibility mapping.
     idle_reports_available = False
@@ -1803,6 +1864,10 @@ class Sources:
         return False
 
     def __call__(self, name):
+        if name == 'releases':
+            if self._cached_inputs is not None or self._native_halted:
+                raise ValueError('Release reads require the slow refresh')
+            return _os_catalog(self.native)
         if name == 'github':
             if self._cached_inputs is not None:
                 from ce_work import slow_inputs
@@ -2561,12 +2626,14 @@ def refresh(admin, *, now=None, read=None, root=None, silent_proofs=None, quota=
                        'model': '', 'effort': '', 'state': 'unknown', 'source': ''}
             result['board']['agents'].append(row)
         board = result['board']
-        board['release_catalog_gap'] = 'Release catalog unavailable. Only installed versions can be shown.'
+        catalog, gap = slow_inputs.read_releases(effective_cache, at)
+        if gap:
+            board['release_catalog_gap'] = gap
         try:
             tools = source.release_tool_versions()
             installed = {key: tools.get(key) for key in ('Pod', 'Orca')}
         except Exception:
-            board['release_catalog_gap'] += ' Tool versions unavailable.'
+            board['release_catalog_gap'] = ((gap or '') + ' Tool versions unavailable.').strip()
             installed = _verified_pod_versions() if getattr(source, '_native_halted', False) else {}
         current = _dict(_dict(_dict(board.get('release_history')).get('current')).get('dev'))
         if current.get('state') == 'verified':
@@ -2576,6 +2643,7 @@ def refresh(admin, *, now=None, read=None, root=None, silent_proofs=None, quota=
              'summary': 'Installed version', 'issues': [], 'dev': 'now'}
             for product, version in installed.items() if _version(version)
         ]
+        _add_os_catalog(board, catalog, current, gap)
     halted = bool(getattr(source, '_native_halted', False))
     halt_unit = _observe_unit(getattr(source, '_native_halt_unit', None)) if halted else None
     if halted:

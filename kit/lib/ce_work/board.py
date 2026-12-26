@@ -5564,7 +5564,9 @@ def _release_catalog_rows(value, *, stale, issue_titles=None):
             continue
         entry = dict(row, **{host: None for host in RELEASE_HOSTS if stale and row.get(host) == 'now'})
         entry.pop('edge', None)
-        if entry.get('publication') != 'published':
+        if entry.get('publication') != 'published' and not (
+                entry.get('publication') == 'prepared' and entry.get('product') == 'OS' and not stale
+                and entry.get('prerelease') is True):
             entry.pop('publication', None)
         if isinstance(entry.get('title'), str):
             clean_title = line(_text(entry['title']), 140)

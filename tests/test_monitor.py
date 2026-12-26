@@ -4111,6 +4111,17 @@ class WatchCheckoutNewerTests(WatchCase):
         )
         return doc
 
+    def test_github_release_needs_a_job_for_that_exact_commit_without_checkout_reads(self):
+        doc = self._checkout_doc()
+        doc['data']['release']['release_lookup'] = 'ok'
+        info = mon.update_status_findings(doc)['context']['release']
+        with patch.object(mon, '_git_is_ancestor', side_effect=AssertionError('no checkout ancestry')):
+            for commit in ('a' * 12, 'b' * 40, 'a' * 40):
+                job = dict(kind='install', state='running', commit=commit)
+                found, verified = mon._active_release_job(info, {}, [job])
+                self.assertTrue(verified)
+                self.assertEqual(bool(found), commit == 'a' * 40)
+
     def test_checkout_newer_during_active_cut_or_install_job_sends_nothing(self):
         checkout_commit = 'a' * 40
         cut_commit = 'b' * 40
