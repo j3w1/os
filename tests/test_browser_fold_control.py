@@ -109,7 +109,7 @@ class FoldControlTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.control('stop_agents', peer=SimpleNamespace(check=Mock(side_effect=ValueError)),
                                         phone=FOLD)
             self.assertEqual(denied['code'], 'peer_changed')
-            for fields in ({'phone': 'phone'}, {'phone': DEV_PHONE}, {'phone': None}, {'target': FOLD}):
+            for fields in ({'phone': 'Phone'}, {'phone': DEV_PHONE}, {'phone': None}, {'target': FOLD}):
                 self.assertFalse((await self.control('stop_agents', **fields))['ok'])
             self.assertFalse((await self.control('takeover', phone=FOLD))['ok'])
             self.assertFalse(connect.done())

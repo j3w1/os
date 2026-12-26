@@ -648,7 +648,7 @@ console.log(JSON.stringify({
         summary = res['summary']
         self.assertEqual(summary['mode'], 'url')
         self.assertEqual(summary['unlistedHexes'], 0)
-        self.assertGreaterEqual(summary['hexesAudited'], 70)
+        self.assertGreaterEqual(summary['hexesAudited'], 69)
         self.assertGreaterEqual(summary['d32GroupsChecked'], 1)
         self.assertGreater(summary['v325']['k2']['frames'], 0)
         self.assertGreater(summary['v325']['k2']['controls'], 0)

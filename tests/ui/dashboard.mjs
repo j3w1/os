@@ -226,7 +226,7 @@ function dashboardFixtureReads() {
     releases: [],
     agents,
     steps: [{
-      id: step.slug,
+      id: 'example-step-11',
       title: step.title,
       from: 'Director',
       status: 'open',

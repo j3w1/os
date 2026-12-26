@@ -811,7 +811,7 @@ class InstallStepTests(DevCase):
         self.assertNotIn('updated', out['verdict'])
         installed = dict(unchanged, unchanged=False)
         with patch.object(dev, '_run', Maintains(self.var, installed)):
-            self.assertTrue(dev.system_maintain(step)['verdict'].startswith('vercel updated on CE '))
+            self.assertTrue(dev.system_maintain(step)['verdict'].startswith('vercel updated on OS '))
         with patch.object(dev, '_run', Maintains(self.var, {'phase': 'failed', 'scope': 'system'}, rc=1)), \
                 self.assertRaises(ex.StepError) as e:
             dev.system_maintain(step)

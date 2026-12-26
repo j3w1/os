@@ -932,7 +932,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('[Browser](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing)', card)
         self.assertEqual(browser.count('**Which browser**'), 1)
         self.assertNotIn('Builders may check own local previews in Orca', browser)
-        self.assertIn('dark-only [j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX)', card)
+        self.assertIn('dark-only j3w1 Theme', card)
 
     def test_standing_seat_table_and_profiles_match_settled_1101_standard(self):
         """#1101 c3/c4: pin the exact generated standing-seat table and PROFILES.md seat lines so any drift fails."""

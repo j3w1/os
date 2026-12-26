@@ -241,6 +241,7 @@ class RollbackRetentionTests(unittest.TestCase):
 
         created = []
         with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(inst.os, 'geteuid', return_value=os.getuid()))
             stack.enter_context(patch('ce_orca_update.management', return_value=contextlib.nullcontext()))
             stack.enter_context(patch('ce_orca_update.lifecycle_guard'))
             stack.enter_context(patch.object(inst, 'KIT', kit_src))
@@ -400,7 +401,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         shared_alloc = payload_stat.st_blocks * 512
@@ -496,7 +497,7 @@ class RollbackRetentionTests(unittest.TestCase):
         doc = json.loads((dest / 'release.json').read_text())
         record = self.root / 'release-update-status.json'
         tx = rel.Transaction(
-            id='3' * 32, role='edge', started_at='2027-01-14T00:00:00+00:00',
+            id='3' * 32, role='dev', started_at='2027-01-14T00:00:00+00:00',
             status='complete', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             config_reconciled=True, pending_activation_unknown=False,
         )
@@ -579,7 +580,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         orig_recheck = r._recheck_candidate
@@ -648,7 +649,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         # Simulated late bind mount on kits[0]/lib arriving AFTER parent Pass 1 and Pass 2 _mounts(),
