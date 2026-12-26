@@ -1068,13 +1068,20 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _write_job(self, kind: str, job: dict, name: str | None = None) -> pathlib.Path:
-        base = self.var if kind == 'install' else self.state
-        directory = base / 'release-jobs' / kind
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / (name or f"{job['id']}.json")
-        path.write_text(json.dumps(job), encoding='utf-8')
-        return path
+    def _write_install(self, job_id, state, worktree):
+        import ce_release_jobs as jobs
+        import uuid
+
+        commit, suffix = job_id.split('-')
+        jobs._directory('install').mkdir(parents=True, exist_ok=True)
+        # Write the real receipt with an explicit holder path. No unit or archive is needed.
+        with patch.object(jobs, '_snapshot'), patch.object(jobs.os, 'chown'), \
+                patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(jobs.uuid, 'uuid4', return_value=uuid.UUID(hex=suffix)):
+            job = jobs._queue('install', commit, 'run_lead', worktree=worktree)
+            if state != 'queued':
+                jobs._save(job, state=state, step='install')
+        return jobs._record('install', job['id'])
 
     def _run_remove(self, task: str, *, apply: bool = False):
         m = self.mod
@@ -1139,37 +1146,31 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             except (Exception, SystemExit) as e:
                 return e, '\n'.join(printed)
 
-    def test_queued_focus_job_refuses_plan_and_apply_and_names_job(self):
+    def test_queued_install_job_refuses_plan_and_apply_and_names_job(self):
         dest = self.wt / 'cut-490'
         dest.mkdir()
         job_id = 'a' * 40 + '-' + '1' * 32
-        self._write_job('focus', {
-            'id': job_id, 'kind': 'focus', 'commit': 'a' * 40, 'run': 'run_lead',
-            'created': 1.0, 'state': 'queued', 'worktree': str(dest),
-        })
+        self._write_install(job_id, 'queued', str(dest))
         for apply in (False, True):
             with self.subTest(apply=apply):
                 result, _ = self._run_remove('cut-490', apply=apply)
                 self.assertIsInstance(result, ValueError)
                 self.assertIn(job_id, str(result))
-                self.assertIn('focus', str(result))
+                self.assertIn('install', str(result))
                 self.assertIn('queued', str(result))
                 self.assertEqual(self.git_commands(), [])
 
-    def test_running_gate_job_refuses_plan_and_apply_and_names_job(self):
+    def test_running_install_job_refuses_plan_and_apply_and_names_job(self):
         dest = self.wt / 'cut-491'
         dest.mkdir()
         job_id = 'b' * 40 + '-' + '2' * 32
-        self._write_job('gate', {
-            'id': job_id, 'kind': 'gate', 'commit': 'b' * 40, 'run': 'run_lead',
-            'created': 2.0, 'state': 'running', 'worktree': str(dest),
-        })
+        self._write_install(job_id, 'running', str(dest))
         for apply in (False, True):
             with self.subTest(apply=apply):
                 result, _ = self._run_remove('cut-491', apply=apply)
                 self.assertIsInstance(result, ValueError)
                 self.assertIn(job_id, str(result))
-                self.assertIn('gate', str(result))
+                self.assertIn('install', str(result))
                 self.assertIn('running', str(result))
                 self.assertEqual(self.git_commands(), [])
 
@@ -1177,10 +1178,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         dest = self.wt / 'cut-492'
         dest.mkdir()
         job_id = 'c' * 40 + '-' + '3' * 32
-        self._write_job('install', {
-            'id': job_id, 'kind': 'install', 'commit': 'c' * 40, 'run': 'run_lead',
-            'created': 3.0, 'state': 'running', 'worktree': str(dest),
-        })
+        self._write_install(job_id, 'running', str(dest))
         result, _ = self._run_remove('cut-492', apply=True)
         self.assertIsInstance(result, ValueError)
         self.assertIn(job_id, str(result))
@@ -1302,27 +1300,24 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
 
         dest = self.wt / 'locked-task'
         dest.mkdir()
-        lock_dir = self.state / 'release-jobs' / 'focus'
+        lock_dir = self.var / 'release-jobs' / 'install'
         lock_dir.mkdir(parents=True)
         lock_path = lock_dir / 'start.lock'
         with open(lock_path, 'w+', encoding='utf-8') as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result, _ = self._run_remove('locked-task', apply=True)
         self.assertIsInstance(result, ValueError)
-        self.assertIn('Another detached focus start is being admitted', str(result))
+        self.assertIn('Another detached install start is being admitted', str(result))
         self.assertEqual(self.git_commands(), [])
 
-    def test_late_queued_focus_job_before_apply_boundary_is_caught_by_recheck(self):
+    def test_late_queued_install_job_before_apply_boundary_is_caught_by_recheck(self):
         dest = self.wt / 'race-task'
         dest.mkdir()
         job_id = 'f' * 40 + '-' + '6' * 32
 
         def race_hook(capability, **kw):
-            # Simulate a focus job queued after plan() but before git worktree remove executes.
-            self._write_job('focus', {
-                'id': job_id, 'kind': 'focus', 'commit': 'f' * 40, 'run': 'run_lead',
-                'created': 6.0, 'state': 'queued', 'worktree': str(dest),
-            })
+            # Simulate an install job queued after plan() but before git worktree remove executes.
+            self._write_install(job_id, 'queued', str(dest))
 
         self.enforce = race_hook
         result, _ = self._run_remove('race-task', apply=True)
@@ -1333,9 +1328,9 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     def test_non_regular_job_record_fifo_and_malformed_paths_fail_closed(self):
         dest = self.wt / 'task'
         dest.mkdir()
-        focus_dir = self.state / 'release-jobs' / 'focus'
-        focus_dir.mkdir(parents=True)
-        fifo = focus_dir / 'pipe.json'
+        install_dir = self.var / 'release-jobs' / 'install'
+        install_dir.mkdir(parents=True)
+        fifo = install_dir / 'pipe.json'
         os.mkfifo(fifo)
         result, _ = self._run_remove('task', apply=True)
         fifo.unlink()
@@ -1343,14 +1338,10 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.assertIn('Release job record', str(result))
         self.assertEqual(self.git_commands(), [])
 
-        # Queued focus job with missing or relative worktree fails closed.
-        for bad_wt in (None, 'relative/worktree'):
+        # An install may omit the worktree, but a supplied path must be absolute.
+        for index, bad_wt in enumerate(('', 'relative/worktree', 123)):
             with self.subTest(bad_wt=bad_wt):
-                p = self._write_job('focus', {
-                    'id': 'a' * 40 + '-' + '9' * 32, 'kind': 'focus', 'commit': 'a' * 40,
-                    'run': 'run_lead', 'created': 1.0, 'state': 'queued',
-                    **({} if bad_wt is None else {'worktree': bad_wt}),
-                }, name='bad-wt.json')
+                p = self._write_install('a' * 40 + '-' + f'{index:032x}', 'queued', bad_wt)
                 result, _ = self._run_remove('task', apply=True)
                 p.unlink()
                 self.assertIsInstance(result, ValueError)
@@ -1371,10 +1362,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     def test_unknown_release_job_state_fails_closed(self):
         dest = self.wt / 'task'
         dest.mkdir()
-        self._write_job('focus', {
-            'id': 'a' * 40 + '-' + '7' * 32, 'kind': 'focus', 'commit': 'a' * 40,
-            'run': 'run_lead', 'created': 1.0, 'state': 'runnning', 'worktree': str(dest),
-        })
+        self._write_install('a' * 40 + '-' + '7' * 32, 'runnning', str(dest))
         result, _ = self._run_remove('task', apply=True)
         self.assertIsInstance(result, ValueError)
         self.assertIn('malformed', str(result))
@@ -1401,10 +1389,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         dest.mkdir()
         alias = self.home / 'alias-to-worktree'
         alias.symlink_to(dest)
-        self._write_job('focus', {
-            'id': 'b' * 40 + '-' + '8' * 32, 'kind': 'focus', 'commit': 'b' * 40,
-            'run': 'run_lead', 'created': 1.0, 'state': 'queued', 'worktree': str(alias),
-        })
+        self._write_install('b' * 40 + '-' + '8' * 32, 'queued', str(alias))
         result, _ = self._run_remove('sym-target', apply=False)
         self.assertIsInstance(result, ValueError)
         self.assertIn('b' * 40 + '-' + '8' * 32, str(result))
@@ -1473,11 +1458,11 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     def test_duplicate_json_keys_in_release_job_and_truncated_disconnected_row_fail_closed(self):
         dest = self.wt / 'strict-task'
         dest.mkdir()
-        focus_dir = self.state / 'release-jobs' / 'focus'
-        focus_dir.mkdir(parents=True)
-        dup_path = focus_dir / 'dup.json'
+        install_dir = self.var / 'release-jobs' / 'install'
+        install_dir.mkdir(parents=True)
+        dup_path = install_dir / 'dup.json'
         dup_path.write_text(
-            '{"id":"' + 'a' * 40 + '-' + '1' * 32 + '","kind":"focus","state":"queued","state":"passed",'
+            '{"id":"' + 'a' * 40 + '-' + '1' * 32 + '","kind":"install","state":"queued","state":"passed",'
             '"worktree":"' + str(dest) + '"}',
             encoding='utf-8',
         )
@@ -1514,7 +1499,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     def test_unreadable_job_record_fails_closed(self):
         dest = self.wt / 'task'
         dest.mkdir()
-        bad_dir = self.state / 'release-jobs' / 'focus'
+        bad_dir = self.var / 'release-jobs' / 'install'
         bad_dir.mkdir(parents=True)
         (bad_dir / 'corrupt.json').write_text('{not valid json', encoding='utf-8')
         result, _ = self._run_remove('task', apply=True)
@@ -1571,14 +1556,8 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         other = self.wt / 'other-task'
         other.mkdir()
         # Finished release job on this worktree + pending job on another worktree
-        self._write_job('focus', {
-            'id': 'd' * 40 + '-' + '4' * 32, 'kind': 'focus', 'commit': 'd' * 40, 'run': 'run_lead',
-            'created': 4.0, 'state': 'passed', 'worktree': str(dest),
-        })
-        self._write_job('gate', {
-            'id': 'e' * 40 + '-' + '5' * 32, 'kind': 'gate', 'commit': 'e' * 40, 'run': 'run_lead',
-            'created': 5.0, 'state': 'running', 'worktree': str(other),
-        })
+        self._write_install('d' * 40 + '-' + '4' * 32, 'passed', str(dest))
+        self._write_install('e' * 40 + '-' + '5' * 32, 'running', str(other))
         # Open Pod objective on another worktree
         self.pod_reply = (0, json.dumps({
             'schema': 'pod-objectives/v1',

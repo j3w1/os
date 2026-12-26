@@ -219,7 +219,7 @@ class RollbackRetentionTests(unittest.TestCase):
         except Exception:
             return subprocess.CompletedProcess(argv, r._ISOLATED_HELD)
 
-    def _promote_edge_kits(self, steps):
+    def _promote_kits(self, steps):
         """Drive the real ce_install.sync_source writer under mocks to build rollback kits."""
         import ce_install as inst
         import ce_kit
@@ -228,6 +228,7 @@ class RollbackRetentionTests(unittest.TestCase):
         (kit_src / 'bin').mkdir(parents=True, exist_ok=True)
         (kit_src / 'lib').mkdir(parents=True, exist_ok=True)
         (kit_src / 'bin/omctl').write_text('#!/bin/sh\necho omctl\n')
+        (kit_src / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         (kit_src / 'lib/payload.py').write_text('# ' + ('x' * (64 * 1024)) + '\n')
         policy = self.root / 'policy.md'
         policy.write_text('# policy\n')
@@ -240,6 +241,8 @@ class RollbackRetentionTests(unittest.TestCase):
 
         created = []
         with contextlib.ExitStack() as stack:
+            stack.enter_context(patch('ce_orca_update.management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch('ce_orca_update.lifecycle_guard'))
             stack.enter_context(patch.object(inst, 'KIT', kit_src))
             stack.enter_context(patch.object(inst, 'DEST', dest))
             stack.enter_context(patch.object(inst, 'ROLLBACK', self.base))
@@ -255,7 +258,7 @@ class RollbackRetentionTests(unittest.TestCase):
                 before = set(self.base.glob('kit-*'))
                 with patch.object(inst, 'release_document', return_value=doc), \
                      patch.object(inst.time, 'time_ns', return_value=ns):
-                    inst.sync_source('edge', identity_only=identity_only)
+                    inst.sync_source('dev', identity_only=identity_only)
                 after = sorted(set(self.base.glob('kit-*')) - before)
                 for p in after:
                     self.stamp(p, age_days)
@@ -359,7 +362,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.0.554', 6, True),
             ('5.0.555', 1, True),
         ]
-        kits, dest = self._promote_edge_kits(steps)
+        kits, dest = self._promote_kits(steps)
         self.assertEqual(len(kits), 3)
         self.assertEqual((dest / 'lib/payload.py').lstat().st_nlink, 4)
         self.stamp(dest / 'release.json', 2)
@@ -385,7 +388,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.0.3', 6, True),
             ('5.0.4', 1, True),
         ]
-        kits, dest = self._promote_edge_kits(steps)
+        kits, dest = self._promote_kits(steps)
         self.assertEqual(len(kits), 3)
         # Confirm real hard-linking occurred across older backups and DEST.
         payload_stat = (dest / 'lib/payload.py').lstat()
@@ -425,7 +428,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.1.3', 6, False),
             ('5.1.4', 1, False),
         ]
-        kits_b, dest_b = self._promote_edge_kits(steps_b)
+        kits_b, dest_b = self._promote_kits(steps_b)
         self.assertEqual((kits_b[0] / 'lib/payload.py').lstat().st_nlink, 2)
         self.assertEqual((kits_b[1] / 'lib/payload.py').lstat().st_nlink, 2)
         excl_alloc = (kits_b[0] / 'lib/payload.py').lstat().st_blocks * 512
@@ -449,7 +452,7 @@ class RollbackRetentionTests(unittest.TestCase):
         for p in list(self.base.iterdir()):
             import shutil
             shutil.rmtree(p)
-        kits_c, dest_c = self._promote_edge_kits(steps)
+        kits_c, dest_c = self._promote_kits(steps)
         self.stamp(dest_c / 'release.json', 2)
         doc_c = json.loads((dest_c / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
@@ -487,7 +490,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.2.4', 6, False),
             ('5.2.5', 1, False),
         ]
-        kits, dest = self._promote_edge_kits(steps)
+        kits, dest = self._promote_kits(steps)
         # The first three kits are excess; the active transaction's backup is the undo.
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
@@ -572,7 +575,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.4.4', 1, True),
         ]
         # Subcase 1: xattr modified on shared inode after kits[0] unlink, while nlink matches.
-        kits, dest = self._promote_edge_kits(steps)
+        kits, dest = self._promote_kits(steps)
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
@@ -600,7 +603,7 @@ class RollbackRetentionTests(unittest.TestCase):
         for p in list(self.base.iterdir()):
             import shutil
             shutil.rmtree(p)
-        kits2, dest2 = self._promote_edge_kits(steps)
+        kits2, dest2 = self._promote_kits(steps)
         self.stamp(dest2 / 'release.json', 2)
         doc2 = json.loads((dest2 / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
@@ -641,7 +644,7 @@ class RollbackRetentionTests(unittest.TestCase):
             ('5.5.3', 6, False),
             ('5.5.4', 1, False),
         ]
-        kits, dest = self._promote_edge_kits(steps)
+        kits, dest = self._promote_kits(steps)
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
