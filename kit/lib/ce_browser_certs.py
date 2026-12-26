@@ -22,8 +22,7 @@ import shutil
 import stat
 import subprocess
 
-import ce_browser_instances as instances
-from ce_core import VIEWER_TLS_DIR, atomic, capture
+from ce_core import VIEWER_NAME, VIEWER_TLS_DIR, atomic, capture
 
 LABELS = ('dev',)
 CHAIN, KEY, CURRENT = 'fullchain.pem', 'privkey.pem', 'current'
@@ -34,7 +33,7 @@ VERSION = re.compile(r'[0-9a-f]{20}\Z')
 
 def name_label(name):
     """Resolve the one private certificate slot."""
-    if name == instances.UNIFIED_VIEWER_NAME:
+    if name == VIEWER_NAME:
         return 'dev'
     raise ValueError('unknown private viewer name')
 

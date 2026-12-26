@@ -14,11 +14,12 @@ import stat
 import pathlib
 import re
 
+from ce_core import VIEWER_NAME as UNIFIED_VIEWER_NAME
+
 OWNER = 'j3w1'
 HOME = pathlib.Path('/home') / OWNER
 #: The prefix every OM Browser template name starts with; an instance's file names swap it for its own prefix.
 TEMPLATE_PREFIX = 'ce-browser'
-UNIFIED_VIEWER_NAME = 'dev.example.com'
 
 
 @dataclasses.dataclass(frozen=True)

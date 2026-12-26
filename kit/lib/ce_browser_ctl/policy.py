@@ -28,6 +28,7 @@ import urllib.parse
 
 import ce_browser_native
 import ce_browser_instances as instances
+from ce_core import VIEWER_NAME
 
 READ, INPUT = 'read', 'input'
 
@@ -281,7 +282,7 @@ def names_private_site(args) -> bool:
             continue
         if url.scheme in ('http', 'https') and url.hostname:
             host = urllib.parse.unquote(url.hostname).lower().removesuffix('.')
-            if host == instances.UNIFIED_VIEWER_NAME:
+            if host == VIEWER_NAME:
                 return True
     return False
 

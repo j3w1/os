@@ -5,15 +5,15 @@ owner. The UI reads it (fail closed: an absent, foreign-owned, writable-by-other
 every request) and the viewer command writes it.
 
     {"schema_version": 1,
-     "owner_login": "owner@example.com",          # Tailscale-User-Login of the one person served
-     "origin": "https://forge.tailnet.ts.net",   # the Tailscale Serve origin (port 443: none shown)
+     "owner_login": "<owner-login>",          # Tailscale-User-Login of the one person served
+     "origin": "https://<machine>.tailnet.ts.net",   # the Tailscale Serve origin (port 443: none shown)
      "port": 443,                                  # the tailnet HTTPS port Tailscale Serve listens on
      "frame_ancestors": [],                        # origins allowed to frame the UI; empty = none
-     "self_addresses": ["198.51.100.10", "fd7a:115c:a1e0::1", "127.0.0.1", "::1"],
+     "self_addresses": ["<self-tailnet-ipv4>", "fd7a:115c:a1e0::1", "127.0.0.1", "::1"],
                                                    # this machine's own addresses (enable records them)
-     "refused_peers": {"ce-edge": ["198.51.100.16", "fd7a:115c:a1e0::2"]},
+     "refused_peers": {"<gateway>": ["<peer-tailnet-ipv4>", "fd7a:115c:a1e0::2"]},
                                                    # the kit's other machines and their addresses (enable too)
-     "names": ["dev.example.com"]}               # optional: the private name, served beside the origin
+     "names": ["<viewer-name>"]}               # optional: the private name, served beside the origin
 
 `self_addresses` are this machine's own tailnet addresses and loopback. Tailscale Serve names the owner for a
 connection that comes from this machine itself (its node is the owner's), so a request whose Serve client address is
@@ -31,7 +31,7 @@ is named (KIT_PEERS). Dynamic address discovery matches the exact host name or f
 maps it. After the owner changes only `port`, the two disagree until the next enable, which maps the new port and moves
 `origin` there: the UI keeps answering at the old origin meanwhile, through the old mapping.
 
-`names` optionally enables dev.example.com on the instance's fixed port. In that mode `origin`
+`names` optionally enables the configured viewer name on the instance's fixed port. In that mode `origin`
 identifies the Tailscale mapping. Sessions are bound to the served origin.
 """
 from __future__ import annotations
@@ -46,6 +46,7 @@ import stat
 import typing
 
 import ce_browser_instances as instances
+from ce_core import EDGE_HOST, HOSTS, VIEWER_NAME
 
 PATH = pathlib.Path('/etc/ce-dev/browser-ui.json')
 #: The uid that must own the file; tests point it at themselves.
@@ -54,19 +55,15 @@ DEFAULT_PORT = 443
 KEYS = ('schema_version', 'owner_login', 'origin', 'port', 'frame_ancestors', 'self_addresses', 'refused_peers')
 #: Keys a file may also have; absent is the same as empty.
 OPTIONAL = ('names',)
-#: The private names the viewer may be served at besides its ts.net origin: ce_core.VIEWER_NAME (the UI does not import
-#: ce_core; tests/test_browser_viewer.py keeps the two equal). Only this machine's tailnet addresses answer for it.
-PRIVATE_NAMES = (instances.UNIFIED_VIEWER_NAME,)
+#: Only this machine's tailnet addresses answer for the private viewer name.
+PRIVATE_NAMES = (VIEWER_NAME,)
 MAX_NAMES = 1
 MAX_ANCESTORS = 8
 MAX_ADDRESSES = 16
 MAX_PEERS = 8
-#: The kit's other machines, as ce_core.HOSTS names them (the UI does not import ce_core, which would join the
-#: controller's restart map; tests/test_browser_viewer.py keeps the two equal). Settings must name each of them.
-KIT_PEERS = ('ce-edge',)
-#: Every machine of the kit, this one included (ce_core.HOSTS, kept equal by the same test): the UI never serves a
-#: request whose source tailscale whois names as one of them.
-KIT_MACHINES = ('forge',) + KIT_PEERS
+#: Settings must refuse every other kit machine. The UI also refuses this machine itself.
+KIT_PEERS = (EDGE_HOST,)
+KIT_MACHINES = tuple(HOSTS.values())
 PEER_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 #: Always this machine's own.
 LOOPBACK = ('127.0.0.1', '::1')
@@ -89,7 +86,7 @@ def origin_for(host: str, port: int) -> str:
     return 'https://' + host + ('' if port == 443 else ':' + str(port))
 
 
-UNIFIED_MAIN_ORIGIN = origin_for(instances.UNIFIED_VIEWER_NAME, instances.MAIN.viewer_port)
+UNIFIED_MAIN_ORIGIN = origin_for(VIEWER_NAME, instances.MAIN.viewer_port)
 
 
 def origin_port(origin: str) -> int:
@@ -117,7 +114,7 @@ def origins(doc) -> list:
     if not doc or not doc.get('origin'):
         return []
     if names(doc):
-        return [origin_for(instances.UNIFIED_VIEWER_NAME, origin_port(doc['origin']))]
+        return [origin_for(VIEWER_NAME, origin_port(doc['origin']))]
     return [doc['origin']]
 
 
@@ -215,7 +212,7 @@ def checked(doc, instance=None) -> dict:
         instance = instances.resolve(instance)
         if doc['origin'] is not None and not ORIGIN.match(doc['origin']).group(1).endswith('.ts.net'):
             raise Invalid('the fallback origin is this machine\'s tailnet DNS name')
-        if instances.UNIFIED_VIEWER_NAME in names(doc) and (
+        if VIEWER_NAME in names(doc) and (
                 doc['port'] != instance.viewer_port
                 or (doc['origin'] is not None and origin_port(doc['origin']) != instance.viewer_port)):
             raise Invalid('the unified private name uses the instance\'s registry port')

@@ -39,41 +39,25 @@
     ['browser', 'Browser', 'globe', '/browser'],
     ['phone', 'Phone', 'phone', '/phone'],
   ]);
-  const NODE_SLUGS = Object.freeze({
-    'forge': 'dev',
-    'laptop-1': 'laptop-1',
-    'laptop-2': 'laptop-2',
-    'phone': 'fold',
-    'ce-edge': 'edge',
-  });
+  const { dev, edge, workstations, viewer, preview } = C.deployment;
   const SLUG_FOR_NODE = Object.freeze({
-    dev: 'forge',
-    'laptop-1': 'laptop-1',
-    'laptop-2': 'laptop-2',
-    fold: 'phone',
-    edge: 'ce-edge',
+    ...Object.fromEntries(workstations.map(name => [name, name])),
+    dev, edge, fold: 'phone',
   });
-  const LINK_ORDER = Object.freeze(['laptop-1', 'laptop-2', 'fold', 'edge']);
-  const LINK_META = Object.freeze({
-    'laptop-1': Object.freeze({ label: 'laptop-1', name: 'laptop-1 ↔ dev' }),
-    'laptop-2': Object.freeze({ label: 'laptop-2', name: 'laptop-2 ↔ dev' }),
-    fold: Object.freeze({ label: 'phone', name: 'phone ↔ dev' }),
-    edge: Object.freeze({ label: 'ce-edge', name: 'dev ↔ ce-edge' }),
-  });
+  const NODE_SLUGS = Object.freeze(Object.fromEntries(
+    Object.entries(SLUG_FOR_NODE).map(([key, slug]) => [slug, key])));
+  const LINK_ORDER = Object.freeze([...workstations, 'fold', 'edge']);
+  const LINK_META = Object.freeze(Object.fromEntries(LINK_ORDER.map(key => {
+    const label = SLUG_FOR_NODE[key];
+    return [key, Object.freeze({ label, name: key === 'edge' ? `dev ↔ ${label}` : `${label} ↔ dev` })];
+  })));
   const LAT_WIN = 150;
   const LAT_WARN_MS = 150;
   const LAT_YMIN = 250;
   const LAT_STEP_MS = 2000;
-  const NODE_LABELS = Object.freeze({
-    dev: 'forge',
-    'laptop-1': 'laptop-1',
-    'laptop-2': 'laptop-2',
-    fold: 'phone',
-    edge: 'ce-edge',
-  });
+  const NODE_LABELS = SLUG_FOR_NODE;
   const MON_HOST = Object.freeze({
-    dev: 'forge',
-    edge: 'ce-edge',
+    dev, edge,
     hermes: 'Hermes',
     relay: 'Telegram relay',
     orca: 'Orca',
@@ -985,14 +969,7 @@
     const mem = computeMemory(d.memory);
     const mon = extractMonitor(d.monitor_findings);
 
-    const nodesInfo = {
-      dev: nodeStatusInfo(tailnetNodes, 'dev'),
-      edge: nodeStatusInfo(tailnetNodes, 'edge'),
-      'laptop-1': nodeStatusInfo(tailnetNodes, 'laptop-1'),
-      'laptop-2': nodeStatusInfo(tailnetNodes, 'laptop-2'),
-      fold: nodeStatusInfo(tailnetNodes, 'fold'),
-    };
-
+    const nodesInfo = Object.fromEntries(Object.keys(NODE_LABELS).map(key => [key, nodeStatusInfo(tailnetNodes, key)]));
     const devRelease = safeText(releases.dev, 40, '');
     const orcaVersion = safeText(releases.orca, 40, '');
     const edgeRelease = safeText(releases.edge, 40, '');
@@ -1002,7 +979,7 @@
       ? agents.working
       : null;
 
-    // Reboot state on forge from ce-monitor when complete & fresh.
+    // Reboot state on the dev host from ce-monitor when complete & fresh.
     const devRebootItem = mon.complete ? mon.byKey['dev/reboot-pending'] || null : null;
     let devReboot = 'not collected';
     if (devRebootItem) {
@@ -1014,7 +991,7 @@
     }
 
     // Node counts summary matching v3.2.4 Network header.
-    const allNodes = ['laptop-1', 'laptop-2', 'fold', 'dev', 'edge'].map(k => nodesInfo[k]);
+    const allNodes = Object.values(nodesInfo);
     const nOff = allNodes.filter(n => n.state === 'offline').length;
     const nUn = allNodes.filter(n => n.state === 'unchecked').length;
     const nOn = 5 - nOff - nUn;
@@ -1373,6 +1350,9 @@
     const col = info => (info.state === 'offline' ? BAD : info.state === 'unchecked' ? NEU : OK);
     const mark = info => (info.state === 'offline' ? '✕' : info.state === 'unchecked' ? '?' : '✓');
     const S = k => m.nodesInfo[k];
+    // The topology has two workstation slots and one phone slot.
+    const [first, second] = workstations;
+    const deviceCount = second ? 'three devices' : first ? 'two devices' : 'one device';
 
     const edgeMonFail = m.mon.complete && m.mon.items.some(it => it.key.startsWith('edge/') && it.level === 'FAIL');
     const eCol = S('edge').state === 'offline' || edgeMonFail ? BAD
@@ -1466,21 +1446,25 @@
       const at = (x, y) => `left:${((x / W) * 100).toFixed(2)}%;top:${((y / H) * 100).toFixed(2)}%`;
       const narrowChips = latency
         ? [
-          linkChipMarkup('laptop-1', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(dx(0) + nw / 2, 118) }),
-          linkChipMarkup('laptop-2', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 118) }),
+          first && linkChipMarkup(first, latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(dx(0) + nw / 2, 118) }),
+          second && linkChipMarkup(second, latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 118) }),
           linkChipMarkup('fold', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(dx(2) + nw / 2, 118) }),
           linkChipMarkup('edge', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 242) }),
         ].join('')
         : '';
-      return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, top to bottom: three devices, the dev hub, the edge, the public address">
+      return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, top to bottom: ${deviceCount}, the dev hub, the edge, the public address">
         <rect class="z" aria-hidden="true" x="0" y="0" width="${W}" height="318"/>${T(10, 18, 'TAILNET · PRIVATE', 'zl')}<rect class="z" aria-hidden="true" x="0" y="326" width="${W}" height="${H - 326}"/>${T(10, 344, 'PUBLIC INTERNET', 'zl')}
-        ${link(`M${dx(0) + nw / 2} 90 V118 H${cx - 14} V150`, col(S('laptop-1')), { dash: S('laptop-1').state !== 'online' })}${link(`M${cx} 90 V150`, col(S('laptop-2')), { dash: S('laptop-2').state !== 'online' })}${link(`M${dx(2) + nw / 2} 90 V118 H${cx + 14} V150`, col(S('fold')), { dash: S('fold').state !== 'online' })}
+        ${first ? link(`M${dx(0) + nw / 2} 90 V118 H${cx - 14} V150`, col(S(first)), { dash: S(first).state !== 'online' }) : ''}
+        ${second ? link(`M${cx} 90 V150`, col(S(second)), { dash: S(second).state !== 'online' }) : ''}
+        ${link(`M${dx(2) + nw / 2} 90 V118 H${cx + 14} V150`, col(S('fold')), { dash: S('fold').state !== 'online' })}
         ${link(`M${cx} 222 V${edgeY}`, eCol, { w: 2 })}${link(`M${cx} 314 V356`, OK)}
-        ${node(dx(0), 28, nw, 62, 'laptop-1', devLines('laptop-1'), { col: col(S('laptop-1')), dash: S('laptop-1').state !== 'online', ...devPick('laptop-1') })}${node(dx(1), 28, nw, 62, 'laptop-2', devLines('laptop-2'), { col: col(S('laptop-2')), dash: S('laptop-2').state !== 'online', ...devPick('laptop-2') })}${node(dx(2), 28, nw, 62, 'phone', devLines('fold'), { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
-        ${node(cx - 130, 150, 260, 72, 'forge · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-        ${node(cx - edgeW / 2, edgeY, edgeW, 314 - edgeY, 'ce-edge', edgeLines, { col: eCol, ...devPick('edge') })}
-        ${node(8, 356, W - 16, 52, 'https://dev.example.com', [certLine], { col: certCol })}
-        ${link(`M${cx} 408 V420`, INFO)}${node(8, 420, W - 16, 50, prevTitle, [['public addresses under *.dev.example.com', null]], { col: INFO, href: '/previews', label: prevAria })}
+        ${first ? node(dx(0), 28, nw, 62, first, devLines(first), { col: col(S(first)), dash: S(first).state !== 'online', ...devPick(first) }) : ''}
+        ${second ? node(dx(1), 28, nw, 62, second, devLines(second), { col: col(S(second)), dash: S(second).state !== 'online', ...devPick(second) }) : ''}
+        ${node(dx(2), 28, nw, 62, 'phone', devLines('fold'), { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
+        ${node(cx - 130, 150, 260, 72, dev + ' · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
+        ${node(cx - edgeW / 2, edgeY, edgeW, 314 - edgeY, edge, edgeLines, { col: eCol, ...devPick('edge') })}
+        ${node(8, 356, W - 16, 52, 'https://' + viewer, [certLine], { col: certCol })}
+        ${link(`M${cx} 408 V420`, INFO)}${node(8, 420, W - 16, 50, prevTitle, [['public addresses under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria })}
       </svg>${narrowChips}`;
     }
 
@@ -1513,23 +1497,27 @@
     const at = (x, y) => `left:${((x / W) * 100).toFixed(2)}%;top:${((y / H) * 100).toFixed(2)}%`;
     const wideChips = showChips
       ? [
-        linkChipMarkup('laptop-1', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 62) }),
-        linkChipMarkup('laptop-2', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 146) }),
+        first && linkChipMarkup(first, latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 62) }),
+        second && linkChipMarkup(second, latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 146) }),
         linkChipMarkup('fold', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 230) }),
         linkChipMarkup('edge', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xh + hw + gap / 2, 145) }),
       ].join('')
       : '';
     const turnX = showChips ? xh - 10 : xh - g * 0.5;
 
-    return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, left to right: three devices, the dev hub, the edge, the public address">
+    return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, left to right: ${deviceCount}, the dev hub, the edge, the public address">
       <rect class="z" aria-hidden="true" x="0" y="0" width="${zx - 6}" height="${H}"/>${T(pad, 20, 'TAILNET · PRIVATE', 'zl')}<rect class="z" aria-hidden="true" x="${zx + 6}" y="0" width="${W - zx - 6}" height="${H}"/>${T(zx + 6 + pad, 20, 'PUBLIC INTERNET', 'zl')}
-      ${link(`M${xd + dw} 66 H${turnX} V${hy + 24} H${xh}`, col(S('laptop-1')), { dash: S('laptop-1').state !== 'online' })}${link(`M${xd + dw} 150 H${xh}`, col(S('laptop-2')), { dash: S('laptop-2').state !== 'online' })}${link(`M${xd + dw} 234 H${turnX} V${hy + hh - 24} H${xh}`, col(S('fold')), { dash: S('fold').state !== 'online' })}
+      ${first ? link(`M${xd + dw} 66 H${turnX} V${hy + 24} H${xh}`, col(S(first)), { dash: S(first).state !== 'online' }) : ''}
+      ${second ? link(`M${xd + dw} 150 H${xh}`, col(S(second)), { dash: S(second).state !== 'online' }) : ''}
+      ${link(`M${xd + dw} 234 H${turnX} V${hy + hh - 24} H${xh}`, col(S('fold')), { dash: S('fold').state !== 'online' })}
       ${link(`M${xh + hw} 150 H${xe}`, eCol, { w: 2 })}${link(`M${xe + ew} 132 H${xp}`, OK)}${link(`M${xp + 40} 162 V196`, INFO)}
-      ${node(xd, 38, dw, 56, 'laptop-1', [devLine('laptop-1')], { col: col(S('laptop-1')), dash: S('laptop-1').state !== 'online', ...devPick('laptop-1') })}${node(xd, 122, dw, 56, 'laptop-2', [devLine('laptop-2')], { col: col(S('laptop-2')), dash: S('laptop-2').state !== 'online', ...devPick('laptop-2') })}${node(xd, 206, dw, 56, 'phone', [devLine('fold')], { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
-      ${node(xh, hy, hw, hh, 'forge · hub', [[devLine1, col(S('dev'))], [ramLine, null], [agentsLine, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-      ${node(xe, 112, ew, 76, 'ce-edge', [[edgeRelWide, eCol], devLine('edge')], { col: eCol, ...devPick('edge') })}
-      ${node(xp, 102, pw, 60, 'https://dev.example.com', [certLine], { col: certCol })}
-      ${node(xp, 196, pw, 60, prevTitle, [['under *.dev.example.com', null]], { col: INFO, href: '/previews', label: prevAria })}
+      ${first ? node(xd, 38, dw, 56, first, [devLine(first)], { col: col(S(first)), dash: S(first).state !== 'online', ...devPick(first) }) : ''}
+      ${second ? node(xd, 122, dw, 56, second, [devLine(second)], { col: col(S(second)), dash: S(second).state !== 'online', ...devPick(second) }) : ''}
+      ${node(xd, 206, dw, 56, 'phone', [devLine('fold')], { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
+      ${node(xh, hy, hw, hh, dev + ' · hub', [[devLine1, col(S('dev'))], [ramLine, null], [agentsLine, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
+      ${node(xe, 112, ew, 76, edge, [[edgeRelWide, eCol], devLine('edge')], { col: eCol, ...devPick('edge') })}
+      ${node(xp, 102, pw, 60, 'https://' + viewer, [certLine], { col: certCol })}
+      ${node(xp, 196, pw, 60, prevTitle, [['under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria })}
     </svg>${wideChips}`;
   };
 
@@ -1548,7 +1536,7 @@
       const prevBtnTxt = m.prev.available && m.prev.running !== null
         ? (m.prev.partial ? `Previews (${m.prev.running}+)` : `Previews (${m.prev.running})`)
         : 'Previews';
-      return `<aside class="drw${side ? '' : ' flat'}" aria-label="Node detail" data-node="dev"><div class="drw-hd"><div><h3>forge</h3><div class="sub">${C.st(info.tone, info.word)}<span>${C.esc(`read ${m.snapshotHM}`)}</span></div></div>${closeBtnMarkup()}</div>
+      return `<aside class="drw${side ? '' : ' flat'}" aria-label="Node detail" data-node="dev"><div class="drw-hd"><div><h3>${C.esc(dev)}</h3><div class="sub">${C.st(info.tone, info.word)}<span>${C.esc(`read ${m.snapshotHM}`)}</span></div></div>${closeBtnMarkup()}</div>
         <div class="drw-body">
           <div class="drw-sec"><span class="eyebrow">Release</span><div class="pipe-row"><span class="pipe-step on">${C.sg(m.devRelease ? 'ok' : 'unknown')}${C.esc(`installed ${m.devRelease || 'not collected'}`)}</span><span>→</span><span class="pipe-step">${C.esc(`reboot ${m.devReboot}`)}</span></div></div>
           <div class="drw-sec"><span class="eyebrow">Orca and memory</span><dl class="kv-grid"><dt>Orca</dt><dd>${C.esc(m.orcaVersion || 'not collected')}</dd><dt>Agents</dt><dd>${C.esc(m.working === null ? 'not read' : `${m.working} working`)}</dd><dt>RAM, apps</dt><dd data-sys-ram-text>${C.esc(m.mem.checked ? `${m.mem.ramApps} / ${m.mem.ramTotal} GiB · ${m.mem.ramPct}%` : 'not checked')}</dd></dl>${m.mem.checked ? `<div class="gauge-bar" role="img" aria-label="${C.esc(m.mem.chartAriaLabel)}"><div class="gauge-fill" style="width:${m.mem.appsWidthPct}%"></div><div class="gauge-fill cache" style="width:${m.mem.cacheWidthPct}%"></div></div>` : ''}</div>
@@ -1560,9 +1548,9 @@
     if (nodeKey === 'edge') {
       const info = m.nodesInfo.edge;
       const installedTxt = m.edgeRelease && m.devRelease
-        ? `ce-edge ${m.edgeRelease} · dev ${m.devRelease}`
+        ? `${edge} ${m.edgeRelease} · dev ${m.devRelease}`
         : m.edgeRelease
-          ? `ce-edge ${m.edgeRelease}`
+          ? `${edge} ${m.edgeRelease}`
           : 'not collected';
       const judged = (key, wordsFn) => {
         if (!m.mon.complete) return C.st('unknown', m.mon.incomplete || m.mon.status === 'oversized' ? 'partial' : 'not collected');
@@ -1572,9 +1560,9 @@
         return `${C.st(monTone(f.level), wordsFn(f))}${when}`;
       };
       const edgeMeter = latency
-        ? `<div class="drw-sec" data-sys-latency-sec><span class="eyebrow">Link to ce-edge</span>${linkMeterMarkup('edge', latency)}</div>`
+        ? `<div class="drw-sec" data-sys-latency-sec><span class="eyebrow">Link to ${C.esc(edge)}</span>${linkMeterMarkup('edge', latency)}</div>`
         : '';
-      return `<aside class="${cls}" aria-label="Node detail" data-node="edge"><div class="drw-hd"><div><h3>ce-edge</h3><div class="sub">${C.st(info.tone, info.word)}<span>${C.esc(`read ${m.snapshotHM}`)}</span></div></div>${closeBtnMarkup()}</div>
+      return `<aside class="${cls}" aria-label="Node detail" data-node="edge"><div class="drw-hd"><div><h3>${C.esc(edge)}</h3><div class="sub">${C.st(info.tone, info.word)}<span>${C.esc(`read ${m.snapshotHM}`)}</span></div></div>${closeBtnMarkup()}</div>
         <div class="drw-body">
           ${edgeMeter}
           <div class="drw-sec"><span class="eyebrow">Release</span><dl class="kv-grid"><dt>Installed</dt><dd>${C.esc(installedTxt)}</dd></dl></div>
@@ -1745,7 +1733,7 @@
       if (!Object.hasOwn(NODE_LABELS, key)) return;
       state.selectedNode = key;
       state.drawerOpen = true;
-      const nextPath = '/system/' + (SLUG_FOR_NODE[key] || 'forge');
+      const nextPath = '/system/' + (SLUG_FOR_NODE[key] || dev);
       if (location.pathname !== nextPath) history.pushState(null, '', nextPath + location.search);
       draw({ restoreFocusSel: restoreFocus ? `[data-node-pick="${key}"]` : null });
     };
@@ -2069,7 +2057,7 @@
         ? `<div class="pair-row" data-check-pair="machram">${ramPanel}${memBreakdownHtml}</div>`
         : ramPanel;
 
-      const html = `<div class="panel-hd flush"><span class="hd-l"><nav class="crumbs" aria-label="Breadcrumb"><a href="/system/forge">System</a><span>/</span><b>Machine care · forge</b></nav></span><span class="hd-r">${refreshControlMarkup(readText, { busy, label: refreshLabel, errorTag })}</span></div>
+      const html = `<div class="panel-hd flush"><span class="hd-l"><nav class="crumbs" aria-label="Breadcrumb"><a href="/system/${C.esc(dev)}">System</a><span>/</span><b>Machine care · ${C.esc(dev)}</b></nav></span><span class="hd-r">${refreshControlMarkup(readText, { busy, label: refreshLabel, errorTag })}</span></div>
         ${findingsBlock}
         <div class="psi-strip">
           ${psiCard('cpu', 'CPU pressure', m.psi.cpu, cpuRight)}
