@@ -223,6 +223,7 @@ def edge_step(step, key, *, open_=None):
             raise Refused('plan', 'Unbound gateway step.')
     except (Refused, ValueError) as error:
         raise StepError('plan', str(error)) from None
+    dispatched = False
     try:
         with Session(facts['edge'], key) as ssh:
             if cap_id == 'edge.health':
@@ -233,10 +234,16 @@ def edge_step(step, key, *, open_=None):
                             data=dict(routes=routes))
             from ce_admin_exec import dispatch
             host = facts['hostname']
-            present = c.close_preview(ssh, host, dispatch=dispatch)
+            def _mark_dispatch(what):
+                nonlocal dispatched
+                dispatched = True
+                dispatch(what)
+            present = c.close_preview(ssh, host, dispatch=_mark_dispatch)
             native = dict(id=host, present_before=present, registered_after=False)
             return dict(verdict='Preview removed.' if present else 'Preview already absent.', native=native, data=native)
     except OSError:
+        if dispatched:
+            raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
         raise StepError('local', 'Could not prepare the gateway connection on this host; nothing was sent.') from None
     except ValueError:
         raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None

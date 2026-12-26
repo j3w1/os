@@ -2640,14 +2640,21 @@ class RestrictedNetworkTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             key = root / 'gateway_id'
             key.write_text('not-read-by-probe\n', encoding='utf-8')
-            cfg = root / 'client.conf'
-            cfg.write_text(f'Host gateway\n  IdentityFile {key}\n', encoding='utf-8')
-            with patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
-                    patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
-                p = probes.edge_checks()
-            self.assertEqual(p.level, probes.FAIL)
-            self.assertEqual(p.summary, 'the gateway did not answer')
-            self.assertNotIn(str(key), p.summary)
+            for name, text in (
+                ('space', f'Host gateway\n  IdentityFile {key}\n'),
+                ('equals', f'Host gateway\n  IdentityFile={key}\n'),
+                ('spaced-equals', f'Host gateway\n  IdentityFile = {key}\n'),
+            ):
+                cfg = root / f'{name}.conf'
+                cfg.write_text(text, encoding='utf-8')
+                with self.subTest(form=name), \
+                        patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
+                        patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
+                    p = probes.edge_checks()
+                    self.assertEqual(p.level, probes.FAIL)
+                    self.assertEqual(p.summary, 'the gateway did not answer')
+                    self.assertNotIn(str(key), p.summary)
+            cfg = root / 'space.conf'
             with patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
                     patch.object(probes, 'edge_call', side_effect=OSError('ssh missing')):
                 p_local = probes.edge_checks()
@@ -2669,6 +2676,8 @@ class RestrictedNetworkTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             d, home = self.ssh('Host gateway\n')
             missing_cfg = root / 'missing.conf'
+            readable_key = root / 'other_key'
+            readable_key.write_text('not-read-by-probe\n', encoding='utf-8')
             unreadable_key = root / 'secret_key'
             unreadable_key.write_text('unused\n', encoding='utf-8')
             unreadable_key.chmod(0o000)
@@ -2676,14 +2685,17 @@ class RestrictedNetworkTests(unittest.TestCase):
                 bad_key_cfg = root / 'bad-key.conf'
                 bad_key_cfg.write_text(f'Host gateway\n  IdentityFile {unreadable_key}\n', encoding='utf-8')
                 no_host_cfg = root / 'no-host.conf'
-                no_host_cfg.write_text('Host other\n  IdentityFile /nonexistent\n', encoding='utf-8')
+                no_host_cfg.write_text(f'Host other\n  IdentityFile {readable_key}\n', encoding='utf-8')
+                match_boundary_cfg = root / 'match-boundary.conf'
+                match_boundary_cfg.write_text(f'Host gateway\nMatch all\n  IdentityFile={readable_key}\n',
+                                              encoding='utf-8')
                 with d, home:
-                    for cfg in (missing_cfg, bad_key_cfg, no_host_cfg):
+                    for cfg in (missing_cfg, bad_key_cfg, no_host_cfg, match_boundary_cfg):
                         with self.subTest(cfg=cfg.name), \
                                 patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
                                 patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied')):
                             p = probes.edge_checks()
-                        self.assertEqual(p.level, probes.NA)
+                            self.assertEqual(p.level, probes.NA)
             finally:
                 unreadable_key.chmod(0o600)
 

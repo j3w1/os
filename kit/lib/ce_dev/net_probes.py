@@ -1,5 +1,5 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
-import json, os, pathlib, socket, subprocess
+import json, os, pathlib, re, socket, subprocess
 
 from ce_core import EDGE_SSH, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
@@ -410,15 +410,15 @@ def _gateway_identity_readable() -> bool:
     in_host = False
     identity = None
     for raw in lines:
-        line = raw.split('#', 1)[0].strip()
-        if not line:
+        line = raw.strip()
+        if not line or line.startswith('#'):
             continue
-        parts = line.split(None, 1)
+        parts = re.split(r'[ \t]*=[ \t]*|[ \t]+', line, maxsplit=1)
         if len(parts) < 2:
             continue
         key, value = parts[0].lower(), parts[1].strip()
-        if key == 'host':
-            in_host = host in value.split()
+        if key in ('host', 'match'):
+            in_host = key == 'host' and host in value.split()
         elif in_host and key == 'identityfile' and identity is None:
             identity = value.strip('"\'')
     if not identity:
