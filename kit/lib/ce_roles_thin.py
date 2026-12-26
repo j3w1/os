@@ -241,8 +241,16 @@ def _role_folder_exists(place) -> bool:
     return os.path.isdir(place['worktree'])
 
 
-def _role_folder_branch_problem(place) -> str | None:
-    """When the reserved role folder is a local Git checkout, require its branch to match `place['branch']`."""
+def _director_branch_problem(role: str, place: dict, existing=None, *, check_folder: bool = True) -> tuple[str, str] | None:
+    """Hold Director launches and recovery when the saved record or local Git worktree is not on `place['branch']`."""
+    if role != 'director':
+        return None
+    if existing is not None and existing.get('branch') != place['branch']:
+        return ('role_binding_unverified',
+                f"The saved director record is on branch {existing.get('branch')!r}, expected "
+                f"{place['branch']!r}. Old saved Director records are not converted; nothing was started.")
+    if not check_folder:
+        return None
     wt = pathlib.Path(place['worktree'])
     if not os.path.isdir(wt):
         return None
@@ -251,12 +259,14 @@ def _role_folder_branch_problem(place) -> str | None:
     except FileNotFoundError:
         return None
     except OSError:
-        return f"The folder {place['worktree']} has an unreadable .git entry; expected branch {place['branch']}."
+        return ('worktree_unverified',
+                f"The folder {place['worktree']} has an unreadable .git entry; expected branch {place['branch']}.")
     from ce_coordinator_launch import _git_current_branch
     actual = _git_current_branch(wt)
     if actual != place['branch']:
         found = actual or 'detached HEAD or unreadable branch'
-        return f"The folder {place['worktree']} is on {found}, expected {place['branch']}. Nothing was started."
+        return ('worktree_unverified',
+                f"The folder {place['worktree']} is on {found}, expected {place['branch']}. Nothing was started.")
     return None
 
 
@@ -2752,6 +2762,8 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
     role, project = place['role'], place['project']
     if record is None:
         return _result('reconcile', role, project, None, code='no_record', native_state='unstarted')
+    if problem := _director_branch_problem(role, place, record, check_folder=False):
+        return _result('reconcile', role, project, record, outcome='held', code=problem[0], message=problem[1])
     try:
         if record.get('retire_close') is not None:
             raise _rebind_hold('retirement_unverified', 'The prior retirement close is not settled.')
@@ -6694,6 +6706,9 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
         return _result('status', role, project, existing, code='status_ok',
                        native_state=native_state, observed_at=time.time())
 
+    if action not in ('park', 'retire') and (problem := _director_branch_problem(role, place, existing, check_folder=False)):
+        return _result(action, role, project, existing, outcome='held', code=problem[0], message=problem[1])
+
     pending = existing.get('pending') if existing else None
     if (action in ('reconcile', 'bring-back') and existing
             and isinstance(pending, dict) and pending.get('kind') == 'role_launch'):
@@ -6821,10 +6836,6 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
     if pending or (existing and existing.get('retire_close')):
         return _result(action, role, project, existing, outcome='held', code='role_operation_pending',
                        message='The prior role operation still needs readback.')
-    if existing is not None and existing.get('branch') != place['branch']:
-        return _result(action, role, project, existing, outcome='held', code='role_binding_unverified',
-                       message=f"The saved {role} record is on branch {existing.get('branch')!r}, expected "
-                               f"{place['branch']!r}. Old saved role records are not converted; nothing was started.")
     if action in ('resume', 'bring-back') and settled_standing_role(existing) and (
             action == 'bring-back' or existing['boot_id'] == st.boot_id()):
         try:
@@ -6991,10 +7002,10 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                        message=f"The folder {place['worktree']} does not exist. Nothing was started. Create it, then start "
                                f"again: omctl tasks add {place['project']} {folder} origin/main "
                                f"--branch {place['branch']} apply")
-    if branch_problem := _role_folder_branch_problem(place):
-        return _result(action, role, project, existing, outcome='held', code='worktree_unverified',
+    if problem := _director_branch_problem(role, place, existing):
+        return _result(action, role, project, existing, outcome='held', code=problem[0],
                        native_state='unstarted' if existing is None else 'unknown',
-                       message=branch_problem)
+                       message=problem[1])
     if first and not card_check:
         draft, words = _role_launch_spec(action, role, existing, place, route)
         saved = _launch_first_role(role, project, records, adapter, draft, words, existing=existing, action=action)
@@ -7563,11 +7574,10 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  allow_forward_generation: bool = False, recovery: bool = False):
     from ce_admin_fam_pod import _reply_runtime
 
-    if (existing.get('worktree') != place['worktree']
-            or existing.get('branch') != place['branch']
-            or existing.get('host') != 'local'):
-        raise RoleProblem('held', 'role_binding_unverified',
-                          'The role binding does not identify its local reserved worktree and branch.')
+    if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
+        raise RoleProblem('held', 'role_binding_unverified', 'The role binding does not identify its local reserved worktree.')
+    if problem := _director_branch_problem(role, place, existing):
+        raise RoleProblem('held', *problem)
 
     outgoing = action == 'switch' or outgoing_shell is not None
     bring_back = retained_session is not None
@@ -8952,11 +8962,14 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
     from ce_orca_resume import check_no_restored_role_session
 
     role, project = identity(record['role'], record.get('project'))
+    place = placement(role, project)
+    if problem := _director_branch_problem(role, place, record):
+        raise RoleProblem('held', *problem)
     pending = _pending_fence(record)
     if (not effect_check or record['state'] != 'running' or not settled_standing_role(dict(record, pending=None))
             or record.get('pending') is not None and not pending):
         raise _rebind_hold('record_unverified', 'The running role has no settled launch binding.')
-    place, route, boot = placement(role, project), admitted_route(record), st.boot_id()
+    route, boot = admitted_route(record), st.boot_id()
     session = _bring_back_session(record, place, route, allow_running_shell=True)
     rows, runtime = recovery_inventory(adapter, expected_runtime)
     former = {row.get('terminal') for row in _former_terminals(record)} - {pending['terminal'] if pending else None}
@@ -9169,6 +9182,9 @@ def recover_standing_roles(store, adapter, *, proc=pathlib.Path('/proc'), effect
         if row.get('state') in ('parked', 'retired', 'reserved', 'unstarted'):
             return {'role': role, 'project': project, 'label': seat_label, 'status': 'skipped',
                     'code': row['state'], 'message': f"Role is {row['state']}."}
+        if problem := _director_branch_problem(role, place, row):
+            return {'role': role, 'project': project, 'label': seat_label, 'status': 'held',
+                    'code': problem[0], 'message': problem[1], 'fallback': fallback}
 
         pending, runtime, expired = _pending_fence(row), expected_runtime, False
         if pending and fence_in_place and effect_check:

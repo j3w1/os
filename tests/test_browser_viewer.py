@@ -2862,6 +2862,32 @@ class DoorModeTests(NameBase):
         self.assertIn('update ' + str(self.settings), out)
         self.assertNotIn(V.ENABLE, out)
 
+    def test_enable_readback_ignores_mid_enable_cert_target_addition(self):
+        self.name_mode()
+        real_record = V.record_certificates
+        real_state = V.certificate_state
+        injected = []
+
+        def record_with_target_edit(*args, **kwargs):
+            def state_and_add_target(path, name):
+                if not injected:
+                    self.set_cert_target(self.door_dir)
+                    injected.append(str(path))
+                return real_state(path, name)
+
+            with patch.object(V, 'certificate_state', side_effect=state_and_add_target):
+                return real_record(*args, **kwargs)
+
+        with patch.object(V, 'record_certificates', side_effect=record_with_target_edit):
+            code, out = self.run_main('enable', 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(injected), 1)
+        self.assertNotIn('  ! ', out)
+        recorded = json.loads(V.RECORD.read_text())['certificates']['dev']
+        self.assertNotIn('cert_target', recorded)
+        with patch.object(V, 'store_readable', return_value=False):
+            self.assertEqual(V.model()['certificates']['dev']['state'], 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1187,6 +1187,8 @@ def renew_name(name, force=False, *, settings_doc=None) -> str:
 
 
 def record_certificates(names, *, settings_doc=None, **changes) -> None:
+    if settings_doc is None:
+        settings_doc = read_settings()[0] or {}
     states = certificate_states(names, settings_doc=settings_doc)
     stamp = now().isoformat(timespec='seconds')
     certificates = {}
@@ -1554,7 +1556,7 @@ def finish_enable(m, doc, changes, form, placed) -> list:
     for attempt in range(2):
         message = failure() if problems else 'enabled in ' + ('Serve' if form == 'https' else 'name') + ' mode'
         try:
-            record_certificates(m['names'], enable={
+            record_certificates(m['names'], settings_doc=doc, enable={
                 'at': stamp, 'ok': not problems, 'message': message, 'mode': m['mode']})
             break
         except (OSError, ValueError) as e:
@@ -1658,7 +1660,7 @@ def enable_names(m, doc, changes) -> int:
         echo('  Nothing changed.')
     for item in name_attention(dict(m, mapping=dict(m['mapping'], form='forward'), units={
             unit: unit_state(unit) for unit in terminator() + RENEWAL},
-            certificates=certificate_states(m['names']),
+            certificates=certificate_states(m['names'], settings_doc=doc),
             renewal=shared_renewal())):
         echo('  ! ' + item)
     report_left(after, m)
