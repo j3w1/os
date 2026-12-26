@@ -1,0 +1,441 @@
+"""Single table of user-defined OS settings: schema, validation, loader and example renderer."""
+from __future__ import annotations
+
+import dataclasses, errno, ipaddress, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
+from typing import Any
+
+SETTINGS_PATH = pathlib.Path('/etc/ce-dev/settings.toml')
+EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
+MAX_BYTES = 64 * 1024
+
+_UNSET = object()
+_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_FQDN = rf'(?:{_LABEL}\.)+[a-z]{{2,63}}'
+_USER = r'[a-z_][a-z0-9_-]{0,31}'
+_GH = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?'
+_REPO = r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}'
+_P = {
+    'owner': r'[A-Za-z0-9._-]{1,32}', 'user': _USER, 'label': _LABEL, 'fqdn': _FQDN,
+    'locale': r'[a-z]{2}_[A-Z]{2}\.UTF-8', 'keymap': r'[a-z0-9_-]{1,32}', 'github': _GH,
+    'repo': _REPO, 'ws': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}',
+    'tz': r'[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}',
+    'login': r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}',
+    'ed25519': r'ssh-ed25519 [A-Za-z0-9+/]{68}', 'tg': r'[1-9][0-9]{0,19}',
+    'backup_repo': rf'{_GH}/{_REPO}', 'age': r'age1[0-9a-z]{58}',
+    'branch': r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}',
+}
+
+
+class SettingsError(ValueError):
+    """Raised when a settings file is missing (when required), unsafe, unreadable or invalid."""
+
+    def __init__(self, message: str, errors: tuple[str, ...] = ()):
+        self.errors = errors or (message,)
+        super().__init__(message)
+
+
+@dataclasses.dataclass(frozen=True)
+class Setting:
+    section: str
+    key: str
+    kind: str       # text | name | address | path | choice | bool | number | list
+    comment: str
+    default: Any
+    form: str = ''
+    pattern: str = ''
+    allow_empty: bool = False
+    choices: tuple[str, ...] = ()
+    minimum: int | None = None
+    maximum: int | None = None
+    fixed: bool = False
+    core: bool = False
+    # Temporary step-1 fallback for fields whose current ce_core.py value differs from the example; step 2 removes it.
+    fallback: Any = _UNSET
+
+    @property
+    def full_key(self) -> str:
+        return f'{self.section}.{self.key}' if self.section else self.key
+
+
+S = Setting
+SETTINGS: tuple[Setting, ...] = (
+    S('', 'owner_name', 'name', 'What agents call you.', 'alex', '1-32 letters, digits, ., _, -', _P['owner'], fallback='j3w1'),
+    S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, core=True, fallback='j3w1'),
+    S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, core=True, fallback='/home/j3w1'),
+    S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label'], core=True),
+    S('', 'time_zone', 'text', 'Local IANA time zone for schedules and timestamps.', 'UTC', 'IANA time zone', _P['tz']),
+    S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
+    S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
+    S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
+    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; must match the built-in value in this version).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
+    S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
+    S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
+    S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws'], core=True),
+    S('', 'dev_vcpu', 'number', 'Virtual CPU count of this machine.', 24, 'integer 1..256', minimum=1, maximum=256, core=True),
+    S('', 'dev_lan', 'address', 'Private LAN IPv4 address of this machine.', '192.0.2.66', 'IPv4 address', core=True),
+    S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True, core=True),
+    S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True, core=True),
+    S('tailscale', 'login', 'text', 'The only Tailscale login allowed to open the web UI (empty when unset).', 'alex@example.com', 'email login or empty', _P['login'], allow_empty=True),
+    S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn'], core=True),
+    S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
+    S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True, core=True),
+    S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True, core=True),
+    S('gateway', 'ssh_user', 'name', 'SSH login name on the ce-edge gateway.', '', 'POSIX account name or empty', _P['user'], allow_empty=True),
+    S('gateway', 'ssh_host_key', 'text', 'Pinned ssh-ed25519 host public key of the ce-edge gateway.', '', 'ssh-ed25519 public key or empty', _P['ed25519'], allow_empty=True),
+    S('telegram', 'enabled', 'bool', 'Enable Telegram cards and notifications.', False, 'true or false'),
+    S('telegram', 'owner_id', 'text', 'Numeric Telegram user ID allowed to interact with the bot.', '', 'positive integer string or empty', _P['tg'], allow_empty=True),
+    S('phone', 'enabled', 'bool', 'Enable the socket-activated Android test phone container.', False, 'true or false'),
+    S('om_browser', 'enabled', 'bool', 'Enable the built-in OM Browser service.', True, 'true or false'),
+    S('backups', 'enabled', 'bool', 'Enable encrypted state backups.', False, 'true or false'),
+    S('backups', 'repo', 'text', 'Private GitHub repository (owner/repo) for encrypted backups.', '', 'owner/repo or empty', _P['backup_repo'], allow_empty=True),
+    S('backups', 'branch', 'name', 'Git branch used for encrypted backups.', 'main', 'git branch name', _P['branch']),
+    S('backups', 'age_recipient', 'text', 'Public age recipient (age1...) for encrypting backups.', '', 'age1 public key or empty', _P['age'], allow_empty=True),
+    S('passwords', 'enabled', 'bool', 'Enable the password manager broker.', False, 'true or false'),
+    S('passwords', 'environment', 'choice', 'Password manager environment.', 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
+    S('disk', 'home_device', 'path', 'Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate).', '', 'absolute block device path or empty', allow_empty=True, fixed=True),
+    S('disk', 'swap', 'bool', 'Whether swap is enabled (fixed at install; OS requires false).', False, 'false', fixed=True),
+)
+
+_SECTIONS: tuple[str, ...] = tuple(dict.fromkeys(s.section for s in SETTINGS if s.section))
+_BY_SECTION: dict[str, dict[str, Setting]] = {'': {}}
+for _s in SETTINGS:
+    _BY_SECTION.setdefault(_s.section, {})[_s.key] = _s
+
+
+def _is_ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_abs_path(value: str) -> bool:
+    if not value.startswith('/') or any(ch.isspace() or ch == '\x00' for ch in value):
+        return False
+    parts = pathlib.PurePosixPath(value).parts
+    return '..' not in parts and len(parts) >= 2
+
+
+def _is_valid_branch(value: str) -> bool:
+    if value == 'HEAD' or '..' in value or '//' in value or '@{' in value or value.endswith(('/', '.')):
+        return False
+    return all(part and not part.startswith('.') and not part.endswith(('.', '.lock')) for part in value.split('/'))
+
+
+def _check_value(spec: Setting, value: Any) -> str | None:
+    key = spec.full_key
+    if spec.kind == 'bool':
+        if type(value) is not bool:
+            return f'{key}: expected boolean (true or false)'
+        return f'{key}: OS requires swap to be false' if key == 'disk.swap' and value is not False else None
+    if spec.kind == 'number':
+        if type(value) is not int:
+            return f'{key}: expected integer ({spec.form})'
+        if spec.minimum is not None and value < spec.minimum:
+            return f'{key}: must be >= {spec.minimum}'
+        if spec.maximum is not None and value > spec.maximum:
+            return f'{key}: must be <= {spec.maximum}'
+        return None
+    if spec.kind == 'list':
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            return f'{key}: expected list of strings ({spec.form})'
+        if len(set(value)) != len(value):
+            return f'{key}: contains duplicate entries'
+        bad = next((item for item in value if not re.fullmatch(spec.pattern, item)), None)
+        return f'{key}: invalid entry {bad!r} ({spec.form})' if bad is not None else None
+    if not isinstance(value, str):
+        return f'{key}: expected string ({spec.form})'
+    if not value:
+        return None if spec.allow_empty else f'{key}: must not be empty ({spec.form})'
+    if spec.kind == 'choice':
+        return None if value in spec.choices else f'{key}: must be one of {", ".join(spec.choices)}'
+    if spec.kind == 'path':
+        if not _is_abs_path(value):
+            return f'{key}: must be an absolute path without ".." or whitespace'
+        return f'{key}: must not be /root' if key == 'home' and value == '/root' else None
+    if spec.kind == 'address' and not spec.pattern:
+        return None if _is_ipv4(value) else f'{key}: must be a valid IPv4 address'
+    if spec.pattern and not re.fullmatch(spec.pattern, value):
+        return f'{key}: invalid form ({spec.form})'
+    if key == 'linux_user' and value == 'root':
+        return f'{key}: must not be root'
+    if spec.pattern == _FQDN and len(value) > 253:
+        return f'{key}: domain name exceeds 253 characters'
+    if key == 'preview.address' and len(value) > 189:
+        return f'{key}: preview domain must leave room for a 63-character label and dot (max 189 characters)'
+    if key == 'time_zone':
+        try:
+            zoneinfo.ZoneInfo(value)
+        except zoneinfo.ZoneInfoNotFoundError:
+            return f'{key}: unknown IANA time zone {value!r}'
+    if key == 'backups.branch' and not _is_valid_branch(value):
+        return f'{key}: invalid git branch name'
+    return None
+
+
+def _default_machine() -> dict[str, Any]:
+    def user_info(user: str) -> tuple[int, str] | None:
+        try:
+            entry = pwd.getpwnam(user)
+            return entry.pw_uid, entry.pw_dir
+        except KeyError:
+            return None
+
+    def active_swaps() -> list[str] | None:
+        try:
+            lines = pathlib.Path('/proc/swaps').read_text(encoding='utf-8').splitlines()
+        except OSError:
+            return None
+        return [l.split()[0] for l in lines[1:] if l.strip()]
+
+    return {
+        'user_info': user_info,
+        'is_dir': lambda p: pathlib.Path(p).is_dir(),
+        'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
+        'active_swaps': active_swaps,
+    }
+
+
+def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
+    """Temporary step-1 guard: refuse any core setting that differs from today's built-in value so no
+    un-migrated file can split identity. Step 2 removes this guard as its last act once no fixed names remain."""
+    built_in = fallback_values()
+    errors: list[str] = []
+    for spec in SETTINGS:
+        if not spec.core:
+            continue
+        actual = data[spec.section][spec.key] if spec.section else data[spec.key]
+        expected = built_in[spec.section][spec.key] if spec.section else built_in[spec.key]
+        if actual != expected:
+            errors.append(f'{spec.full_key} differs from the built-in value; this version cannot use it yet.')
+    return errors
+
+
+def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
+    errors = _check_step1_compatibility(data)
+    user, home = data['linux_user'], data['home']
+    info = machine['user_info'](user)
+    if info is None:
+        errors.append(f'linux_user: account {user!r} does not exist on this machine')
+    else:
+        uid, actual_home = info
+        if uid == 0:
+            errors.append(f'linux_user: account {user!r} has UID 0 (root account is forbidden)')
+        if actual_home != home:
+            errors.append(f'home: {home!r} does not match {user!r} home directory {actual_home!r} on this machine')
+    return errors
+
+
+def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
+    errors = _check_account(data, machine)
+    home = data['home']
+    if not machine['is_dir'](home):
+        errors.append(f'home: directory {home!r} does not exist on this machine')
+    device = data['disk']['home_device']
+    if device and not machine['is_block'](device):
+        errors.append(f'disk.home_device: {device!r} is not a block device on this machine')
+    swaps = machine['active_swaps']()
+    if swaps is None:
+        errors.append('disk.swap: cannot read /proc/swaps on this machine')
+    elif not data['disk']['swap'] and swaps:
+        errors.append(f'disk.swap: swap is false but active swap exists ({", ".join(swaps)})')
+    return errors
+
+
+def _validate_section(table: dict[str, Any], specs: dict[str, Setting], label: str, errors: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, spec in specs.items():
+        if key not in table:
+            errors.append(f'Missing setting: {spec.full_key}')
+        elif (err := _check_value(spec, table[key])) is not None:
+            errors.append(err)
+        else:
+            out[key] = list(table[key]) if spec.kind == 'list' else table[key]
+    return out
+
+
+def validate(
+    raw: Any,
+    *,
+    check_account: bool = False,
+    check_machine: bool = False,
+    machine: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate a parsed settings mapping against SETTINGS. Raises SettingsError listing all problems."""
+    if not isinstance(raw, dict):
+        raise SettingsError('Settings document must be a TOML table.')
+    errors: list[str] = []
+    if unknown_top := sorted(set(raw) - set(_BY_SECTION['']) - set(_SECTIONS)):
+        errors.append('Unknown settings: ' + ', '.join(unknown_top))
+    out = _validate_section(raw, _BY_SECTION[''], '', errors)
+    for section in _SECTIONS:
+        if section not in raw:
+            errors.append(f'Missing section: [{section}]')
+        elif not isinstance(raw[section], dict):
+            errors.append(f'[{section}]: expected a table')
+        else:
+            if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
+                errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
+            out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
+    if not errors:
+        for sec, reqs in (('gateway', ('host', 'lan')), ('telegram', ('owner_id',)), ('backups', ('repo', 'age_recipient'))):
+            if out[sec]['enabled']:
+                errors.extend(f'{sec}.{r}: required when {sec}.enabled is true' for r in reqs if not out[sec][r])
+    if not errors and (check_machine or check_account):
+        probe = _default_machine() if machine is None else machine
+        errors.extend(_check_machine(out, probe) if check_machine else _check_account(out, probe))
+    if errors:
+        raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
+    return out
+
+
+def fallback_values() -> dict[str, Any]:
+    """Temporary step-1 fallback matching pre-settings ce_core.py values when /etc/ce-dev/settings.toml is absent."""
+    out: dict[str, Any] = {}
+    for spec in SETTINGS:
+        val = spec.fallback if spec.fallback is not _UNSET else spec.default
+        val = list(val) if spec.kind == 'list' else val
+        (out.setdefault(spec.section, {}) if spec.section else out)[spec.key] = val
+    return out
+
+
+def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None, check_mode: bool) -> str | None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if allow_missing:
+            return None
+        raise SettingsError(f'{path}: file not found') from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SettingsError(f'{path}: must not be a symlink') from None
+        raise SettingsError(f'{path}: cannot be read ({exc.strerror or type(exc).__name__})') from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SettingsError(f'{path}: must be a regular file')
+        if info.st_size > MAX_BYTES:
+            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes')
+        if owner_uid is not None and info.st_uid != owner_uid:
+            raise SettingsError(f'{path}: must be owned by root (uid {owner_uid}, found uid {info.st_uid})')
+        if check_mode and (info.st_mode & 0o022):
+            raise SettingsError(f'{path}: must not be writable by group or others (mode {stat.S_IMODE(info.st_mode):04o})')
+        if check_mode and (info.st_mode & 0o444) != 0o444:
+            raise SettingsError(f'{path}: must be readable by owner, group and others (mode {stat.S_IMODE(info.st_mode):04o}, expected 0644)')
+        chunks = bytearray()
+        while len(chunks) <= MAX_BYTES and (part := os.read(fd, MAX_BYTES + 1 - len(chunks))):
+            chunks.extend(part)
+        if len(chunks) > MAX_BYTES:
+            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes')
+    except OSError as exc:
+        raise SettingsError(f'{path}: read failed ({exc.strerror or type(exc).__name__})') from None
+    finally:
+        os.close(fd)
+    try:
+        return chunks.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise SettingsError(f'{path}: invalid UTF-8 ({exc.reason})') from None
+
+
+def load(
+    path: pathlib.Path | str = SETTINGS_PATH,
+    *,
+    allow_missing: bool = False,
+    owner_uid: int | None = 0,
+    check_mode: bool = True,
+    check_account: bool = False,
+    check_machine: bool = False,
+    machine: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read and validate a settings TOML file. Only a missing file falls back when allow_missing is True."""
+    text = _read_file(pathlib.Path(path), allow_missing=allow_missing, owner_uid=owner_uid, check_mode=check_mode)
+    if text is None:
+        return fallback_values()
+    try:
+        parsed = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
+        raise SettingsError(f'{path}: invalid TOML ({exc})') from None
+    return validate(parsed, check_account=check_account, check_machine=check_machine, machine=machine)
+
+
+def load_core() -> dict[str, Any]:
+    """Load /etc/ce-dev/settings.toml for ce_core.py, falling back only when the file does not exist.
+
+    Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
+    ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
+    """
+    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True, check_account=True)
+
+
+def _toml_value(value: Any) -> str:
+    if type(value) is bool:
+        return 'true' if value else 'false'
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return '[' + ', '.join(_toml_value(v) for v in value) + ']'
+    return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def render_example() -> str:
+    """Render settings.example.toml from SETTINGS with a comment above every line."""
+    lines = [
+        '# OS settings schema sample (invented names: alex, forge, example.com).',
+        '# Generated from kit/lib/ce_settings.py. Edit that table, not this file.',
+        '# In this version, /etc/ce-dev/settings.toml must match the built-in core values until step 2 finishes.',
+        '# Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`',
+        '# before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).',
+        '# No password, token or private key ever goes in this file.', '',
+    ]
+    current_section = ''
+    for spec in SETTINGS:
+        if spec.section != current_section:
+            lines.extend(['', f'[{spec.section}]'] if lines[-1] else [f'[{spec.section}]'])
+            current_section = spec.section
+        lines.extend([f'# {spec.comment} [{spec.kind}: {spec.form}]', f'{spec.key} = {_toml_value(spec.default)}'])
+    return '\n'.join(lines) + '\n'
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] not in ('check', 'render'):
+        print('Usage: python3 kit/lib/ce_settings.py check PATH [--machine] [--strict-perms]', file=sys.stderr)
+        print('       python3 kit/lib/ce_settings.py render [--write | --check] [PATH]', file=sys.stderr)
+        return 2
+    cmd, rest = args[0], args[1:]
+    if cmd == 'render':
+        write, check = '--write' in rest, '--check' in rest
+        paths = [a for a in rest if a not in ('--write', '--check')]
+        if (write and check) or len(paths) > 1:
+            return 2
+        target, rendered = pathlib.Path(paths[0]) if paths else EXAMPLE_PATH, render_example()
+        if write:
+            target.write_text(rendered, encoding='utf-8')
+            print(f'Wrote {target}')
+            return 0
+        if check:
+            ok = target.is_file() and target.read_text(encoding='utf-8') == rendered
+            print(('PASS' if ok else 'FAIL') + f' settings example: {target}', file=sys.stdout if ok else sys.stderr)
+            return 0 if ok else 1
+        sys.stdout.write(rendered)
+        return 0
+    check_machine, strict = '--machine' in rest, '--strict-perms' in rest
+    paths = [a for a in rest if a not in ('--machine', '--strict-perms')]
+    if len(paths) != 1:
+        return 2
+    target = pathlib.Path(paths[0])
+    enforce_perms = strict or os.path.normpath(os.path.abspath(str(target))) == str(SETTINGS_PATH)
+    try:
+        load(target, allow_missing=False, owner_uid=0 if enforce_perms else None,
+             check_mode=enforce_perms, check_machine=check_machine)
+    except SettingsError as exc:
+        print(f'FAIL settings: {exc}', file=sys.stderr)
+        return 1
+    print(f'PASS settings: {target}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
