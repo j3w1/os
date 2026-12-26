@@ -1359,7 +1359,7 @@ retired entries.
 After an uncertain resume result, run the role's `reconcile apply --json` for a fresh check of
 the recorded terminal.
 
-The Director's reserved branch is `orca/ce-director` in
+The Director's reserved branch is `os/director` in
 `~/worktrees/os/director`. It is never pushed. A Director record on any other branch fails
 its binding check; no card or operation changes the recorded branch.
 
@@ -1476,7 +1476,7 @@ Leads start and resume coordinators through OS's coordinator launcher with brows
 Create the task worktree with `omctl tasks add PROJECT TASK [BASE] apply`, then launch or resume through the
 launcher.
 
-The issue's `complex` label selects the Complex coordinator tier. Standard follows
+The issue's `deep` label selects the Complex coordinator tier. Standard follows
 1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.
 Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`.
 The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction still describes Standard.
@@ -1549,7 +1549,7 @@ in Orca before starting a named worktree that has no issue number. Unproved bind
 A direct issue start submits the same Pod opening prompt as `start-ready`, including the launch decision.
 An explicit issue route must belong to the reserved tier. Mark Complex work with `Tier: Complex` or
 `[Complex]` in the objective text or the worktree comment for a fresh start. For Complex work,
-add the `complex` label and open the objective from that issue with `pod open --issue N`.
+add the `deep` label and open the objective from that issue with `pod open --issue N`.
 
 To cite a local Analyst brief in the objective, issue or fresh worktree comment, use
 `Brief: ~/evidence/PROJECT/analysts/TASK/JOBS.md section Job C0`. Put the path on the same line
@@ -1566,7 +1566,7 @@ does not fetch web links.
 Automatic starts without an issue or a Complex marker use Standard. `resume --worktree WT` reads the exact
 repository and issue from the bound Pod objective, including in worktrees that have no Orca issue link.
 It uses the issue's labels when the objective has no reserved tier. If a reserved Standard tier conflicts
-with a `complex` label, resume reports the conflict and the Complex chain before launching a pane.
+with a `deep` label, resume reports the conflict and the Complex chain before launching a pane.
 Watch checks the issue before ranking starts and restarts, then checks again before sending the prompt.
 If a Standard reservation conflicts with a Complex label or marker, Watch skips it so other eligible
 work can proceed. Removing the label does not downgrade a recorded Complex reservation.
@@ -1610,7 +1610,7 @@ the reason), wake idle bound coordinators with unread Run mail, flag coordinator
 minutes as stalled (also surfaced on `omctl tasks roles report` and the Workboard), and inspect Orca's retained
 sidebar rows. `resume-all`, `resume-stopped`, Watch, `start-ready`, and `ce-coordinator-launch` never launch or reuse
 a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces) or on a reserved role branch
-(`orca/ce-lead`, `orca/ce-director`), and never count a standing-role pane as a coordinator; they hold such objectives
+(`orca/ce-lead`, `os/director`, `orca/ce-director`), and never count a standing-role pane as a coordinator; they hold such objectives
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and

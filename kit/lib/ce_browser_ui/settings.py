@@ -53,7 +53,7 @@ OWNER_UID = 0
 DEFAULT_PORT = 443
 KEYS = ('schema_version', 'owner_login', 'origin', 'port', 'frame_ancestors', 'self_addresses', 'refused_peers')
 #: Keys a file may also have; absent is the same as empty.
-OPTIONAL = ('names',)
+OPTIONAL = ('names', 'cert_target')
 #: The private names the viewer may be served at besides its ts.net origin: ce_core.VIEWER_NAME (the UI does not import
 #: ce_core; tests/test_browser_viewer.py keeps the two equal). Only this machine's tailnet addresses answer for it.
 PRIVATE_NAMES = (instances.UNIFIED_VIEWER_NAME,)
@@ -211,6 +211,11 @@ def checked(doc, instance=None) -> dict:
     checked_peers(doc['refused_peers'])
     if 'names' in doc:
         checked_names(doc['names'])
+    if 'cert_target' in doc and doc['cert_target'] is not None:
+        ct = doc['cert_target']
+        if (not isinstance(ct, str) or not ct.startswith('/') or '..' in pathlib.Path(ct).parts
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in ct)):
+            raise Invalid('cert_target must be a safe absolute directory path')
     if instance is not None:
         instance = instances.resolve(instance)
         if doc['origin'] is not None and not ORIGIN.match(doc['origin']).group(1).endswith('.ts.net'):

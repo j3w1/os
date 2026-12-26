@@ -44,7 +44,7 @@ ACTIVE_ROLES = ('director', 'lead')
 CHOICE_ROLES = ('director', 'lead')
 STATES = ('unstarted', 'reserved', 'starting', 'running', 'parked', 'retired', 'unknown')
 ACTIONS = ('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish', 'switch', 'bring-back')
-DIRECTOR_BRANCH = 'orca/ce-director'
+DIRECTOR_BRANCH = 'os/director'
 ROLE_NATIVE_TIMEOUT_SECONDS = 120
 DIRECTOR_ACTOR_READ_SECONDS = 4.0
 SWITCH_TARGET_SECONDS = 180
@@ -101,7 +101,7 @@ RETIRED_COORDINATOR_ROUTES_BY_TIER = {
         {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'},
     ),
 }
-COORDINATOR_COMPLEX_LABEL = 'complex'
+COORDINATOR_COMPLEX_LABEL = 'deep'
 
 
 def coordinator_route_tier(route, *, recorded=False):
@@ -239,6 +239,33 @@ def placement(role: str, project: str | None = None) -> dict:
 
 def _role_folder_exists(place) -> bool:
     return os.path.isdir(place['worktree'])
+
+
+def _director_branch_problem(role: str, place: dict, existing=None) -> tuple[str, str] | None:
+    """Hold Director launches and recovery when the saved record or local Git worktree is not on `place['branch']`."""
+    if role != 'director':
+        return None
+    if existing is not None and existing.get('branch') != place['branch']:
+        return ('role_binding_unverified',
+                f"The saved director record is on branch {existing.get('branch')!r}, expected "
+                f"{place['branch']!r}. Old saved Director records are not converted; nothing was started.")
+    wt = pathlib.Path(place['worktree'])
+    if not os.path.isdir(wt):
+        return None
+    try:
+        os.lstat(wt / '.git')
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return ('worktree_unverified',
+                f"The folder {place['worktree']} has an unreadable .git entry; expected branch {place['branch']}.")
+    from ce_coordinator_launch import _git_current_branch
+    actual = _git_current_branch(wt)
+    if actual != place['branch']:
+        found = actual or 'detached HEAD or unreadable branch'
+        return ('worktree_unverified',
+                f"The folder {place['worktree']} is on {found}, expected {place['branch']}. Nothing was started.")
+    return None
 
 
 def lead_parent() -> str:
@@ -2733,6 +2760,8 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
     role, project = place['role'], place['project']
     if record is None:
         return _result('reconcile', role, project, None, code='no_record', native_state='unstarted')
+    if problem := _director_branch_problem(role, place, record):
+        return _result('reconcile', role, project, record, outcome='held', code=problem[0], message=problem[1])
     try:
         if record.get('retire_close') is not None:
             raise _rebind_hold('retirement_unverified', 'The prior retirement close is not settled.')
@@ -4169,6 +4198,8 @@ def _director_relaunch_command(records, adapter, *, proc=pathlib.Path('/proc')):
     place = placement('director')
     project = place['project']
     record = records.get('director', project, strict=True)
+    if problem := _director_branch_problem('director', place, record):
+        raise RoleProblem('held', *problem)
     if (not settled_standing_role(record) or record['state'] != 'running'
             or record['effective_route']['agent'] != 'claude' or record['boot_id'] != st.boot_id()):
         raise _rebind_hold('record_unverified', 'The Director has no settled retained Claude binding on this boot.')
@@ -5857,6 +5888,8 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
     argv = None
     with st.admission_lock(records.store):
         record = records.get_locked(role, project, strict=True)
+        if problem := _director_branch_problem(role, place, record):
+            raise RoleProblem('held', *problem)
         route = _route(record.get('effective_route')) if record else None
         if (not record or record['state'] not in ('running', 'parked') or record.get('host') != 'local'
                 or any(record.get(key) != place[key] for key in ('worktree', 'branch'))
@@ -6674,6 +6707,11 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
         native_state = 'live' if live else ('absent' if existing else 'unstarted')
         return _result('status', role, project, existing, code='status_ok',
                        native_state=native_state, observed_at=time.time())
+
+    if action not in ('park', 'retire') and (problem := _director_branch_problem(role, place, existing)):
+        return _result(action, role, project, existing, outcome='held', code=problem[0],
+                       native_state='unstarted' if existing is None else 'unknown',
+                       message=problem[1])
 
     pending = existing.get('pending') if existing else None
     if (action in ('reconcile', 'bring-back') and existing
@@ -7538,6 +7576,8 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
 
     if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
         raise RoleProblem('held', 'role_binding_unverified', 'The role binding does not identify its local reserved worktree.')
+    if problem := _director_branch_problem(role, place, existing):
+        raise RoleProblem('held', *problem)
 
     outgoing = action == 'switch' or outgoing_shell is not None
     bring_back = retained_session is not None
@@ -8922,11 +8962,14 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
     from ce_orca_resume import check_no_restored_role_session
 
     role, project = identity(record['role'], record.get('project'))
+    place = placement(role, project)
+    if problem := _director_branch_problem(role, place, record):
+        raise RoleProblem('held', *problem)
     pending = _pending_fence(record)
     if (not effect_check or record['state'] != 'running' or not settled_standing_role(dict(record, pending=None))
             or record.get('pending') is not None and not pending):
         raise _rebind_hold('record_unverified', 'The running role has no settled launch binding.')
-    place, route, boot = placement(role, project), admitted_route(record), st.boot_id()
+    route, boot = admitted_route(record), st.boot_id()
     session = _bring_back_session(record, place, route, allow_running_shell=True)
     rows, runtime = recovery_inventory(adapter, expected_runtime)
     former = {row.get('terminal') for row in _former_terminals(record)} - {pending['terminal'] if pending else None}
@@ -9139,6 +9182,9 @@ def recover_standing_roles(store, adapter, *, proc=pathlib.Path('/proc'), effect
         if row.get('state') in ('parked', 'retired', 'reserved', 'unstarted'):
             return {'role': role, 'project': project, 'label': seat_label, 'status': 'skipped',
                     'code': row['state'], 'message': f"Role is {row['state']}."}
+        if problem := _director_branch_problem(role, place, row):
+            return {'role': role, 'project': project, 'label': seat_label, 'status': 'held',
+                    'code': problem[0], 'message': problem[1], 'fallback': fallback}
 
         pending, runtime, expired = _pending_fence(row), expected_runtime, False
         if pending and fence_in_place and effect_check:
