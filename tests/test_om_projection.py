@@ -1647,12 +1647,12 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             pod_cfg = root / 'pod-config.yaml'
             pod_cfg.write_text('paused_agents: []\n', encoding='utf-8')
             publish_path = root / 'om/om.json'
-            admin = types.SimpleNamespace(store=store, registered=('os',))
+            admin = types.SimpleNamespace(store=store, registered=('sample-project',))
             big_sleeping = {
                 'total': 64, 'to_land': 32, 'orphans': 16, 'stale_base': 8, 'merged': 4, 'unknown': 4,
                 'complete': True, 'failed_repos': [],
                 'rows': [
-                    {'repo': 'os', 'worktree': f'worktree-name-padding-{i:02d}',
+                    {'repo': 'sample-project', 'worktree': f'worktree-name-padding-{i:02d}',
                      'branch': f'orca/feature-branch-name-{i:02d}', 'ahead': i + 1, 'behind': i, 'verdict': 'to_land'}
                     for i in range(64)
                 ],
@@ -1661,7 +1661,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             def publish_case(n_rows, *, title_pad=38, no_roles=False):
                 work_rows = [
                     {
-                        'id': f'os#{1000 + i}', 'repo': 'os', 'number': 1000 + i,
+                        'id': f'sample-project#{1000 + i}', 'repo': 'sample-project', 'number': 1000 + i,
                         'lane': 'now',
                         'title': f'Work item {i}: ' + ('x' * title_pad),
                         'who': 'codex', 'activity': 'working',
@@ -1826,11 +1826,11 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             pod_cfg = root / 'pod-config.yaml'
             pod_cfg.write_text('paused_agents: []\n', encoding='utf-8')
             publish_path = root / 'om/om.json'
-            admin = types.SimpleNamespace(store=store, registered=('os',))
+            admin = types.SimpleNamespace(store=store, registered=('sample-project',))
             healthy_sleeping = {
                 'total': 1, 'to_land': 1, 'orphans': 0, 'stale_base': 0, 'merged': 0, 'unknown': 0,
                 'complete': True, 'failed_repos': [],
-                'rows': [{'repo': 'os', 'worktree': 'wt-1', 'branch': 'feat-1',
+                'rows': [{'repo': 'sample-project', 'worktree': 'wt-1', 'branch': 'feat-1',
                           'ahead': 1, 'behind': 0, 'verdict': 'to_land'}],
             }
 
@@ -1887,7 +1887,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 for i in (3, 2, 1)
             ]
             folded_6600 = [
-                {'id': f'op-{i:012x}', 'repo': 'os', 'title': 'dev.roles.status'}
+                {'id': f'op-{i:012x}', 'repo': 'sample-project', 'title': 'dev.roles.status'}
                 for i in range(6600)
             ]
             doc_folded_src = {
@@ -5788,11 +5788,15 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             sleep_fail = [False]
             git_gh_calls = []
             hot_guard_active = [False]
+            # A source can catch an exception and report a gap. Still fail on any hot read.
+            hot_calls = []
+            self.addCleanup(self.assertEqual, hot_calls, [])
 
             def fake_native_call(argv, **kwargs):
                 cmd = argv[0] if argv else ''
                 if cmd in ('git', 'gh'):
                     if hot_guard_active[0]:
+                        hot_calls.append(cmd)
                         raise AssertionError(f'Hot path must NEVER invoke {cmd}: {argv}')
                     git_gh_calls.append(list(argv))
                 if cmd == 'gh':
@@ -5806,6 +5810,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
             def fake_sleeping(repos, **kwargs):
                 if hot_guard_active[0]:
+                    hot_calls.append('sleeping_work')
                     raise AssertionError('Hot path must NEVER call sleeping_work_summary')
                 git_gh_calls.append(['sleeping_work', list(repos)])
                 if sleep_fail[0]:
@@ -5960,7 +5965,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                                           pod_dir=base / 'pod', pod_config=base / 'pod.yaml')
                 self.assertTrue(standalone['fingerprint'].startswith('incomplete:'))
                 self.assertTrue(any(call[0] == 'gh' for call in git_gh_calls))
-                self.assertTrue(any(call[0] == 'git' for call in git_gh_calls))
+                self.assertTrue(any(call[0] == 'sleeping_work' for call in git_gh_calls))
+                self.assertFalse(any(call[0] == 'git' for call in git_gh_calls))
                 restored = proj.read_published(mon_dir / 'om.json', now=now[0])
                 self.assertIn('GitHub: 1 open issues read', restored['text'])
 
@@ -6053,6 +6059,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                   patch.object(c, 'WORKTREES', base / 'worktrees'),
                   patch.object(c, 'uidgid', return_value=(1000, 1000)),
                   patch.object(om_st, 'generate', side_effect=fake_generate),
+                  patch.object(om_st.Sources, 'release_tool_versions', return_value={}),
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
                   patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',

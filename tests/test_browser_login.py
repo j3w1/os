@@ -4028,7 +4028,7 @@ class SharedExistingPMTests(Case):
         import ce_browser_tls as tls
         from ce_browser_ui import server as ui_server
         from test_browser_ui import SETTINGS, OWNER_NODE, PEER, request_bytes, read_response
-        instance = w.config.instance
+        instance = instances.MAIN
         doc = dict(SETTINGS, port=443, names=[instance.private_name])
         host = instance.private_name
         app = ui_server.App(facade.UiFacade(w.ctl), doc, transport='proxy', instance=instance,

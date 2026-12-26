@@ -630,7 +630,7 @@ class Import(Case):
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_PASSWORD'), CSV2)
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_PASSWORD', '--entry', m2), CSV3)
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_NOTE'), CSV_NOTE)
-        self.assertEqual(self.get(PROD, '192_168_1_1_ADMIN_PASSWORD'), CSV4, 'edge spaces kept exactly')
+        self.assertEqual(self.get(PROD, '192_168_99_1_ADMIN_PASSWORD'), CSV4, 'edge spaces kept exactly')
         self.assertEqual(tree['/web/192-168-99-1/admin/']['origins'], ['http://192.168.99.1'])
         self.assertEqual((tree['/web/public/buyer/']['origins'], tree['/web/public/buyer/']['site']),
                          ([], 'http://shop.example.test'))

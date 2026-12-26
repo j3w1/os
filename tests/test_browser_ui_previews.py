@@ -616,7 +616,13 @@ class PreviewsChromium(tbu.Harness):
             'steps': [], 'build': [],
         })
         fixture = json.loads((support.ROOT / 'tests/fixtures/ui-v3/fixtures.json').read_text())['previews']
-        rows = fixture['items']
+        # Keep the registry routes used by previews.mjs with the matching lifetimes and ports.
+        items = {row['id']: row for row in fixture['items']}
+        rows = [
+            dict(items['preview-2'], id='example-pr41', hostname='pr-41.dev.example.com', project='example.com'),
+            dict(items['preview-1'], id='ce-preview-smoke', hostname='ce-preview-smoke.dev.example.com', project='os'),
+            items['preview-3'], items['preview-4'],
+        ]
         fixture_now = dt.datetime.fromisoformat(fixture['clock'])
         now = dt.datetime.fromisoformat('2026-12-03T16:18:00+08:00')
         # The selection fixture fills the shared bar and tabs.

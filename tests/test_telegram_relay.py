@@ -4556,18 +4556,28 @@ class LegacyPromptShapeTests(RelayCase):
                      'text': text}, **extra)
 
     def test_current_prompts_say_ce_dev_and_legacy_prompts_keep_their_bytes(self):
-        current = (r.CODE_TEXT, r.HUMAN_TEXT, r.PASSWORD_TEXT, r.VAULT_INPUT_TEXT, r.CONTROL_TEXT)
-        for text in current:
+        for text in (r.CODE_TEXT, r.HUMAN_TEXT, r.CONTROL_TEXT):
             with self.subTest(text=text[:40]):
-                self.assertIn('OS', text)
+                self.assertIn('OM Browser', text)
+                self.assertNotRegex(text, r'\bCE (?!Dev\b)')
+        for text in (r.PASSWORD_TEXT, r.VAULT_INPUT_TEXT):
+            with self.subTest(text=text[:40]):
+                self.assertIn('OM Hermes', text)
+                self.assertIn('OS stores it', text)
                 self.assertNotRegex(text, r'\bCE (?!Dev\b)')
         self.assertTrue(r.SECRET_PLACEHOLDER.startswith('[OS: '))
         self.assertTrue(r.CONFIRM_HEAD.startswith('OS Password Manager: '))
         self.assertEqual(r.LEGACY_CONFIRM_HEAD, 'Password Manager: a Default password change needs your answer')
-        # The base (4.6.124) CODE, HUMAN, PASSWORD and VAULT_INPUT texts, joined by newlines, byte for byte.
-        import hashlib
-        self.assertEqual(hashlib.sha256('\n'.join(r.LEGACY_PROMPT_TEXTS).encode()).hexdigest(),
-                         '9635af3e3e273015dd6d9af82551d17da550d8b9d76a090c56e30b885366e19a')
+        self.assertEqual(r.LEGACY_PROMPT_TEXTS, (
+            'To help you with {task}, {service} is asking for a 2FA code. Please reply to this message with the '
+            'code so I can enter it in OM Browser for you.',
+            'To help you with {task}, {service} needs you in OM Browser: {what}. Take over in the viewer, finish it, '
+            'then tap Done.',
+            'OM Hermes asked to save the {field} of {account} ({service}) in the Password Manager. Reply to '
+            'this message with it: CE stores it and deletes your reply, and Hermes never sees it.',
+            'OM Hermes asked to {vault_op} the value at {account}. Reply to this message with the exact '
+            'value: CE stores it and deletes your reply, and Hermes never sees it.',
+        ))
         self.assertIn('logged out in OM Browser.', r.RETIRED_APPROVAL_TEXT, 'never sent again, so it keeps its bytes')
 
     def test_old_and_new_copies_of_each_prompt_are_known_by_their_text(self):
@@ -4580,7 +4590,7 @@ class LegacyPromptShapeTests(RelayCase):
                     known[text] = self.relay._ce_prompt(self.copy(shown))[0]
                     self.assertTrue(known[text])
                     self.assertFalse(self.relay._ce_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown.replace('CE', 'XE', 1)))[0])
+                    self.assertFalse(self.relay._ce_prompt(self.copy(shown.replace('OM', 'XM', 1)))[0])
             self.assertEqual(known[old], known[new], 'the new wording is exactly as strict as the old')
 
     def test_379_a_real_vault_prompt_is_known_by_its_text_and_another_verb_is_not(self):
@@ -4608,13 +4618,14 @@ class LegacyPromptShapeTests(RelayCase):
         self.assertTrue(self.relay._ce_prompt(self.copy(shown))[0], 'the vault prompt\'s account is any text')
 
     def test_old_and_new_instance_prompts_are_known_by_their_text(self):
-        names = [n for n in r.instances.NAMES if n != r.instances.MAIN.name]
-        self.assertTrue(names)
-        for name in names:
-            for text in (r.CODE_TEXT, r.HUMAN_TEXT, *r.LEGACY_PROMPT_TEXTS[:2]):
-                with self.subTest(name=name, text=text[:60]):
-                    shown = r._titled(text, name).format(**self.LABELS)
-                    self.assertTrue(any(s.fullmatch(shown) for s in r.INSTANCE_PROMPT_SHAPES))
+        name = r.instances.MAIN.name
+        self.assertEqual(r.instances.NAMES, (name,))
+        self.assertEqual(r.INSTANCE_PROMPT_SHAPES, ())
+        for text in (r.CODE_TEXT, r.HUMAN_TEXT, *r.LEGACY_PROMPT_TEXTS[:2]):
+            with self.subTest(name=name, text=text[:60]):
+                self.assertEqual(r._titled(text, name), text)
+                shown = text.format(**self.LABELS)
+                self.assertTrue(any(s.fullmatch(shown) for s in r.PROMPT_SHAPES))
 
     def test_old_and_new_confirmations_are_secret_bearing_and_nothing_looser_is(self):
         tail = '\nOld (current Default):\nx\n' + r.CONFIRM_TAIL
@@ -5238,7 +5249,7 @@ class BrowserSocketTests(AuthCase):
 
     def test_code_notice_refuses_unknown_and_oversized_fields(self):
         relay = self.classified_browser(r.instances.MAIN.controller_context)
-        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u2060separator'}, {'excerpt': 'raw text'},
+        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u200bseparator'}, {'excerpt': 'raw text'},
                        {'text_html': '<b>untrusted</b>'}, {'link': 'https://example.invalid/'},
                        {'origin': '../bad'}, {'request_id': 'z' * 65}, {'kind': 'other'}):
             with self.subTest(fields=fields):
@@ -5670,7 +5681,7 @@ class OriginBoundCodeTests(AuthCase):
     def test_fold_ready_with_port_delivers_hint_privately_deletes_and_sanitizes(self):
         cases = (
             ('fold ready 41993', 41993, 'fold ready'),
-            ('phone ready: 100.64.0.52:42111', 42111, 'phone ready'),
+            ('fold ready: 100.64.0.52:42111', 42111, 'fold ready'),
             ('fold ready port 43222 for #578', 43222, 'fold ready for #578'),
         )
         recorded_work = []
@@ -12670,7 +12681,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(visible['reply_to_message'], anchor)
         # #635 card style: the outcome as the title, sections a blank line apart, one small italic bottom line.
         self.assertEqual(visible['text'], '❌ Failed\n\nWhat Comment on an issue or pull request\n\nWhy ' + verdict
-                         + '\n\nCE Dev Hermes · Changed Tue 18:04')
+                         + '\n\nOM Hermes · Changed Tue 18:04')
         self.assertTrue(sent.fields['text'].endswith('\n\n<i>OM Hermes · Changed Tue 18:04</i>'))
         lines = [line for line in visible['text'].splitlines() if line]
         self.assertFalse(any(line.startswith(('Action', 'Your action', 'Next')) for line in lines))
@@ -12885,7 +12896,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ OS Network · Healthy',
             'All monitored checks pass. Unchanged since Sun 01:14. OS checks every 5 minutes.',
-            '✅ os · Healthy',
+            '✅ forge · Healthy',
             '✅ ce-edge · Healthy',
             'Checked Sun 01:14',
         ])
@@ -12904,7 +12915,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ OS Network · Failing',
             '1 area needs attention. Unchanged since Sun 01:19. OS checks every 5 minutes.',
-            '✅ os · Healthy',
+            '✅ forge · Healthy',
             '❌ ce-edge · Failing · nginx service',
             'Checked Sun 01:19',
         ])

@@ -239,7 +239,7 @@ class WorkspaceTests(unittest.TestCase):
 class AdditionalRegistryTests(unittest.TestCase):
     def test_case_collision_refused(self):
         import ce_projects as w
-        with self.assertRaises(ValueError):w.plan('add-repo','example.com',{'repos':['example.com']})
+        with self.assertRaises(ValueError):w.plan('add-repo','Example.com',{'repos':['example.com']})
 
 
 if __name__ == '__main__':
