@@ -28,6 +28,7 @@ KIT_INPUTS = (
     'lib/ce_telegram_results.py',   # owner words, aliases, quotes and result rendering
     'lib/ce_admin_store.py',        # shared record parsing and digests
     'lib/ce_core.py',               # loaded by the store and shared decision/role helpers
+    'lib/ce_settings.py',           # loaded by ce_core
     'lib/ce_redact.py',             # credential-literal validation
     'lib/ce_decisions.py',          # freshness of an approved ship card (card_view)
     'lib/ce_roles_thin.py',         # Run identifier validation (valid_alias_selection)

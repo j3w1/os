@@ -324,7 +324,7 @@ def _snapshot(script):
         try:
             with zipfile.ZipFile(f, 'w', compression=zipfile.ZIP_DEFLATED) as worker:
                 worker.write(__file__, '__main__.py')
-                for name in ('ce_core', 'ce_browser_instances', 'ce_agents', 'ce_admin_fam_pod', 'ce_redact'):
+                for name in ('ce_core', 'ce_settings', 'ce_browser_instances', 'ce_agents', 'ce_admin_fam_pod', 'ce_redact'):
                     worker.write(source / (name + '.py'), name + '.py')
             f.flush()
             os.fsync(f.fileno())

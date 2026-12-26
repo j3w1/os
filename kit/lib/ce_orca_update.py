@@ -30,7 +30,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 import uuid
 
-from ce_core import (HOME, LOCKS, ORCA_ROOT, ORCA_RUNTIME_ID, VAR, atomic, as_owner, boot_id, capture,
+from ce_core import (DEV_HOST, HOME, LOCKS, ORCA_ROOT, ORCA_RUNTIME_ID, VAR, atomic, as_owner, boot_id, capture,
                      fsync_directory, lock, require_host, uidgid, update_bytes, update_progress)
 from ce_dev.style import echo
 from ce_manage import confirm
@@ -829,7 +829,7 @@ def assert_policy(snapshot, allow_pending=False):
 
 
 def owner_admin():
-    require_host('forge')
+    require_host(DEV_HOST)
     from ce_context import inspect
     ctx = inspect(os.getpid())
     if ctx.get('no_new_privileges') != 0 or '/orca-serve.service' in ctx.get('cgroup', '') or '/ce-agent-' in ctx.get('cgroup', ''):
@@ -844,7 +844,7 @@ GOVR_CGROUP = re.compile(r'/ce\.slice/ce-gov\.slice/ce-govr-[0-9a-f]{12}-[1-9][0
 def governed_admin(cgroup_file=pathlib.Path('/proc/self/cgroup')):
     """A CE root operation unit (ce-govr-*) may update Orca without the DRAINED prompt: its own drain gate
     answers for it. Root, CE's installed code, outside Orca and every worker; nothing else qualifies."""
-    require_host('forge')
+    require_host(DEV_HOST)
     cgroup = ''
     for line in cgroup_file.read_text().splitlines():
         if line.startswith('0::'):

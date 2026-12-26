@@ -873,7 +873,7 @@ class PreanswerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             lib = pathlib.Path(d) / 'kit/lib'
             (lib / 'ce_dev').mkdir(parents=True)
-            for name in ('ce_core.py', 'ce_manage.py', 'ce_browser_instances.py'):
+            for name in ('ce_core.py', 'ce_settings.py', 'ce_manage.py', 'ce_browser_instances.py'):
                 shutil.copy(ROOT / 'kit/lib' / name, lib / name)
             (lib / 'ce_dev/__init__.py').write_text('')
             (lib / 'ce_dev/cli.py').write_text('import json, ce_manage\n'
