@@ -18016,7 +18016,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 # even when the local branch was squash-merged or deleted.
                 own_row = Row('issue-308', 'j3w1/os', worktree='/work/308', branch='orca/issue-308', run='run_308',
                               waits=(Wait('issue-308', 'issue', '#308', T0 - 50),))
-                ctx_own = {'installed': installed_after, 'installed_at': T0 - 10, 'now': T0 + 1, 'closed_issues': {}}
+                ctx_own = {'installed': installed_after, 'dev_at': T0 - 10, 'now': T0 + 1, 'closed_issues': {}}
                 with patch.object(monitor, '_release_wait_branch_landed', return_value=False) as landed:
                     self.assertTrue(monitor._release_wait_ready(native, own_row, ctx_own, epoch, issue_trigger=True))
                 landed.assert_not_called()
