@@ -677,7 +677,6 @@ OPTION_HELP = {
     '--cleanup-window <name>': 'As lead, record disconnected or orphaned panes and missing worker terminals. Leave all panes and dispatches untouched.',
     '--release-window <name>': 'As lead, release only the named Watch freeze.',
     '--waits': 'With start-ready --dry-run, show every open coordinator and the recorded wait or idle finding.',
-    '--after <number>': 'Name the predecessor issue as the verified os lead.',
     '--issue <number>': 'Start one explicit eligible GitHub issue as the verified os lead.',
     '--record': 'Record one annotation-only exceptional seat route bound to an exact GitHub issue in protected OS state.',
     '--seat <id>': 'Exact seat identity for a recorded exception (director, coordinator seat ID, or Analyst seat ID).',
@@ -890,7 +889,7 @@ HELP_OPTIONS = {
     ('tasks', 'add'): ('--branch <branch>', '--branch-prefix <prefix>', '--parent <selector>', '--no-parent',
                        '--display-name <name>'),
     ('tasks', 'remove'): (),
-    ('tasks', 'start-ready'): ('--dry-run', '--waits', '--issue <number>', '--after <number>',
+    ('tasks', 'start-ready'): ('--dry-run', '--waits', '--issue <number>',
                                '--freeze-window <name>', '--cleanup-window <name>', '--release-window <name>'),
     ('tasks', 'resume-stopped'): ('--dry-run', '--objective <id>'),
     ('tasks', 'coordinators', 'resume-all'): ('--dry-run', '--json'),
@@ -1867,7 +1866,7 @@ def examples_for(spec: CommandSpec, role=None) -> tuple:
 
 VALUE_OPTIONS = frozenset({'--instance', '--pid', '--profile', '--from', '--resolver', '--role', '--client-ref',
                            '--expect',
-                           '--device', '--nonce', '--after', '--org-id', '--branch',
+                           '--device', '--nonce', '--org-id', '--branch',
                            '--branch-prefix', '--parent', '--display-name', '--limit', '--project', '--task', '--evidence',
                            '--import', '--target', '--commit', '--only',
                            '--label', '--service', '--username', '--origin', '--login-url', '--auth-method',
@@ -1992,7 +1991,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
                     'options': ('--dry-run', '--waits'), 'effect': START_READY_DRY_RUN_EFFECT}
         if has_issue and not has_dry_run:
             return {'action': '', 'mutates': True, 'gated': False, 'json': False,
-                    'options': ('--issue <number>', '--after <number>'), 'effect': START_READY_ISSUE_EFFECT}
+                    'options': ('--issue <number>',), 'effect': START_READY_ISSUE_EFFECT}
         return {'action': '', 'mutates': True, 'gated': False, 'json': False,
                 'options': HELP_OPTIONS[spec.path], 'effect': spec.summary}
     if spec.path == ('tasks', 'resume-stopped'):

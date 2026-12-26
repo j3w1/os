@@ -31,8 +31,6 @@ WEEK_KEY_RE = re.compile(r'[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])\Z')
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 TURN_PATH = pathlib.Path('/run/ce-admin/om/delivery-turns.json')
 TURN_HISTORY = 64
-CALIBRATION = 'pressure-calibration.json'
-CALIBRATION_BYTES = 8192
 PRESSURE_STATE = 'delivery-pressure.json'
 # Two intervals at the maximum regular ce-monitor.timer cadence.
 PRESSURE_SAMPLE_MAX_GAP = 2 * (270 + 60)
@@ -228,96 +226,6 @@ def complete_pressure(sample):
     return True
 
 
-def _ordinary_gate(receipt, policy, host):
-    if receipt.get('schema') != 'ce-train-timing/v1' or receipt.get('mode') != 'gate' or receipt.get('live') is not False:
-        return None
-    gate = receipt.get('gate')
-    if not isinstance(gate, dict):
-        return None
-    mix, wall = gate.get('test_mix'), gate.get('runner_seconds')
-    if (gate.get('host') != host or gate.get('policy_version') != policy['policy_version']
-            or gate.get('jobs') != policy['train_gate_jobs']
-            or gate.get('chromium_jobs') != policy['train_chromium_jobs']
-            or gate.get('outcome') not in ('passed', 'failed')
-            or not isinstance(mix, str) or re.fullmatch(r'[0-9a-f]{64}', mix) is None
-            or type(wall) not in (int, float) or not math.isfinite(wall) or not 0 < wall <= 7 * 86400):
-        return None
-    return gate
-
-
-def calibration_observation(receipt, policy, host):
-    """Classify a retained gate receipt."""
-    gate = _ordinary_gate(receipt, policy, host)
-    pressure = receipt.get('pressure')
-    if (gate is None or not isinstance(pressure, dict)
-            or not all(complete_pressure(pressure.get(phase)) for phase in ('start', 'finish'))):
-        return None
-    overlap = gate.get('concurrent_work')
-    report = receipt.get('test_report')
-    window = report.get('execution_window') if isinstance(report, dict) else None
-    if (not isinstance(overlap, dict) or overlap.get('source') != 'confirmed_coordinator_turn'
-            or not isinstance(window, dict)):
-        return False
-    boot, start, finish = (window.get(key) for key in ('boot_id', 'started_ns', 'finished_ns'))
-    turn = overlap.get('observed_ns')
-    return (isinstance(boot, str) and bool(boot) and all(type(t) is int for t in (start, finish, turn))
-            and 0 <= start < finish and start <= turn <= finish)
-
-
-def read_calibration(path, *, owner_uid, host, policy):
-    """Read the gate writer's bounded local calibration record."""
-    empty = {'schema': 'ce-delivery-calibration/v1', 'host': host,
-             'policy_version': policy['policy_version'], 'complete_gates': 0,
-             'concurrent_gates': 0, 'counted_attempts': []}
-    try:
-        row = _read_private_json(
-            path, limit=CALIBRATION_BYTES, owner_uid=owner_uid, unsafe_error='Unsafe pressure calibration record',
-        )
-    except FileNotFoundError:
-        return empty
-    if (not isinstance(row, dict) or row.get('schema') != empty['schema'] or row.get('host') != host
-            or type(row.get('policy_version')) is not int
-            or any(type(row.get(key)) is not int or row[key] < 0
-                   for key in ('complete_gates', 'concurrent_gates'))):
-        raise ValueError('Invalid pressure calibration record')
-    if row['policy_version'] != policy['policy_version']:
-        return empty
-    attempts = row.get('counted_attempts')
-    if (row['complete_gates'] > policy['pressure_calibration_gates']
-            or row['concurrent_gates'] > min(row['complete_gates'], policy['pressure_concurrent_gates'])
-            or not isinstance(attempts, list)
-            or not row['complete_gates'] <= len(attempts) <= row['complete_gates'] + row['concurrent_gates']
-            or any(not _attempt_id(attempt) for attempt in attempts) or len(set(attempts)) != len(attempts)):
-        raise ValueError('Invalid pressure calibration counts')
-    return row
-
-
-def _attempt_id(value):
-    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
-
-
-def record_calibration(row, receipt, policy, host):
-    """Count a newly retained receipt once, stopping when calibration is complete."""
-    attempt = receipt.get('attempt')
-    attempts = row['counted_attempts']
-    if not _attempt_id(attempt) or attempt in attempts:
-        return row
-    concurrent = calibration_observation(receipt, policy, host)
-    if concurrent is None:
-        return row
-    complete = min(row['complete_gates'] + 1, policy['pressure_calibration_gates'])
-    overlap = min(row['concurrent_gates'] + concurrent, policy['pressure_concurrent_gates'])
-    if (complete, overlap) == (row['complete_gates'], row['concurrent_gates']):
-        return row
-    return {**row, 'complete_gates': complete, 'concurrent_gates': overlap,
-            'counted_attempts': [*attempts, attempt]}
-
-
-def calibrated(row, policy):
-    return (row['complete_gates'] >= policy['pressure_calibration_gates']
-            and row['concurrent_gates'] >= policy['pressure_concurrent_gates'])
-
-
 def pressure_breaches(sample, policy):
     """Return exceeded PSI limits, or None when the sample is incomplete."""
     if not complete_pressure(sample):
@@ -333,18 +241,15 @@ def pressure_breaches(sample, policy):
     return breaches
 
 
-def pressure_decision(previous, calibration, sample, memory, policy, *, boot_id, now, max_gap):
+def pressure_decision(previous, sample, memory, policy, *, boot_id, now, max_gap):
     """Project a sample at its same-boot monotonic time in seconds. Missing memory is None."""
     # A reboot or interrupted sampling can invalidate a streak, but cannot clear an active hold.
     same_policy = previous.get('policy_version') == policy['policy_version']
     blocked = previous.get('blocked') if same_policy else None
-    phase = 'enforcing' if calibrated(calibration, policy) else 'calibrating'
-    if phase == 'calibrating' and blocked is None:
-        return {}, {'phase': phase, 'available': complete_pressure(sample), 'refusal': None}
     same_boot = same_policy and previous.get('boot_id') == boot_id
     breaches = pressure_breaches(sample, policy)
     if same_boot and now <= previous['observed_at']:
-        return previous, {'phase': phase, 'available': False, 'refusal': blocked}
+        return previous, {'available': False, 'refusal': blocked}
     recent = same_boot and now - previous['observed_at'] <= max_gap
     pending = previous.get('pending', {}) if recent else {}
     healthy_since = previous.get('healthy_since') if recent else None
@@ -368,7 +273,7 @@ def pressure_decision(previous, calibration, sample, memory, policy, *, boot_id,
                 state['blocked'] = None
             else:
                 state['healthy_since'] = since
-    return state, {'phase': phase, 'available': breaches is not None, 'refusal': state['blocked']}
+    return state, {'available': breaches is not None, 'refusal': state['blocked']}
 
 
 def read_pressure_state(dir_fd, owner_uid):
@@ -411,26 +316,20 @@ def _validate_pressure_state(state):
     return state
 
 
-def observe_pressure(dir_fd, owner_uid, *, calibration_path, host, boot_id, policy, write=None, previous=None,
+def observe_pressure(dir_fd, owner_uid, *, boot_id, policy, write=None, previous=None,
                      memory_reader=None, pressure_reader=None, monotonic=None):
     """Sample under the reservation lock. Omit the writer for a read-only observation."""
     if not boot_id:
         raise ValueError('Missing boot identity for delivery pressure')
     if previous is None:
         previous = read_pressure_state(dir_fd, owner_uid)
-    calibration_available = True
-    try:
-        calibration = read_calibration(calibration_path, owner_uid=owner_uid, host=host, policy=policy)
-    except (OSError, ValueError, RecursionError):
-        calibration_available = False
-        calibration = {'complete_gates': 0, 'concurrent_gates': 0}
     try:
         memory = (read_memory if memory_reader is None else memory_reader)()
     except (OSError, ValueError, TypeError):
         memory = None
     now = (time.monotonic if monotonic is None else monotonic)()
     sample = (read_pressure if pressure_reader is None else pressure_reader)()
-    state, result = pressure_decision(previous, calibration, sample, memory, policy,
+    state, result = pressure_decision(previous, sample, memory, policy,
                                       boot_id=boot_id, now=now, max_gap=PRESSURE_SAMPLE_MAX_GAP)
     write_error = None
     if write is not None and state and state != previous:
@@ -441,8 +340,7 @@ def observe_pressure(dir_fd, owner_uid, *, calibration_path, host, boot_id, poli
     if result['refusal'] is None and write_error is not None:
         raise write_error
     braked = {'braked': sample['braked']} if isinstance(sample, dict) and 'braked' in sample else {}
-    return {**result, **braked, 'calibration_available': calibration_available,
-            'complete_gates': calibration['complete_gates'], 'concurrent_gates': calibration['concurrent_gates']}
+    return {**result, **braked}
 
 
 def pressure_witness_stamp(path, *, owner_uid=0):
@@ -519,8 +417,7 @@ def observe_watch_pressure(epoch, deadline_ns, witness_stamp):
                 proposal.update(epoch=epoch, deadline_ns=deadline_ns, directory=_directory_identity(directory_fd, owner),
                                 prior=_pressure_digest(previous), state=state)
 
-            result = observe_pressure(fd, owner, calibration_path=env.resolved_calibration_path(),
-                                      host=os.uname().nodename, boot_id=core.boot_id(), policy=read_policy(),
+            result = observe_pressure(fd, owner, boot_id=core.boot_id(), policy=read_policy(),
                                       write=propose, previous=previous)
             active()
             return {**result, 'proposal': proposal or None}
