@@ -1,0 +1,176 @@
+name: Ship
+# Promote a verified v0.6.N pre-release to Latest and write release notes in the
+# agreed order: link to the version before, headline, new, fixes by topic, then
+# every pull request with author and number. Rebuilds and installs nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Pre-release tag to ship (e.g. v0.6.630; leave blank for the sole open pre-release)
+        required: false
+        type: string
+        default: ''
+      headline:
+        description: Optional plain-English headline for the release notes
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ship
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Verify pre-release provenance and render notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      tag: ${{ steps.select.outputs.tag }}
+      version: ${{ steps.select.outputs.version }}
+      asset: ${{ steps.select.outputs.asset }}
+      commit: ${{ steps.select.outputs.commit }}
+      prev_tag: ${{ steps.select.outputs.prev_tag }}
+      notes_sha256: ${{ steps.notes.outputs.notes_sha256 }}
+    steps:
+      - name: Require dispatch from main
+        env:
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+            echo "::error::Ship must be dispatched from main (got ${CURRENT_REF})."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Select and validate open pre-release
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 tools/build-release.py select-ship \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$INPUT_TAG" \
+            --require-main-ref \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Verify pre-release archive and GitHub build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ steps.select.outputs.tag }}
+          VERSION: ${{ steps.select.outputs.version }}
+          ASSET: ${{ steps.select.outputs.asset }}
+          COMMIT: ${{ steps.select.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/check"
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$ASSET" \
+            --dir "$RUNNER_TEMP/check"
+          tarball="$RUNNER_TEMP/check/${ASSET}"
+          gh attestation verify "$tarball" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cut-release.yml" \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+          python3 tools/build-release.py verify-archive \
+            --archive "$tarball" \
+            --expected-version "$VERSION" \
+            --expected-commit "$COMMIT"
+      - name: Render release notes in the agreed order
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ steps.select.outputs.tag }}
+          PREV_TAG: ${{ steps.select.outputs.prev_tag }}
+          COMMIT: ${{ steps.select.outputs.commit }}
+          INPUT_HEADLINE: ${{ inputs.headline }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/notes"
+          python3 tools/build-release.py render-notes \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --prev-tag "$PREV_TAG" \
+            --commit "$COMMIT" \
+            --headline "$INPUT_HEADLINE" \
+            --out "$RUNNER_TEMP/notes/release-notes.md" \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  ship:
+    name: Promote pre-release to Latest and publish notes
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Require dispatch from main
+        env:
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+            echo "::error::Ship promotion requires refs/heads/main (got ${CURRENT_REF})."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+      - name: Promote pre-release to Latest with verified notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          ASSET: ${{ needs.prepare.outputs.asset }}
+          EXPECTED_NOTES_SHA256: ${{ needs.prepare.outputs.notes_sha256 }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes/release-notes.md"
+          actual=$(sha256sum "$notes" | awk '{print $1}')
+          if [ "$actual" != "$EXPECTED_NOTES_SHA256" ]; then
+            echo "::error::Release notes digest mismatch: expected ${EXPECTED_NOTES_SHA256}, got ${actual}."
+            exit 1
+          fi
+          gh release edit "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease=false \
+            --latest \
+            --notes-file "$notes"
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,isLatest,assets --jq '[.isDraft, .isPrerelease, .isLatest, ([.assets[].name] | join(","))] | join("|")')
+          if [ "$state" != "false|false|true|${ASSET}" ]; then
+            echo "::error::Unexpected release state after Ship for ${TAG}: ${state}"
+            exit 1
+          fi
