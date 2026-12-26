@@ -740,7 +740,7 @@ class DeliveryPolicyTests(unittest.TestCase):
             for retired in ('hosted_nightly_cron', 'hosted_weekly_cron', 'hosted_shard_seconds', 'hosted_max_shards',
                             'train_focus_jobs', 'train_focus_jobs_free', 'pin_jobs', 'coordinator_initial_cap',
                             'coordinator_staged_cap', 'coordinator_step', 'stage_healthy_gates', 'slowdown_window_gates',
-                            'slowdown_percent_of_baseline'):
+                            'slowdown_percent_of_baseline', 'pressure_calibration_gates', 'pressure_concurrent_gates'):
                 self.assertNotIn(retired, reviewed)
                 with self.subTest(retired=retired):
                     candidate.write_text(json.dumps({**reviewed, retired: '17 4 * * 1'}))

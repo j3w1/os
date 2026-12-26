@@ -17019,7 +17019,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch']}
 
             with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 5000)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value=frozenset()),
                   patch('ce_pod_reads.objective_title_context', return_value=(None, 9539))):
                 context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
                 stale = ([] if context['rows'] is None else
@@ -17158,7 +17157,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                         waits=tuple(Wait(name, 'release', value, when) for value, when, since in waits if since <= step))]
                     with (patch.object(monitor, '_dev_release_for_waits', return_value=(
                               {'version': version, 'source_commit': 'a' * 40}, at)),
-                          patch.object(monitor, '_shipped_wait_issues', return_value=frozenset()),
                           patch.object(monitor, '_release_wait_recipient', return_value=True),
                           patch.object(monitor, '_idle_wait_observation', return_value={}),
                           patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
@@ -17210,7 +17208,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                         'closedAt': mon.iso(T0 - 100) if closed else None}).encode(), b''
                     with (patch.object(monitor, '_dev_release_for_waits', return_value=(
                               {'version': version, 'source_commit': 'a' * 40}, T0 - 5000 + step)),
-                          patch.object(monitor, '_shipped_wait_issues', return_value=frozenset(shipped)),
+                          patch.object(monitor, '_release_issue_live',
+                                       side_effect=lambda _n, _r, num, _c: num in shipped),
                           patch.object(monitor, '_release_wait_recipient', return_value=True),
                           patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
                           patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
@@ -17256,7 +17255,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch'],
             })
             with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 100)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value=set()),
                   patch.object(monitor, '_release_wait_recipient', return_value=True),
                   patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
                   patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
@@ -17311,7 +17309,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch']}
 
             with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 5000)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value=frozenset()),
                   patch('ce_pod_reads.objective_title_context', return_value=(None, 9539))):
                 context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
                 stale = ([] if context['rows'] is None else
@@ -17399,7 +17396,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1]))),
                   patch.object(monitor, '_dev_os_lead_run', return_value='run_lead'),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value={861, 862}),
+                  patch.object(monitor, '_release_issue_live',
+                               side_effect=lambda _n, _r, num, _c: num in {861, 862}),
                   patch.object(monitor, '_release_wait_branch_landed',
                                side_effect=lambda native, row, installed: row.objective == 'issue-861'),
                   patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
@@ -17532,59 +17530,26 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             with self.subTest(bad_row=bad_row):
                 snap = {'ok': True, 'observed_at': T0, 'omitted': 0, 'rows': [bad_row]}
                 self.assertFalse(queue_complete(snap, T0))
-                row = Row('issue-1177', repo, waits=(Wait('issue-1177', 'release', 'train', T0 - 60),))
-                self.assertEqual(
-                    stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
-                                  candidates={}, candidates_complete=queue_complete(snap, T0),
-                                  release_landed=lambda *_: False),
-                    [],
-                )
+        # Retired wait words ('train', 'edge') are unconditionally unreadable regardless of queue or landing state.
         for target in ('train', 'edge'):
             with self.subTest(target=target):
                 row = Row('issue-1177', repo, waits=(Wait('issue-1177', 'release', target, T0 - 60),))
-                # Default (candidates_complete=False) fails closed when snapshot completeness is unknown.
+                expected = [{'repository': repo, 'objective': 'issue-1177', 'reasons': ['unreadable']}]
                 self.assertEqual(
                     stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None, candidates={}),
-                    [],
+                    expected,
                 )
-                # Missing landing evidence (release_landed=None) fails closed even with complete queue.
-                self.assertEqual(
-                    stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
-                                  candidates={}, candidates_complete=True),
-                    [],
-                )
-                # Landed or unreadable landing proof fails closed (no false unreadable).
-                for landed in (True, None):
-                    self.assertEqual(
-                        stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
-                                      candidates={}, candidates_complete=True, release_landed=lambda *_: landed),
-                        [],
-                    )
-                # Recently met wait (<30m ago) is not flagged unreadable even if absent from queue.
-                older = Row('issue-1177', repo, waits=(Wait('issue-1177', 'release', target, T0 - 3600),))
-                self.assertEqual(
-                    stale_entries([older], T0, met_at=lambda *_: T0 - 20, owner_warning=lambda *_: None,
-                                  candidates={}, candidates_complete=True, release_landed=lambda *_: False),
-                    [],
-                )
-                # Complete queue + explicit unlanded proof -> unreadable.
-                self.assertEqual(
-                    stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
-                                  candidates={}, candidates_complete=True, release_landed=lambda *_: False),
-                    [{'repository': repo, 'objective': 'issue-1177', 'reasons': ['unreadable']}],
-                )
-                # Accepted candidate in the release queue is unchanged.
                 self.assertEqual(
                     stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
                                   candidates={(repo, 'issue-1177'): T0 - 60}, candidates_complete=True,
-                                  release_landed=lambda *_: False),
-                    [],
+                                  release_landed=lambda *_: True),
+                    expected,
                 )
                 self.assertEqual(
                     stale_entries([row], T0, met_at=lambda *_: None, owner_warning=lambda *_: None,
                                   candidates={(repo, 'issue-1177'): T0 - 7201}, candidates_complete=True,
                                   release_landed=lambda *_: False),
-                    [{'repository': repo, 'objective': 'issue-1177', 'reasons': ['candidate']}],
+                    [{'repository': repo, 'objective': 'issue-1177', 'reasons': ['candidate', 'unreadable']}],
                 )
 
     def test_unready_episode_is_dated_once_until_the_issue_becomes_ready(self):
@@ -17604,7 +17569,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
         repo, slug = 'j3w1--os', 'j3w1/os'
         quiet = Row('issue-876', repo, worktree='/fixture/quiet', branch='orca/landed', run='run_quiet',
-                    waits=(Wait('issue-876', 'release', 'train', T0 - 7200),))
+                    waits=(Wait('issue-876', 'release', '#876', T0 - 7200),))
         stopped = Row('issue-881', repo, waits=(Wait('issue-881', 'release', '#877', T0 - 7200),
                                                Wait('issue-881', 'issue', 'j3w1/os#878', T0 - 7200)))
         native = Mock()
@@ -17625,11 +17590,10 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             }) + b'\n')
             with (patch.dict(os.environ, {'POD_STATE_HOME': tmp}),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 4000)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value={876, 877, 878}),
-                  patch.object(monitor, '_release_wait_git', return_value=(0, b'', b'')) as git):
+                  patch.object(monitor, '_release_issue_live',
+                               side_effect=lambda _n, _r, num, _c: num in {876, 877, 878})):
                 context, report = monitor.release_wait_watch(native, watch, Mock(), Mock(), T0, {'run_quiet'})
                 actual = monitor._stale_waits(native, watch, context, T0, monitor.store.state()['epoch'])
-            git.assert_called_once_with(native, 'merge-base', '--is-ancestor', 'refs/heads/orca/landed', 'a' * 40)
         self.assertEqual(report['eligible'], [])
         native.orca.assert_not_called()
         self.assertEqual(actual, [
@@ -17656,7 +17620,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 monitor = self._monitor(tmp)
                 native = Mock()
                 recipient = Row(objective, 'j3w1/os', worktree=tmp, branch='orca/waits',
-                                run='run_fixture', waits=(Wait(objective, 'release', 'train', T0 - 50),))
+                                run='run_fixture', waits=(Wait(objective, 'release', installed['version'], T0 - 50),))
                 native.pod_objectives.return_value = [recipient]
                 native.orca.return_value = {'ok': True, 'result': {'state': 'pending'}}
                 mon.watch_change(monitor.store, lambda w: w['seen'].update({'release-wait-active': T0}), T0)
@@ -17665,7 +17629,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                       patch.object(fam, 'send_to_run', return_value=dev_send) as send,
                       patch('ce_pod_reads.objective_title_context', return_value=(None, 876)),
                       patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
-                      patch.object(monitor, '_shipped_wait_issues', return_value={876}),
+                      patch.object(monitor, '_release_issue_live', return_value=True),
                       patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
                       patch.object(monitor, '_release_wait_branch_landed', return_value=True),
                       patch.object(monitor, '_release_wait_recipient', return_value=True),
@@ -17841,7 +17805,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1]))),
                   patch.object(monitor, '_release_wait_issue_unheld', side_effect=lambda n, r, i: i != 726),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
-                  patch.object(monitor, '_shipped_wait_issues', return_value={964, 983}),
+                  patch.object(monitor, '_release_issue_live',
+                               side_effect=lambda _n, _r, num, _c: num in {964, 983}),
                   patch.object(monitor, '_release_wait_recipient', return_value=True),
                   patch.object(monitor, 'director_launch_watch')):
                 self.assertFalse(monitor.activate_release_wakes(version, T0))
@@ -17849,7 +17814,11 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 report = watch['release_waits']
                 self.assertEqual(report['mode'], 'list-only')
                 self.assertEqual({item['objective'] for item in report['eligible']},
-                                 {'issue-831', 'issue-860', 'issue-845', 'issue-964', 'issue-983'})
+                                 {'issue-831', 'issue-860', 'issue-845', 'issue-983'})
+                self.assertEqual(report.get('unproved'), [{
+                    'repository': repo, 'objective': 'issue-964', 'wait': 'release:train',
+                    'reason': 'this kind of wait no longer exists; clear it',
+                }])
                 send.assert_not_called()
                 st.write_atomic(monitor.state_path, st.canonical({'schema': mon.SCHEMA, 'watch': watch}))
                 self.assertFalse(monitor.activate_release_wakes('5.0.311', T0))
@@ -17864,10 +17833,137 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     return {'state': 'verified', 'message': 'msg_ok'}
 
                 send.side_effect = send_or_retry
-                self.assertEqual(monitor.watch(T0 + 1)['mailed'], 4)
+                self.assertEqual(monitor.watch(T0 + 1)['mailed'], 3)
                 self.assertEqual(monitor.watch(T0 + 2)['mailed'], 1)
                 self.assertEqual(attempts, [attempts[0]] * 2)
                 self.assertEqual(monitor.watch(T0 + 3)['mailed'], 0)
+
+    def test_release_issue_and_commit_waits_wake_when_installed_commit_contains_merge(self):
+        from ce_pod_reads import Row, Wait
+        from ce_release_waits import CLOSED_WITHOUT_MERGE_REASON, RETIRED_RELEASE_WAIT_REASON
+
+        installed_before = {'version': '5.0.500', 'source_commit': '1' * 40}
+        installed_after = {'version': '5.0.501', 'source_commit': '2' * 40}
+        merge_pr = '3' * 40
+        named_commit = '4' * 12
+        missing_commit = '5' * 40
+        graphql_calls = []
+
+        def graphql_issue(num):
+            if num == 201:
+                return {
+                    'number': 201, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                    'timelineItems': {'nodes': [{'closer': {
+                        '__typename': 'PullRequest', 'merged': True,
+                        'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': 'j3w1/os'},
+                    }}]},
+                }
+            if num == 202:
+                return {
+                    'number': 202, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                        {'merged': True, 'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                    ]},
+                    'timelineItems': {'nodes': [{'closer': None}]},
+                }
+            if num == 203:
+                return {
+                    'number': 203, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                    'timelineItems': {'nodes': [{'closer': None}]},
+                }
+            if num == 204:
+                return {
+                    'number': 204, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                    'timelineItems': {'nodes': [{'closer': {
+                        '__typename': 'Commit', 'oid': missing_commit, 'repository': {'nameWithOwner': 'j3w1/os'},
+                    }}]},
+                }
+            raise AssertionError(num)
+
+        def call(argv, **_):
+            if argv[:3] == ['gh', 'api', 'graphql']:
+                num = int(next(a for a in argv if a.startswith('number=')).split('=', 1)[1])
+                graphql_calls.append(num)
+                return 0, json.dumps({'data': {'repository': {'issue': graphql_issue(num)}}}).encode(), b''
+            if 'merge-base' in argv and '--is-ancestor' in argv:
+                idx = argv.index('--is-ancestor')
+                target_sha, installed_sha = argv[idx + 1], argv[idx + 2]
+                if target_sha == missing_commit:
+                    return 128, b'', b'fatal: Not a valid object name'
+                if target_sha in (merge_pr, named_commit):
+                    return (0 if installed_sha == installed_after['source_commit'] else 1), b'', b''
+                return 128, b'', b'unknown'
+            if argv[:3] == ['gh', 'issue', 'view']:
+                return 0, json.dumps({'number': int(argv[3]), 'labels': []}).encode(), b''
+            raise AssertionError(argv)
+
+        rows = [
+            Row('issue-301', 'j3w1/os', worktree='/work/301', run='run_301',
+                waits=(Wait('issue-301', 'release', '#201', T0 - 50),)),
+            Row('issue-302', 'j3w1/os', worktree='/work/302', run='run_302',
+                waits=(Wait('issue-302', 'release', '#202', T0 - 50),)),
+            Row('issue-303', 'j3w1/os', worktree='/work/303', run='run_303',
+                waits=(Wait('issue-303', 'release', named_commit, T0 - 50),)),
+            Row('issue-304', 'j3w1/os', worktree='/work/304', run='run_304',
+                waits=(Wait('issue-304', 'release', '#203', T0 - 50),)),
+            Row('issue-305', 'j3w1/os', worktree='/work/305', run='run_305',
+                waits=(Wait('issue-305', 'release', '#204', T0 - 50),)),
+            Row('issue-306', 'j3w1/os', worktree='/work/306', run='run_306',
+                waits=(Wait('issue-306', 'release', 'edge', T0 - 50),)),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = self._monitor(tmp)
+            native = Mock(call=Mock(side_effect=call))
+            native.pod_objectives.return_value = rows
+            watch = {'seen': {'release-wait-active': T0 - 9000}, 'rows': {}}
+            epoch = monitor.store.state()['epoch']
+
+            def save(section, key, value=None, **_):
+                watch[section][key] = value
+
+            def letter(run, subject, body, **_):
+                return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': epoch}
+
+            with (patch.object(monitor, '_release_wait_recipient', return_value=True),
+                  patch.object(monitor, '_idle_wait_observation', return_value={}),
+                  patch('ce_pod_reads.objective_title_context',
+                        side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1])))):
+                # Before the installed commit contains the merge: nobody wakes; unproved waits report why.
+                with patch.object(monitor, '_dev_release_for_waits', return_value=(installed_before, T0 - 20)):
+                    ctx_before, rep_before = monitor.release_wait_watch(native, watch, save, letter, T0, set())
+                self.assertEqual(rep_before['eligible'], [])
+                self.assertEqual(watch['rows'], {})
+                unproved_before = {item['objective']: item['reason'] for item in rep_before['unproved']}
+                self.assertEqual(unproved_before, {
+                    'issue-304': CLOSED_WITHOUT_MERGE_REASON,
+                    'issue-305': 'release_commit_unproved',
+                    'issue-306': RETIRED_RELEASE_WAIT_REASON,
+                })
+                # Each waited issue was read via GraphQL at most once in the pass.
+                for num in (201, 202, 203, 204):
+                    self.assertEqual(graphql_calls.count(num), 1)
+                stale_before = {e['objective']: e['reasons']
+                                for e in monitor._stale_waits(native, watch, ctx_before, T0, epoch)}
+                self.assertEqual(stale_before, {
+                    'issue-304': ['unreadable'],
+                    'issue-305': ['unreadable'],
+                    'issue-306': ['unreadable'],
+                })
+
+                # After the installed commit contains the merge: both issue waits and commit wait wake once!
+                with patch.object(monitor, '_dev_release_for_waits', return_value=(installed_after, T0 - 10)):
+                    ctx_after, rep_after = monitor.release_wait_watch(native, watch, save, letter, T0 + 1, set())
+                    self.assertEqual(
+                        {item['objective'] for item in rep_after['eligible']},
+                        {'issue-301', 'issue-302', 'issue-303'},
+                    )
+                    self.assertEqual({row['to'] for row in watch['rows'].values()},
+                                     {'run:run_301', 'run:run_302', 'run:run_303'})
+                    for row in watch['rows'].values():
+                        self.assertTrue(monitor._release_wait_still_valid(native, row, ctx_after, T0 + 1))
                 self.assertEqual({call.args[1] for call in send.call_args_list},
                                  {'run:run_831', 'run:run_860', 'run:run_845', 'run:run_964', 'run:run_983'})
                 for call in send.call_args_list:

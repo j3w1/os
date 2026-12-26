@@ -134,7 +134,6 @@ class StartReadyEnv:
     memory_reader: Callable[[], tuple[int, int | None]] | None = None
     pressure_reader: Callable[[], dict[str, Any]] | None = None
     monotonic: Callable[[], float] | None = None
-    calibration_path: pathlib.Path | None = None
     host: str | None = None
     verify_lead: Callable[[str], str] | None = None
     launch_coordinator: Callable[..., dict[str, Any]] | None = None
@@ -143,7 +142,6 @@ class StartReadyEnv:
     receipt_checker: Callable[[dict[str, Any], dict[str, dict[str, Any]]], bool] | None = None
     orca_db: pathlib.Path | None = None
     git_head_info: Callable[[str], tuple[str, float] | None] | None = None
-    installed_issues_reader: Callable[[], set[int] | None] | None = None
     watch_reservation: bool = False
 
     def resolved_pod_objectives_dir(self) -> pathlib.Path:
@@ -172,14 +170,6 @@ class StartReadyEnv:
         if self.orca_db is not None:
             return pathlib.Path(self.orca_db)
         return c.HOME / '.config' / 'orca' / 'orchestration.db'
-
-    def resolved_calibration_path(self) -> pathlib.Path:
-        if self.calibration_path is not None:
-            return pathlib.Path(self.calibration_path)
-        if self.state_dir is not None:
-            return pathlib.Path(self.state_dir) / admission.CALIBRATION
-        return c.STATE / 'release-queue-gates' / admission.CALIBRATION
-
 
     def current_host(self) -> str:
         return os.uname().nodename if self.host is None else str(self.host)
@@ -631,13 +621,7 @@ def _list_open_github_issues(env: StartReadyEnv, *, issue_cache=None) -> list[di
         })
 
     by_number = {row['number']: row for row in issues}
-    from functools import cache
-    from ce_work_overlap import install_blocker, shipped_issues
-
-    @cache
-    def installed():
-        reader = env.installed_issues_reader
-        return reader() if reader else shipped_issues(c.HOME / 'dev' / env.project, env.repo_slug)
+    from ce_work_overlap import dependency_blocker
 
     def parent(number):
         if number not in by_number:
@@ -645,7 +629,7 @@ def _list_open_github_issues(env: StartReadyEnv, *, issue_cache=None) -> list[di
         return by_number[number]
 
     for row in issues:
-        row['blocker'] = install_blocker(row, installed)
+        row['blocker'] = dependency_blocker(row)
         if READY_LABEL in row['labels']:
             row['priority'] = priority.resolve(row, env.repo_slug, parent)
     issues.sort(key=priority.key)
@@ -1162,7 +1146,6 @@ _HELD_NON_START_CODES = frozenset({
 
 _UNRESOLVED_BLOCKER_CODES = {
     'issue dependencies unavailable': 'issue_dependencies_unavailable',
-    'installed release evidence unavailable': 'installed_release_evidence_unavailable',
 }
 
 
@@ -1983,7 +1966,6 @@ PRESSURE_REFUSALS = frozenset({
     'pressure_workload_memory_full',
     'pressure_workload_io_full',
     'pressure_state_unreadable',
-    'pressure_calibration_unreadable',
 })
 PREPARED_REFUSALS = MEMORY_REFUSALS | PRESSURE_REFUSALS | {
     'window_frozen', 'window_unreadable',
@@ -2033,8 +2015,6 @@ def _check_pressure(env, *, dir_fd=None, policy=None, read_only=False):
         writer = _write_state_json if (dir_fd is not None and not read_only) else None
         result = admission.observe_pressure(
             fd, owner_uid,
-            calibration_path=env.resolved_calibration_path(),
-            host=env.current_host(),
             boot_id=env.current_boot_id(),
             policy=policy,
             write=writer,
@@ -2058,11 +2038,6 @@ def _check_pressure(env, *, dir_fd=None, policy=None, read_only=False):
             refusal['code'],
             f"Delivery pressure hold active ({refusal['code']}: {refusal['observed']}% >= {refusal['limit']}%).",
             dict(refusal),
-        )
-    if not result.get('calibration_available', True):
-        raise StartReadyRefused(
-            'pressure_calibration_unreadable',
-            'Delivery pressure calibration record is unreadable or unsafe.',
         )
     return result
 
@@ -2405,11 +2380,8 @@ def _unready_issues_with_completeness(env):
     seated = _seated_issue_reasons(env, inspect_nums, local_run_records=True) if inspect_nums else {}
     incomplete = any(row['number'] not in seated for row in incomplete_candidates)
     items = [
-        *({'number': row['number'], 'title': issue_display_name(row['number'], row['title'])}
-          for row in candidates if row['number'] not in seated),
-        *({'number': row['number'], 'title': issue_display_name(row['number'], row['title']),
-           'blocker': row['blocker']} for row in rows
-          if str(row.get('blocker', '')).startswith('closed blocker #')),
+        {'number': row['number'], 'title': issue_display_name(row['number'], row['title'])}
+        for row in candidates if row['number'] not in seated
     ]
     return items, incomplete
 

@@ -1774,8 +1774,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         env, _, launcher = self._build_env(
             gh_issues=[issue], launcher_return={'ok': True, 'terminal': terminal},
         )
-        shipped = set()
-        env.installed_issues_reader = lambda: shipped
         store = MagicMock()
         store.state.return_value = {'setup': True, 'mode': 'normal', 'epoch': 8}
         store.foreign.return_value = False
@@ -1802,12 +1800,42 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             add.assert_not_called()
             launcher.assert_not_called()
             dependency['state'] = 'CLOSED'
-            self.assertEqual(watch._watch_start_ready(8), {'ok': True, 'state': 'none'})
-            add.assert_not_called()
-            shipped.add(949)
             self.assertEqual(watch._watch_start_ready(8), started)
-        self.assertEqual(unit.call_count, 4)
+        self.assertEqual(unit.call_count, 3)
         self.assertTrue(launcher.call_args.kwargs['prepare_only'])
+
+    def test_closed_blocker_can_start_while_open_and_unreadable_blockers_refuse(self):
+        import ce_worktree
+
+        closed_issue = _gh_issue(951, 'Closed blocker can start', ['ready'])
+        closed_issue['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 950, 'state': 'CLOSED'}]}
+        open_issue = _gh_issue(952, 'Open blocker stays blocked', ['ready'])
+        open_issue['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 950, 'state': 'OPEN'}]}
+        truncated_issue = _gh_issue(953, 'Truncated blocker refuses', ['ready'])
+        truncated_issue['blockedBy'] = {'totalCount': 2, 'nodes': [{'number': 950, 'state': 'CLOSED'}]}
+        bad_state_issue = _gh_issue(954, 'Unknown blocker state refuses', ['ready'])
+        bad_state_issue['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 950, 'state': 'UNKNOWN'}]}
+
+        env, _, _ = self._build_env(gh_issues=[closed_issue, open_issue, truncated_issue, bad_state_issue])
+        selection = start_ready.select_ready_issues(env=env)
+        self.assertEqual([item['number'] for item in selection['eligible']], [951])
+        excluded = {item['number']: item['reason'] for item in selection['excluded']}
+        self.assertEqual(excluded[952], 'blocked on #950')
+        self.assertEqual(excluded[953], 'issue dependencies unavailable')
+        self.assertEqual(excluded[954], 'issue dependencies unavailable')
+
+        # Worktree creation (`omctl tasks add`) applies the same rule: closed allows, open/unreadable refuse.
+        with patch('ce_priority.read_issue', return_value=closed_issue):
+            ce_worktree._check_issue_overlap('os', 'issue-951', None, 'main')
+        for bad_row, expected in (
+            (open_issue, 'blocked on #950'),
+            (truncated_issue, 'issue dependencies unavailable'),
+            (bad_state_issue, 'issue dependencies unavailable'),
+            ({**closed_issue, 'blockedBy': 'corrupt'}, 'issue dependencies unavailable'),
+        ):
+            with self.subTest(expected=expected), patch('ce_priority.read_issue', return_value=bad_row):
+                with self.assertRaisesRegex(ValueError, expected):
+                    ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}", None, 'main')
 
     def test_unready_observation_excludes_held_blocked_ready_and_seated_issues(self):
         import sqlite3
@@ -4141,8 +4169,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_calibrated_pressure_enforcement_recovery_and_dry_run_read_only(self):
         gib = start_ready.admission.GIB
-        policy = start_ready._POLICY
-        host = os.uname().nodename
         healthy_psi = {
             scope: {resource: {'some': 0.0, 'full': 0.0} for resource in ('memory', 'io')}
             for scope in ('host', 'workload')
@@ -4153,14 +4179,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         }
         mono = [100.0]
         psi_now = [high_psi]
-        cal_path = self.state_dir / start_ready.admission.CALIBRATION
 
         def make_env(mem, *, load=(30.0, 24)):
             env, _, launcher = self._build_env(load_reading=load, memory_reading=mem)
-            env.calibration_path = cal_path
             env.pressure_reader = lambda: psi_now[0]
             env.monotonic = lambda: mono[0]
-            env.host = host
             return env, launcher
 
         def reset_issue_896():
@@ -4173,29 +4196,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             if wt.exists():
                 shutil.rmtree(wt)
 
-        # 1. Gates 1..10 (uncalibrated): monitor-only PSI + high CPU load >= 24 MUST admit!
-        env_cal, launcher_cal = make_env((20 * gib, 12 * gib), load=(32.0, 24))
-        code, res = start_ready.run_start_issue(896, env=env_cal)
-        self.assertEqual(code, 0, res)
-        self.assertEqual(res['load']['load_1m'], 32.0)
-        launcher_cal.assert_called_once()
-        reset_issue_896()
-
-        # 2. Write complete calibration (10 complete gates, 3 concurrent).
-        cal_doc = {
-            'schema': 'ce-delivery-calibration/v1', 'host': host,
-            'policy_version': policy['policy_version'],
-            'complete_gates': policy['pressure_calibration_gates'],
-            'concurrent_gates': policy['pressure_concurrent_gates'],
-            'counted_attempts': [f'{i:032x}' for i in range(1, policy['pressure_calibration_gates'] + 1)],
-        }
-        cal_path.write_text(json.dumps(cal_doc))
-        cal_path.chmod(0o600)
-
-        # First breach observation at t=100s records pending pressure, still admits.
-        env1, launcher1 = make_env((20 * gib, 12 * gib))
+        # First breach observation on a new install at t=100s records pending pressure and admits (CPU load stays advisory).
+        env1, launcher1 = make_env((20 * gib, 12 * gib), load=(32.0, 24))
         code1, res1 = start_ready.run_start_issue(896, env=env1)
         self.assertEqual(code1, 0, res1)
+        self.assertEqual(res1['load']['load_1m'], 32.0)
+        launcher1.assert_called_once()
         reset_issue_896()
         pstate_path = self.state_dir / start_ready.admission.PRESSURE_STATE
         self.assertTrue(pstate_path.exists())
@@ -4279,17 +4285,21 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         probe_d = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_deps)
         self.assertEqual(probe_d['queue_state'], 'unavailable')
 
-        # 3. Missing installed release evidence for closed blocker -> unavailable (NEVER empty!).
-        closed_dep = _gh_issue(932, 'Closed dep missing installed evidence', ['ready'])
-        closed_dep['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 500, 'state': 'CLOSED'}]}
-        env_inst, _, _ = self._build_env(gh_issues=[closed_dep], quota_snapshot=_healthy_quota_snap(now=ts + 120))
-        env_inst.installed_issues_reader = lambda: None
+        # 3. Unreadable blocker state -> unavailable (NEVER empty!), while a closed blocker is eligible.
+        bad_state = _gh_issue(932, 'Unreadable blocker state', ['ready'])
+        bad_state['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 500, 'state': 'UNKNOWN'}]}
+        env_inst, _, _ = self._build_env(gh_issues=[bad_state], quota_snapshot=_healthy_quota_snap(now=ts + 120))
         env_inst.now = ts + 120
         code_i, res_i = start_ready.prepare_watch_start(self.lead_run, env=env_inst, include_queue_state=True)
         self.assertEqual(code_i, 0)
         self.assertEqual(res_i['queue_state'], 'unavailable')
         probe_i = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_inst)
         self.assertEqual(probe_i['queue_state'], 'unavailable')
+
+        closed_dep = _gh_issue(934, 'Closed dep is eligible', ['ready'])
+        closed_dep['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 500, 'state': 'CLOSED'}]}
+        env_ok, _, _ = self._build_env(gh_issues=[closed_dep], quota_snapshot=_healthy_quota_snap(now=ts + 120))
+        self.assertEqual([item['number'] for item in start_ready.select_ready_issues(env=env_ok)['eligible']], [934])
 
     def test_a5_11_pod_implement_held_classifies_as_held_without_weekly_gap(self):
         ts = 1_796_788_800.0

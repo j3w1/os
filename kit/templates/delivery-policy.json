@@ -9,8 +9,6 @@
   "host_memory_resume_gib": 16,
   "workload_memory_floor_gib": 8,
   "workload_memory_resume_gib": 10,
-  "pressure_calibration_gates": 10,
-  "pressure_concurrent_gates": 3,
   "memory_some_avg10_percent": 1,
   "memory_full_avg10_percent": 0.1,
   "io_full_avg10_percent": 2,

@@ -991,7 +991,7 @@ def _check_issue_overlap(project, task, after, base):
     if ((project == 'os' and ce_priority.hold_or_wait_labels(row.get('labels', ())))
             or (set(ce_priority.label_names(row)) & {'on-hold:j3w1', 'parked'})):
         raise ValueError(f'Issue #{issue} is on hold.')
-    if blocker := overlap.install_blocker(row, lambda: overlap.shipped_issues(roots(project)[0], repo)):
+    if blocker := overlap.dependency_blocker(row):
         raise ValueError(f'Issue #{issue} is {blocker}.')
     pin = None
     if after is not None:

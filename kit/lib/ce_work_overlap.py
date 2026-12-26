@@ -129,26 +129,24 @@ def overlap_report(repo, parent, repository):
     return report
 
 
-def install_blocker(issue, installed_issues):
-    """GitHub closure and an immutable installed release must both prove a blocker met."""
+def dependency_blocker(issue):
+    """A closed GitHub blocker is enough to start from main; open, incomplete or unreadable blockers refuse."""
     import ce_priority
 
-    if blocker := ce_priority.blocker(issue):
-        return blocker
     dependencies = issue.get('blockedBy')
-    nodes = dependencies.get('nodes') if isinstance(dependencies, dict) else None
-    if not nodes:
+    if dependencies is None:
         return None
-    shipped = installed_issues()
-    if shipped is None:
-        return 'installed release evidence unavailable'
-    return next((f"closed blocker #{node['number']} has no installed release evidence"
-                 for node in nodes if node['number'] not in shipped), None)
-
-
-def shipped_issues(repo, repository):
-    # A checkout does not prove which issues were installed.
-    return None
+    if not isinstance(dependencies, dict):
+        return 'issue dependencies unavailable'
+    nodes = dependencies.get('nodes')
+    if not isinstance(nodes, list) or dependencies.get('totalCount') != len(nodes):
+        return 'issue dependencies unavailable'
+    for node in nodes:
+        if (not isinstance(node, dict) or type(node.get('number')) is not int
+                or not isinstance(node.get('state'), str)
+                or node['state'].upper() not in ('OPEN', 'CLOSED')):
+            return 'issue dependencies unavailable'
+    return ce_priority.blocker(issue)
 
 
 def reviewed_dependency(number, *, env=None):

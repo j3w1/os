@@ -1,13 +1,34 @@
 """Select typed Pod waits that a confirmed OS installation satisfies."""
 
+import json
 import re
 
 from ce_pod_reads import ASSIGNMENT_ID, NAME, SLUG, batch_objective_chronology, _bounded_epoch
-from ce_installed_release import VERSION_RE
+from ce_installed_release import SHA40_RE, VERSION_RE
 
 
 ISSUE = re.compile(r'[1-9][0-9]{0,6}')
 COMMIT = re.compile(r'[0-9a-f]{7,40}')
+RETIRED_RELEASE_TARGETS = frozenset({'train', 'edge'})
+RETIRED_RELEASE_WAIT_REASON = 'this kind of wait no longer exists; clear it'
+CLOSED_WITHOUT_MERGE_REASON = 'closed without a merge; clear the wait or name a version'
+_ISSUE_MERGE_BYTES = 256 * 1024
+_ISSUE_MERGE_QUERY = (
+    'query($owner: String!, $name: String!, $number: Int!) {'
+    ' repository(owner: $owner, name: $name) {'
+    ' issue(number: $number) {'
+    ' number state'
+    ' closedByPullRequestsReferences(first: 20) {'
+    ' totalCount nodes { merged mergeCommit { oid } repository { nameWithOwner } }'
+    ' }'
+    ' timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {'
+    ' nodes { ... on ClosedEvent { closer { __typename'
+    ' ... on PullRequest { merged mergeCommit { oid } repository { nameWithOwner } }'
+    ' ... on Commit { oid repository { nameWithOwner } }'
+    ' } } }'
+    ' }'
+    ' } } }'
+)
 STALE_WAIT_SECONDS = 30 * 60
 STALE_CANDIDATE_SECONDS = 2 * 3600
 STALE_REPORT_AGE = 15 * 60
@@ -31,8 +52,8 @@ def issue_number(value, repository):
 
 
 def release_target(value, repository):
-    if value in ('train', 'edge'):
-        return value
+    if value in RETIRED_RELEASE_TARGETS:
+        return None
     version = value.removeprefix('v')
     if VERSION_RE.fullmatch(version):
         return tuple(map(int, version.split('.')))
@@ -44,12 +65,149 @@ def _own(repository):
     return repository.rpartition('/')[2] == 'os'
 
 
+def _same_repo(node, repository):
+    repo = node.get('repository') if isinstance(node, dict) else None
+    name = repo.get('nameWithOwner') if isinstance(repo, dict) else None
+    return isinstance(name, str) and name.casefold() == repository.casefold()
+
+
+def _valid_oid(value):
+    return value if isinstance(value, str) and SHA40_RE.fullmatch(value) else None
+
+
+def _decode_text(raw, limit):
+    if isinstance(raw, bytes):
+        if len(raw) > limit:
+            return None
+        try:
+            return raw.decode('utf-8')
+        except UnicodeDecodeError:
+            return None
+    if isinstance(raw, str):
+        return raw if len(raw.encode('utf-8')) <= limit else None
+    return None
+
+
+def commit_in_release(commit, installed_commit, run_git):
+    """Check whether `installed_commit` contains `commit` locally without fetching.
+
+    Returns `(True, None)` when contained, `(False, None)` when not contained, or
+    `(None, reason)` when containment cannot be proved.
+    """
+    if not isinstance(installed_commit, str) or not SHA40_RE.fullmatch(installed_commit):
+        return None, 'installed_release_commit_unavailable'
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        return None, 'release_commit_invalid'
+    rc, *_ = run_git('merge-base', '--is-ancestor', commit, installed_commit)
+    if rc == 0:
+        return True, None
+    if rc == 1:
+        return False, None
+    return None, 'release_commit_unproved'
+
+
+def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
+    """Check whether `installed_commit` contains the merge(s) closing `repository#number`.
+
+    Returns `(True, None)` when proved contained, `(False, None)` when open or proved not yet
+    contained, or `(None, reason)` when unproved.
+    """
+    if not isinstance(installed_commit, str) or not SHA40_RE.fullmatch(installed_commit):
+        return None, 'installed_release_commit_unavailable'
+    if type(number) is not int or number <= 0 or not isinstance(repository, str) or not SLUG.fullmatch(repository):
+        return None, 'release_issue_invalid'
+    owner, _, name = repository.partition('/')
+    args = [
+        'gh', 'api', 'graphql',
+        '-f', f'query={_ISSUE_MERGE_QUERY}',
+        '-f', f'owner={owner}',
+        '-f', f'name={name}',
+        '-F', f'number={number}',
+    ]
+    rc, out, _ = run_gh(args)
+    text = _decode_text(out, _ISSUE_MERGE_BYTES) if rc == 0 else None
+    if not text:
+        return None, 'release_issue_evidence_unavailable'
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError, TypeError):
+        return None, 'release_issue_evidence_unavailable'
+    if not isinstance(payload, dict) or payload.get('errors'):
+        return None, 'release_issue_evidence_unavailable'
+    data = payload.get('data')
+    repo_obj = data.get('repository') if isinstance(data, dict) else None
+    issue = repo_obj.get('issue') if isinstance(repo_obj, dict) else None
+    if not isinstance(issue, dict) or issue.get('number') != number:
+        return None, 'release_issue_evidence_unavailable'
+    state = issue.get('state')
+    if state == 'OPEN':
+        return False, None
+    if state != 'CLOSED':
+        return None, 'release_issue_evidence_unavailable'
+
+    commits = []
+    timeline = issue.get('timelineItems')
+    events = timeline.get('nodes') if isinstance(timeline, dict) else None
+    if not isinstance(events, list) or any(not isinstance(ev, dict) for ev in events):
+        return None, 'release_issue_evidence_unavailable'
+    closer = events[-1].get('closer') if events else None
+    if isinstance(closer, dict):
+        kind = closer.get('__typename')
+        if kind == 'PullRequest':
+            if closer.get('merged') is True and _same_repo(closer, repository):
+                oid = _valid_oid((closer.get('mergeCommit') or {}).get('oid'))
+                if oid is None:
+                    return None, 'release_issue_evidence_unavailable'
+                commits.append(oid)
+            else:
+                return None, CLOSED_WITHOUT_MERGE_REASON
+        elif kind == 'Commit':
+            if _same_repo(closer, repository):
+                oid = _valid_oid(closer.get('oid'))
+                if oid is None:
+                    return None, 'release_issue_evidence_unavailable'
+                commits.append(oid)
+            else:
+                return None, CLOSED_WITHOUT_MERGE_REASON
+        else:
+            return None, 'release_issue_evidence_unavailable'
+    elif closer is not None:
+        return None, 'release_issue_evidence_unavailable'
+    else:
+        refs = issue.get('closedByPullRequestsReferences')
+        nodes = refs.get('nodes') if isinstance(refs, dict) else None
+        if not isinstance(nodes, list) or refs.get('totalCount') != len(nodes):
+            return None, 'release_issue_evidence_unavailable'
+        for node in nodes:
+            if not isinstance(node, dict):
+                return None, 'release_issue_evidence_unavailable'
+            if node.get('merged') is True and _same_repo(node, repository):
+                oid = _valid_oid((node.get('mergeCommit') or {}).get('oid'))
+                if oid is None:
+                    return None, 'release_issue_evidence_unavailable'
+                if oid not in commits:
+                    commits.append(oid)
+        if not commits:
+            return None, CLOSED_WITHOUT_MERGE_REASON
+
+    unproved = None
+    for oid in commits:
+        met, reason = commit_in_release(oid, installed_commit, run_git)
+        if met is False:
+            return False, None
+        if met is None:
+            unproved = unproved or reason
+    if unproved is not None:
+        return None, unproved
+    return True, None
+
+
 def names_live_release(wait, repository):
-    """True for a os wait on one release or commit: once live it stays live, whenever it was recorded (#1293)."""
+    """True for a os wait on one release, issue or commit: once live it stays live, whenever it was recorded (#1293)."""
     if wait.type != 'release' or not _own(repository):
         return False
     target = release_target(wait.value, repository)
-    return isinstance(target, tuple) or (isinstance(target, str) and target not in ('train', 'edge'))
+    return isinstance(target, (tuple, int, str))
 
 
 def designer_met_at(row, wait, now):
@@ -68,8 +226,8 @@ def designer_met_at(row, wait, now):
         and wait.at <= item.accepted_at <= now), None)
 
 
-def ready(row, version, installed_at, *, own_issue, shipped, owner_answer,
-          issue_closed_at=None, observed_at=None, commit_live=lambda commit: False):
+def ready(row, version, installed_at, *, own_issue, shipped=(), owner_answer,
+          issue_closed_at=None, observed_at=None, commit_live=lambda commit: False, issue_live=None):
     """Require a newly met reason and proof for every other recorded wait."""
     if not row.waits or not row.run or not row.worktree:
         return False
@@ -77,6 +235,7 @@ def ready(row, version, installed_at, *, own_issue, shipped, owner_answer,
     triggered = False
     issue_trigger = False
     cutoff = installed_at if observed_at is None else observed_at
+    is_shipped = (lambda number: number in shipped) if issue_live is None else issue_live
     for wait in row.waits:
         named = names_live_release(wait, row.repository)
         if wait.at > cutoff and not named:
@@ -88,19 +247,20 @@ def ready(row, version, installed_at, *, own_issue, shipped, owner_answer,
                 if target > installed:
                     return False
                 triggered |= named or target == installed
-            elif named:
+            elif isinstance(target, str):
                 if not commit_live(value):
                     return False
                 triggered = True
-            else:
-                issue = own_issue if target in ('train', 'edge') else target
-                if issue not in shipped:
+            elif type(target) is int:
+                if not is_shipped(target):
                     return False
                 triggered = True
+            else:
+                return False
         elif kind == 'issue':
             number = issue_number(value, row.repository)
             if issue_closed_at is None:
-                if number not in shipped:
+                if number is None or not is_shipped(number):
                     return False
             else:
                 closed = issue_closed_at(number)
@@ -153,7 +313,7 @@ def accepted_candidates(queue, now):
 
 
 def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None, reviewed_issues=(),
-                  candidates_complete=False, release_landed=None, unknown_commits=()):
+                  candidates_complete=False, release_landed=None, unknown_commits=(), unknown_issues=()):
     """Emit one entry per open objective with all proven stale reasons."""
     entries = []
     for row in sorted(rows, key=lambda row: (row.repository, row.objective)):
@@ -166,7 +326,8 @@ def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None, re
         for wait in row.waits:
             target = release_target(wait.value, row.repository) if wait.type == 'release' else None
             if ((wait.type == 'issue' and issue_number(wait.value, row.repository) is None)
-                    or (wait.type == 'release' and (target is None or target in unknown_commits))):
+                    or (wait.type == 'release' and (target is None or target in unknown_commits
+                                                    or (row.repository, target) in unknown_issues))):
                 reasons.add('unreadable')
             if (wait.type == 'release' and (issue := issue_number(wait.value.removeprefix('#'), row.repository))
                     and (row.repository, issue) in reviewed_issues):
@@ -175,9 +336,6 @@ def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None, re
             if warning:
                 reasons.add(warning)
             met = met_at(row, wait) if now - wait.at > STALE_WAIT_SECONDS else None
-            if (candidates_complete and target in ('train', 'edge') and arrived is None
-                    and met is None and release_landed is not None and release_landed(row, wait) is False):
-                reasons.add('unreadable')
             if met is not None and now - met > STALE_WAIT_SECONDS:
                 reasons.add(wait.type)
         if arrived is not None and now - arrived > STALE_CANDIDATE_SECONDS:
