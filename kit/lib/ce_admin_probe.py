@@ -184,77 +184,79 @@ def probe(run=_run, lan=UNREACHABLE, exists=os.path.exists) -> dict:
     if rc:
         check('target unit starts', False, err.strip()[-200:])
         return {'checks': checks, 'verdict': 'FAIL'}
-    pid = None
-    for _ in range(40):
-        rc, out, _ = run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'])
-        if rc == 0 and out.strip().isdigit() and int(out.strip()) > 0:
-            pid = int(out.strip())
-            break
-        time.sleep(0.25)
-    check('target unit starts', pid is not None)
-    inside = None
-    for _ in range(40):
-        rc, out, _ = run(['journalctl', '-u', unit, '-o', 'cat', '--no-pager', '-q'])
-        lines = [line for line in out.splitlines() if line.startswith('{')]
-        if lines:
-            inside = json.loads(lines[-1])
-            break
-        time.sleep(0.25)
-    if inside is None:
-        check('target self-report', None, 'no report from the target')
-    else:
-        check('target runs as a dynamic uid', inside['uid'] not in (0, 1000) and inside['uid'] >= 61184, str(inside['uid']))
-        check('target has no effective capabilities', inside['cap_eff_zero'])
-        check('target has NoNewPrivileges', inside['nnp'])
-        check('target sees no home', inside['home_hidden'])
-        check('target sees only its own processes', inside['proc_pids'] <= 3, str(inside['proc_pids']))
-        check('target reaches its own credential', inside['credential_readable_here'])
-        lan_seen = inside.get('lan') or {}
-        # d18d0b2 accepted every send inside nspawn. Do not relabel that as safe or skip every
-        # container: require an independent deny-all control and a complete target report.
-        if lan_seen == {host: 'sent' for host in UNREACHABLE} and inside.get('resolver') == 'sent':
-            control = network_control(run, inside)
-        reason = container_network_reason(control)
-        check(NETWORK_CHECKS[0], None if reason else set(lan_seen) == set(lan) and all(v == 'denied' for v in lan_seen.values()),
-              reason or ', '.join(k + ' ' + v for k, v in sorted(lan_seen.items())))
-        check(NETWORK_CHECKS[1], None if reason else inside.get('resolver') == 'sent', reason or str(inside.get('resolver')))
-    if pid:
-        import ce_hermes_paths as hp
-        import ce_policy, ce_owner_pts
-        observers = {
-            'hermes': ('ce-hermes', hp.service_props()),
-            'worker': ('j3w1', ce_policy.invariant_props(adm.c.HOME)),
-        }
-        import types
-        import ce_hermes_update as hu
+    try:
+        pid = None
+        for _ in range(40):
+            rc, out, _ = run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'])
+            if rc == 0 and out.strip().isdigit() and int(out.strip()) > 0:
+                pid = int(out.strip())
+                break
+            time.sleep(0.25)
+        check('target unit starts', pid is not None)
+        inside = None
+        for _ in range(40):
+            rc, out, _ = run(['journalctl', '-u', unit, '-o', 'cat', '--no-pager', '-q'])
+            lines = [line for line in out.splitlines() if line.startswith('{')]
+            if lines:
+                inside = json.loads(lines[-1])
+                break
+            time.sleep(0.25)
+        if inside is None:
+            check('target self-report', None, 'no report from the target')
+        else:
+            check('target runs as a dynamic uid', inside['uid'] not in (0, 1000) and inside['uid'] >= 61184, str(inside['uid']))
+            check('target has no effective capabilities', inside['cap_eff_zero'])
+            check('target has NoNewPrivileges', inside['nnp'])
+            check('target sees no home', inside['home_hidden'])
+            check('target sees only its own processes', inside['proc_pids'] <= 3, str(inside['proc_pids']))
+            check('target reaches its own credential', inside['credential_readable_here'])
+            lan_seen = inside.get('lan') or {}
+            # d18d0b2 accepted every send inside nspawn. Do not relabel that as safe or skip every
+            # container: require an independent deny-all control and a complete target report.
+            if lan_seen == {host: 'sent' for host in UNREACHABLE} and inside.get('resolver') == 'sent':
+                control = network_control(run, inside)
+            reason = container_network_reason(control)
+            check(NETWORK_CHECKS[0], None if reason else set(lan_seen) == set(lan) and all(v == 'denied' for v in lan_seen.values()),
+                  reason or ', '.join(k + ' ' + v for k, v in sorted(lan_seen.items())))
+            check(NETWORK_CHECKS[1], None if reason else inside.get('resolver') == 'sent', reason or str(inside.get('resolver')))
+        if pid:
+            import ce_hermes_paths as hp
+            import ce_policy, ce_owner_pts
+            observers = {
+                'hermes': ('ce-hermes', hp.service_props()),
+                'worker': ('j3w1', ce_policy.invariant_props(adm.c.HOME)),
+            }
+            import types
+            import ce_hermes_update as hu
 
-        def as_process(argv, **kw):
-            rc, out, err = run(argv, timeout=60)
-            return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
-        try:
-            hu.ensure_guide_target(runner=as_process)     # never a root-owned ~/.hermes (see there)
-        except ValueError as e:
-            check('hermes observer runs', None, str(e)[:200])
-        for who, (user, props) in observers.items():
-            observer_unit = 'ce-govx-probe-observer-' + who + '-' + secrets.token_hex(3)
-            extra = ['--uid=' + user, '--gid=' + user] + [
-                '--property=' + p for p in ce_owner_pts.resolve_properties(props, observer_unit)]
-            rc, out, err = run(['systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
-                                '--unit=' + observer_unit] + extra
-                               + ['--', adm.PYTHON, '-I', '-c', OBSERVER_SCRIPT, str(pid), unit], timeout=60)
+            def as_process(argv, **kw):
+                rc, out, err = run(argv, timeout=60)
+                return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
             try:
-                seen = json.loads(out.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                check(who + ' observer runs', None, (err or out).strip()[-200:])
-                continue
-            for key, ok in seen.items():
-                if key in INSTALLED and not exists(INSTALLED[key]):
-                    # Refused because it is not there is not a boundary: install the candidate first.
-                    check(who + ': ' + key.replace('_', ' '), None, INSTALLED[key] + ' is not installed')
+                hu.ensure_guide_target(runner=as_process)     # never a root-owned ~/.hermes (see there)
+            except ValueError as e:
+                check('hermes observer runs', None, str(e)[:200])
+            for who, (user, props) in observers.items():
+                observer_unit = 'ce-govx-probe-observer-' + who + '-' + secrets.token_hex(3)
+                extra = ['--uid=' + user, '--gid=' + user] + [
+                    '--property=' + p for p in ce_owner_pts.resolve_properties(props, observer_unit)]
+                rc, out, err = run(['systemd-run', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
+                                    '--unit=' + observer_unit] + extra
+                                   + ['--', adm.PYTHON, '-I', '-c', OBSERVER_SCRIPT, str(pid), unit], timeout=60)
+                try:
+                    seen = json.loads(out.strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    check(who + ' observer runs', None, (err or out).strip()[-200:])
                     continue
-                check(who + ': ' + key.replace('_', ' '), ok)
-            check(who + ': environment sentinel not in its output', sentinel_env not in out)
-    run(['systemctl', 'stop', unit])
+                for key, ok in seen.items():
+                    if key in INSTALLED and not exists(INSTALLED[key]):
+                        # Refused because it is not there is not a boundary: install the candidate first.
+                        check(who + ': ' + key.replace('_', ' '), None, INSTALLED[key] + ' is not installed')
+                        continue
+                    check(who + ': ' + key.replace('_', ' '), ok)
+                check(who + ': environment sentinel not in its output', sentinel_env not in out)
+    finally:
+        run(['systemctl', 'stop', unit])
     verdict = 'FAIL' if any(c['level'] == 'FAIL' for c in checks) else \
         'PARTIAL' if any(c['level'] == 'NOT_TESTED' for c in checks) else 'PASS'
     return {'schema': 'ce-admin-probe/v1', 'boot_id': adm.st.boot_id(), 'started_at': started, 'unit': unit,
