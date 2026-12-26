@@ -106,7 +106,8 @@ class CommandSpec:
         """Human lines about what running this costs. Used by help and the palette."""
         out = []
         if self.root is True:
-            out.append('Needs an owner shell (sudo).')
+            out.append('Needs an owner shell (sudo).' if self.path != ('host', 'update', 'apply')
+                       else 'Installation needs sudo. The --check-only option needs neither sudo nor a terminal.')
         if self.root is False:
             out.append('Runs as j3w1, never as root.')
         if self.apply:
@@ -130,7 +131,8 @@ class CommandSpec:
         if self.drains_orca:
             out.append('ENDS live Orca terminals and agents.')
         if self.interactive:
-            out.append('Needs a real terminal.')
+            out.append('Installation needs a terminal for any unanswered prompts.' if self.path == ('host', 'update', 'apply')
+                       else 'Needs a real terminal.')
         if self.json:
             out.append('Supports --json.')
         return tuple(out)
@@ -642,8 +644,10 @@ OPTION_HELP = {
     '--missing': 'Also install declared packages and OS tools that are missing, at the reviewed pins; nothing installed changes.',
     '--yes': 'Answer the documented install/package prompts, not DRAINED.',
     '--activate': 'With --orca or --all, pre-answer the DRAINED the Orca part asks.',
-    '--pull': 'Approve a fast-forward of the source checkout.',
-    '--no-pull': 'Do not pull the source checkout.',
+    '--pull': 'Approve a fast-forward on the legacy checkout path only.',
+    '--no-pull': 'Skip a Git pull. Installed OS still verifies the GitHub release.',
+    '--tag <v0.6.N>': 'Select a specific published release, including an older version.',
+    '--check-only': 'Download and verify the release in temporary storage without installing or asking for confirmation.',
     '--commit <sha>': 'On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',
     '--resume-job <job>': 'With a detached dev install, resume pending checks or service activation for the exact job and installed commit.',
@@ -837,7 +841,7 @@ HELP_OPTIONS = {
     ('host', 'update', 'plan'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--json',
                                  '--no-pull', '--commit <sha>'),
     ('host', 'update', 'apply'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--yes', '--activate',
-                                  '--pull', '--no-pull', '--commit <sha>', '--detach', '--resume-job <job>'),
+                                  '--pull', '--no-pull', '--commit <sha>', '--tag <v0.6.N>', '--check-only', '--detach', '--resume-job <job>'),
     ('host', 'update', 'accept', 'plan'): ('--json',),
     ('host', 'update', 'accept'): ('--json',),
     ('host', 'update', 'status'): ('--json',),
@@ -1347,12 +1351,12 @@ HELP_NOTES = {
                             'deletes it, and replaces it. The transport key is destroyed after any apply that decrypted.'),
     ('secrets', 'password-manager'): ('Plans, then on apply writes the schema 4 binding through the configure '
                                       'transaction: lock, previous catalog kept, exact readback, bootstrap unchanged.',),
-    ('host', 'update', 'plan'): ('The default plan is local and cheap. --system, --orca and --all add a network '
+    ('host', 'update', 'plan'): ('Installed OS verifies the GitHub release before planning. --system, --orca and --all add a network '
                          'lookup of the newest versions, for the selected part only.',
                          'When Orca GitHub metadata is unavailable, the plan downloads and reads the vendor AppImage without '
                          'running it. Updates from that source require its version, byte count and SHA-256 to match the reviewed pin.'),
-    ('host', 'update', 'apply'): ('Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, '
-                          'verifies the checkout, promotes source atomically, reconciles generated '
+    ('host', 'update', 'apply'): ('Installed OS verifies the GitHub release and its build proof. Without maintenance flags, it '
+                          'promotes source atomically, reconciles generated '
                           'configuration and stages changed Orca policy. It does '
                           'not update Arch or developer tools, and it never restarts Orca; a staged policy '
                           'is reported as pending activation. On dev it restarts a running Telegram relay '
@@ -1516,6 +1520,7 @@ EXAMPLES = {
                          'omctl host update plan --orca --json', 'omctl host update plan --all'),
     ('host', 'update', 'status'): ('omctl host update status', 'omctl host update status --json'),
     ('host', 'update', 'apply'): ('sudo omctl host update apply',
+                          'omctl host update apply --check-only --tag v0.6.630',
                           'sudo omctl host update apply --system',
                           'sudo omctl host update apply --orca',
                           'sudo omctl host update apply --all',
@@ -1970,6 +1975,9 @@ ROLES_TEMPORARY_RECORD_EFFECT = 'Record one annotation-only exceptional seat rou
 def operation(spec: CommandSpec, rest: list[str]) -> dict:
     """Public behavior for one invocation; no live host lookup or mutation."""
     action = selected_action(spec, rest)
+    if spec.path == ('host', 'update', 'apply') and '--check-only' in rest:
+        return {'action': '', 'mutates': False, 'gated': False, 'json': False,
+                'options': ('--check-only', '--tag <v0.6.N>'), 'effect': OPTION_HELP['--check-only']}
     if spec.path == ('tasks', 'afk'):
         action = next(iter(positional_words(rest)), 'status')
         options = {'on': ('--words <text>', '--json'),

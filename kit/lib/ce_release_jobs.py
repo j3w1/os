@@ -423,7 +423,14 @@ def _installed_transaction(commit):
     release = installed_release()
     if release.get('state') != 'ok' or release.get('source_commit') != commit:
         return None
-    return completed_dev_release(SweepEnv(), release)
+    receipt = completed_dev_release(SweepEnv(), release)
+    if receipt and str(release.get('version')).startswith('0.'):
+        # A detached OS install must read back the same archive the transaction promoted.
+        digest = release.get('manifest_digest')
+        if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or receipt.get('manifest_sha256') != digest):
+            return None
+    return receipt
 
 
 def _install(job):

@@ -1424,9 +1424,8 @@ def release_document(root=None):
     from the canonical checkout: reading a checkout to answer "what is installed" is the
     defect this record exists to end.
 
-    A release archive carries no Git metadata, so commit and tree are null there rather
-    than invented, and the digest of the reviewed manifest stands in as a tree identity
-    that an archive can always produce.
+    Cut archives carry RELEASE.json. Older archive copies without that file
+    can still identify themselves by the manifest digest.
     """
     root=KIT.parent if root is None else pathlib.Path(root)
     version_file=root/'VERSION'
@@ -1438,10 +1437,27 @@ def release_document(root=None):
     import ce_kit
     protected=ce_kit.protected_identity(root)
     if protected is not None:
-        # A protected copy (#62 F-1) has no Git: its root-owned record names the commit, and
-        # the tree id root verified object by object when it made the copy.
+        # A protected copy (#62 F-1) or verified release archive has no Git: its root-owned
+        # record names the commit and tree id that root verified before installation.
         return {'schema_version':1,'version':version,'manifest_digest':digest,
                 'source_commit':protected['commit'],'source_tree':protected['source_tree']}
+    meta_file=root/'RELEASE.json'
+    if meta_file.is_symlink():
+        raise ValueError('Release metadata RELEASE.json must not be a symlink: '+str(meta_file))
+    if meta_file.is_file() and not (root/'.git').exists():
+        try:
+            meta=json.loads(meta_file.read_text(encoding='utf-8'))
+        except (OSError,ValueError) as exc:
+            raise ValueError('Release metadata RELEASE.json is unreadable: '+str(exc)) from None
+        if not isinstance(meta,dict) or set(meta)!= {'schema_version','version','commit','tree'}:
+            raise ValueError('Release metadata RELEASE.json must hold exact keys schema_version, version, commit, tree.')
+        if type(meta['schema_version']) is not int or meta['schema_version']!=1 or meta['version']!=version:
+            raise ValueError('Release metadata RELEASE.json schema_version or version does not match VERSION.')
+        commit_id,tree_id=meta['commit'],meta['tree']
+        if not all(isinstance(v,str) and ce_kit.SHA1.fullmatch(v) for v in (commit_id,tree_id)):
+            raise ValueError('Release metadata RELEASE.json commit or tree is not a 40-hex SHA.')
+        return {'schema_version':1,'version':version,'manifest_digest':digest,
+                'source_commit':commit_id,'source_tree':tree_id}
     ids={}
     for key,rev in (('source_commit','HEAD'),('source_tree','HEAD^{tree}')):
         rc,out=capture(as_owner(['git','-C',str(root),'rev-parse','--verify','--end-of-options',rev]))
@@ -1539,6 +1555,15 @@ def verified_source(root,purpose=''):
         ok,text=ce_kit.verify_tree(root)
         echo(text+(' ('+purpose+')' if purpose and ok else ''))
         return ok
+    if (root/'RELEASE.json').is_file() and not (root/'.git').exists():
+        import ce_protected_tree as pt
+        try:
+            pt.verify_manifest_tree(root)
+            release_document(root)
+        except (pt.Unverified,OSError,ValueError) as exc:
+            echo('FAIL release manifest: '+str(exc))
+            return False
+        return True
     check=[sys.executable,str(root/'tools/verify-release.py')]
     rc,out=capture(as_owner(check),timeout=120)
     if rc==0:

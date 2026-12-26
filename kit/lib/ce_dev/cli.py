@@ -406,7 +406,9 @@ def help_data(path, spec, role):
                              'options': [{'name': option, 'description': effect}], 'effect': effect})
     else:
         cases = (({}, []),)
-        if spec.path == ('tasks', 'roles', 'temporary'):
+        if spec.path == ('host', 'update', 'apply'):
+            cases = (({'--check-only': 'omitted'}, []), ({'--check-only': 'present'}, ['--check-only']))
+        elif spec.path == ('tasks', 'roles', 'temporary'):
             cases = (({'--record': 'omitted'}, []), ({'--record': 'present'}, ['--record']))
         elif spec.path == ('tasks', 'afk'):
             cases = (({'ACTION': 'status or omitted'}, []), ({'ACTION': 'on'}, ['on']),
@@ -581,6 +583,10 @@ def _mode_line(spec):
 
 
 def _safety_rows(spec):
+    if spec.path == ('host', 'update', 'apply'):
+        return [('ok', 'With --check-only, verify without installing. No sudo or terminal needed.'),
+                ('sudo', 'Installation needs sudo and a terminal for any unanswered prompts.'),
+                ('json', 'No --json output.')]
     rows = [_mode_line(spec)]
     if spec.root is True:
         rows.append(('sudo', 'Needs an owner shell (sudo).'))

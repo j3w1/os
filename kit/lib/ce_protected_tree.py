@@ -21,17 +21,23 @@ The result is exactly the reviewed commit's tracked files, or nothing.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import os
 import pathlib
 import re
 import shutil
 import subprocess
+import tarfile
 import uuid
+import zlib
 
 SHA1 = re.compile(r'[0-9a-f]{40}\Z')
+SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 MAX_OBJECT = 64 * 1024 * 1024
 MAX_FILES = 20000
+MAX_ARCHIVE = 128 * 1024 * 1024
 SAFE_NAME = re.compile(r'[A-Za-z0-9._@+-][A-Za-z0-9._@+ -]{0,254}\Z')
 ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
 
@@ -189,6 +195,18 @@ def fetch(repo, ids, run=None, as_root=None) -> dict:
     return parse_batch(p.stdout, list(ids))
 
 
+def _check_name(name: str, *, context: str = 'the commit') -> None:
+    if not SAFE_NAME.fullmatch(name) or name in ('.', '..', '.git') or '/' in name or '\0' in name:
+        raise Unverified('unsafe path name in ' + context + ': ' + repr(name)[:80])
+
+
+def _write_regular(path: pathlib.Path, content: bytes, mode: int) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(content)
+    os.chmod(path, mode)
+
+
 def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None) -> dict:
     """Write commit's tracked files into dest (which must not exist). Returns its identity."""
     if not SHA1.fullmatch(commit or ''):
@@ -213,8 +231,7 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
                 if kind != 'tree':
                     raise Unverified(rel + ' is not a tree')
                 for mode, name, oid in tree_entries(data):
-                    if not SAFE_NAME.fullmatch(name) or name in ('.', '..', '.git') or '/' in name or '\0' in name:
-                        raise Unverified('unsafe path name in the commit: ' + repr(name)[:80])
+                    _check_name(name)
                     path, sub = folder / name, (rel + '/' + name).lstrip('/')
                     if mode == '40000':
                         os.mkdir(path, 0o755)
@@ -234,10 +251,7 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
                     kind, content = got_blobs[oid]
                     if kind != 'blob':
                         raise Unverified(sub + ' is not a blob')
-                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-                    with os.fdopen(fd, 'wb') as f:
-                        f.write(content)
-                    os.chmod(path, mode)
+                    _write_regular(path, content, mode)
                 for oid, path, sub in links:
                     kind, content = got_blobs[oid]
                     if kind != 'blob':
@@ -250,3 +264,94 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
         shutil.rmtree(dest, ignore_errors=True)
         raise
     return {'commit': commit, 'tree': tree, 'files': files, 'path': str(dest)}
+
+
+def unpack_archive(archive: pathlib.Path, dest: pathlib.Path, prefix: str) -> None:
+    """Validate the complete Cut archive before creating any files. Never use extractall."""
+    try:
+        with gzip.open(archive, 'rb') as stream:
+            data = stream.read(MAX_ARCHIVE + 1)
+        if len(data) > MAX_ARCHIVE:
+            raise Unverified('expanded archive exceeds the size limit')
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as tar:
+            members = {}
+            for entry in tar:
+                if len(members) >= MAX_FILES:
+                    raise Unverified('too many archive entries')
+                parts = entry.name.split('/')
+                if len(parts) > 64 or parts[0] != prefix:
+                    raise Unverified('unexpected release archive path')
+                for name in parts:
+                    _check_name(name, context='the archive')
+                rel = '/'.join(parts[1:])
+                if rel in members:
+                    raise Unverified('duplicate archive entry: ' + entry.name)
+                parent = members.get(rel.rpartition('/')[0])
+                if rel and (parent is None or not parent.isdir()):
+                    raise Unverified('archive parent is missing or not a directory: ' + rel)
+                if not rel and not entry.isdir():
+                    raise Unverified('archive root is not a directory')
+                if entry.size < 0 or entry.size > MAX_OBJECT or entry.sparse is not None:
+                    raise Unverified('invalid archive member size or sparse file: ' + rel)
+                if entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                    if entry.size or not (entry.isdir() or (entry.issym() and (rel, entry.linkname) == ALLOWED_SYMLINK)):
+                        raise Unverified('refused archive member type: ' + rel)
+                members[rel] = entry
+            if not members:
+                raise Unverified('empty archive')
+            # Cut writes directories before children. Every parent was checked above.
+            dest.mkdir(mode=0o700)
+            for rel, entry in members.items():
+                path = dest / rel
+                if not rel:
+                    continue
+                if entry.isdir():
+                    path.mkdir()
+                    path.chmod(0o755)
+                elif entry.issym():
+                    os.symlink(ALLOWED_SYMLINK[1], path)
+                else:
+                    with tar.extractfile(entry) as stream:
+                        content = stream.read()
+                    if len(content) != entry.size:
+                        raise Unverified('short archive member: ' + rel)
+                    _write_regular(path, content, 0o755 if entry.mode & 0o111 else 0o644)
+    except (EOFError, OSError, tarfile.TarError, zlib.error) as exc:
+        raise Unverified('cannot unpack release archive: ' + str(exc)[:160]) from None
+
+
+def verify_manifest_tree(root: pathlib.Path) -> tuple[int, str]:
+    """Compare the complete tree with Cut's manifest, without executing archive code."""
+    sums = root / 'SHA256SUMS'
+    if sums.is_symlink() or not sums.is_file():
+        raise Unverified('missing regular SHA256SUMS')
+    raw = sums.read_bytes()
+    listed = {}
+    for line in raw.decode('utf-8').splitlines():
+        digest, _, rel = line.partition('  ')
+        if not SHA256.fullmatch(digest) or not rel or rel in listed:
+            raise Unverified('invalid or duplicate SHA256SUMS entry')
+        listed[rel] = digest
+    if not {'VERSION', 'RELEASE.json'} <= listed.keys():
+        raise Unverified('missing version or release identity in SHA256SUMS')
+
+    def unreadable(exc):
+        raise Unverified('cannot inspect release folder') from exc
+
+    # Walk actual paths, never file names supplied by the manifest.
+    found = set()
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
+        for name in dirs + files:
+            path = pathlib.Path(folder) / name
+            rel = path.relative_to(root).as_posix()
+            _check_name(name, context='the release')
+            if path.is_symlink():
+                if (rel, os.readlink(path)) != ALLOWED_SYMLINK:
+                    raise Unverified('unexpected symlink: ' + rel)
+            elif not path.is_dir() and path != sums:
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != listed.get(rel):
+                    raise Unverified('manifest checksum mismatch: ' + rel)
+                found.add(rel)
+    if found != listed.keys():
+        raise Unverified('missing files named by SHA256SUMS')
+    return len(found), hashlib.sha256(raw).hexdigest()

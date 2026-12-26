@@ -1855,6 +1855,21 @@ checked, not assumed. The update commands are in [MAINTAIN.md](../run/MAINTAIN.m
 
 ### Root installs only a protected copy of one commit
 
+Installed OS 0.x obtains updates from `j3w1/os` Releases. Root receives the archive through a
+pipe and stores the bytes in a fresh folder only it can write. Before unpacking, it compares
+GitHub's SHA-256 and requires GitHub CLI to verify a build from the Cut workflow on a
+GitHub-hosted runner, on `refs/heads/main`, at the commit named by the tag. A login that can
+upload a file cannot substitute for that proof. The unpacker bounds the expanded archive and
+validates every path, type and size before writing. Only the root `CLAUDE.md` link to
+`AGENTS.md` is allowed. Verification reads the manifest as data and checks the entire tree.
+
+The install saves the verified proof, archive checksum, manifest digest, version, commit and
+tree in `source.json` next to the protected copy. A check-only run removes its temporary copy.
+A plan or install that would execute release code as root still needs an explicitly reviewed
+commit. The first supervised switch uses a previously verified, unpacked release directly.
+
+**Legacy checkout updates before the switch**
+
 Coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
 A planted `core.fsmonitor` makes `git status` call a changed tree clean, and `SHA256SUMS` sits in
 the same writable tree, so it proves nothing about that tree. So on dev,

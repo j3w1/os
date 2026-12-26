@@ -80,21 +80,32 @@ before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
 
-From an SSH login as `j3w1`, not from an Orca terminal:
+From an SSH login as the owner, check the newest published OS release, including pre-releases.
+Use a named tag to check a particular version.
 
 ```bash
-omctl host update plan                              # read-only: what would change
-sudo omctl host update apply --commit FULL_COMMIT   # the merge commit you reviewed on GitHub
+omctl host update apply --check-only
+omctl host update apply --check-only --tag v0.6.630
+omctl host update plan
+sudo omctl host update apply --commit FULL_COMMIT
 ```
 
-The updater installs the commit the canonical checkout (`/home/j3w1/dev/os`) is at;
-`--commit` names the commit you expect there, and a checkout at another commit is refused. With
-`--no-pull` nothing is fetched, so fast-forward the checkout to that commit first
-(`git -C /home/j3w1/dev/os merge --ff-only FULL_COMMIT`).
+Check-only prints the full commit and both checksums, removes the temporary copy and installs
+nothing. A plan runs the verified version's planner. For an install, supply the full reviewed
+commit or type it at the prompt. The installed 0.x updater refuses an older version unless you
+name it explicitly, for example `sudo omctl host update apply --tag v0.6.630 --commit FULL_COMMIT`.
+It reads the release list without signing in. If GitHub cannot be reached, status reports the
+release as not checked. Build verification needs GitHub CLI access to attestations.
 
-Root never runs the checkout. It copies that one commit, checks every object against its id and
-the release's `SHA256SUMS`, and installs from the copy
-([why](../secure/SECURITY.md#root-installs-only-a-protected-copy-of-one-commit)). Orca keeps running.
+The updater checks the published archive digest and GitHub build proof before unpacking.
+It then checks every file against `SHA256SUMS`, compares `RELEASE.json` with the tag and records
+the proof alongside the protected copy. [How root verifies a release](../secure/SECURITY.md#root-installs-only-a-protected-copy-of-one-commit).
+
+On the first switch, run the already verified unpacked copy with
+`python3 -I -B NEW/kit/bin/omctl host update apply --no-pull`. That path needs neither a checkout
+nor a download. The installed 0.x command still downloads its release with `--no-pull`, which
+only suppresses a Git pull. The legacy checkout updater remains available before the switch.
+
 Even a tests-only release advances the installed version, full commit, tree and manifest record,
 retaining unchanged source without recopying it. Applying that exact release again keeps its identity.
 If it prints `HERMES ACTIVATION PENDING`, run `sudo omctl host hermes restart apply`.
@@ -254,7 +265,7 @@ Unsupported drift, including a non-symlink command alias, needs an owner SSH ter
 `--activate` remains an owner SSH path. Agents must use
 `dev.release.install` for post-merge `main` dev installs (working sudo in a Director Orca tab grants no
 direct post-merge dev release install under the Standing Orders), while raw `sudo omctl host update apply`
-enforces the exact protected checkout copy rather than the `host admin` SSH principal guard.
+requires the full reviewed commit and a protected source copy.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract does not create
 an owner CLI subcommand). The owner can review the plan separately in an SSH session.
 
@@ -940,6 +951,12 @@ NoNewPrivileges and exact cgroup and pins the process. The neighbour cannot clai
 the owner's UI, read passwords for display, change Defaults or open certificate windows.
 
 ## Release verification
+
+Run **Cut release** on `main` after its full checks pass. Publication stops if the newest green
+commit differs from the commit on which Cut started. A dry run can still try that green commit.
+Cut builds one versioned archive, runs the required container trials, and publishes a pre-release
+with GitHub build provenance. **Ship** promotes the selected pre-release to Latest with release
+notes. Neither operation installs anything on the development host.
 
 Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).

@@ -460,6 +460,20 @@ def release_facts(sha=None) -> dict:
     candidate runs before it is installed."""
     import ce_admin_store as st
     import ce_kit
+    if ce_kit.uses_releases():
+        import ce_install
+        try:
+            with ce_kit.verified_release(commit=sha) as record:
+                paths = ce_install.changed_paths(pathlib.Path(record['path']) / 'kit')
+                release = {key: record[key] for key in ('tag', 'version', 'commit', 'archive_name', 'archive_sha256')}
+                plan = dict(commit=record['commit'], version=record['version'], installed=installed_identity(),
+                            release=release, manifest_digest=record['manifest_digest'], diff_error=None,
+                            paths=[dict(status=status, path=path) for status, entries in paths.items() for path in entries])
+            main = ce_kit.release_ref('heads/main')
+        except (OSError, ValueError) as exc:
+            raise PlanError('github', 'Release not checked: ' + str(exc)[:200]) from None
+        return dict(plan=plan, plan_digest=st.digest(plan), github_main=main == plan['commit'],
+                    main=main, main_error=None)
     checkout = ce_kit.source_root()
     try:
         main, main_error = ce_kit.github_main(), None
@@ -605,6 +619,7 @@ def plan_release_install(args, ctx) -> dict:
             'paths': len(plan['paths']), 'plan_digest': out['plan_digest'],
             'checks': 'passed' if not checks['failing'] else 'failed, installed on the owner\'s override: '
             + names(checks['failing']),
+            **({'release': plan['release'], 'manifest_digest': plan['manifest_digest']} if 'release' in plan else {}),
             **({'ship': ship} if ship is not None else {})}
 
 
@@ -678,11 +693,24 @@ def apply_argv(tree, words, extra=()) -> list[str]:
     return [PYTHON, '-I', '-B', '-c', APPLY, str(tree), ','.join(words), 'host', 'update', 'apply', *extra, '--no-pull']
 
 
-def _protected(commit, origin, before_verify=None) -> dict:
+def _protected(commit, origin, before_verify=None, *, release=None, maintenance=False) -> dict:
     import ce_kit
     try:
-        record = ce_kit.materialize_release(ce_kit.source_root(), commit, origin)
-    except ValueError as e:
+        if ce_kit.uses_releases():
+            if maintenance:
+                record = ce_kit.installed_release_tree()
+                if record['commit'] != commit:
+                    raise ValueError('Installed release changed before maintenance.')
+            elif isinstance(release, dict):
+                with ce_kit.verified_release(commit=commit, expected=release, persist=True) as verified:
+                    record = verified
+            else:
+                raise ValueError('Missing release digest. Plan the install again.')
+        else:
+            if release is not None:
+                raise ValueError('Release source changed after the plan.')
+            record = ce_kit.materialize_release(ce_kit.source_root(), commit, origin)
+    except (OSError, ValueError) as e:
         raise StepError('protected_tree', str(e)[:300])
     if before_verify is not None:
         before_verify(record)
@@ -714,14 +742,19 @@ def _check_ship_binding(record, step, *, claim=None, log_out=None):
 def _apply_from(record, step, words, extra, timeout, *, selected=None, attempt=None) -> tuple[int, str]:
     """Run the copy's update; its whole output stays beside the copy (install.log)."""
     tree = pathlib.Path(record['path'])
-    log = tree.parent / 'install.log'
+    work = tree.parent
+    if selected is not None and record.get('origin') == 'github-release':
+        # Reused protected copies keep a separate log and input file for every attempt.
+        work = work / ('maintenance-' + attempt)
+        work.mkdir(mode=0o700)
+    log = work / 'install.log'
     env = {'PATH': '/usr/local/bin:/usr/bin', 'LANG': 'C.UTF-8', 'HOME': '/root', 'CE_KIT_SOURCE': str(tree),
            'CE_ADMIN_OPERATION': step['op']}
     if attempt is not None:
         env['CE_UPDATE_ATTEMPT'] = attempt
     if selected is not None:
         import ce_admin_store as st
-        path = tree.parent / 'maintenance.json'
+        path = work / 'maintenance.json'
         st.write_atomic(path, st.canonical(selected))
         env['CE_ADMIN_MAINTENANCE_INPUT'] = str(path)
     argv = apply_argv(tree, words, extra)
@@ -754,7 +787,20 @@ def _apply_from(record, step, words, extra, timeout, *, selected=None, attempt=N
 def _transaction() -> dict:
     d = _json(_var('release-update-status.json'))
     return {k: d.get(k) for k in ('id', 'status', 'phase', 'source_sha', 'to_version', 'started_at', 'completed_at',
-                                  'error', 'browser_controllers')}
+                                  'error', 'browser_controllers', 'source_commit', 'manifest_sha256')}
+
+
+def _matches_planned_release(facts, tx):
+    """Older checkout requests predate archive binding and still use the original readback."""
+    if 'release' not in facts:
+        return True
+    import ce_kit
+    installed = ce_kit.installed_release()
+    digest = facts.get('manifest_digest')
+    return (ce_kit.SHA256.fullmatch(str(digest)) is not None and installed.get('state') == 'ok'
+            and installed.get('manifest_digest') == digest == tx.get('manifest_sha256')
+            and installed.get('source_commit') == facts['commit'] == tx.get('source_commit')
+            and installed.get('version') == facts['version'] == tx.get('to_version'))
 
 
 def _note(record, **changes):
@@ -798,12 +844,15 @@ def release_install(step, *, open_=None) -> dict:
         # Claim verification start under Store.lock before candidate code runs (without claiming updater dispatch);
         # _apply_from separately claims updater dispatch under Store.lock after rechecking Stop/epoch/freshness.
         record = _protected(commit, 'planned ' + str(step.get('op')),
-                            lambda rec: _check_ship_binding(rec, step, claim='verifying'))
+                            lambda rec: _check_ship_binding(rec, step, claim='verifying'),
+                            release=facts.get('release'))
     else:
-        record = _protected(commit, 'planned ' + str(step.get('op')))
+        record = _protected(commit, 'planned ' + str(step.get('op')), release=facts.get('release'))
     rc, tail = _apply_from(record, step, ('INSTALL',), (), _timeout('dev.release.install'))
     now, tx = installed_identity(), _transaction()
-    if rc != 0 or now['commit'] != commit or tx.get('status') != 'complete':
+    if (rc != 0 or now['commit'] != commit or tx.get('status') != 'complete'
+            or not _matches_planned_release(facts, tx)
+            or ('release' in facts and now['tree'] != record['source_tree'])):
         reason = ('update apply exited ' + str(rc) + '; release.json names ' + str(now['commit'])[:12]
                   + '; transaction ' + str(tx.get('status')) + ' at ' + str(tx.get('phase')))
         _note(record, state='failed', reason=reason)
@@ -830,7 +879,7 @@ def system_maintain(step, *, open_=None) -> dict:
     installed = installed_identity()
     if installed != facts.get('installed') or not SHA.fullmatch(str(installed['commit'])):
         raise StepError('installed_changed', 'The installed release changed after it was planned; nothing was changed.')
-    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')))
+    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')), maintenance=True)
     import ce_maintenance_inputs
     selected = facts.get('selected')
     if not isinstance(selected, dict):
@@ -1357,7 +1406,7 @@ def readback_release_install(op):
     tx, now = _transaction(), installed_identity()
     started = _iso(tx.get('started_at'))
     if started is not None and started >= since and commit.startswith(str(tx.get('source_sha') or '-')):
-        if tx.get('status') == 'complete' and now['commit'] == commit:
+        if tx.get('status') == 'complete' and now['commit'] == commit and _matches_planned_release(facts, tx):
             return 'succeeded'
         return 'failed' if tx.get('status') in ('failed', 'refused', 'stopped') else None
     return None

@@ -1174,10 +1174,13 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 with tarfile.open(archive) as tar:
                     self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
 
-    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False) -> None:
+    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False,
+                           keyboard: str | None = None) -> None:
         with tarfile.open(path, 'w:gz') as tar:
             if with_settings:
                 raw = (ROOT / 'settings.example.toml').read_bytes()
+                if keyboard is not None:
+                    raw = raw.replace(b'keyboard = "us"', f'keyboard = "{keyboard}"'.encode())
                 info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
                 info.size = len(raw)
                 tar.addfile(info, io.BytesIO(raw))
@@ -1288,12 +1291,13 @@ class RunTrialOrchestrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             prev_archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             new_archive = pathlib.Path(tmp) / 'os-0.6.631.tar.gz'
-            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True)
-            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True)
+            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True, keyboard='de')
+            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True, keyboard='fr')
 
             def run_upgrade(*, rollback_versions):
                 installed_ver = {'v': ''}
                 seeded = []
+                keyboards = []
 
                 def fake_run(argv, **kwargs):
                     if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
@@ -1302,6 +1306,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         config = ce_settings.validate(data, check_account=True,
                                                       machine={'user_info': self.accounts.get})
                         seeded.append(config['machine_name'])
+                        keyboards.append(config['keyboard'])
                     if argv[:2] == ['docker', 'exec']:
                         inner = argv[3:]
                         if inner == ['cat', '/proc/1/comm']:
@@ -1345,6 +1350,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         prev_archive=prev_archive, prev_version='0.6.630',
                     )
                 self.assertEqual(seeded, [self.host, self.host])
+                self.assertEqual(keyboards, ['de', 'fr'])
                 return result
 
             ok = run_upgrade(rollback_versions=['0.6.630'])
