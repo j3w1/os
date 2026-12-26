@@ -88,6 +88,14 @@ SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_DEPLOY['preview']['address']) + r'\Z')
 
+
+def os_version_key(version: str | None) -> tuple[int, ...]:
+    """Only the legacy 5.0.x series predates every release in the new numbering."""
+    if not isinstance(version, str) or not re.fullmatch(r'v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}', version):
+        return ()
+    major, minor, patch = map(int, version.removeprefix('v').split('.'))
+    return (0 if (major, minor) == (5, 0) else 1, major, minor, patch)
+
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
         import ce_process_tree
