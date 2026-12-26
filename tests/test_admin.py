@@ -222,7 +222,7 @@ class RoleSupersessionTests(AdminCase):
     def role_op(self, when, action='resume', project='pod', role='lead', state='succeeded',
                 incarnation='new-incarnation', generation=None, exit_of=None, **changes):
         import datetime as dt
-        from ce_roles_thin import runtime_binding
+        from ce_roles_thin import placement, runtime_binding
 
         start = dt.datetime(2026, 9, 23, 10, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=when * 10)
         observed = start + dt.timedelta(seconds=3)
@@ -234,7 +234,7 @@ class RoleSupersessionTests(AdminCase):
                   'incarnation': incarnation, 'run': 'run_fixture', 'host': 'local',
                   'worktree': '/home/j3w1/worktrees/' + project + '/' + role,
                   'route_observation': observed.timestamp(), 'boot_id': 'boot-1', 'orca_invocation': 'test-invocation',
-                  'branch': 'orca/ce-' + role, 'orca_runtime': 'test-runtime',
+                  'branch': placement(role, project)['branch'], 'orca_runtime': 'test-runtime',
                   'effective_route': {'agent': 'claude', 'model': 'fixture', 'effort': 'high'},
                   'provider_session': '11111111-2222-4333-8444-555555555555',
                   'provider_process': {'pid': 123, 'start_ticks': '1234'}, **changes}
@@ -415,10 +415,11 @@ class RoleReconcileSelfSettleTests(AdminCase):
 
     def setUp(self):
         super().setUp()
-        from ce_roles_thin import RoleRecords
+        from ce_roles_thin import RoleRecords, placement
         for role, project in (('director', 'os'), ('lead', 'pod'), ('lead', 'example.com')):
             RoleRecords(self.store).change(role, project, lambda row: None, create={
-                'role': role, 'project': project, 'state': 'running', 'terminal': 'term_' + role + '-1',
+                'role': role, 'project': project, 'branch': placement(role, project)['branch'],
+                'state': 'running', 'terminal': 'term_' + role + '-1',
                 'run': 'run_' + role + '-1', 'incarnation': 'inc-1'})
 
     def stale(self, role='lead', project='pod', verdict='The exact native agent could not be verified.', **extra):

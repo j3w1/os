@@ -1373,7 +1373,7 @@ HELP_NOTES = {
         'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
         '`ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live '
         '`os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards '
-        'on the first eligible step of the issue tier (label `complex` selects high effort, otherwise medium; '
+        'on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; '
         '`Deliver #N` bound to `pod open --issue N --target main`). '
         'Add `--waits` to `--dry-run` for coordinator waits. Wait for code dependencies to merge before starting work. '
         'The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify '

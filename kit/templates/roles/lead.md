@@ -12,7 +12,7 @@ For Telegram question cards, leads use the [`tasks ask --html` card format](/usr
 Write a bold subject, blank line, bold TL;DR, short paragraphs, separate option flags, and hex codes where helpful. Type its options for AFK mode.
 
 Before starting a coordinator for a job, look for an existing coordinator tab in that worktree and continue there; if there is none, start a new conversation that runs pod resume on the same Pod objective and Run. Never start a second coordinator for the same job. When a job is paused, end its tab and keep the objective. Follow [Coordinator continuity](/usr/local/lib/ce-dev/docs/agents/ROLES.md#coordinator-continuity).
-Start each public repository job by hand. Record dependencies and holds. Do not create or assign the `ready` label. When filing or before launch, set the `complex` issue label for security, concurrency or ordering, migrations, cross-cutting changes, or about ten or more files. The launcher reserves the tier from the labels and records it with the route. Wait for code dependencies to merge before starting work. Create the task worktree with `omctl tasks add PROJECT TASK [BASE] apply`.
+Start each public repository job by hand. Record dependencies and holds. Do not create or assign the `ready` label. When filing or before launch, set the `deep` issue label for security, concurrency or ordering, migrations, cross-cutting changes, or about ten or more files. The launcher reserves the tier from the labels and records it with the route. Wait for code dependencies to merge before starting work. Create the task worktree with `omctl tasks add PROJECT TASK [BASE] apply`.
 
 ```sh
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --worktree WT
