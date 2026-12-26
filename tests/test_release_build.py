@@ -13,10 +13,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import yaml
-
 import support  # noqa: F401
 from support import ROOT, tool
+import yaml
 
 build_release = tool('build-release')
 
