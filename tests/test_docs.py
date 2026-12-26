@@ -316,7 +316,7 @@ class LifecycleGuidanceTests(unittest.TestCase):
                 self.assertIn(phrase, coord)
 
         for phrase in (
-            'At handoff and before going idle, use that wait report and queue',
+            'When a coordinator reports in and before going idle, use that wait report and queue',
             'distinguish work that requires upstream code from a restriction on eventual merge',
             'start eligible independent work within capacity or record the concrete blocker',
             'preserve focused test proof before review, independent review, required green checks, approved bases and existing merge authority',
