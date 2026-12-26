@@ -49,7 +49,7 @@ address = "dev.example.com"
 port_min = 20000
 # Last loopback port reserved for temporary previews. [number: integer 1024..65535]
 port_max = 20999
-# Maximum temporary preview lifetime in minutes (whole hours). [number: whole hours 60..43200]
+# Maximum temporary preview lifetime in minutes (whole hours). [number: whole hours 60..10080]
 max_ttl_minutes = 10080
 
 [gateway]

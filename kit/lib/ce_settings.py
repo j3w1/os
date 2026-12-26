@@ -80,7 +80,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('preview', 'address', 'address', 'Base domain where public previews appear (empty when disabled).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True),
     S('preview', 'port_min', 'number', 'First loopback port reserved for temporary previews.', 20000, 'integer 1024..65535', minimum=1024, maximum=65535),
     S('preview', 'port_max', 'number', 'Last loopback port reserved for temporary previews.', 20999, 'integer 1024..65535', minimum=1024, maximum=65535),
-    S('preview', 'max_ttl_minutes', 'number', 'Maximum temporary preview lifetime in minutes (whole hours).', 10080, 'whole hours 60..43200', minimum=60, maximum=43200, step=60),
+    S('preview', 'max_ttl_minutes', 'number', 'Maximum temporary preview lifetime in minutes (whole hours).', 10080, 'whole hours 60..10080', minimum=60, maximum=10080, step=60),
     S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
     S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True),
     S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True),
@@ -189,15 +189,22 @@ def _default_machine() -> dict[str, Any]:
         except KeyError:
             return None
 
+    def active_swaps() -> list[str] | None:
+        try:
+            lines = pathlib.Path('/proc/swaps').read_text(encoding='utf-8').splitlines()
+        except OSError:
+            return None
+        return [l.split()[0] for l in lines[1:] if l.strip()]
+
     return {
         'user_info': user_info,
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
-        'active_swaps': lambda: [l.split()[0] for l in pathlib.Path('/proc/swaps').read_text(encoding='utf-8').splitlines()[1:] if l.strip()],
+        'active_swaps': active_swaps,
     }
 
 
-def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
+def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     user, home = data['linux_user'], data['home']
     info = machine['user_info'](user)
@@ -209,13 +216,21 @@ def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
             errors.append(f'linux_user: account {user!r} has UID 0 (root account is forbidden)')
         if actual_home != home:
             errors.append(f'home: {home!r} does not match {user!r} home directory {actual_home!r} on this machine')
+    return errors
+
+
+def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
+    errors = _check_account(data, machine)
+    home = data['home']
     if not machine['is_dir'](home):
         errors.append(f'home: directory {home!r} does not exist on this machine')
     device = data['disk']['home_device']
     if device and not machine['is_block'](device):
         errors.append(f'disk.home_device: {device!r} is not a block device on this machine')
     swaps = machine['active_swaps']()
-    if not data['disk']['swap'] and swaps:
+    if swaps is None:
+        errors.append('disk.swap: cannot read /proc/swaps on this machine')
+    elif not data['disk']['swap'] and swaps:
         errors.append(f'disk.swap: swap is false but active swap exists ({", ".join(swaps)})')
     return errors
 
@@ -232,7 +247,13 @@ def _validate_section(table: dict[str, Any], specs: dict[str, Setting], label: s
     return out
 
 
-def validate(raw: Any, *, check_machine: bool = False, machine: dict[str, Any] | None = None) -> dict[str, Any]:
+def validate(
+    raw: Any,
+    *,
+    check_account: bool = False,
+    check_machine: bool = False,
+    machine: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Validate a parsed settings mapping against SETTINGS. Raises SettingsError listing all problems."""
     if not isinstance(raw, dict):
         raise SettingsError('Settings document must be a TOML table.')
@@ -255,8 +276,9 @@ def validate(raw: Any, *, check_machine: bool = False, machine: dict[str, Any] |
         for sec, reqs in (('gateway', ('host', 'lan')), ('telegram', ('owner_id',)), ('backups', ('repo', 'age_recipient'))):
             if out[sec]['enabled']:
                 errors.extend(f'{sec}.{r}: required when {sec}.enabled is true' for r in reqs if not out[sec][r])
-    if not errors and check_machine:
-        errors.extend(_check_machine(out, _default_machine() if machine is None else machine))
+    if not errors and (check_machine or check_account):
+        probe = _default_machine() if machine is None else machine
+        errors.extend(_check_machine(out, probe) if check_machine else _check_account(out, probe))
     if errors:
         raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
     return out
@@ -315,6 +337,7 @@ def load(
     allow_missing: bool = False,
     owner_uid: int | None = 0,
     check_mode: bool = True,
+    check_account: bool = False,
     check_machine: bool = False,
     machine: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -326,12 +349,16 @@ def load(
         parsed = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
         raise SettingsError(f'{path}: invalid TOML ({exc})') from None
-    return validate(parsed, check_machine=check_machine, machine=machine)
+    return validate(parsed, check_account=check_account, check_machine=check_machine, machine=machine)
 
 
 def load_core() -> dict[str, Any]:
-    """Load /etc/ce-dev/settings.toml for ce_core.py, falling back only when the file does not exist."""
-    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True, check_machine=True)
+    """Load /etc/ce-dev/settings.toml for ce_core.py, falling back only when the file does not exist.
+
+    Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
+    ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
+    """
+    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True, check_account=True)
 
 
 def _toml_value(value: Any) -> str:

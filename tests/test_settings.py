@@ -227,6 +227,7 @@ class ValidationTests(unittest.TestCase):
             (('dev_lan',), '999.0.0.1', 'valid IPv4'),
             (('tailscale', 'login'), 'not-an-email', 'invalid form'),
             (('preview', 'max_ttl_minutes'), 90, 'multiple of 60'),
+            (('preview', 'max_ttl_minutes'), 10140, 'must be <= 10080'),
             (('gateway', 'ssh_host_key'), 'ssh-rsa AAAA', 'invalid form'),
             (('telegram', 'owner_id'), '0123', 'invalid form'),
             (('backups', 'repo'), 'just-a-repo', 'invalid form'),
@@ -318,6 +319,9 @@ class MachineCheckAndCliTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SettingsError, 'active swap exists'):
             s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: ['/dev/sda2']))
 
+        with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
+            s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
+
     def test_standalone_cli_check_passes_and_fails(self):
         out = io.StringIO()
         with redirect_stdout(out):
@@ -351,9 +355,16 @@ class CoreIntegrationTests(unittest.TestCase):
             'active_swaps': lambda: [],
         }
 
-    def test_load_core_enforces_machine_checks_and_uid_zero_refusal(self):
+    def _restore_core(self, orig_local_reg: pathlib.Path, absent: pathlib.Path):
+        with patch.object(s, 'SETTINGS_PATH', absent):
+            importlib.reload(ce_core)
+        ce_core.LOCAL_REG = orig_local_reg
+
+    def test_load_core_enforces_account_checks_and_allows_confined_services(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = _write_toml(pathlib.Path(tmp), 'settings.toml', _example_data(), mode=0o644)
+            data = _example_data()
+            data['disk']['home_device'] = '/dev/sdb'
+            path = _write_toml(pathlib.Path(tmp), 'settings.toml', data, mode=0o644)
             with patch.object(s, 'SETTINGS_PATH', path), patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
                 with patch.object(s, '_default_machine', return_value=self._machine_for('other', '/home/other')):
                     with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
@@ -361,12 +372,22 @@ class CoreIntegrationTests(unittest.TestCase):
                 with patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex', uid=0)):
                     with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
                         s.load_core()
+                # Confined services (ProtectHome=yes, PrivateDevices=yes, ProcSubset=pid) still start when passwd matches.
+                confined = {
+                    'user_info': lambda u: (1000, '/home/alex') if u == 'alex' else None,
+                    'is_dir': lambda _: False,
+                    'is_block': lambda _: False,
+                    'active_swaps': lambda: None,
+                }
+                with patch.object(s, '_default_machine', return_value=confined):
+                    self.assertEqual(s.load_core()['linux_user'], 'alex')
 
     def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
         orig_local_reg = ce_core.LOCAL_REG
         with tempfile.TemporaryDirectory() as tmp:
+            absent = pathlib.Path(tmp) / 'absent.toml'
             try:
-                with patch.object(s, 'SETTINGS_PATH', pathlib.Path(tmp) / 'absent.toml'):
+                with patch.object(s, 'SETTINGS_PATH', absent):
                     importlib.reload(ce_core)
                 self.assertEqual(ce_core.OWNER, 'j3w1')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/j3w1'))
@@ -384,12 +405,12 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
                 self.assertEqual(ce_core.DEV_VCPU, 24)
             finally:
-                importlib.reload(ce_core)
-                ce_core.LOCAL_REG = orig_local_reg
+                self._restore_core(orig_local_reg, absent)
 
     def test_ce_core_loads_two_different_settings_files_with_and_without_gateway(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
+            absent = folder / 'absent.toml'
             first = copy.deepcopy(_example_data())
             first['gateway']['enabled'] = False
             p1 = _write_toml(folder, 'one.toml', first, mode=0o644)
@@ -451,7 +472,8 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.other.test'))
                 self.assertIsNone(ce_core.HOST.fullmatch('demo.dev.example.com'))
 
-                # edge_route and validate_manifest honor configured preview port range and TTL diagnostics.
+                # Existing gateway routes on prior unprivileged ports (e.g. 20001) stay readable/closable after range change,
+                # while privileged ports (< 1024) are still rejected and manifest admission enforces the configured range.
                 row = {
                     'id': 'demo.dev.other.test', 'hostname': 'demo.dev.other.test',
                     'target': '192.0.2.10:21050', 'owner': 'sam', 'health_path': '/health',
@@ -460,6 +482,8 @@ class CoreIntegrationTests(unittest.TestCase):
                 }
                 self.assertEqual(ce_core.edge_route(row)['target'], '192.0.2.10:21050')
                 row['target'] = '192.0.2.10:20001'
+                self.assertEqual(ce_core.edge_route(row)['target'], '192.0.2.10:20001')
+                row['target'] = '192.0.2.10:80'
                 with self.assertRaisesRegex(ValueError, 'Invalid preview'):
                     ce_core.edge_route(row)
 
@@ -481,12 +505,13 @@ class CoreIntegrationTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r'60\.\.1440 minutes'):
                         ce_core.validate_manifest(manifest, root, ['demo'])
             finally:
-                importlib.reload(ce_core)
-                ce_core.LOCAL_REG = orig_local_reg
+                self._restore_core(orig_local_reg, absent)
 
     def test_ce_core_refuses_split_viewer_identity_and_disabled_preview_admission(self):
+        import ce_admin_capabilities as caps
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
+            absent = folder / 'absent.toml'
             split = copy.deepcopy(_example_data())
             split['web_address'] = 'dev.other.test'
             p_split = _write_toml(folder, 'split.toml', split, mode=0o644)
@@ -508,14 +533,51 @@ class CoreIntegrationTests(unittest.TestCase):
                         patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
                     importlib.reload(ce_core)
                 self.assertIsNone(ce_core.HOST)
-                with self.assertRaisesRegex(ValueError, 'Previews are disabled'):
-                    ce_core.preview_hostname('demo.dev.example.com')
-                # Closing an existing route still works when preview.address is empty.
-                self.assertFalse(ce_core.close_preview(lambda op, params, **kw: {'routes': [], 'last_verified': {}},
-                                                       'demo.dev.example.com'))
+
+                # New manifest admission is refused when preview.address is empty.
+                home_tmp = folder / 'home-alex'
+                root = home_tmp / 'dev/demo'
+                root.mkdir(parents=True)
+                manifest = {
+                    'schema_version': 1, 'project': 'demo',
+                    'deployment': dict(id='demo', type='ephemeral', target='forge',
+                                       hostname='demo.dev.example.com', port=20001, ttl_minutes=60,
+                                       health_path='/health', command=['python', 'app.py'],
+                                       working_directory='.', access='public'),
+                }
+                with patch.object(ce_core, 'HOME', home_tmp):
+                    with self.assertRaisesRegex(ValueError, 'Previews are disabled'):
+                        ce_core.validate_manifest(manifest, root, ['demo'])
+
+                # Governed removal validation and close_preview still inspect and close a live route.
+                self.assertEqual(
+                    caps.get('edge.preview.remove').validate({'id': 'demo.dev.example.com'}, {})['id'],
+                    'demo.dev.example.com',
+                )
+                live_row = {
+                    'id': 'demo.dev.example.com', 'hostname': 'demo.dev.example.com',
+                    'target': '192.0.2.66:20001', 'owner': 'alex', 'health_path': '/health',
+                    'kind': 'preview', 'visibility': 'public', 'expires_at': 2000000000,
+                    'certificate': 'dev.example.com', 'dns': {'mode': 'external'},
+                }
+                closed = False
+
+                def gateway_call(op, params, *, check=False):
+                    nonlocal closed
+                    if op == 'route.list':
+                        return {'routes': [] if closed else [live_row],
+                                'last_verified': {} if closed else {'demo.dev.example.com': 1700000000}}
+                    if op == 'route.preview.close' and check:
+                        return {'operation': 'route.preview.close', 'undo': 'route.undo', 'before': live_row, 'after': None}
+                    if op == 'route.preview.close' and not check:
+                        closed = True
+                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}
+                    raise AssertionError(f'unexpected gateway op {op}')
+
+                self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))
+                self.assertTrue(closed)
             finally:
-                importlib.reload(ce_core)
-                ce_core.LOCAL_REG = orig_local_reg
+                self._restore_core(orig_local_reg, absent)
 
 
 if __name__ == '__main__':
