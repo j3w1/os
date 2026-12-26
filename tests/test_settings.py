@@ -122,12 +122,18 @@ class FileSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SettingsError, 'invalid UTF-8'):
             s.load(path, allow_missing=True, owner_uid=os.getuid())
 
-    def test_broken_toml_refused_without_fallback(self):
-        path = self.dir / 'broken.toml'
-        path.write_text('owner_name = [unterminated\n', encoding='utf-8')
-        os.chmod(path, 0o644)
-        with self.assertRaisesRegex(s.SettingsError, 'invalid TOML'):
-            s.load(path, allow_missing=True, owner_uid=os.getuid())
+    def test_broken_toml_and_parser_limits_refused_without_fallback(self):
+        for name, body in (
+            ('broken.toml', 'owner_name = [unterminated\n'),
+            ('huge-int.toml', 'dev_vcpu = ' + '9' * 5000 + '\n'),
+            ('deep.toml', 'projects = ' + '[' * 2000 + ']' * 2000 + '\n'),
+        ):
+            path = self.dir / name
+            path.write_text(body, encoding='utf-8')
+            os.chmod(path, 0o644)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(s.SettingsError, 'invalid TOML'):
+                    s.load(path, allow_missing=True, owner_uid=os.getuid())
 
     def test_non_root_owner_refused_without_fallback(self):
         path = _write_toml(self.dir, 'user-owned.toml', _example_data(), mode=0o644)
@@ -209,6 +215,8 @@ class ValidationTests(unittest.TestCase):
     def test_wrong_forms_rejected(self):
         cases = [
             (('linux_user',), 'Root!', 'invalid form'),
+            (('linux_user',), 'root', 'must not be root'),
+            (('home',), '/root', 'must not be /root'),
             (('home',), 'home/alex', 'absolute path'),
             (('home',), '/home/../root', 'absolute path'),
             (('machine_name',), 'Bad_Host', 'invalid form'),
@@ -223,6 +231,11 @@ class ValidationTests(unittest.TestCase):
             (('telegram', 'owner_id'), '0123', 'invalid form'),
             (('backups', 'repo'), 'just-a-repo', 'invalid form'),
             (('backups', 'branch'), 'main..bad', 'invalid git branch'),
+            (('backups', 'branch'), 'release/.next', 'invalid git branch'),
+            (('backups', 'branch'), 'release.lock', 'invalid git branch'),
+            (('backups', 'branch'), 'a/b.lock/c', 'invalid git branch'),
+            (('backups', 'branch'), 'a//b', 'invalid git branch'),
+            (('backups', 'branch'), 'a./b', 'invalid git branch'),
             (('backups', 'age_recipient'), 'age1short', 'invalid form'),
             (('passwords', 'environment'), 'invalid', 'must be one of'),
             (('disk', 'swap'), True, 'requires swap to be false'),
@@ -274,7 +287,7 @@ class ValidationTests(unittest.TestCase):
 class MachineCheckAndCliTests(unittest.TestCase):
     def _machine(self, **overrides):
         base = {
-            'user_home': lambda u: '/home/alex' if u == 'alex' else None,
+            'user_info': lambda u: (1000, '/home/alex') if u == 'alex' else None,
             'is_dir': lambda p: p == '/home/alex',
             'is_block': lambda p: p == '/dev/sdb',
             'active_swaps': lambda: [],
@@ -288,10 +301,13 @@ class MachineCheckAndCliTests(unittest.TestCase):
         self.assertEqual(s.validate(data, check_machine=True, machine=self._machine())['linux_user'], 'alex')
 
         with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
-            s.validate(data, check_machine=True, machine=self._machine(user_home=lambda _: None))
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: None))
+
+        with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (0, '/home/alex')))
 
         with self.assertRaisesRegex(s.SettingsError, 'does not match'):
-            s.validate(data, check_machine=True, machine=self._machine(user_home=lambda _: '/home/other'))
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (1000, '/home/other')))
 
         with self.assertRaisesRegex(s.SettingsError, 'directory .* does not exist'):
             s.validate(data, check_machine=True, machine=self._machine(is_dir=lambda _: False))
@@ -317,22 +333,59 @@ class MachineCheckAndCliTests(unittest.TestCase):
 
 
 class CoreIntegrationTests(unittest.TestCase):
-    def test_ce_core_fallback_keeps_existing_values(self):
-        self.assertEqual(ce_core.OWNER, 'j3w1')
-        self.assertEqual(ce_core.HOME, pathlib.Path('/home/j3w1'))
-        self.assertEqual(ce_core.DEV_HOST, 'forge')
-        self.assertEqual(ce_core.EDGE_HOST, 'ce-edge')
-        self.assertEqual(ce_core.DOMAIN, 'example.com')
-        self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
-        self.assertEqual(ce_core.WORKSTATIONS, ('laptop-1', 'laptop-2'))
-        self.assertEqual(ce_core.DEV_LAN, '192.0.2.66')
-        self.assertEqual(ce_core.EDGE_LAN, '192.0.2.63')
-        self.assertEqual(ce_core.ESXI_LAN, '192.0.2.65')
-        self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.53')
-        self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
-        self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
-        self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
-        self.assertEqual(ce_core.DEV_VCPU, 24)
+    def _root_fstat(self):
+        real_fstat = os.fstat
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+        return fake_fstat
+
+    def _machine_for(self, user: str, home: str, uid: int = 1000):
+        return {
+            'user_info': lambda u: (uid, home) if u == user else None,
+            'is_dir': lambda p: p == home,
+            'is_block': lambda _: True,
+            'active_swaps': lambda: [],
+        }
+
+    def test_load_core_enforces_machine_checks_and_uid_zero_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_toml(pathlib.Path(tmp), 'settings.toml', _example_data(), mode=0o644)
+            with patch.object(s, 'SETTINGS_PATH', path), patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
+                with patch.object(s, '_default_machine', return_value=self._machine_for('other', '/home/other')):
+                    with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
+                        s.load_core()
+                with patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex', uid=0)):
+                    with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
+                        s.load_core()
+
+    def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
+        orig_local_reg = ce_core.LOCAL_REG
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                with patch.object(s, 'SETTINGS_PATH', pathlib.Path(tmp) / 'absent.toml'):
+                    importlib.reload(ce_core)
+                self.assertEqual(ce_core.OWNER, 'j3w1')
+                self.assertEqual(ce_core.HOME, pathlib.Path('/home/j3w1'))
+                self.assertEqual(ce_core.DEV_HOST, 'forge')
+                self.assertEqual(ce_core.EDGE_HOST, 'ce-edge')
+                self.assertEqual(ce_core.DOMAIN, 'example.com')
+                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
+                self.assertEqual(ce_core.WORKSTATIONS, ('laptop-1', 'laptop-2'))
+                self.assertEqual(ce_core.DEV_LAN, '192.0.2.66')
+                self.assertEqual(ce_core.EDGE_LAN, '192.0.2.63')
+                self.assertEqual(ce_core.ESXI_LAN, '192.0.2.65')
+                self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.53')
+                self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
+                self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
+                self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
+                self.assertEqual(ce_core.DEV_VCPU, 24)
+            finally:
+                importlib.reload(ce_core)
+                ce_core.LOCAL_REG = orig_local_reg
 
     def test_ce_core_loads_two_different_settings_files_with_and_without_gateway(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +400,7 @@ class CoreIntegrationTests(unittest.TestCase):
             second['home'] = '/home/sam'
             second['machine_name'] = 'anvil'
             second['domain'] = 'other.test'
-            second['web_address'] = 'dev.other.test'
+            second['web_address'] = ''
             second['github_user'] = 'sam'
             second['workstations'] = ['desk-1']
             second['dev_vcpu'] = 16
@@ -366,21 +419,25 @@ class CoreIntegrationTests(unittest.TestCase):
 
             orig_local_reg = ce_core.LOCAL_REG
             try:
-                with patch.object(s, 'load_core', side_effect=lambda: s.load(p1, owner_uid=os.getuid())):
+                with patch.object(s, 'SETTINGS_PATH', p1), \
+                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
                     importlib.reload(ce_core)
                 self.assertEqual(ce_core.OWNER, 'alex')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/alex'))
                 self.assertEqual(ce_core.DEV_HOST, 'forge')
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.example.com'))
 
-                with patch.object(s, 'load_core', side_effect=lambda: s.load(p2, owner_uid=os.getuid())):
+                with patch.object(s, 'SETTINGS_PATH', p2), \
+                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch.object(s, '_default_machine', return_value=self._machine_for('sam', '/home/sam')):
                     importlib.reload(ce_core)
                 self.assertEqual(ce_core.OWNER, 'sam')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
                 self.assertEqual(ce_core.DEV_HOST, 'anvil')
                 self.assertEqual(ce_core.EDGE_HOST, 'edge-2')
                 self.assertEqual(ce_core.DOMAIN, 'other.test')
-                self.assertEqual(ce_core.VIEWER_NAME, 'dev.other.test')
+                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
                 self.assertEqual(ce_core.WORKSTATIONS, ('desk-1',))
                 self.assertEqual(ce_core.DEV_LAN, '192.0.2.10')
                 self.assertEqual(ce_core.EDGE_LAN, '192.0.2.12')
@@ -393,6 +450,69 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.PROFILE['dev']['hostname'], 'anvil')
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.other.test'))
                 self.assertIsNone(ce_core.HOST.fullmatch('demo.dev.example.com'))
+
+                # edge_route and validate_manifest honor configured preview port range and TTL diagnostics.
+                row = {
+                    'id': 'demo.dev.other.test', 'hostname': 'demo.dev.other.test',
+                    'target': '192.0.2.10:21050', 'owner': 'sam', 'health_path': '/health',
+                    'kind': 'preview', 'visibility': 'public', 'expires_at': 2000000000,
+                    'certificate': 'dev.other.test', 'dns': {'mode': 'external'},
+                }
+                self.assertEqual(ce_core.edge_route(row)['target'], '192.0.2.10:21050')
+                row['target'] = '192.0.2.10:20001'
+                with self.assertRaisesRegex(ValueError, 'Invalid preview'):
+                    ce_core.edge_route(row)
+
+                home_tmp = folder / 'home-sam'
+                root = home_tmp / 'dev/demo'
+                root.mkdir(parents=True)
+                manifest = {
+                    'schema_version': 1, 'project': 'demo',
+                    'deployment': dict(id='demo', type='ephemeral', target='anvil',
+                                       hostname='demo.dev.other.test', port=20001, ttl_minutes=60,
+                                       health_path='/health', command=['python', 'app.py'],
+                                       working_directory='.', access='public'),
+                }
+                with patch.object(ce_core, 'HOME', home_tmp):
+                    with self.assertRaisesRegex(ValueError, r'port must be 21000\.\.21099'):
+                        ce_core.validate_manifest(manifest, root, ['demo'])
+                    manifest['deployment']['port'] = 21050
+                    manifest['deployment']['ttl_minutes'] = 1500
+                    with self.assertRaisesRegex(ValueError, r'60\.\.1440 minutes'):
+                        ce_core.validate_manifest(manifest, root, ['demo'])
+            finally:
+                importlib.reload(ce_core)
+                ce_core.LOCAL_REG = orig_local_reg
+
+    def test_ce_core_refuses_split_viewer_identity_and_disabled_preview_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            split = copy.deepcopy(_example_data())
+            split['web_address'] = 'dev.other.test'
+            p_split = _write_toml(folder, 'split.toml', split, mode=0o644)
+
+            disabled = copy.deepcopy(_example_data())
+            disabled['preview']['address'] = ''
+            p_disabled = _write_toml(folder, 'disabled.toml', disabled, mode=0o644)
+
+            orig_local_reg = ce_core.LOCAL_REG
+            try:
+                with patch.object(s, 'SETTINGS_PATH', p_split), \
+                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
+                    with self.assertRaisesRegex(s.SettingsError, 'differs from browser viewer identity'):
+                        importlib.reload(ce_core)
+
+                with patch.object(s, 'SETTINGS_PATH', p_disabled), \
+                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
+                    importlib.reload(ce_core)
+                self.assertIsNone(ce_core.HOST)
+                with self.assertRaisesRegex(ValueError, 'Previews are disabled'):
+                    ce_core.preview_hostname('demo.dev.example.com')
+                # Closing an existing route still works when preview.address is empty.
+                self.assertFalse(ce_core.close_preview(lambda op, params, **kw: {'routes': [], 'last_verified': {}},
+                                                       'demo.dev.example.com'))
             finally:
                 importlib.reload(ce_core)
                 ce_core.LOCAL_REG = orig_local_reg

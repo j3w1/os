@@ -124,6 +124,12 @@ def _is_abs_path(value: str) -> bool:
     return '..' not in parts and len(parts) >= 2
 
 
+def _is_valid_branch(value: str) -> bool:
+    if '..' in value or '//' in value or '@{' in value or value.endswith(('/', '.')):
+        return False
+    return all(part and not part.startswith('.') and not part.endswith(('.', '.lock')) for part in value.split('/'))
+
+
 def _check_value(spec: Setting, value: Any) -> str | None:
     key = spec.full_key
     if spec.kind == 'bool':
@@ -154,11 +160,15 @@ def _check_value(spec: Setting, value: Any) -> str | None:
     if spec.kind == 'choice':
         return None if value in spec.choices else f'{key}: must be one of {", ".join(spec.choices)}'
     if spec.kind == 'path':
-        return None if _is_abs_path(value) else f'{key}: must be an absolute path without ".." or whitespace'
+        if not _is_abs_path(value):
+            return f'{key}: must be an absolute path without ".." or whitespace'
+        return f'{key}: must not be /root' if key == 'home' and value == '/root' else None
     if spec.kind == 'address' and not spec.pattern:
         return None if _is_ipv4(value) else f'{key}: must be a valid IPv4 address'
     if spec.pattern and not re.fullmatch(spec.pattern, value):
         return f'{key}: invalid form ({spec.form})'
+    if key == 'linux_user' and value == 'root':
+        return f'{key}: must not be root'
     if spec.pattern == _FQDN and len(value) > 253:
         return f'{key}: domain name exceeds 253 characters'
     if key == 'time_zone':
@@ -166,20 +176,21 @@ def _check_value(spec: Setting, value: Any) -> str | None:
             zoneinfo.ZoneInfo(value)
         except zoneinfo.ZoneInfoNotFoundError:
             return f'{key}: unknown IANA time zone {value!r}'
-    if key == 'backups.branch' and ('..' in value or '//' in value or value.endswith(('/', '.'))):
+    if key == 'backups.branch' and not _is_valid_branch(value):
         return f'{key}: invalid git branch name'
     return None
 
 
 def _default_machine() -> dict[str, Any]:
-    def user_home(user: str) -> str | None:
+    def user_info(user: str) -> tuple[int, str] | None:
         try:
-            return pwd.getpwnam(user).pw_dir
+            entry = pwd.getpwnam(user)
+            return entry.pw_uid, entry.pw_dir
         except KeyError:
             return None
 
     return {
-        'user_home': user_home,
+        'user_info': user_info,
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
         'active_swaps': lambda: [l.split()[0] for l in pathlib.Path('/proc/swaps').read_text(encoding='utf-8').splitlines()[1:] if l.strip()],
@@ -189,11 +200,15 @@ def _default_machine() -> dict[str, Any]:
 def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     user, home = data['linux_user'], data['home']
-    actual_home = machine['user_home'](user)
-    if actual_home is None:
+    info = machine['user_info'](user)
+    if info is None:
         errors.append(f'linux_user: account {user!r} does not exist on this machine')
-    elif actual_home != home:
-        errors.append(f'home: {home!r} does not match {user!r} home directory {actual_home!r} on this machine')
+    else:
+        uid, actual_home = info
+        if uid == 0:
+            errors.append(f'linux_user: account {user!r} has UID 0 (root account is forbidden)')
+        if actual_home != home:
+            errors.append(f'home: {home!r} does not match {user!r} home directory {actual_home!r} on this machine')
     if not machine['is_dir'](home):
         errors.append(f'home: directory {home!r} does not exist on this machine')
     device = data['disk']['home_device']
@@ -309,14 +324,14 @@ def load(
         return fallback_values()
     try:
         parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
         raise SettingsError(f'{path}: invalid TOML ({exc})') from None
     return validate(parsed, check_machine=check_machine, machine=machine)
 
 
 def load_core() -> dict[str, Any]:
     """Load /etc/ce-dev/settings.toml for ce_core.py, falling back only when the file does not exist."""
-    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True)
+    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True, check_machine=True)
 
 
 def _toml_value(value: Any) -> str:

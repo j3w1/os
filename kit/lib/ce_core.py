@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib, datetime as dt, errno, fcntl, json, os, pathlib, pwd, re, socket, stat, subprocess, tempfile, time
 from contextvars import ContextVar
 from typing import Any
+import ce_browser_instances as browser_instances
 import ce_settings as _settings
 
 # ---------- the deployment settings ----------
@@ -18,8 +19,13 @@ ROLES = tuple(HOSTS)
 DOMAIN = _DEPLOY['domain']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
-VIEWER_NAME = _DEPLOY['web_address']
-VIEWER_NAMES = (VIEWER_NAME,) if VIEWER_NAME else ()
+# Temporary step-1 guard until browser consumers read ce_settings in step 2.
+if _DEPLOY['web_address'] and _DEPLOY['web_address'] != browser_instances.UNIFIED_VIEWER_NAME:
+    raise _settings.SettingsError(
+        f"web_address: {_DEPLOY['web_address']!r} differs from browser viewer identity "
+        f"{browser_instances.UNIFIED_VIEWER_NAME!r} (unsupported until browser consumers read settings)")
+VIEWER_NAME = browser_instances.UNIFIED_VIEWER_NAME
+VIEWER_NAMES = (VIEWER_NAME,)
 RETIRED_VIEWER_LABELS = ('browser',)
 DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']
 PUBLIC_IPV4 = _DEPLOY['public_ipv4']
@@ -85,8 +91,10 @@ GLYPHS_BY_LEVEL = {'PASS': '✓', 'INFO': 'i', 'WARN': '!', 'DRIFT': '≠', 'FAI
 
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
-_PREVIEW_DOMAIN = _DEPLOY['preview']['address'] or f'dev.{DOMAIN}'
-HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_PREVIEW_DOMAIN) + r'\Z')
+_PREVIEW_DOMAIN = _DEPLOY['preview']['address']
+HOST = (re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_PREVIEW_DOMAIN) + r'\Z')
+        if _PREVIEW_DOMAIN else None)
+_CLOSE_HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
@@ -453,7 +461,7 @@ def edge_route(row):
         ipaddress.IPv4Address(address)
         if not re.fullmatch('[1-9][0-9]{0,4}', port) or int(port) > 65535:
             raise ValueError('Invalid route port.')
-        if kind == 'preview' and (not 20000 <= int(port) <= 20999 or type(expiry) is not int or expiry <= 0):
+        if kind == 'preview' and (not PREVIEW_PORTS[0] <= int(port) <= PREVIEW_PORTS[1] or type(expiry) is not int or expiry <= 0):
             raise ValueError('Invalid preview.')
     return {key: row[key] for key in ('id', 'hostname', 'target', 'owner', 'health_path', 'kind',
                                       'visibility', 'expires_at', 'certificate')}
@@ -479,7 +487,7 @@ def changed_route(result, host):
 
 
 def close_preview(call, host, *, dispatch=None):
-    preview_hostname(host)
+    preview_hostname(host, allow_disabled=True)
     current = edge_routes(call).get(host)
     if current is None:
         return False
@@ -694,9 +702,18 @@ def name(s: Any, regex=SLUG) -> str:
         raise ValueError(f'Invalid name: {s!r}')
     return s
 
-def preview_hostname(h: Any) -> str:
-    """A preview's hostname: one label under .dev.example.com, never the private viewer's own name (PES #147)."""
-    if h in VIEWER_NAMES or (isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS):
+def preview_hostname(h: Any, *, allow_disabled: bool = False) -> str:
+    """A preview's hostname: one label under the configured preview domain, never the private viewer's own name."""
+    if h in VIEWER_NAMES:
+        raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
+                         'no preview may claim it. Choose another hostname.')
+    if HOST is None:
+        if not allow_disabled:
+            raise ValueError('Previews are disabled (preview.address is empty in settings).')
+        if not isinstance(h, str) or len(h) > 253 or not _CLOSE_HOST.fullmatch(h):
+            raise ValueError(f'Invalid name: {h!r}')
+        return h
+    if isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS:
         raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
                          'no preview may claim it. Choose another hostname.')
     return name(h,HOST)
@@ -754,8 +771,8 @@ def validate_manifest(raw: dict, root: pathlib.Path, known: list[str]) -> dict:
     if d['type'] not in ('ephemeral','canary'): raise ValueError(f'Only ephemeral/canary previews run on {DEV_HOST}. There is no production host.')
     if d['target']!=DEV_HOST: raise ValueError(f'Previews target {DEV_HOST} only. There is no production host.')
     preview_hostname(d['hostname'])
-    if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError('port must be 20000..20999.')
-    if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError('TTL must be a whole number of hours (60..10080 minutes).')
+    if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError(f'port must be {PREVIEW_PORTS[0]}..{PREVIEW_PORTS[1]}.')
+    if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError(f'TTL must be a whole number of hours (60..{PREVIEW_MAX_TTL} minutes).')
     if d['access']!='public': raise ValueError('Development previews must use access: public.')
     gateway_health_path(d['health_path'])
     command=d['command']
