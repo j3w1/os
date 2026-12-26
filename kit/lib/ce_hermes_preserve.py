@@ -57,7 +57,7 @@ Restore: the private identity never goes to {DEV_HOST}. Decrypt on the owner's m
 import (docs/agents/HERMES.md, "Preservation and restore"):
 
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Repository <owner/repo> -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Apply
     sudo omctl host hermes restore --import <dir> --target scratch apply   # or --target live
 
 Credentials and the Telegram bot token are never preserved: sign in and store the token again
@@ -161,13 +161,15 @@ def ensure_known_hosts() -> bool:
 
 
 def deploy_key_plan(settings) -> list[str]:
+    repo = hp.require_state_repo(settings, Refused)
     if hp.DEPLOY_KEY.is_file():
         return []
     return ['No deploy key yet. preserve apply creates ' + str(hp.DEPLOY_KEY) + ' (root-only) and prints the one '
-            'command that adds its public half to ' + settings['state_repo'] + ' with write access.']
+            'command that adds its public half to ' + repo + ' with write access.']
 
 
 def create_deploy_key(settings, rerun='sudo omctl host hermes preserve apply'):
+    repo = hp.require_state_repo(settings, Refused)
     hp.KEYS.mkdir(mode=0o700, exist_ok=True)
     os.chmod(hp.KEYS, 0o700)
     run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', f'ce-hermes-preserve@{DEV_HOST}', '-f', str(hp.DEPLOY_KEY)],
@@ -175,7 +177,7 @@ def create_deploy_key(settings, rerun='sudo omctl host hermes preserve apply'):
     os.chmod(hp.DEPLOY_KEY, 0o600)
     public = hp.DEPLOY_KEY.with_suffix('.pub')
     echo('Created the preservation deploy key. Add its public half, once, from an owner shell:\n\n'
-         '  sudo cat ' + str(public) + ' | gh repo deploy-key add - --repo ' + settings['state_repo']
+         '  sudo cat ' + str(public) + ' | gh repo deploy-key add - --repo ' + repo
          + f' --allow-write --title ce-hermes@{DEV_HOST}-' + time.strftime('%Y%m%d') + '\n\nthen rerun: ' + rerun)
 
 
@@ -345,6 +347,7 @@ def previous_manifest() -> dict:
 
 def preflight(settings, *, network=True) -> dict:
     """Everything preserve apply checks before it captures anything."""
+    repo = hp.require_state_repo(settings, Refused)
     problems = []
     if not settings['age_recipient']:
         problems.append('age_recipient is not set in /etc/ce-dev/hermes.json (the public half of your '
@@ -353,14 +356,14 @@ def preflight(settings, *, network=True) -> dict:
         problems.append('lfs_cap_bytes is not set in /etc/ce-dev/hermes.json: set it only after confirming '
                         'the GitHub LFS budget allows no overage. Unknown capacity refuses publication.')
     problems += deploy_key_plan(settings)
-    result = {'repo': settings['state_repo'], 'branch': settings['branch'], 'problems': problems,
+    result = {'repo': repo, 'branch': settings['branch'], 'problems': problems,
               'remote_head': None, 'private': None}
     if network and not deploy_key_plan(settings):
         try:
-            result['private'] = private(settings['state_repo'])
+            result['private'] = private(repo)
             if not result['private']:
-                problems.append(settings['state_repo'] + ' is visible to anonymous API calls; it must be private.')
-            result['remote_head'] = remote_head(settings['state_repo'], settings['branch'])
+                problems.append(repo + ' is visible to anonymous API calls; it must be private.')
+            result['remote_head'] = remote_head(repo, settings['branch'])
         except Refused as e:
             problems.append(str(e))
     return result
@@ -393,19 +396,20 @@ def render_inventory(inv) -> list[str]:
 def preserve_main(do_apply) -> int:
     import ce_hermes_update as upd
     settings = hp.read_settings()
+    repo = hp.require_state_repo(settings, Refused)
     if upd.account() is None:
         raise Refused('OM Hermes is not installed; nothing to preserve.')
     pre = preflight(settings)
     inv = inventory_as_hermes()
     echo('OM Hermes PRESERVATION ' + ('' if do_apply else 'PLAN'))
-    echo('  Destination          ' + settings['state_repo'] + ' ' + settings['branch']
+    echo('  Destination          ' + repo + ' ' + settings['branch']
          + ' (' + ('private' if pre['private'] else 'privacy NOT_TESTED' if pre['private'] is None else 'PUBLIC') + ')')
     echo('  Remote main          ' + str(pre['remote_head'] or 'unknown'))
     echo('  Recovery recipient   ' + (settings['age_recipient'][:12] + '…' if settings['age_recipient'] else 'not set'))
     used = None
     if (REPO_DIR / '.git').is_dir():
         try:
-            used = lfs_usage(settings['state_repo'])
+            used = lfs_usage(repo)
         except (Refused, OSError):
             used = None
     echo('  LFS used / cap       ' + (str(used['total']) + ' bytes' if used is not None else 'unknown until the first preserve')
@@ -437,7 +441,7 @@ def preserve_main(do_apply) -> int:
 
 def apply(settings, pre) -> int:
     import ce_hermes_update as upd
-    repo, branch = settings['state_repo'], settings['branch']
+    repo, branch = hp.require_state_repo(settings, Refused), settings['branch']
     with upd.management():
         if upd.chats():
             raise Refused('A Hermes chat is open; end it before preserving.')
@@ -1019,7 +1023,7 @@ def describe(repo, clone, revision, title) -> str:
 def import_steps(revision='COMMIT') -> str:
     return ('The recovery identity never comes to this machine (#62 §0.7). Decrypt on your workstation and import here:\n'
             '  1. sudo omctl host hermes restore --import-prepare     (a transport key; prints its recipient)\n'
-            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision ' + revision
+            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Repository <owner/repo> -Revision ' + revision
             + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder> -Apply\n'
             '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
             '  4. To replace the live state: steps 1 and 2 again, then the same import with --target live apply '
@@ -1033,16 +1037,17 @@ def restore_main(revision, do_apply) -> int:
     if not re.fullmatch(r'[0-9a-f]{40}', revision or ''):
         raise Refused('REVISION must be a full 40-character commit id of the state repository.')
     settings = hp.read_settings()
+    repo = hp.require_state_repo(settings, Refused)
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine; see docs/agents/HERMES.md, "Preservation".')
 
     def shape(clone):
-        why = preservation_problem(settings['state_repo'], clone, revision)
+        why = preservation_problem(repo, clone, revision)
         if why:
             raise Refused(revision[:12] + ' is not an OM Hermes preservation (' + why + '); nothing was changed.')
-    clone = fetch_revision(settings['state_repo'], revision, check=shape, lfs=False)
+    clone = fetch_revision(repo, revision, check=shape, lfs=False)
     try:
-        describe(settings['state_repo'], clone, revision, 'OM Hermes RESTORE PREVIEW')
+        describe(repo, clone, revision, 'OM Hermes RESTORE PREVIEW')
     finally:
         shutil.rmtree(clone.parent, ignore_errors=True)
     if do_apply:
@@ -1096,7 +1101,7 @@ def import_prepare(revision=None) -> int:
            0o600)
     echo('Prepared a transport key for one import (root-only in ' + str(folder) + ', valid '
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
-         'On your workstation, with your recovery identity:\n  pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision '
+         'On your workstation, with your recovery identity:\n  pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Repository <owner/repo> -Revision '
          + (revision or 'COMMIT') + ' -Recipient ' + recipient + ' -Identity <your recovery identity file> -Out <folder>'
          ' -Apply\nIt prints a SHA-256; copy <folder> here, then:\n'
          '  sudo omctl host hermes restore --import <folder> --target scratch apply')
@@ -1249,7 +1254,7 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
     if target not in ('scratch', 'live'):
         raise Refused('--target is scratch (an isolated scratch home) or live (replaces the live state).')
     settings = hp.read_settings()
-    repo = settings['state_repo']
+    repo = hp.require_state_repo(settings, Refused)
     if upd.account() is None:
         raise Refused('OM Hermes is not installed; nothing to import into.')
     if not hp.DEPLOY_KEY.is_file():
@@ -1387,7 +1392,7 @@ def recover_main(do_apply) -> int:
     preserved and are redone afterwards."""
     import ce_hermes_update as upd
     settings = hp.read_settings()
-    repo = settings['state_repo']
+    repo = hp.require_state_repo(settings, Refused)
     if upd.account() is None:
         raise Refused('The ce-hermes account does not exist yet: run the dev foundation (or sudo omctl host update '
                       'apply), then sudo omctl host hermes start apply, then recover.')

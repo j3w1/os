@@ -1,4 +1,4 @@
-This is an authorized infrastructure task. Use `ssh forge` from your workstation.
+This is an authorized infrastructure task. Use `ssh <MACHINE-NAME>` from your workstation.
 First run omctl host check --full --edge --auth. Do not read or copy private
 keys; SSH already has dedicated identities and pinned known_hosts entries.
 Validate the reviewed manifest at <ABSOLUTE-PATH> with omctl preview plan; then

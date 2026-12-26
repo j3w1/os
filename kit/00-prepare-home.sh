@@ -2,9 +2,27 @@
 # DESTRUCTIVE ONLY TO THE EXPLICIT NEW, BLANK 620-GiB DATA DISK.
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
-[[ $(cat /proc/sys/kernel/hostname) == forge ]] || { echo 'Wrong host.' >&2; exit 1; }
+expected_host=${2:-}
+if [[ -z $expected_host ]]; then
+  expected_host=$(python3 - <<'PYTHON'
+import tomllib
+
+try:
+    with open('/etc/ce-dev/settings.toml', 'rb') as source:
+        name = tomllib.load(source).get('machine_name')
+except FileNotFoundError:
+    name = None
+except (OSError, tomllib.TOMLDecodeError):
+    raise SystemExit('Cannot read /etc/ce-dev/settings.toml as TOML.')
+if isinstance(name, str):
+    print(name)
+PYTHON
+)
+fi
+[[ -n $expected_host ]] || { echo 'Set machine_name in /etc/ce-dev/settings.toml or pass EXPECTED_HOST after the disk.' >&2; exit 1; }
+[[ $(cat /proc/sys/kernel/hostname) == "$expected_host" ]] || { echo 'Current hostname does not match the expected host.' >&2; exit 1; }
 D=${1:-}
-[[ -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb' >&2; exit 1; }
+[[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST]' >&2; exit 1; }
 exec 9>/run/ce-home-prepare.lock
 flock -n 9 || { echo 'Another /home operation is running.'; exit 1; }
 if mountpoint -q /home; then

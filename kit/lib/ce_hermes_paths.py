@@ -143,7 +143,7 @@ SETTINGS_DEFAULT = {
     'effort': 'low',                # Concierge default
     'telegram_enabled': False,      # true once the bot token is stored (host hermes telegram apply)
     'telegram_user_id': '',         # the owner's numeric Telegram user ID: the only account answered
-    'state_repo': 'j3w1/private-state',
+    'state_repo': '',
     'branch': 'main',
     'age_recipient': '',
     'lfs_cap_bytes': None,          # set after confirming the account's LFS budget
@@ -217,7 +217,7 @@ MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}\Z')
 EFFORT = re.compile(r'(?:|minimal|low|medium|high|xhigh)\Z')
 TELEGRAM_USER = re.compile(r'[1-9]\d{4,15}\Z')
 TELEGRAM_TOKEN = re.compile(r'\d{5,15}:[A-Za-z0-9_-]{30,64}\Z')
-STATE_REPO = re.compile(r'j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
+STATE_REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z')
 AGE_RECIPIENT = re.compile(r'age1[02-9ac-hj-np-z]{58}\Z')
 
@@ -248,7 +248,7 @@ def validate_settings(data, repos=None) -> dict:
     if d['schema_version'] != 1:
         raise ValueError(str(SETTINGS) + ': schema_version must be 1.')
     for key, pattern, blank in (('model_id', MODEL_ID, True), ('effort', EFFORT, True),
-                                ('telegram_user_id', TELEGRAM_USER, True), ('state_repo', STATE_REPO, False),
+                                ('telegram_user_id', TELEGRAM_USER, True), ('state_repo', STATE_REPO, True),
                                 ('branch', BRANCH, False), ('age_recipient', AGE_RECIPIENT, True)):
         value = d[key]
         if not isinstance(value, str) or (value == '' and not blank) or (value and not pattern.fullmatch(value)):
@@ -406,6 +406,13 @@ def validate_mcp_servers(value):
                or '..' in a.split('/') or re.search(r'(?:^|[=:,\s])[^/\s=:,-][^\s=:,]*/', a) for a in args):
             raise ValueError(str(SETTINGS) + ': mcp_servers.' + name + '.args may not name a home, temporary or '
                              'relative path, a variable or "..": only absolute paths of installed files.')
+
+
+def require_state_repo(settings, refused_cls) -> str:
+    repo = settings.get('state_repo')
+    if not repo:
+        raise refused_cls(f'Set state_repo in {SETTINGS} before backing up or restoring from the state repository.')
+    return repo
 
 
 def read_settings(repos=None) -> dict:

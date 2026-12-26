@@ -102,7 +102,7 @@ function Get-ServerCandidate([string]$Original,[string]$Ip) {
     $Legacy='# Managed by Enable-WorkstationSSHServer; edit deliberately, directives above this block win.'
     if ($Rest.Contains($Legacy)) {
         $Old=$Legacy+$N+"ListenAddress $Ip"+$N+'PasswordAuthentication no'+$N+'PubkeyAuthentication yes'+$N+'KbdInteractiveAuthentication no'
-        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw 'Edited legacy laptop-1 block; resolve it manually.'}
+        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw 'Edited legacy workstation block; resolve it manually.'}
         $Rest=$Rest.Replace($Old,'')
     }
     $Have=@{};$InMatch=$false
@@ -306,7 +306,7 @@ function Get-ServerFirewall($Spec,[string]$Sshd) {
         $Address=$Rule | Get-NetFirewallAddressFilter
         # TCP discards multicast sources (RFC 9293 3.9.2.3; RFC 1112 7.2).
         if (Test-ServerMulticastOnly $Address.RemoteAddress) {continue}
-        if ($Rule.Name -eq 'OpenSSH-Server-In-TCP' -or $Rule.DisplayName -eq 'CE laptop-1 sshd (tailnet only)') {$Disable+=,$Rule}
+        if ($Rule.Name -eq 'OpenSSH-Server-In-TCP' -or $Rule.DisplayName -eq "CE $($Spec.WorkstationName) sshd (tailnet only)") {$Disable+=,$Rule}
         else {
             # Explicit blocks override ordinary allows, but not authenticated bypass rules.
             $Security=$Rule | Get-NetFirewallSecurityFilter
