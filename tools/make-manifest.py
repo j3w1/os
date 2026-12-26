@@ -9,12 +9,24 @@ tracked by construction. `omctl host update apply` relies on that property when 
 regenerates a stale manifest on a clean checkout.
 """
 import hashlib
+import os
 import pathlib
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'SHA256SUMS'
+ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
+ALLOWED_SYMLINK_DIGEST = hashlib.sha256(b'symlink\0' + ALLOWED_SYMLINK[1].encode()).hexdigest()
+
+
+def allowed_symlink(rel: str, path: pathlib.Path) -> bool:
+    if rel != ALLOWED_SYMLINK[0]:
+        return False
+    try:
+        return os.readlink(path) == ALLOWED_SYMLINK[1]
+    except OSError:
+        return False
 
 
 def main() -> int:
@@ -30,8 +42,11 @@ def main() -> int:
     for rel in tracked:
         path = ROOT / rel
         if path.is_symlink():
-            print('FAIL manifest: a release must not contain symlinks: ' + rel)
-            return 1
+            if not allowed_symlink(rel, path):
+                print('FAIL manifest: a release must not contain symlinks: ' + rel)
+                return 1
+            lines.append(ALLOWED_SYMLINK_DIGEST + '  ' + rel)
+            continue
         if not path.is_file():
             print('FAIL manifest: a tracked file is missing from the working tree: ' + rel)
             return 1

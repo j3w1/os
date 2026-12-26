@@ -23,6 +23,17 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'SHA256SUMS'
+ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
+ALLOWED_SYMLINK_DIGEST = hashlib.sha256(b'symlink\0' + ALLOWED_SYMLINK[1].encode()).hexdigest()
+
+
+def allowed_symlink(rel: str, path: pathlib.Path) -> bool:
+    if rel != ALLOWED_SYMLINK[0]:
+        return False
+    try:
+        return path.is_symlink() and os.readlink(path) == ALLOWED_SYMLINK[1]
+    except OSError:
+        return False
 
 
 def main() -> int:
@@ -47,7 +58,12 @@ def main() -> int:
         listed.add(rel)
         path = ROOT / name
         try:
-            ok = not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+            if path.is_symlink():
+                ok = allowed_symlink(rel, path) and digest == ALLOWED_SYMLINK_DIGEST
+            else:
+                ok = (path.is_file()
+                      and not (rel == ALLOWED_SYMLINK[0] and digest == ALLOWED_SYMLINK_DIGEST)
+                      and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
         except OSError:
             ok = False
         if not ok:
@@ -170,7 +186,7 @@ def unlisted_files(listed):
             if path.is_dir() and not path.is_symlink():
                 continue
             rel = path.relative_to(ROOT).as_posix()
-            if rel != 'SHA256SUMS' and (rel not in listed or path.is_symlink()):
+            if rel != 'SHA256SUMS' and (rel not in listed or (path.is_symlink() and not allowed_symlink(rel, path))):
                 extra.append(rel)
     return sorted(extra)
 
