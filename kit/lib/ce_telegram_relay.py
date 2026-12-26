@@ -4322,7 +4322,16 @@ class Relay:
         with self._lock:
             if uid in self._handled:
                 return 'already handled'
-        self._mark_handled(uid)
+        try:
+            self._mark_handled(uid)
+        except OSError as e:
+            with self._lock:
+                self._handled.pop(uid, None)
+                if command != 'ce_stop' and self._max_seen == uid:
+                    self._max_seen = uid - 1 if uid > 0 else None
+            if command != 'ce_stop':
+                raise
+            self.log('handled.json was not saved before ce_stop: ' + type(e).__name__)
         msg = update['message']
         if command == 'ce_needs_you':
             self._show_needs_you(msg.get('message_id'))
@@ -4368,7 +4377,7 @@ class Relay:
                 self._send_ce_parts(parts, reply_to=msg.get('message_id'))
             else:
                 self._send_ce(html.escape(COMMAND_DOWN if reply is None else COMMAND_REFUSED, quote=False))
-        except (ApiError, Unreachable, PartialSend) as e:
+        except (ApiError, Unreachable, PartialSend, OSError) as e:
             self.log('a command reply was not sent: ' + type(e).__name__)
         return 'reported' if reply else 'admission unreachable'
 
