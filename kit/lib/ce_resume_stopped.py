@@ -178,14 +178,13 @@ def _evaluate_waits(
         if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS:
             return 'unknown', f'release:{wait.value}: {RETIRED_RELEASE_WAIT_REASON}'
 
-    repo_dir = env.repo_checkout or (c.HOME / 'dev' / env.project)
-
     def release_info():
         if 'info' not in rel_cache:
             rel_cache['info'] = _read_installed_release_info(env)
         return rel_cache['info']
 
     def run_git(*args: str) -> tuple[int, str, str]:
+        repo_dir = getattr(env, 'repo_checkout', None) or (c.HOME / 'dev' / getattr(env, 'project', sr.DEFAULT_PROJECT))
         return env.exec(release_wait_git_args(repo_dir, *args), timeout=10)
 
     def run_gh(args: list[str]) -> tuple[int, str, str]:
