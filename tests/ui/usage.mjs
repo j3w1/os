@@ -270,7 +270,7 @@ function buildParityUsage(source = null, { keepForecastRates = false } = {}) {
 const fixtureQuery = 'fixture=' + FIXTURE_VERSION;
 const fixtureEnv = { CE_UI_V3_FIXTURE_MODE: 'test' };
 
-async function startHarnessServer({ usageResponder, boardUsage = buildFixtureUsage, boardParity = false, delayUsageMs = 0, fixtureOnly = false, withLegacyOm = false } = {}) {
+async function startHarnessServer({ usageResponder, boardUsage = buildFixtureUsage, boardFrame, boardParity = false, delayUsageMs = 0, fixtureOnly = false, withLegacyOm = false } = {}) {
   const real = renderRoutes();
   const fixtures = JSON.parse(readFileSync(join(FIXTURES_DIR, 'fixtures.json'), 'utf8'));
   const agents = Array.from({ length: 8 }, (_, i) => ({ node: 'a' + i, status: 'working' }));
@@ -339,7 +339,13 @@ async function startHarnessServer({ usageResponder, boardUsage = buildFixtureUsa
         }
       }
       const board = isBoard ? (boardParity ? workTabParityBoard() : source) : nowBoard;
-      res.end(JSON.stringify({ ok: true, snapshot: 'fresh', board }));
+      const send = () => res.end(JSON.stringify({ ok: true, snapshot: 'fresh', board }));
+      if (isBoard && boardFrame) {
+        // A changing badge distinguishes fresh tabs even when Usage has no badge.
+        board.build[0].system_count = boardFrame.tick;
+        if (boardFrame.hold) return boardFrame.hold.promise.then(send);
+      }
+      send();
       return;
     }
     if (withLegacyOm && u.pathname === '/api/om' && u.searchParams.get('view') === 'agents') {
@@ -791,31 +797,54 @@ async function runCases() {
     gaps: ['Daily quota chart: overnight cross-midnight steps are omitted rather than guessed'],
   };
 
+  const boardFrame = { tick: 0 };
   const { server, origin } = await startHarnessServer({
+    boardFrame,
     boardUsage: () => payload,
     usageResponder: () => ({ status: 200, body: { ok: true, tab: { build: { usage: payload } } } }),
   });
   const pw = await loadPlaywright();
   const browser = await pw.chromium.launch({ executablePath: chromiumExecutable(), headless: true });
+  let diag;
+  const pending = new Set();
   try {
     const originViolations = [];
     const ctx = await createGuardedContext(browser, origin, { viewport: { width: 1440, height: 900 } }, {
-      onViolation: message => {
-        // Keep the URL and transport error even if a later DOM wait times out.
-        console.error(message);
-        originViolations.push(message);
-      },
+      onViolation: message => originViolations.push(message),
     });
     const page = await ctx.newPage();
     await page.clock.install({ time: new Date(now) });
-    const diag = attachPageDiagnostics(page, { originViolations });
+    diag = attachPageDiagnostics(page, { originViolations });
     await page.goto(`${origin}/usage`, { waitUntil: 'networkidle' });
     await page.locator('html[data-ready="1"]').waitFor();
     await page.waitForSelector('[data-usage-loaded="1"]');
 
-    // Each clock tick also starts ce-site.js's independent top-bar refresh.
-    // Let it finish before switching the shared fixture to the next case.
     const idleBar = page.locator('.utb-status:not([aria-busy="true"])');
+    const finished = async path => {
+      pending.add(path);
+      await page.waitForEvent('requestfinished', req => req.url() === origin + path);
+      pending.delete(path);
+    };
+    const refresh = async ({ delayBoard = false } = {}) => {
+      boardFrame.tick++;
+      boardFrame.hold = delayBoard ? Promise.withResolvers() : null;
+      // Arm all four reads before the tick. The bar can go idle before the
+      // board body arrives, and receiving the body can precede patching the tabs.
+      await Promise.all([
+        finished('/api/om?view=usage'),
+        finished('/api/om?view=board'),
+        finished('/api/status'),
+        finished('/api/om?view=now').then(async () => {
+          if (delayBoard) {
+            await idleBar.waitFor();
+            boardFrame.hold.resolve();
+          }
+        }),
+        page.clock.fastForward(30_000),
+      ]);
+      await page.locator('a.sub-tab[href="/system"]').getByText(String(boardFrame.tick), { exact: true })
+        .waitFor({ state: 'attached' });
+    };
     const state1 = await page.evaluate(() => {
       const main = document.querySelector('main.dash');
       const text = main.innerText;
@@ -900,7 +929,7 @@ async function runCases() {
       top_worktrees: [],
       idle_projects: [],
     };
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-by-project] [data-agy-not-measured]').waitFor();
     await idleBar.waitFor();
     assert.match(await page.locator('[data-api-provider="agy"]').innerText(), /Antigravity\s+not measured\s+no token records/);
@@ -936,7 +965,7 @@ async function runCases() {
       api_value: { total_usd: 764, partial: true, providers: [{ provider: 'claude', usd: 549, partial: true }] },
       history: { available: false, stale: true, code: 'history_stale', sample_count: 0 },
     };
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.getByText('session unknown', { exact: false }).waitFor();
     await idleBar.waitFor();
     const state2 = await page.locator('main.dash').innerText();
@@ -952,7 +981,7 @@ async function runCases() {
       providers: [], per_day: [],
       history: { available: false, stale: false, code: 'invalid', sample_count: 0 },
     };
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.getByText('Daily quota history is unavailable', { exact: false }).waitFor();
     await idleBar.waitFor();
 
@@ -995,7 +1024,7 @@ async function runCases() {
       per_day: [],
       history: { available: false, stale: false, code: 'empty', sample_count: 0 },
     };
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor();
     await idleBar.waitFor();
     const hold1 = await page.evaluate(() => ({
@@ -1018,7 +1047,7 @@ async function runCases() {
       { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: 'agy 5-hour window empty', until: holdPast },
     ];
     payload.providers[0].pools['agy-gemini'].session = { used_percent: 10, remaining_percent: 90, resets_at: holdFuture, expired: false };
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor({ state: 'detached' });
     await idleBar.waitFor();
     const hold2 = await page.evaluate(() => ({
@@ -1034,7 +1063,7 @@ async function runCases() {
     payload.providers[0].pools['agy-gemini'].holds.push({
       state: 'soft_drained', scope: 'provider', target: 'antigravity', reason: 'maintenance', until: null,
     });
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor();
     await idleBar.waitFor();
     const hold3 = await page.evaluate(() => ({
@@ -1058,7 +1087,8 @@ async function runCases() {
       per_day: [],
       history: { available: false, stale: false, code: 'empty', sample_count: 0 },
     };
-    await page.clock.fastForward(30_000);
+    // Reproduce the top bar going idle before the tab response arrives.
+    await refresh({ delayBoard: true });
     await page.getByText('weekly window expired', { exact: false }).waitFor();
     await idleBar.waitFor();
     const guardExpired = await page.evaluate(() => ({
@@ -1073,7 +1103,7 @@ async function runCases() {
     // Freshness expired (fresh_until <= now) with future weekly reset must also clear card, tab, and status.
     payload.providers[0].fresh_until = new Date(guardNow - 10_000).toISOString();
     payload.providers[0].weekly.resets_at = new Date(guardNow + 4 * 86400e3).toISOString();
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-provider="claude"]').getByText('Reading is stale', { exact: false }).waitFor();
     await idleBar.waitFor();
     const guardStale = await page.evaluate(() => ({
@@ -1090,7 +1120,7 @@ async function runCases() {
     projected.usage.per_day[0].negative_step = true;
     projected.usage.per_day[0].reset_ambiguity = true;
     payload = projected.usage;
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('[data-usage-partial-legend="1"]').waitFor();
     await idleBar.waitFor();
     const partialAudit = await page.evaluate(() => {
@@ -1131,7 +1161,7 @@ async function runCases() {
 
     // Pure gap/unavailable (dropped AGY on 2026-11-26) stays unavailable (em-dash, never partial or zero).
     payload = projectHistory759({ dropLastAgy: true }).usage;
-    await page.clock.fastForward(30_000);
+    await refresh();
     await page.locator('.fbar-col:last-child .fbar-one[data-interval="unavailable"]').first().waitFor();
     await idleBar.waitFor();
     const gapAudit = await page.evaluate(() => {
@@ -1155,7 +1185,12 @@ async function runCases() {
     assert.deepEqual(diag.pageErrors, [], `pageErrors: ${diag.pageErrors}`);
     assert.deepEqual(diag.consoleErrors, [], `consoleErrors: ${diag.consoleErrors}`);
     await ctx.close();
+  } catch (error) {
+    if (pending.size) console.error('Unfinished usage reads:', [...pending]);
+    if (diag?.all().length) console.error(diag.all().join('\n'));
+    throw error;
   } finally {
+    boardFrame.hold?.resolve();
     await browser.close();
     server.closeAllConnections?.();
     server.close();
