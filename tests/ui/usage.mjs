@@ -283,6 +283,8 @@ async function startHarnessServer({ usageResponder, boardUsage = buildFixtureUsa
   let lastUsage;
   let nowBoard;
   const server = createServer((req, res) => {
+    // Don't let route.fetch() reuse a socket the fixture server is about to close.
+    res.setHeader('Connection', 'close');
     const u = new URL(req.url, 'http://127.0.0.1');
     if (withLegacyOm && u.pathname === '/agents') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': real.csp });
@@ -796,14 +798,24 @@ async function runCases() {
   const pw = await loadPlaywright();
   const browser = await pw.chromium.launch({ executablePath: chromiumExecutable(), headless: true });
   try {
-    const ctx = await createGuardedContext(browser, origin, { viewport: { width: 1440, height: 900 } });
+    const originViolations = [];
+    const ctx = await createGuardedContext(browser, origin, { viewport: { width: 1440, height: 900 } }, {
+      onViolation: message => {
+        // Keep the URL and transport error even if a later DOM wait times out.
+        console.error(message);
+        originViolations.push(message);
+      },
+    });
     const page = await ctx.newPage();
     await page.clock.install({ time: new Date(now) });
-    const diag = attachPageDiagnostics(page);
+    const diag = attachPageDiagnostics(page, { originViolations });
     await page.goto(`${origin}/usage`, { waitUntil: 'networkidle' });
     await page.locator('html[data-ready="1"]').waitFor();
     await page.waitForSelector('[data-usage-loaded="1"]');
 
+    // Each clock tick also starts ce-site.js's independent top-bar refresh.
+    // Let it finish before switching the shared fixture to the next case.
+    const idleBar = page.locator('.utb-status:not([aria-busy="true"])');
     const state1 = await page.evaluate(() => {
       const main = document.querySelector('main.dash');
       const text = main.innerText;
@@ -890,6 +902,7 @@ async function runCases() {
     };
     await page.clock.fastForward(30_000);
     await page.locator('[data-by-project] [data-agy-not-measured]').waitFor();
+    await idleBar.waitFor();
     assert.match(await page.locator('[data-api-provider="agy"]').innerText(), /Antigravity\s+not measured\s+no token records/);
     const absentAgyProject = page.locator('[data-by-project] .pj-row:not(.pj-h) > .pj-b[data-token-provider="agy"]').first();
     assert.equal(await absentAgyProject.locator('.pj-p').innerText(), '\u2014');
@@ -925,6 +938,7 @@ async function runCases() {
     };
     await page.clock.fastForward(30_000);
     await page.getByText('session unknown', { exact: false }).waitFor();
+    await idleBar.waitFor();
     const state2 = await page.locator('main.dash').innerText();
     assert.ok(state2.includes('Daily quota history is stale'), 'stale history message missing');
     assert.match(await prices.innerText(), /not measured\s+reading incomplete/);
@@ -940,6 +954,7 @@ async function runCases() {
     };
     await page.clock.fastForward(30_000);
     await page.getByText('Daily quota history is unavailable', { exact: false }).waitFor();
+    await idleBar.waitFor();
 
     // Case 4 (#815): active pause/drain hold details, precedence, expiry, unknown reset, and escaping
     const holdNow = now + 120_000;
@@ -982,6 +997,7 @@ async function runCases() {
     };
     await page.clock.fastForward(30_000);
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor();
+    await idleBar.waitFor();
     const hold1 = await page.evaluate(() => ({
       geminiHead: document.querySelector('[data-pool="agy-gemini"]')?.textContent || '',
       geminiHold: document.querySelector('[data-pool-hold="agy-gemini"]')?.textContent || '',
@@ -1004,6 +1020,7 @@ async function runCases() {
     payload.providers[0].pools['agy-gemini'].session = { used_percent: 10, remaining_percent: 90, resets_at: holdFuture, expired: false };
     await page.clock.fastForward(30_000);
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor({ state: 'detached' });
+    await idleBar.waitFor();
     const hold2 = await page.evaluate(() => ({
       geminiHead: document.querySelector('[data-pool="agy-gemini"]')?.textContent || '',
       geminiHoldCount: document.querySelectorAll('[data-pool-hold="agy-gemini"]').length,
@@ -1019,6 +1036,7 @@ async function runCases() {
     });
     await page.clock.fastForward(30_000);
     await page.locator('[data-pool-hold="agy-gemini"]').waitFor();
+    await idleBar.waitFor();
     const hold3 = await page.evaluate(() => ({
       geminiHead: document.querySelector('[data-pool="agy-gemini"]')?.textContent || '',
       geminiHold: document.querySelector('[data-pool-hold="agy-gemini"]')?.textContent || '',
@@ -1042,8 +1060,7 @@ async function runCases() {
     };
     await page.clock.fastForward(30_000);
     await page.getByText('weekly window expired', { exact: false }).waitFor();
-    // Wait for ce-site.js's concurrent 30s refreshBoard() to clear aria-busy ("Updating…") on the shared top bar.
-    await page.locator('.utb-status:not([aria-busy="true"])').waitFor();
+    await idleBar.waitFor();
     const guardExpired = await page.evaluate(() => ({
       cardText: document.querySelector('[data-provider="claude"]')?.textContent || '',
       tabCount: document.querySelector('a.sub-tab[href="/usage"] .cnt')?.textContent?.trim(),
@@ -1058,7 +1075,7 @@ async function runCases() {
     payload.providers[0].weekly.resets_at = new Date(guardNow + 4 * 86400e3).toISOString();
     await page.clock.fastForward(30_000);
     await page.locator('[data-provider="claude"]').getByText('Reading is stale', { exact: false }).waitFor();
-    await page.locator('.utb-status:not([aria-busy="true"])').waitFor();
+    await idleBar.waitFor();
     const guardStale = await page.evaluate(() => ({
       tabCount: document.querySelector('a.sub-tab[href="/usage"] .cnt')?.textContent?.trim(),
       statusText: document.querySelector('.utb-status')?.textContent?.trim() || '',
@@ -1075,6 +1092,7 @@ async function runCases() {
     payload = projected.usage;
     await page.clock.fastForward(30_000);
     await page.locator('[data-usage-partial-legend="1"]').waitFor();
+    await idleBar.waitFor();
     const partialAudit = await page.evaluate(() => {
       const cols = [...document.querySelectorAll('.fbar-col')];
       const tips = cols.map(c => c.dataset.tip || '');
@@ -1115,6 +1133,7 @@ async function runCases() {
     payload = projectHistory759({ dropLastAgy: true }).usage;
     await page.clock.fastForward(30_000);
     await page.locator('.fbar-col:last-child .fbar-one[data-interval="unavailable"]').first().waitFor();
+    await idleBar.waitFor();
     const gapAudit = await page.evaluate(() => {
       const cols = [...document.querySelectorAll('.fbar-col')];
       const nov26Col = cols[cols.length - 1];
@@ -1131,6 +1150,8 @@ async function runCases() {
     assert.equal(gapAudit.nov26GeminiVal, '\u2014', 'pure gap/unavailable bar must render em-dash');
     assert.ok(gapAudit.nov26Tip.includes('AGY Gemini unavailable (gap, not zero)'), `expected pure gap tip: ${gapAudit.nov26Tip}`);
 
+    assert.deepEqual(diag.originViolations, [], `originViolations: ${diag.originViolations}`);
+    assert.deepEqual(diag.failedAssets, [], `failedAssets: ${diag.failedAssets}`);
     assert.deepEqual(diag.pageErrors, [], `pageErrors: ${diag.pageErrors}`);
     assert.deepEqual(diag.consoleErrors, [], `consoleErrors: ${diag.consoleErrors}`);
     await ctx.close();

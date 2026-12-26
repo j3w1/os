@@ -811,6 +811,7 @@ export async function startHarnessServer({
   let upgradeCount = 0;
   const pathHits = {};
   const server = createServer((req, res) => {
+    res.setHeader('Connection', 'close');
     const parsed = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = parsed.pathname;
     requestCount++;
@@ -1037,6 +1038,7 @@ export async function startWorkHarnessServer({
 }) {
   const real = renderWorkRoutes(pageExprs);
   const server = createServer((req, res) => {
+    res.setHeader('Connection', 'close');
     const u = new URL(req.url, 'http://127.0.0.1');
     const html = u.pathname === '/' ? real.dashboardHtml : resolveHtml?.(u.pathname, real);
     if (html !== undefined && html !== null) {
