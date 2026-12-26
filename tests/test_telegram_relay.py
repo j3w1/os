@@ -1146,8 +1146,9 @@ class InboundTests(RelayCase):
         self.assertEqual(self.sleeps, [2, 3, 5])
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], r.COMMAND_DOWN)
 
-    def test_ce_stop_runs_and_retries_when_handled_save_fails(self):
+    def test_ce_stop_works_when_handled_save_fails_and_retries_after_new_message_or_restart(self):
         self.admission.reply = lambda req: {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
+        self.assertEqual(self.relay.poll_once(), 0)
         save = self.relay.store.save
         failing = {'handled.json', 'owned.json'}
 
@@ -1161,7 +1162,7 @@ class InboundTests(RelayCase):
             self.relay.poll_once()
             self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'])
             self.assertEqual(self.admission.requests[0]['update_id'], first['update_id'])
-            self.assertNotIn(first['update_id'], self.relay._handled)
+            self.assertNotIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
             self.assertTrue(any('handled.json' in line and 'OSError' in line for line in self.logs), self.logs)
 
             # Retry as a new /ce_stop message while saving still fails.
@@ -1169,199 +1170,138 @@ class InboundTests(RelayCase):
             self.relay.poll_once()
             self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop', 'ce_stop'])
             self.assertEqual(self.admission.requests[1]['update_id'], second['update_id'])
-            self.assertNotIn(second['update_id'], self.relay._handled)
-
-            # Polling again does not loop, while direct redelivery of the same message still works.
-            self.assertEqual(self.relay.poll_once(), 0)
-            self.assertEqual(self.relay.handle_command(first, 'ce_stop'), 'reported')
-            self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'] * 3)
+            self.assertNotIn(str(second['update_id']), self.relay.store.load('handled.json', {}))
 
             # Direct fallback reply when admission is unavailable also tolerates owned.json save failure on ce_stop.
             before_logs = len(self.logs)
+            third = self.fake.command(OWNER, '/ce_stop')
             with patch.object(self.relay, '_admission', return_value=None):
-                self.assertEqual(self.relay.handle_command(first, 'ce_stop'), 'admission unreachable')
+                self.relay.poll_once()
             self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], r.COMMAND_DOWN)
             self.assertTrue(any('a command reply was not sent: OSError' in line for line in self.logs[before_logs:]),
                             self.logs[before_logs:])
+            self.assertEqual(self.relay.poll_once(), 0)
+            self.assertNotIn(str(third['update_id']), self.relay.store.load('handled.json', {}))
 
-        # Same message delivered again after a restart also carries out the stop.
+        # Same message delivered again after a restart (new Relay on the same folder) also carries out the stop.
         self.relay.stop()
         self.relay = self.make_relay()
         self.fake.redeliver(first)
         self.relay.poll_once()
-        self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'] * 4)
-        self.assertEqual(self.admission.requests[3]['update_id'], first['update_id'])
+        self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'] * 3)
+        self.assertEqual(self.admission.requests[2]['update_id'], first['update_id'])
         self.assertIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
 
-    def test_ce_recover_waits_for_handled_save_and_does_not_block_ce_stop(self):
-        self.admission.reply = lambda req: (
-            {'ok': True, 'reply_html': '<b>OS recovery</b>', 'card': None}
-            if req.get('op') == 'relay.recover.open' else {'ok': True, 'reply_html': '<b>OK</b>'}
-        )
-        self.relay._spawn = lambda fn: fn()
+        # Direct fallback reply on /ce_status keeps propagating owned.json OSError when admission is unavailable.
+        status_u = self.fake.command(OWNER, '/ce_status')
+        restarted_save = self.relay.store.save
 
-        def fail_handled(relay):
-            save = relay.store.save
+        def fail_owned(name, data):
+            if name == 'owned.json':
+                raise OSError('No space left on device')
+            return restarted_save(name, data)
 
-            def maybe_fail(name, data):
-                if name == 'handled.json':
-                    raise OSError('No space left on device')
-                return save(name, data)
+        with patch.object(self.relay.store, 'save', side_effect=fail_owned), \
+                patch.object(self.relay, '_admission', return_value=None):
+            with self.assertRaises(OSError):
+                self.relay.handle_command(status_u, 'ce_status')
 
-            return patch.object(relay.store, 'save', side_effect=maybe_fail)
+    def test_ce_stop_runs_before_save_even_when_replace_fails_sync_and_disk_turns_readonly(self):
+        events = []
 
-        recover = self.fake.command(OWNER, '/ce_recover')
-        stop_first = self.fake.command(OWNER, '/ce_stop')
-        rec_uid = recover['update_id']
-        with fail_handled(self.relay):
-            # A failing ce_recover stays pending without blocking a later ce_stop in the same poll.
-            self.relay.poll_once()
-            self.assertEqual([(q['op'], q.get('command'), q['update_id']) for q in self.admission.requests],
-                             [('relay.command', 'ce_stop', stop_first['update_id'])])
-            self.assertNotIn(rec_uid, self.relay._handled)
-            self.assertIn(rec_uid, self.relay._owner_unconfirmed)
-            self.assertNotIn(str(rec_uid), self.relay.store.load('handled.json', {}))
+        def record_admission(req):
+            events.append('admission:' + req.get('command', req['op']))
+            return {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
 
-            # Across successive failed polls, ce_recover still does not run, stop_first does not loop,
-            # and a new ce_stop still gets through immediately alongside another failing non-stop command.
-            status_cmd = self.fake.command(OWNER, '/ce_status')
-            stop_second = self.fake.command(OWNER, '/ce_stop')
-            self.relay.poll_once()
-            self.assertEqual([(q['op'], q.get('command'), q['update_id']) for q in self.admission.requests],
-                             [('relay.command', 'ce_stop', stop_first['update_id']),
-                              ('relay.command', 'ce_stop', stop_second['update_id'])])
-            self.assertIn(rec_uid, self.relay._owner_unconfirmed)
-            self.assertIn(status_cmd['update_id'], self.relay._owner_unconfirmed)
-            self.assertNotIn(status_cmd['update_id'], self.relay._handled)
-
-        # Once saving works again, the pending non-stop commands run once each and stops are not replayed.
-        self.relay.poll_once()
-        self.assertEqual([(q['op'], q.get('command'), q['update_id']) for q in self.admission.requests],
-                         [('relay.command', 'ce_stop', stop_first['update_id']),
-                          ('relay.command', 'ce_stop', stop_second['update_id']),
-                          ('relay.recover.open', None, rec_uid),
-                          ('relay.command', 'ce_status', status_cmd['update_id'])])
-        self.assertIn(rec_uid, self.relay._handled)
-        self.assertNotIn(rec_uid, self.relay._owner_unconfirmed)
-        self.assertIn(str(rec_uid), self.relay.store.load('handled.json', {}))
-
-        # Redelivery before or after a restart never runs ce_recover a second time.
-        self.assertEqual(self.relay.handle_command(recover, 'ce_recover'), 'already handled')
+        self.admission.reply = record_admission
         self.assertEqual(self.relay.poll_once(), 0)
-        self.relay.stop()
-        self.relay = self.make_relay()
-        self.relay._spawn = lambda fn: fn()
-        self.fake.redeliver(recover)
-        self.relay.poll_once()
-        self.assertEqual(sum(1 for q in self.admission.requests if q['op'] == 'relay.recover.open'), 1)
-
-    def test_command_handled_directory_fsync_failure_restores_disk_before_restart(self):
-        self.admission.reply = lambda req: (
-            {'ok': True, 'reply_html': '<b>OS recovery</b>', 'card': None}
-            if req.get('op') == 'relay.recover.open' else {'ok': True, 'reply_html': '<b>OK</b>'}
-        )
-        self.relay._spawn = lambda fn: fn()
-        prior = self.fake.command(OWNER, '/ce_status')
-        self.relay.poll_once()
-        prior_uid = prior['update_id']
-        self.assertIn(str(prior_uid), self.relay.store.load('handled.json', {}))
-
+        real_save = self.relay.store.save
         real_fsync = r.os.fsync
+        readonly = False
 
         def fail_directory(fd):
             if stat.S_ISDIR(os.fstat(fd).st_mode):
-                raise OSError('fixture directory fsync failed after replace')
+                raise OSError('Read-only file system')
             return real_fsync(fd)
 
-        # 1) ce_recover: post-replace dir fsync failure restores handled.json so a restart before retry still runs it once.
-        recover = self.fake.command(OWNER, '/ce_recover')
-        rec_uid = recover['update_id']
-        with patch.object(r.os, 'fsync', side_effect=fail_directory):
+        def save_then_readonly(name, data):
+            nonlocal readonly
+            if name == 'handled.json':
+                events.append('save:handled.json')
+            if readonly:
+                raise OSError('Read-only file system')
+            if name == 'handled.json':
+                readonly = True
+                with patch.object(r.os, 'fsync', side_effect=fail_directory):
+                    return real_save(name, data)
+            return real_save(name, data)
+
+        first = self.fake.command(OWNER, '/ce_stop')
+        with patch.object(self.relay.store, 'save', side_effect=save_then_readonly):
             self.relay.poll_once()
-        self.assertEqual([q['op'] for q in self.admission.requests], ['relay.command'])
-        saved = self.relay.store.load('handled.json', {})
-        self.assertIn(str(prior_uid), saved)
-        self.assertNotIn(str(rec_uid), saved)
+            self.assertEqual(events[:2], ['admission:ce_stop', 'save:handled.json'])
+            self.assertIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
 
-        self.relay.stop()
-        self.relay = self.make_relay()
-        self.relay._spawn = lambda fn: fn()
-        self.relay.poll_once()
-        self.assertEqual([q['op'] for q in self.admission.requests], ['relay.command', 'relay.recover.open'])
-        self.assertIn(str(rec_uid), self.relay.store.load('handled.json', {}))
-        self.assertEqual(self.relay.poll_once(), 0)
-        self.relay.stop()
-        self.relay = self.make_relay()
-        self.relay._spawn = lambda fn: fn()
-        self.fake.redeliver(recover)
-        self.relay.poll_once()
-        self.assertEqual(sum(1 for q in self.admission.requests if q['op'] == 'relay.recover.open'), 1)
-        self.assertEqual(self.relay.poll_once(), 0)
-
-        # 2) ce_stop: post-replace dir fsync failure still stops and restores handled.json so redelivery after restart works.
-        stop_u = self.fake.command(OWNER, '/ce_stop')
-        stop_uid = stop_u['update_id']
-        with patch.object(r.os, 'fsync', side_effect=fail_directory):
+            # Every subsequent write fails on the read-only disk, yet a new /ce_stop still runs.
+            second = self.fake.command(OWNER, '/ce_stop')
             self.relay.poll_once()
-        self.assertEqual([q.get('command') for q in self.admission.requests if q['op'] == 'relay.command'],
-                         ['ce_status', 'ce_stop'])
-        self.assertNotIn(str(stop_uid), self.relay.store.load('handled.json', {}))
+        self.assertEqual([q['update_id'] for q in self.admission.requests],
+                         [first['update_id'], second['update_id']])
 
-        self.relay.stop()
-        self.relay = self.make_relay()
-        self.relay.poll_once()
-        self.assertEqual([q.get('command') for q in self.admission.requests if q['op'] == 'relay.command'],
-                         ['ce_status', 'ce_stop', 'ce_stop'])
-        self.assertIn(str(stop_uid), self.relay.store.load('handled.json', {}))
-
-    def test_failed_command_mark_rollback_holds_lock_against_concurrent_save(self):
+    def test_ce_recover_refused_when_handled_save_fails_without_blocking_later_ce_stop(self):
         self.admission.reply = lambda req: (
             {'ok': True, 'reply_html': '<b>OS recovery</b>', 'card': None}
             if req.get('op') == 'relay.recover.open' else {'ok': True, 'reply_html': '<b>OK</b>'}
         )
         self.relay._spawn = lambda fn: fn()
+        self.assertEqual(self.relay.poll_once(), 0)
+        save = self.relay.store.save
+
+        def fail_disk(name, data):
+            if name in ('handled.json', 'owned.json'):
+                raise OSError('No space left on device')
+            return save(name, data)
+
         recover = self.fake.command(OWNER, '/ce_recover')
-        rec_uid = recover['update_id']
-        real_save = self.relay.store.save
-        failed_once = False
-        other_started = threading.Event()
-        other_saved = threading.Event()
-        other_thread = None
-
-        def racing_save(name, data):
-            nonlocal failed_once, other_thread
-            if name == 'handled.json' and not failed_once and str(rec_uid) in data:
-                failed_once = True
-
-                def mark_other():
-                    other_started.set()
-                    self.relay._owner_handled(99999)
-                    other_saved.set()
-
-                other_thread = threading.Thread(target=mark_other, daemon=True)
-                other_thread.start()
-                self.assertTrue(other_started.wait(timeout=5))
-                self.assertFalse(other_saved.wait(timeout=0.05))
-                raise OSError('transient handled save failure')
-            return real_save(name, data)
-
-        with patch.object(self.relay.store, 'save', side_effect=racing_save):
+        stop_u = self.fake.command(OWNER, '/ce_stop')
+        with patch.object(self.relay.store, 'save', side_effect=fail_disk):
             self.relay.poll_once()
-            self.assertIsNotNone(other_thread)
-            other_thread.join(timeout=5)
-        self.assertTrue(other_saved.is_set())
-        self.assertEqual(self.admission.requests, [])
-        self.assertNotIn(rec_uid, self.relay._handled)
-        saved = self.relay.store.load('handled.json', {})
-        self.assertIn('99999', saved)
-        self.assertNotIn(str(rec_uid), saved)
+            self.assertEqual([(q['op'], q.get('command'), q['update_id']) for q in self.admission.requests],
+                             [('relay.command', 'ce_stop', stop_u['update_id'])])
+            refusals = [c.fields for c in self.fake.called('sendMessage')
+                        if c.fields.get('reply_parameters', {}).get('message_id') == recover['message']['message_id']]
+            self.assertEqual(len(refusals), 1)
+            self.assertEqual(refusals[0]['text'],
+                             'OS could not save the command, so it did not run. Send it again later.')
+            self.assertIn(recover['update_id'], self.relay._handled)
+            self.assertNotIn(recover['update_id'], self.relay._owner_unconfirmed)
+            self.assertEqual(self.relay.poll_once(), 0)
+            direct = {'update_id': stop_u['update_id'] + 100, 'message': {'message_id': 9999, 'text': '/ce_recover'}}
+            self.assertEqual(self.relay.handle_command(direct, 'ce_recover'), 'refused')
 
+        # Once saving works again, a new /ce_recover runs once and never twice after a restart.
+        recover_ok = self.fake.command(OWNER, '/ce_recover')
+        self.relay.poll_once()
+        self.assertEqual([q['op'] for q in self.admission.requests], ['relay.command', 'relay.recover.open'])
+        self.assertEqual(self.admission.requests[1]['update_id'], recover_ok['update_id'])
+        self.assertIn(str(recover_ok['update_id']), self.relay.store.load('handled.json', {}))
+        self.assertEqual(self.relay.handle_command(recover_ok, 'ce_recover'), 'already handled')
+        self.assertEqual(self.relay.poll_once(), 0)
         self.relay.stop()
         self.relay = self.make_relay()
         self.relay._spawn = lambda fn: fn()
+        self.fake.redeliver(recover_ok)
         self.relay.poll_once()
-        self.assertEqual([q['op'] for q in self.admission.requests], ['relay.recover.open'])
-        self.assertIn(str(rec_uid), self.relay.store.load('handled.json', {}))
+        self.assertEqual(sum(1 for q in self.admission.requests if q['op'] == 'relay.recover.open'), 1)
+
+    def test_ce_stop_normal_duplicate_in_one_process_runs_once(self):
+        self.admission.reply = lambda req: {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
+        stop_u = self.fake.command(OWNER, '/ce_stop')
+        self.relay.poll_once()
+        self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'])
+        self.assertIn(str(stop_u['update_id']), self.relay.store.load('handled.json', {}))
+        self.assertEqual(self.relay.handle_command(stop_u, 'ce_stop'), 'already handled')
+        self.assertEqual(len(self.admission.requests), 1)
 
     def test_a_command_reply_refused_by_the_long_renderer_gets_the_safe_refusal(self):
         self.admission.reply = lambda req: {'ok': True, 'reply_html': 'fixture ' * 600 + '\x00'}

@@ -4319,33 +4319,21 @@ class Relay:
         if source != 'upstream' or command not in COMMANDS:
             return 'refused'
         uid = update['update_id']
-        mark_error = None
         with self._lock:
             if uid in self._handled:
                 return 'already handled'
-            previous = dict(self._handled)
+        msg = update['message']
+        if command != 'ce_stop':
             try:
                 self._mark_handled(uid)
             except OSError as e:
-                self._handled = previous
+                self.log('handled.json was not saved before ' + command + ': ' + type(e).__name__)
                 try:
-                    on_disk = self.store.load('handled.json', {})
-                except (OSError, ValueError):
-                    on_disk = None
-                if isinstance(on_disk, dict) and str(uid) in on_disk:
-                    try:
-                        self.store.save('handled.json', {str(k): v for k, v in self._handled.items()})
-                    except OSError:
-                        pass
-                if command != 'ce_stop':
-                    self._owner_unconfirmed.setdefault(uid, (None, 0, self._clock()))
-                mark_error = type(e).__name__
-        if mark_error is not None:
-            if command != 'ce_stop':
-                self.log('handled.json was not saved before ' + command + ': ' + mark_error)
-                return 'unconfirmed'
-            self.log('handled.json was not saved before ce_stop: ' + mark_error)
-        msg = update['message']
+                    self._send_ce('OS could not save the command, so it did not run. Send it again later.',
+                                  reply_to=msg.get('message_id'))
+                except (ApiError, Unreachable, OSError) as send_error:
+                    self.log('a command refusal was not sent: ' + type(send_error).__name__)
+                return 'refused'
         if command == 'ce_needs_you':
             self._show_needs_you(msg.get('message_id'))
             return 'reported'
@@ -4376,6 +4364,11 @@ class Relay:
         if operation_id is not None:
             request['operation_id'] = operation_id
         reply = self._admission(request)
+        if command == 'ce_stop':
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self.log('handled.json was not saved after ce_stop: ' + type(e).__name__)
         text = reply.get('reply_html') if reply else None
         if command == 'ce_status' and isinstance(text, str):
             with self._lock:
