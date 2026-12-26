@@ -70,6 +70,11 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertIn(rc, (0, 1, 2))  # unrelated machine checks are mocked, not acceptance evidence
         checks = {r['check'] for r in report['checks']}
         self.assertIn('browser-profile', checks)  # host check carries the OM Browser rows
+        import ce_doctor as d
+        with patch.object(d, 'edge_call', side_effect=ValueError('Gateway outcome unknown.')):
+            _, edge_report = self.host_report(extra_args=['--edge'])
+        edge_row = {r['check']: r for r in edge_report['checks']}['edge:reachable']
+        self.assertEqual((edge_row['level'], edge_row['detail']), ('WARN', 'the gateway did not answer'))
 
     def test_tailscale_payloads_with_a_version_warning(self):
         version = 'Warning: client version "1.106.4" != tailscaled server version "1.104.7"'
@@ -102,7 +107,7 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertEqual(checks['tailscale-ip']['level'], 'FAIL')
         self.assertEqual(checks['tailscale-role']['level'], 'FAIL')
 
-    def host_report(self, out=None):
+    def host_report(self, out=None, extra_args=()):
         import ce_auth_registry as auth
         import ce_doctor as d
         fixture = json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())['data']
@@ -121,7 +126,7 @@ class OwnerProbeTests(unittest.TestCase):
              patch('ce_projects.audit', return_value=[]), patch('ce_hermes.doctor_rows', return_value=[]), \
              patch('ce_browser.doctor_rows', return_value=[{'level': 'INFO', 'check': 'browser-profile', 'detail': 'mocked'}]), \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            rc = d.main(['--json', '--auth'])
+            rc = d.main(['--json', '--auth', *extra_args])
         return rc, json.loads(output.getvalue())
 
     def test_under_sudo_that_means_the_owner_account_path_home_and_directory(self):

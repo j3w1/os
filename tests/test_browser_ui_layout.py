@@ -4237,7 +4237,10 @@ class ChromiumLayoutTests(unittest.TestCase):
                     # Phones keep the bar (#526): the screen sits below the bar and fills to the viewport bottom.
                     before = view['before']
                     self.assertGreaterEqual(before['screen']['y'], before['barBottom'])
+                    self.assertLessEqual(before['screen']['y'], before['barBottom'] + 2)
                     self.assertLessEqual(before['screen']['y'] + before['screen']['height'], before['dockTop'] + 1)
+                    self.assertGreaterEqual(before['screen']['y'] + before['screen']['height'], before['dockTop'] - 2)
+                    self.assertGreaterEqual(before['screen']['width'], before['viewport'][0] - 2)
                 else:
                     self.assertGreaterEqual(view['before']['screenShare'], 0.95)
                 self.assertGreater(view['before']['canvasShare'], 0)

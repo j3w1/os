@@ -5249,7 +5249,8 @@ class BrowserSocketTests(AuthCase):
 
     def test_code_notice_refuses_unknown_and_oversized_fields(self):
         relay = self.classified_browser(r.instances.MAIN.controller_context)
-        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u200bseparator'}, {'excerpt': 'raw text'},
+        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u200bseparator'},
+                       {'service_label': 'Hidden\u2060separator'}, {'excerpt': 'raw text'},
                        {'text_html': '<b>untrusted</b>'}, {'link': 'https://example.invalid/'},
                        {'origin': '../bad'}, {'request_id': 'z' * 65}, {'kind': 'other'}):
             with self.subTest(fields=fields):

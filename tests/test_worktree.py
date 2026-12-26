@@ -1034,8 +1034,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     """#1193: `tasks remove` (plan and apply) refuses a worktree held by a pending release job,
     open Pod objective or live Orca terminal/seat, and fails closed when any source is unreadable.
     Note: real detached `install` receipts write no `worktree` key today; records with a `worktree`
-    exercise an optional field the reader still accepts, while the admission-lock test exercises
-    real `remove ... apply` refusal against the live `install` job kind."""
+    exercise an optional field the reader still accepts."""
 
     setUp_ = WorktreeSafetyTests.setUp
     git_commands = WorktreeSafetyTests.git_commands
@@ -1298,20 +1297,27 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.assertIn('POD_STATE_HOME is invalid', str(result))
         self.assertEqual(self.git_commands(), [])
 
-    def test_release_admission_lock_held_refuses_apply_without_git_remove(self):
-        import fcntl
-
-        dest = self.wt / 'locked-task'
+    def test_remove_apply_succeeds_with_unwritable_install_dir_and_root_lock_or_plain_install_receipt(self):
+        dest = self.wt / 'free-with-install-lock'
         dest.mkdir()
-        lock_dir = self.var / 'release-jobs' / 'install'
-        lock_dir.mkdir(parents=True)
-        lock_path = lock_dir / 'start.lock'
-        with open(lock_path, 'w+', encoding='utf-8') as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result, _ = self._run_remove('locked-task', apply=True)
-        self.assertIsInstance(result, ValueError)
-        self.assertIn('Another detached install start is being admitted', str(result))
-        self.assertEqual(self.git_commands(), [])
+        install_dir = self.var / 'release-jobs' / 'install'
+        install_dir.mkdir(parents=True)
+        # Ordinary detached install receipt omits 'worktree' and must not block removing a finished task worktree.
+        (install_dir / ('a' * 40 + '-1234.json')).write_text(json.dumps({
+            'id': 'a' * 40 + '-1234', 'kind': 'install', 'commit': 'a' * 40, 'run': 'run_install',
+            'state': 'running', 'created': 1790000000.0,
+        }), encoding='utf-8')
+        lock_path = install_dir / 'start.lock'
+        lock_path.write_text('', encoding='utf-8')
+        lock_path.chmod(0o000)
+        install_dir.chmod(0o550)
+        try:
+            result, _ = self._run_remove('free-with-install-lock', apply=True)
+        finally:
+            install_dir.chmod(0o750)
+            lock_path.chmod(0o600)
+        self.assertEqual(result, 0)
+        self.assertTrue(any('remove' in cmd for cmd in self.git_commands()))
 
     def test_late_queued_install_job_before_apply_boundary_is_caught_by_recheck(self):
         dest = self.wt / 'race-task'

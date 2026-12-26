@@ -950,6 +950,48 @@ class ParallelSuiteTests(unittest.TestCase):
                 self.assertIn('could not exit', result['output'])
                 self.assertIn('in left_behind', result['output'])
 
+    def test_in_test_timeout_keeps_worker_unreaped_through_tree_cleanup_and_reports_timeout(self):
+        runner = tool('run-tests')
+        with tempfile.TemporaryDirectory() as directory:
+            marker = os.path.join(directory, 'child-pid')
+            (pathlib.Path(directory) / 'test_timeout_fixture.py').write_text(
+                'import os, signal, subprocess, sys, time, unittest\n'
+                'class Example(unittest.TestCase):\n'
+                '    def test_hangs_and_exits_on_usr1(self):\n'
+                '        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                '        signal.signal(signal.SIGUSR1, lambda *_: os._exit(0))\n'
+                f'        with open({marker!r}, "w") as f: f.write(str(child.pid))\n'
+                '        time.sleep(60)\n'
+            )
+            seen_states = []
+            real_kill = runner.kill_worker_tree
+
+            def spy_kill(pid, known):
+                # Leader must still be unreaped (present in /proc/<pid>/stat as zombie or running) when kill runs.
+                seen_states.append(os.path.exists(f'/proc/{pid}/stat'))
+                return real_kill(pid, known)
+
+            with patch.object(runner, 'kill_worker_tree', side_effect=spy_kill), \
+                    patch.dict(os.environ, {'PYTHONPATH': directory, runner.UNIT_TIMEOUT_ENV: '1.5'}):
+                result = runner.run_unit(('test_timeout_fixture', ['test_timeout_fixture'], 0.1))
+            self.assertEqual(result['code'], 1)
+            self.assertTrue(result['timed_out'])
+            self.assertIn('timed out', result['output'])
+            self.assertNotIn('memory cap exceeded', result['output'])
+            self.assertEqual(seen_states, [True])
+            self.assertTrue(os.path.exists(marker), 'fixture must spawn child and arm SIGUSR1 before timeout')
+            child_pid = int(pathlib.Path(marker).read_text().strip())
+            deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.02)
+            self.assertFalse(alive, f'child process {child_pid} must be killed during timeout tree cleanup')
+
     def test_the_sleeping_clock_stands_still_while_the_code_works(self):
         import asyncio
         import idle_clock

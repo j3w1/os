@@ -2065,8 +2065,8 @@ async function checkDashboardSurfaces(browser) {
       const lookNote = page.locator('.look-note');
       assert.equal(await lookNote.count(), 1);
       assert.match(await lookNote.textContent(), /#741 \(Agent Map parenting\).*failed a test at 16:08 · Coordinator is on it/);
-      const row741 = page.locator('[data-timeline-panel] [data-dashboard-row="pod#741"] .tl-note');
-      assert.equal(await row741.textContent(), 'Test failed: orphan seat edge case.');
+      const row741 = page.locator('[data-timeline-panel] [data-dashboard-row="project-4#741"] .tl-note');
+      assert.equal(await row741.textContent(), 'Explain a failed preview · 6');
 
       const stopBtn = page.getByRole('button', { name: 'Stop agents' });
       assert.equal(await stopBtn.count(), 1);

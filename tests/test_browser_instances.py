@@ -56,7 +56,7 @@ class TemplateIsolationTests(unittest.TestCase):
                             .replace('/etc/ce-devbox/', '/etc/ce-dev/')
                             .replace('/.cache/ce-devbox/', '/.cache/ce-dev/')
                             .replace('ce-devbox', 'omctl'))
-                expected = expected.replace('CE Browser', 'OM Browser')
+                expected = expected.replace('CE Browser', 'OM Browser').replace('CE Hermes', 'OM Hermes')
                 if name in ('ce-browser-tls.socket', 'ce-browser-ui.socket'):
                     # #776 retargets the guide named in the frozen socket comments.
                     guide = 'BROWSER-UI.md'

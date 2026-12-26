@@ -543,9 +543,10 @@ For `owner.exec` scripts:
   output. Its commands read no standard input (it is `/dev/null`), and only a script that reaches
   its end prints the completion marker that exit 0 needs; without it the outcome is `unknown` (#384).
 
+For Password Manager Default changes:
 - **A Default change** is `secrets.pm.default.propose {"alias": …, "account": …, "kind": "switch", "entry":
-  "e…"}` (`kind` `switch`, `add_default` with the new password in `ephemeral.value`, `remove_default` with an
-  optional `successor`, or `confirm_provisional`). It returns the proposal and, once, in `ephemeral`, the old and
+  "e…"}` (`kind` `switch`, `add_default` with the new password in `ephemeral.value`, `remove_default` with a
+  `successor` whenever another entry remains, or `confirm_provisional`). It returns the proposal and, once, in `ephemeral`, the old and
   new plaintext passwords labelled `old (current Default)` and `new (proposed Default)`. The proposing agent
   reports the account, proposal ID and confirmation channel, and keeps both passwords out of agent chat.
   It then follows the proposal with `secrets.pm.proposal {"alias": …, "proposal": "p…", "wait_seconds": 120}`

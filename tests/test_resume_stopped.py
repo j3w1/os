@@ -321,6 +321,10 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertTrue(ready(row, '5.0.406', at + 1, own_issue=894, shipped=shipped, owner_answer=lambda _: False))
         with patch.object(rs, '_read_installed_release_info', return_value=installed):
             self.assertEqual(rs._evaluate_waits(row, env, {}, {}), ('all_met', None))
+            edge_row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894',
+                                     waits=(*row.waits, pod_reads.Wait(objective, 'release', 'edge', at)))
+            self.assertEqual(rs._evaluate_waits(edge_row, env, {}, {}),
+                             ('unknown', 'installed_edge_evidence_unavailable'))
 
     def test_idle_live_seat_no_wait_is_stale_and_refused_on_resume(self):
         self._write_objective_log('issue-801', issue_num=801)

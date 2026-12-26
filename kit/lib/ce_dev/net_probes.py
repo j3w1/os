@@ -397,11 +397,46 @@ def _ssh_identity(host) -> bool:
                for line in lines if line.split())
 
 
+EDGE_SSH_CONFIG = pathlib.Path('/etc/ce-edge/client.conf')
+
+
+def _gateway_identity_readable() -> bool:
+    """Whether this context can read the configured gateway SSH entry and its IdentityFile (never reads key content)."""
+    host = EDGE_SSH[-1]
+    try:
+        lines = EDGE_SSH_CONFIG.read_text().splitlines() if EDGE_SSH_CONFIG.is_file() else []
+    except OSError:
+        return False
+    in_host = False
+    identity = None
+    for raw in lines:
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        key, value = parts[0].lower(), parts[1].strip()
+        if key == 'host':
+            in_host = host in value.split()
+        elif in_host and key == 'identityfile' and identity is None:
+            identity = value.strip('"\'')
+    if not identity:
+        return False
+    path = (HOME / identity[2:]) if identity.startswith('~/') else pathlib.Path(identity)
+    try:
+        return path.is_file() and os.access(path, os.R_OK)
+    except OSError:
+        return False
+
+
 def edge_checks():
     try:
         checks = edge_summary(edge_call)['checks']
-    except (OSError, ValueError):
-        if not _ssh_identity(EDGE_SSH[-1]):
+    except OSError:
+        return Probe('edge', NA, 'gateway status unavailable')
+    except ValueError:
+        if not _gateway_identity_readable():
             return Probe('edge', NA, 'gateway status unavailable')
         return Probe('edge', FAIL, 'the gateway did not answer', data={'link': 'down'})
     vals = {key: None if rc is None else str(rc) for key, rc in checks.items()}

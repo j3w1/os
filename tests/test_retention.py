@@ -229,7 +229,8 @@ class RollbackRetentionTests(unittest.TestCase):
         (kit_src / 'lib').mkdir(parents=True, exist_ok=True)
         (kit_src / 'bin/omctl').write_text('#!/bin/sh\necho omctl\n')
         (kit_src / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
-        (kit_src / 'lib/payload.py').write_text('# ' + ('x' * (64 * 1024)) + '\n')
+        # 256 KiB payload stays well above dev-kit metadata/pyc overhead so shared-byte accounting fails loudly if broken.
+        (kit_src / 'lib/payload.py').write_text('# ' + ('x' * (256 * 1024)) + '\n')
         policy = self.root / 'policy.md'
         policy.write_text('# policy\n')
         bindir = self.root / 'bin'
@@ -401,7 +402,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         shared_alloc = payload_stat.st_blocks * 512
@@ -448,6 +449,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.assertLess(rep_b['removed'][0]['bytes'], excl_alloc)
         self.assertGreaterEqual(rep_b['removed'][1]['bytes'], excl_alloc)
         self.assertLess(rep_b['bytes_removed'], 2 * excl_alloc)
+        self.assertGreaterEqual(rep_b['bytes_removed'], excl_alloc)
 
         # Scenario C: independent change to the second hard-linked excess kit during prune is STILL caught.
         for p in list(self.base.iterdir()):
@@ -580,7 +582,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         orig_recheck = r._recheck_candidate
@@ -649,7 +651,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.stamp(dest / 'release.json', 2)
         doc = json.loads((dest / 'release.json').read_text())
         self.tx = types.SimpleNamespace(
-            role='dev', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
+            role='edge', to_version=doc['version'], manifest_sha256=doc['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
         # Simulated late bind mount on kits[0]/lib arriving AFTER parent Pass 1 and Pass 2 _mounts(),

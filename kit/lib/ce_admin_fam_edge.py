@@ -168,7 +168,7 @@ class Session:
             if path:
                 try:
                     os.unlink(path)
-                except FileNotFoundError:
+                except OSError:
                     pass
         if self.folder:
             try:
@@ -236,7 +236,9 @@ def edge_step(step, key, *, open_=None):
             present = c.close_preview(ssh, host, dispatch=dispatch)
             native = dict(id=host, present_before=present, registered_after=False)
             return dict(verdict='Preview removed.' if present else 'Preview already absent.', native=native, data=native)
-    except (OSError, ValueError):
+    except OSError:
+        raise StepError('local', 'Could not prepare the gateway connection on this host; nothing was sent.') from None
+    except ValueError:
         raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
 
 

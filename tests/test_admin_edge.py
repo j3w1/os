@@ -619,6 +619,36 @@ class AdmissionFlowTests(AdminCase):
                 out = mon.collect_edge(lambda: fake_admin, lambda: MONITOR)
                 self.assertEqual(out['findings'][0]['level'], expected_level)
 
+    def test_post_staging_local_error_vs_post_dispatch_write_error_and_unlink_cleanup(self):
+        from ce_admin_exec import StepError
+        step = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
+        # Local failure after key staging (before ssh starts) stays 'local', even if cleanup unlink raises OSError.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \
+                patch.object(c.subprocess, 'Popen', side_effect=OSError('cannot exec ssh')), \
+                patch.object(edge.os, 'unlink', side_effect=OSError('unlink failed')):
+            with self.assertRaises(StepError) as local_err:
+                edge.edge_step(step, KEY)
+        self.assertEqual(local_err.exception.code, 'local')
+
+        # Post-dispatch OSError while reading reply on a write stays 'gateway' (never 'local').
+        remove_step = {'capability': 'edge.preview.remove', 'args': {'id': SMOKE},
+                       'facts': edge.facts_for('edge.preview.remove', {'id': SMOKE}, EDGE)}
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, b'{')
+        os.close(w_fd)
+        fake_stdout = os.fdopen(r_fd, 'rb')
+        fake_proc = Mock()
+        fake_proc.stdout = fake_stdout
+        fake_proc.poll.return_value = None
+        fake_proc.__enter__ = lambda s: s
+        fake_proc.__exit__ = lambda s, *a: fake_stdout.close()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \
+                patch.object(c.subprocess, 'Popen', return_value=fake_proc), \
+                patch.object(c.os, 'read', side_effect=OSError('EIO after dispatch')):
+            with self.assertRaises(StepError) as write_err:
+                edge.edge_step(remove_step, KEY)
+        self.assertEqual(write_err.exception.code, 'gateway')
+
 
 if __name__ == '__main__':
     unittest.main()

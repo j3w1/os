@@ -282,9 +282,18 @@ def run_worker(code, *args, env=None, label=None, module=None, stats=None):
                             if hasattr(signal, 'SIGUSR1'):
                                 try:
                                     os.kill(worker.pid, signal.SIGUSR1)
-                                    worker.wait(timeout=0.5)
-                                except (OSError, subprocess.TimeoutExpired):
+                                except OSError:
                                     pass
+                                # Keep worker unreaped through kill_worker_tree so its PID cannot be reused.
+                                grace_end = time.monotonic() + 0.5
+                                while time.monotonic() < grace_end:
+                                    try:
+                                        if os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+                                            break
+                                    except (AttributeError, OSError):
+                                        time.sleep(max(0.0, grace_end - time.monotonic()))
+                                        break
+                                    time.sleep(0.02)
                             known = worker_tree(worker.pid, known)
                             kill_worker_tree(worker.pid, known)
                             worker.wait()
@@ -411,20 +420,27 @@ if os.getpid() == pid:
     failed = [result_identity(test) for test in unsuccessful]
     skipped = [result_identity(test) for test, _ in result.skipped]
     skip_reasons = {}
+    skip_details = []
+    started_set = set(started)
     for test, reason in result.skipped:
-        number = 1
+        clean_reason = ' '.join(str(reason).split())[:200]
         if isinstance(test, unittest.suite._ErrorHolder):  # a skipped class or module fixture skips all its tests
             owner = result_identity(test).rpartition('.')[0] + '.'
-            number = max(1, sum(name.startswith(owner) for name in result.planned) - sum(name.startswith(owner) for name in started))
-        reason = ' '.join(str(reason).split())[:200]
-        skip_reasons[reason] = skip_reasons.get(reason, 0) + number
+            covered = [name for name in result.planned if name.startswith(owner) and name not in started_set]
+            number = max(1, len(covered))
+            for tid in (covered or [result_identity(test)]):
+                skip_details.append([tid, clean_reason])
+        else:
+            number = 1
+            skip_details.append([result_identity(test), clean_reason])
+        skip_reasons[clean_reason] = skip_reasons.get(clean_reason, 0) + number
     self_rss = max(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, 0) * 1024
     child_rss = max(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, 0) * 1024
     memory_error = bool(memory_errors) or any('MemoryError' in tb for _, tb in result.errors)
     with open(out + '.part', 'w') as f:
         json.dump({'started': started, 'planned': result.planned, 'seconds': seconds,
                    'ran': result.testsRun, 'skipped': len(skipped), 'skip_ids': skipped,
-                   'skip_reasons': skip_reasons,
+                   'skip_details': skip_details, 'skip_reasons': skip_reasons,
                    'seen': seen, 'guard': native_guard.armed(), 'failed_tests': failed,
                    'peak_rss_bytes': max(self_rss, child_rss), 'memory_error': memory_error}, f)
     os.replace(out + '.part', out)
@@ -708,9 +724,18 @@ def run_capped(pool, units, jobs, chromium_jobs):
 
 def run_unit(unit):
     """Run one process's names; a dict of what happened. Its code is non-zero when it failed in any way."""
+    label, _, expected = unit[:3]
+    unit_timeout = _unit_timeout(expected)
+    if _PROGRESS:
+        print(f'START {label} (expected {expected:.1f}s, limit {unit_timeout:.0f}s)', flush=True)
     if _before_guard and any(name.split('.', 1)[0] in MOUNTING_MODULES for name in unit[1]):
-        return _before_guard.submit(_run_unit, unit).result()
-    return _run_unit(unit)
+        result = _before_guard.submit(_run_unit, unit).result()
+    else:
+        result = _run_unit(unit)
+    if _PROGRESS:
+        status = 'TIMEOUT' if result.get('timed_out') else ('FAIL' if result['code'] else 'OK')
+        print(f'DONE  {label} ({result["seconds"]:.1f}s, {status})', flush=True)
+    return result
 
 
 def _unit_timeout(expected: float) -> float:
@@ -730,8 +755,6 @@ def _run_unit(unit):
     check = unit[3] if len(unit) > 3 else {}
     start = time.monotonic()
     unit_timeout = _unit_timeout(expected)
-    if _PROGRESS:
-        print(f'START {label} (expected {expected:.1f}s, limit {unit_timeout:.0f}s)', flush=True)
     fd, out = tempfile.mkstemp(prefix='ce-unit-', suffix='.json')
     os.close(fd)
     os.unlink(out)
@@ -789,15 +812,20 @@ def _run_unit(unit):
         if facts and (facts.get('seen') or {}).get(module) != sorted(ids):
             problems.append(module + ' no longer has exactly the tests the plan listed (they changed between '
                             'listing and running): run it again')
+    if facts and p.returncode == 0 and isinstance(planned, list):
+        skip_detail_ids = [tid for tid, _ in (facts.get('skip_details') or ())]
+        if len(planned) != len(set(planned)) or len(started) != len(set(started)):
+            problems.append('duplicate test IDs reported in unit')
+        elif set(started) | set(skip_detail_ids) != set(planned):
+            problems.append('planned tests do not match started/skipped tests')
     code = p.returncode or (1 if problems else 0)
-    if _PROGRESS:
-        status = 'TIMEOUT' if worker_stats.get('timed_out') else ('FAIL' if code else 'OK')
-        print(f'DONE  {label} ({seconds:.1f}s, {status})', flush=True)
     note = ''.join('\n' + label + ': ' + why for why in problems)
     return {'label': label, 'names': names, 'code': code, 'ran': int(facts.get('ran') or 0),
             'skipped': int(facts.get('skipped') or 0), 'seconds': seconds, 'peak_rss_mib': peak_rss_mib,
+            'timed_out': bool(worker_stats.get('timed_out')),
             'tests': {k: v for k, v in (facts.get('seconds') or {}).items() if isinstance(k, str) and is_time(v)},
             'started': started, 'planned': planned, 'skip_ids': skip_ids,
+            'skip_details': facts.get('skip_details') or [],
             'skip_reasons': facts.get('skip_reasons') or {},
             'guard_hits': len(hits), 'output': p.stdout + p.stderr + note,
             'complete': (not problems and p.returncode in (0, 1) and bool(started) and len(started) == facts.get('ran')
@@ -1081,6 +1109,7 @@ def main(argv=None) -> int:
         print(f'Peak RSS: {lead.get("peak_rss_mib", 0.0):.1f} MiB in {lead["label"]} ({detail})')
     per_module = measured(results)
     if a.timings_out:
+        ordered_results = sorted(results, key=lambda item: item['label'])
         keep = {t: round(s, 3) for t, s in sorted(set().union(*(r['tests'].items() for r in results)))
                 if per_module.get(t.split('.', 1)[0], {}).get('tests', 0) >= KEEP_TEST_TIMES}
         timing = {
@@ -1090,8 +1119,12 @@ def main(argv=None) -> int:
             'failed_units': sorted(r['label'] for r in failed),
             'failed_tests': {r['label']: r.get('failed_tests', []) for r in failed},
             'planned_units': sorted(u[0] for u in work), 'hygiene_failed': hygiene_failed,
+            'planned_tests': [t for r in ordered_results for t in (r.get('planned') or ())],
+            'started_tests': [t for r in ordered_results for t in (r.get('started') or ())],
+            'skipped_tests': [{'id': tid, 'reason': reason}
+                              for r in ordered_results for tid, reason in (r.get('skip_details') or ())],
             'peak_rss_mib': {r['label']: round(r.get('peak_rss_mib', 0.0), 1)
-                             for r in sorted(results, key=lambda item: item['label'])},
+                             for r in ordered_results},
             'modules': per_module, 'tests': keep, 'skips': dict(sorted(skips.items())),
         }
         lock_wait = os.environ.get('CE_DEV_SUITE_LOCK_WAIT_US', '')

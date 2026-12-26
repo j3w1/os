@@ -2636,18 +2636,56 @@ class RestrictedNetworkTests(unittest.TestCase):
 
     def test_a_rejected_key_in_an_owner_context_is_a_real_edge_failure(self):
         from ce_dev import net_probes as probes
-        d, home = self.ssh('Host gateway\n')
-        with d, home, patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
-            p = probes.edge_checks()
-        self.assertEqual(p.level, probes.FAIL)
-        self.assertEqual(p.summary, 'the gateway did not answer')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            key = root / 'gateway_id'
+            key.write_text('not-read-by-probe\n', encoding='utf-8')
+            cfg = root / 'client.conf'
+            cfg.write_text(f'Host gateway\n  IdentityFile {key}\n', encoding='utf-8')
+            with patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
+                    patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
+                p = probes.edge_checks()
+            self.assertEqual(p.level, probes.FAIL)
+            self.assertEqual(p.summary, 'the gateway did not answer')
+            self.assertNotIn(str(key), p.summary)
+            with patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
+                    patch.object(probes, 'edge_call', side_effect=OSError('ssh missing')):
+                p_local = probes.edge_checks()
+            self.assertEqual(p_local.level, probes.NA)
+            with patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
+                    patch.object(probes, 'edge_call', return_value={
+                        'version': '1.0.0', 'nginx_config_valid': False, 'nginx_running': True,
+                        'renewal': {'last_success': 1, 'active': True}, 'expiry': {'last_success': 1, 'active': True},
+                        'certificates': [], 'wildcard_expires_at': 4102444800,
+                        'kernel_restart_pending': False, 'firewall_loaded': True,
+                    }):
+                p_bad = probes.edge_checks()
+            self.assertEqual(p_bad.level, probes.FAIL)
+            self.assertIn(('fail', 'nginx', ''), p_bad.rows)
 
     def test_no_identity_here_means_the_edge_was_not_inspected(self):
         from ce_dev import net_probes as probes
-        d, home = self.ssh(None)
-        with d, home, patch.object(probes, 'edge_call', side_effect=OSError('No gateway identity')):
-            p = probes.edge_checks()
-        self.assertEqual(p.level, probes.NA)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            d, home = self.ssh('Host gateway\n')
+            missing_cfg = root / 'missing.conf'
+            unreadable_key = root / 'secret_key'
+            unreadable_key.write_text('unused\n', encoding='utf-8')
+            unreadable_key.chmod(0o000)
+            try:
+                bad_key_cfg = root / 'bad-key.conf'
+                bad_key_cfg.write_text(f'Host gateway\n  IdentityFile {unreadable_key}\n', encoding='utf-8')
+                no_host_cfg = root / 'no-host.conf'
+                no_host_cfg.write_text('Host other\n  IdentityFile /nonexistent\n', encoding='utf-8')
+                with d, home:
+                    for cfg in (missing_cfg, bad_key_cfg, no_host_cfg):
+                        with self.subTest(cfg=cfg.name), \
+                                patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
+                                patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied')):
+                            p = probes.edge_checks()
+                        self.assertEqual(p.level, probes.NA)
+            finally:
+                unreadable_key.chmod(0o600)
 
     def test_workstation_acceptance_is_not_tested_without_an_identity(self):
         from ce_dev import net_probes as probes

@@ -566,44 +566,6 @@ def _orca_agent_holders(dest: pathlib.Path, *, agent_runner=None) -> list[str]:
     return list(dict.fromkeys(holders))
 
 
-@contextlib.contextmanager
-def _release_admission_locks():
-    """Serialize removal with release-job admission locks."""
-    import ce_release_jobs as jobs
-
-    fds: list[int] = []
-    try:
-        for kind in jobs.KINDS:
-            directory = jobs._directory(kind)
-            if directory.parent.is_symlink() or directory.is_symlink():
-                raise ValueError(f'Release job directory ({kind}) is a symlink; no worktree was removed.')
-            try:
-                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-                fd = os.open(directory / 'start.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            except OSError as exc:
-                raise ValueError(
-                    f'Release admission lock ({kind}) could not be opened ({exc}); no worktree was removed.'
-                ) from None
-            fds.append(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError(
-                    f'Another detached {kind} start is being admitted; no worktree was removed.'
-                ) from None
-            except OSError as exc:
-                raise ValueError(
-                    f'Release admission lock ({kind}) could not be acquired ({exc}); no worktree was removed.'
-                ) from None
-        yield
-    finally:
-        for fd in reversed(fds):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-
 def _pod_state_homes() -> list[pathlib.Path]:
     """Canonical Pod state home plus any differing validated caller Pod state home."""
     homes: dict[str, pathlib.Path] = {}
@@ -1109,7 +1071,7 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
         import ce_project_contract as contract
 
         contract.enforce(contract.WORKTREE_MUTATION)
-        with _release_admission_locks(), _pod_checkout_locks(dest):
+        with _pod_checkout_locks(dest):
             assert_not_role(project, dest)
             rc, state = capture(['git', '-C', str(dest), 'status', '--porcelain', '--untracked-files=all'])
             if rc or state:
