@@ -729,9 +729,12 @@ class BlindSpotTests(MonitorCase):
         self.assertNotIn('INFO', mon.BAD)
 
     def test_an_edge_that_does_not_answer_is_a_fault_and_a_refusal_a_blind_spot(self):
-        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'edge_unreachable',
-                                                    'verdict': 'ce-edge could not be reached at the policy address'}}])
+        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'gateway',
+                                                    'verdict': 'Could not confirm gateway response.'}}])
         self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('FAIL', True))
+        found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'local',
+                                                    'verdict': 'Could not prepare the gateway connection on this host; nothing was sent.'}}])
+        self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('UNKNOWN', False))
         found, asked = self.edge([ce_admin.Refusal('stopped', 'Administration is stopped.')])
         self.assertEqual(asked, ['edge.health'])
         self.assertEqual(found['edge/reachable']['level'], 'UNKNOWN')
@@ -3942,7 +3945,7 @@ class WatchIdleLeadTests(WatchCase):
         self.watch(0)
         self.assertEqual(self.idle_mail(), [])
 
-    def test_an_unread_release_queue_is_not_an_empty_one(self):
+    def test_no_ready_work_withdraws_pending_idle_lead_mail_without_release_queue(self):
         self.orca.objectives.clear()
         self.ready.clear()
         lead = self.roles[1]
@@ -3954,13 +3957,13 @@ class WatchIdleLeadTests(WatchCase):
         self.add_idle_pane(lead)
         now = self.clock()
         empty = {'ok': True, 'observed_at': now, 'rows': []}
-        for name, queue, known in (
-                ('empty', empty, True), ('never read', None, False), ('refused', {**empty, 'inventory_ok': False}, False),
-                ('timed out for 15 minutes', {**empty, 'observed_at': now - 901}, False)):
+        for name, queue in (
+                ('empty', empty), ('never read', None), ('refused', {**empty, 'inventory_ok': False}),
+                ('timed out for 15 minutes', {**empty, 'observed_at': now - 901})):
             with self.subTest(name):
                 watch = {'rows': {}, 'seen': {}, 'release_queue': queue}
                 answer = self.monitor.idle_lead_watch(self.orca, watch, Mock(), Mock(), now, ())
-                self.assertEqual(list(answer.values()), [] if known else [None])
+                self.assertEqual(answer, {})
 
     def test_later_idle_period_can_wake_again(self):
         self.orca.objectives.clear()
