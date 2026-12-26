@@ -1,6 +1,8 @@
-# Rebuild forge from nothing
+# Rebuild a development host from nothing
 
-This guide takes an empty ESXi virtual machine to a working `forge`. Each command says
+Replace `YOUR_MACHINE_NAME` in commands with the `machine_name` from your deployment settings.
+
+This guide takes an empty ESXi virtual machine to a working development host. Each command says
 which machine and shell it runs in. A capitalised word such as `COMMIT` or `PROJECT` is yours to
 fill in; runnable commands never use angle brackets.
 
@@ -60,21 +62,21 @@ is a `omctl` command.
    ```bash
    sudo systemctl enable --now NetworkManager vmtoolsd sshd tailscaled
    sudo timedatectl set-ntp true
-   sudo tailscale up --hostname=forge --accept-dns=false --accept-routes=false --ssh=false
+   sudo tailscale up --hostname=YOUR_MACHINE_NAME --accept-dns=false --accept-routes=false --ssh=false
    tailscale ip -4
    sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-   Finish the Tailscale login in the browser it names; remove an old `forge` node from the
-   Tailscale admin console first, or the new one is named `forge-1`. Write down the new
+   Finish the Tailscale login in the browser it names; remove the old node with that name from the
+   Tailscale admin console first, or Tailscale will append a suffix to the new name. Write down the new
    tailnet address and the host key fingerprint; never reuse the old ones.
-3. Reserve `192.0.2.66` for the VM's network card on the router. Leave the guest itself on DHCP.
+3. Reserve the configured `dev_lan` address for the VM's network card on the router. Leave the guest itself on DHCP.
 
 <a id="3-let-laptop-1-in-with-its-own-key"></a>
 
 ## 3. Let registered workstations in with their own keys
 
-From **your workstation (laptop-1 or laptop-2; any registered workstation)**, in PowerShell 7 and the
+From **a registered workstation**, in PowerShell 7 and the
 unpacked release folder from step 1. Repeat this enrollment for each registered workstation;
 keep an existing destination key deliberately rather than overwriting it. The old section
 anchor remains available.
@@ -83,11 +85,11 @@ anchor remains available.
    fingerprint-checked login:
 
    ```powershell
-   $DevTs = Read-Host 'New forge tailnet IPv4'
+   $DevTs = Read-Host 'New development host tailnet IPv4'
    $Key = Join-Path $env:USERPROFILE '.ssh\id_ed25519_dev_os'
    New-Item -ItemType Directory -Force (Split-Path $Key) | Out-Null
    if (Test-Path -LiteralPath $Key) { throw 'Key exists. Reuse it deliberately; do not overwrite it.' }
-   ssh-keygen -t ed25519 -a 100 -f $Key -C "$env:COMPUTERNAME -> forge"
+   ssh-keygen -t ed25519 -a 100 -f $Key -C "$env:COMPUTERNAME -> development host"
    ssh-add $Key
    ssh -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask "j3w1@$DevTs"
    ```
@@ -107,13 +109,13 @@ anchor remains available.
 
 3. Inspect and retain the independently verified Ed25519 pin, then configure this destination
    with [the generic workstation client](../run/SSH.md#workstation-ssh-client-any-registered-workstation).
-   Set `WorkstationName = $env:COMPUTERNAME`, `Destination = 'forge'`,
+   Set `WorkstationName = $env:COMPUTERNAME`, `Destination = 'YOUR_MACHINE_NAME'`,
    `DestinationUser = 'j3w1'`, and the actual `$Key` path; an existing key may have a different
    filename. Apply only when its plan and safety checks pass. Finally, from a real terminal:
 
    ```powershell
-   ssh -G forge
-   ssh -t forge true
+   ssh -G YOUR_MACHINE_NAME
+   ssh -t YOUR_MACHINE_NAME true
    ```
 
 Use the same per-workstation enrollment for edge. Each workstation uses its own keys, and every host pin is checked
@@ -129,8 +131,8 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    $Commit = 'COMMIT'
    $Archive = Join-Path $env:USERPROFILE "Downloads\os-$Commit.tar.gz"
    Get-FileHash -LiteralPath $Archive -Algorithm SHA256
-   scp $Archive forge:/tmp/os-source.tar.gz
-   ssh forge 'sha256sum /tmp/os-source.tar.gz'
+   scp $Archive YOUR_MACHINE_NAME:/tmp/os-source.tar.gz
+   ssh YOUR_MACHINE_NAME 'sha256sum /tmp/os-source.tar.gz'
    ```
 
    The two digests must match.
@@ -177,7 +179,7 @@ Nothing else may be running.
 2. Open a **new** workstation session before closing the old one, and check the mount:
 
    ```powershell
-   ssh forge 'hostname; findmnt /home; df -h /home; ls -ld /home/j3w1/.ssh'
+   ssh YOUR_MACHINE_NAME 'hostname; findmnt /home; df -h /home; ls -ld /home/j3w1/.ssh'
    ```
 
    `/home` must come from `/dev/sdb1`.
@@ -229,7 +231,7 @@ Nothing else may be running.
 1. From a **fresh workstation session**, prove key login and passwordless sudo:
 
    ```powershell
-   ssh -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no forge 'hostname; sudo -n id'
+   ssh -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no YOUR_MACHINE_NAME 'hostname; sudo -n id'
    ```
 
 2. In the **dev owner shell**, with the ESXi console at hand:
@@ -242,8 +244,8 @@ Nothing else may be running.
 3. In a **new workstation window**, the first command must work and the second must fail:
 
    ```powershell
-   ssh forge 'hostname; sudo -n id'
-   ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no forge
+   ssh YOUR_MACHINE_NAME 'hostname; sudo -n id'
+   ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no YOUR_MACHINE_NAME
    ```
 
 4. In a fresh SSH shell, paste the exact commit line the apply step printed; never type the code
@@ -370,5 +372,5 @@ executor sockets and Hermes in relay mode, runs the boundary probe and turns on 
 no separate activation step. What Hermes then does for you is in [ROLES.md](../agents/ROLES.md),
 and its operations in [ADMIN.md](../run/ADMIN.md).
 
-From here, follow the machine at [dev.example.com](https://dev.example.com) or with
+From here, follow the machine at the configured `web_address` or with
 `omctl net status`, and install releases with [MAINTAIN.md](../run/MAINTAIN.md).

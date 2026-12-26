@@ -359,7 +359,7 @@ are not installation tasks of the read-only commands.
   - `owner` j3w1, class `NATIVE_NONEXPORTABLE`, `purpose`, `logical_id`, `consumers` including
     `admin-executor`, and optional source metadata, with no capability list;
   - a plain absolute path with no `.`, `..`, empty or unusual components. Any component containing
-    `laptop-1`, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
+    workstation identity directories, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
     deploy key and bot token, `/etc/ce-dev/telegram/`) and `~/.orca` are refused.
 - The alias name `native` is reserved: `omctl secrets list native` and
   `omctl secrets info native ID` print placement metadata. `list` and `info` on an admin alias
@@ -468,8 +468,7 @@ digits, hyphens or underscores, beginning with a letter or digit. The filename i
 or `id_ed25519_SUFFIX` with letters, digits, hyphens or underscores in the suffix. For example,
 an existing workstation identity might be at `C:\Users\example\.ssh\laptop-2-dev\id_ed25519`. Never rename it
 or copy its plaintext to make a validator accept it. Inputs must be absolute paths, without dot
-traversal or ambiguous Win32 names. The origin hostname must match `laptop-1`, `laptop-2` or
-`forge`. No key generation is implemented.
+traversal or ambiguous Win32 names. The origin hostname must be one lowercase DNS label and match the workstation that owns the key. No key generation is implemented.
 
 On Windows the helper obtains the current process user's profile through native
 [`SHGetKnownFolderPath`](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath),
@@ -1306,7 +1305,7 @@ identity never comes to dev.
    `pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Store password-manager -Recipient
    <recipient> -Identity <recovery.txt> -Out <file> [-Payload NAME]` re-encrypts the chosen backup to that
    recipient. Without `-Apply` it shows the plan; with it, it writes the file and prints `IMPORT SHA-256`. Copy the
-   file to dev (`scp <file> forge:Downloads/password-manager-import.age`).
+   file to dev (`scp <file> YOUR_MACHINE_NAME:Downloads/password-manager-import.age`).
 4. `sudo omctl secrets backup restore --import ~/Downloads/password-manager-import.age --target scratch`
    decrypts it in memory and prints the same SHA-256 to compare. It checks every member against the manifest, the
    store's own integrity check, its store id and generation, and compares it with the live store ("identical",
@@ -1330,7 +1329,7 @@ folder.
 and a second copy on a separate device. Only the owner opens that project. Verify the public line
 against the configured recipient before relying on either copy. Agents never handle either identity.
 
-**To compare again,** j3w1 saves the identity from Infisical as a file on laptop-1 or laptop-2, runs `age-keygen -y <recovery.txt>`
+**To compare again,** j3w1 saves the identity from Infisical as a file on a registered workstation, runs `age-keygen -y <recovery.txt>`
 there, and compares the printed `age1…` line with `age_recipient` in `/etc/ce-dev/hermes.json` on dev (reading it
 needs `sudo`). If the lines ever differ, never change `age_recipient`: stop and report it, because existing backups open only with the identity
 they were encrypted to.

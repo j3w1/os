@@ -1094,7 +1094,7 @@ CAPABILITIES = (
                {'alias': _PM_ALIAS_READ, 'account': _PM_REF},
                'one account', 'root', 'read only, through the secrets broker (pm.tree and pm.audit)',
                'the account, its pending proposal and its last 20 audit entries', idempotency='read',
-               positive=({'account': '/personal/github/j3w1/'}, {'account': '00000000-0000-4000-8000-000000000001'}),
+               positive=({'account': '/personal/github/j3w1/'}, {'account': '00000000-0000-4000-8000-000000000003'}),
                negative=(({}, 'missing'), ({'account': 'github'}, 'format')), implemented='4.5.0'),
     Capability('secrets.pm.value', 'X', 'Read one Password Manager value into your own context (the Default unless '
                'entry names a history entry); returned once in `ephemeral`, never kept.', 'O', 'required',
@@ -1142,7 +1142,7 @@ CAPABILITIES = (
                '(pm.write set when the account holds no password, else add_entry: never a Default change)',
                'the account\'s revision and the new entry; never the value', idempotency='client_ref',
                ephemeral_in={'value': _PM_VALUE},
-               positive=(_PM_DEMO, {'alias': 'password-manager', 'account': '00000000-0000-4000-8000-000000000001'}),
+               positive=(_PM_DEMO, {'alias': 'password-manager', 'account': '00000000-0000-4000-8000-000000000003'}),
                negative=((dict(_PM_DEMO, value='x'), 'ephemeral'), ({'alias': 'password-manager'}, 'missing')),
                implemented='4.5.0'),
     Capability('secrets.pm.entry.remove', 'X', 'Remove a history entry (not the Default) from an account; it stays '

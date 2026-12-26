@@ -2671,7 +2671,9 @@ class Admin:
         stopped, at most every 15 minutes per operation unless forced, and settles the operation only
         on a definite native answer."""
         op = self.store.read(op_id)
-        cap = caps.recorded(op['capability'])
+        cap = caps.BY_ID.get(op['capability'])
+        if cap is None:
+            return {'op': self.view(op), 'readback': 'not applicable'}
         state = self._control_state()
         if (op['state'] != 'unknown' or cap.profile != 'govx'
                 or families.readback(cap.id) is None):
@@ -2918,6 +2920,9 @@ class Admin:
                 continue
             if op['state'] in st.TERMINAL:
                 continue
+            if op['state'] == 'unknown' and op['capability'] not in caps.BY_ID:
+                # Keep unknown capability records for the owner without interrupting this pass.
+                continue
             if foreign:
                 if op['state'] in ('starting', 'running', 'cancel-requested'):
                     def mark_foreign(o):
@@ -3065,6 +3070,9 @@ class Admin:
                     else:
                         continue
             if op['state'] == 'unknown':
+                cap = caps.BY_ID.get(op['capability'])
+                if cap is None:
+                    continue
                 steps = op.get('steps') or []
                 if op.get('needs_check') and steps and _same_open_step(op, steps[-1]):
                     rc, out_text, _ = runner(['systemctl', 'show', steps[-1]['unit'], '-p', 'ActiveState',
@@ -3093,7 +3101,7 @@ class Admin:
                     settled = settle_reconcile_verified(self.store, op, verified_reconciles)
                 if status == 'settled' or settled is not op:
                     out.append(settled)
-                elif caps.recorded(op['capability']).profile == 'govx':
+                elif cap.profile == 'govx':
                     reply = self.readback_remote(op['id'])
                     if reply.get('readback') == 'ran':
                         out.append(self.store.read(op['id']))
@@ -3196,7 +3204,8 @@ class Admin:
         if is_readonly_probe(op):
             changed, current = self._settle_readonly_unknown_locked(op)
             return ('settled' if changed else 'stale'), current
-        if not isinstance(op, dict) or op.get('state') != 'unknown':
+        if (not isinstance(op, dict) or op.get('state') != 'unknown'
+                or op.get('capability') not in caps.BY_ID):
             return 'unchanged', op
         if op.get('capability') == 'dev.release.install' and op.get('ship_card') is not None:
             # Release transaction files do not bind a ship-card operation id; an uncertain ship install

@@ -1,6 +1,6 @@
 # Projects, tasks and agents
 
-Where work lives on `forge`, who may write where, and how to create repositories,
+Where work lives on the development host, who may write where, and how to create repositories,
 worktrees and agents. What these boundaries protect against is in [SECURITY.md](../secure/SECURITY.md).
 
 ## Where things live

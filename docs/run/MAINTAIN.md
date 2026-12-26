@@ -14,7 +14,7 @@ sudo omctl host update integrity  # are the installed files exactly what the rel
 newer than the pins, or a new kernel waiting for a reboot. The last two are your decisions, and it
 labels them so. Add `--json` for the machine-readable form.
 
-Live tailnet link latency on the System page (for the four fixed peers `laptop-1`, `laptop-2`, `phone`, and
+Live tailnet link latency on the System page (for configured workstations, the phone, and
 `ce-edge`) is sampled inside the existing `ce-om-comms.service` collector over Tailscale's
 observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
 `/run/ce-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
@@ -79,6 +79,10 @@ quota or j3w1 already holds counts as held: the card goes out, OS drains only th
 before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
+
+The installer requires a valid `/etc/ce-dev/settings.toml`. From a checkout, inspect the file against
+the machine before an install with `sudo python3 kit/lib/ce_settings.py check /etc/ce-dev/settings.toml --machine --strict-perms`.
+The check applies no settings.
 
 From an SSH login as `j3w1`, not from an Orca terminal:
 

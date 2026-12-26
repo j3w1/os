@@ -1,6 +1,6 @@
 # OM Hermes
 
-OM Hermes is one persistent assistant on `forge`: the upstream
+OM Hermes is one persistent assistant on this server: the upstream
 [NousResearch Hermes Agent](https://github.com/NousResearch/hermes-agent), pinned at release
 `v1.0.6` (Hermes Agent v1.0.6), with pinned CPython 3.14.8. It runs as its own `ce-hermes` account beside Orca. You reach
 it through Telegram or an owner-opened SSH chat. This page owns service installation,
@@ -57,7 +57,7 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    ([where it is](../secure/SECRETS.md#age-recovery-identity)); its public `age1…` line belongs in
    `age_recipient` (verify before recovery). That section also says how to compare again and how to save
    the identity as a file for a restore. If the lines ever differ, never change `age_recipient`. Make a new
-   identity only if none exists: a classic X25519 age identity on laptop-1 or laptop-2. If `age-keygen --help` lists `-pq` or `-pq=false`, run
+   identity only if none exists: a classic X25519 age identity on a registered workstation. If `age-keygen --help` lists `-pq` or `-pq=false`, run
    `age-keygen -pq=false -o hermes-recovery.txt`. With older versions
    that lack the flag, run `age-keygen -o hermes-recovery.txt` (their default is X25519).
    Keep the file off this machine, in places you control (an independent owner workstation, a printout), and put only its public
@@ -77,11 +77,11 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    `sudo omctl host hermes telegram apply`.
 
 Optionally, `ssh ce-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
-port:
+port. In this example, replace `dev-server` with your `machine_name`:
 
 ```text
 Host ce-hermes
-  HostName forge
+  HostName dev-server
   User j3w1
   IdentityFile ~/.ssh/id_ed25519_dev_os
   RequestTTY yes
@@ -156,7 +156,7 @@ supply steps for j3w1; a notice or an answered request does not become a new ste
 `/ce_status` retains operation/runtime diagnostics; open `/` for the full Workboard, and fresh
 top-level plain-text status or work questions default to the Director.
 `/ce_recover` is model-free, works while the Director is down, and opens one owner-only recovery card
-showing the read-only seat report first, a link to the post-boot report (`https://dev.example.com/agents`),
+showing the read-only seat report first, a link to `/agents` on the configured `web_address`,
 and buttons for **Bring back the Director** (primary), **Restart Orca when idle**, **Drain and restart Orca**,
 and **Reboot**; each tap opens the existing 15-minute confirmation card bound to its operation plan digest.
 The generated view makes no hand-kept Workboard rows authoritative and never treats a staged
@@ -968,11 +968,13 @@ the import steps; it decrypts nothing (with `apply` it refuses and prints the sa
 
 ### Restore: decrypt on your workstation, import here
 
+In this example, replace `dev-server` with your `machine_name` and supply the configured backup repository.
+
 ```bash
 sudo omctl host hermes restore --import-prepare                                     # 1. on dev
-pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -Revision COMMIT -Recipient age1... `
+pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -Repository OWNER/REPO -Revision COMMIT -Recipient age1... `
      -Identity C:\path\hermes-recovery.txt -Out C:\hermes-export -Apply                   # 2. on your workstation
-scp -r C:\hermes-export forge:hermes-export                                      # 3. from your workstation
+scp -r C:\hermes-export dev-server:hermes-export                                      # 3. from your workstation
 sudo omctl host hermes restore --import ~/hermes-export --target scratch            # 4. preview
 sudo omctl host hermes restore --import ~/hermes-export --target scratch apply      # 5. scratch import
 ```

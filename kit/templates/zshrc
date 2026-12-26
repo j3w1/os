@@ -57,7 +57,7 @@ plugins=(git gh npm pip systemd sudo)
 source "$ZSH/oh-my-zsh.sh"
 
 # agnoster's user@host segment (https://github.com/agnoster/agnoster-zsh-theme/issues/39).
-# This prompt only runs on forge and nearly always as j3w1, where the segment says
+# This prompt only runs on the development host and nearly always as j3w1, where the segment says
 # nothing and crowds the line, over SSH too. It still appears for any other user, root
 # included. Defined after oh-my-zsh, because loading the theme defines it.
 DEFAULT_USER=j3w1

@@ -85,7 +85,8 @@ def target_metadata(value):
             'Invalid exact recovery folder.')
     require(matches(r'[A-Z_][A-Z0-9_]{0,254}', value['key']), 'Invalid exact recovery key name.')
     require(matches(r'age1[02-9ac-hj-np-z]{58}', value['recipient']), 'One native age recipient is required.')
-    require(value['origin'] in ('laptop-1', 'laptop-2', 'forge'), 'Unknown origin workstation.')
+    require(matches(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', value['origin']),
+            'Origin must be one lowercase hostname label.')
     require(matches(r'[A-Za-z0-9][A-Za-z0-9 ._:-]{0,119}', value['purpose']), 'Invalid public purpose.')
     return value
 

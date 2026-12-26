@@ -1,6 +1,6 @@
 # Log in to the provider accounts
 
-Every login runs in a direct `ssh forge` owner shell as `j3w1`, one provider at a time:
+Every login runs in a direct owner SSH shell on the development host as `j3w1`, one provider at a time:
 finish one, leave its screen, then start the next. `omctl agents status` must not show a worker
 or an Orca descendant. Device codes are approved on a **registered owner workstation**; no local browser, loopback callback or
 token on the command line is ever used, and no login silently switches to API billing.

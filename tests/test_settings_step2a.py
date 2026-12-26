@@ -1,6 +1,7 @@
 """Settings boundaries for installation, release and the browser controller."""
 import support
 
+from collections import Counter
 import hashlib
 import importlib
 import json
@@ -63,6 +64,22 @@ class SettingsInstallTests(unittest.TestCase):
                     run.assert_not_called()
                     lock.assert_not_called()
 
+    def test_preflight_checks_an_explicit_settings_file(self):
+        data = settings.fallback_values()
+        data.update(machine_name='anvil', domain='project.test', web_address='ui.project.test',
+                    dev_lan='192.0.2.20', esxi_lan='', public_ipv4='', workstations=['desk-7'])
+        data['preview']['address'] = 'previews.project.test'
+        data['gateway'].update(host='gateway-7', lan='192.0.2.21')
+        data['tailscale']['login'] = ''
+        path = _write_toml(self.folder, 'fixture-settings.toml', data)
+        machine = {
+            'user_info': lambda _: (1000, data['home']),
+            'is_dir': lambda _: True,
+            'active_swaps': lambda: [],
+        }
+        with self.owner_stat(path, 0), patch.object(settings, '_default_machine', return_value=machine):
+            install.settings_preflight(path)
+
     def test_display_zone_does_not_set_clock_or_shift_timers(self):
         timers = []
         with patch.object(install, 'run') as run, patch.object(install, 'atomic') as write, \
@@ -91,8 +108,13 @@ class SettingsInstallTests(unittest.TestCase):
     def test_step_2a_requires_a_gateway_for_deployment(self):
         data = settings.fallback_values()
         data['gateway']['enabled'] = False
-        self.assertIn('gateway.enabled differs from the built-in value; this version cannot use it yet.',
-                      settings._check_step1_compatibility(data))
+        machine = {
+            'user_info': lambda _: (1000, data['home']),
+            'is_dir': lambda _: True,
+            'active_swaps': lambda: [],
+        }
+        with self.assertRaisesRegex(settings.SettingsError, r'gateway\.enabled .* this version cannot use it yet'):
+            settings.validate(data, check_machine=True, machine=machine)
 
     def test_step_2a_requires_distinct_dns_labels_for_machine_names(self):
         for key, name in (('machine_name', 'machine'), ('gateway.host', 'phone'),
@@ -221,22 +243,58 @@ class SettingsInstallTests(unittest.TestCase):
         names = ('forge', 'example.com', '192.0.2.66', '192.0.2.63', '192.0.2.65', '198.51.100.53',
                  'laptop-1', 'laptop-2', 'com.example.metaapp', '000000000001', '000000000002')
         pattern = re.compile(r'\b(?:' + '|'.join(map(re.escape, names)) + r')\b')
-        allowed = {'settings.example.toml', 'kit/lib/ce_settings.py',
-                   'kit/lib/ce_monitor.py', 'kit/lib/ce_worktree.py'}  # pending #12
+        # Exact occurrences, including repeated examples on the same line. A removed occurrence
+        # must also be removed from this table, so the approved exceptions cannot silently grow.
+        retained = (
+            ('docs/agents/HERMES.md', 'laptop-1', 2, 'Pinned link anchor and its local link'),
+            ('docs/agents/ORCA.md', 'laptop-1', 1, 'Existing pairing anchor'),
+            ('docs/agents/PROVIDERS.md', 'example.com', 1, 'Example project in a provider check'),
+            ('docs/build/NETWORK.md', 'forge', 2, 'Example network'),
+            ('docs/build/REBUILD.md', 'example.com', 3, 'Example project in confinement checks'),
+            ('docs/build/REBUILD.md', 'laptop-1', 1, 'Existing SSH setup anchor'),
+            ('docs/images/browser-viewer-passwords.svg', 'example.com', 1, 'Example viewer illustration'),
+            ('docs/reference/COMMANDS.md', 'example.com', 15, 'Generated command examples'),
+            ('docs/run/PREVIEWS.md', '192.0.2.66', 1, 'Example preview manifest'),
+            ('docs/run/PREVIEWS.md', 'example.com', 2, 'Example preview manifest and request'),
+            ('docs/run/PREVIEWS.md', 'forge', 2, 'Example preview manifest and page text'),
+            ('docs/run/PROJECTS.md', 'example.com', 7, 'Example project commands'),
+            ('docs/run/SSH.md', 'laptop-1', 3, 'Existing link anchors and workstation example'),
+            ('docs/run/SSH.md', 'laptop-2', 2, 'Pinned SSH anchor and workstation example'),
+            ('docs/secure/SECRETS.md', 'example.com', 1, 'Example Password Manager origin'),
+            ('docs/secure/SECRETS.md', 'laptop-1', 1, 'Link to pinned Browser restore anchor'),
+            ('docs/secure/SECRETS.md', 'laptop-2', 1, 'Example identity path'),
+            ('docs/site/BROWSER-UI.md', 'example.com', 3, 'Viewer settings and domain parsing examples'),
+            ('docs/site/BROWSER-UI.md', 'forge', 1, 'Viewer settings example'),
+            ('docs/site/BROWSER.md', 'laptop-1', 1, 'Pinned restore anchor'),
+            ('kit/browser/guide.md', '000000000001', 1, 'Example password record UUID'),
+            ('kit/browser/guide.md', 'com.example.metaapp', 2, 'Example phone commands'),
+            ('kit/lib/ce_browser_preserve.py', 'forge', 3, '#25'),
+            ('kit/lib/ce_browser_preserve.py', 'laptop-1', 1, '#25'),
+            ('kit/lib/ce_browser_preserve.py', 'laptop-2', 1, '#25'),
+            ('kit/lib/ce_hermes_preserve.py', 'forge', 5, '#25'),
+            ('kit/lib/ce_monitor.py', 'forge', 1, '#12'),
+            ('kit/lib/ce_pm_preserve.py', 'forge', 3, '#25'),
+            ('kit/lib/ce_pm_preserve.py', 'laptop-1', 1, '#25'),
+            ('kit/lib/ce_pm_preserve.py', 'laptop-2', 1, '#25'),
+            ('kit/lib/ce_worktree.py', 'forge', 1, '#12'),
+            ('tools/check-command-guidance.py', 'forge', 1, 'Retired command name tracked by the guidance checker'),
+        )
+        expected = Counter({(path, name): count for path, name, count, _ in retained})
+        schema = {'settings.example.toml', 'kit/lib/ce_settings.py'}
         files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=support.ROOT, text=True)
-        found = []
+        found = Counter()
         for name in files.split('\0'):
-            if not name or name in allowed or name.startswith(('tests/', 'docs/examples/')):
+            if not name or name in schema or name.startswith(('tests/', 'docs/examples/')):
                 continue
             if re.match(r'kit/browser/[^/]+/test/', name):
                 continue
             raw = (support.ROOT / name).read_bytes()
             if b'\0' in raw:
                 continue
-            for number, line in enumerate(raw.decode('utf-8', errors='replace').splitlines(), 1):
-                if match := pattern.search(line):
-                    found.append((name, number, match.group()))
-        self.assertEqual(found, [])
+            # Includes every tracked text file in tools/ and machines/ as well as the kit and guides.
+            found.update((name, match.group()) for match in pattern.finditer(raw.decode('utf-8', errors='replace')))
+        self.assertEqual(found, expected)
+
 
 
 if __name__ == '__main__':

@@ -4419,9 +4419,9 @@ class PhoneProducerLifecycleTests(Harness):
         tab_orphan_proof = 'a' * 31 + '4'
         tab_retired_ledger = 'a' * 31 + '5'
 
-        # Enroll affected scope (dev phone, meta v0), an independent affected tab whose ledger survives retire_frame,
+        # Enroll affected scope (dev phone, original meta route), an independent affected tab whose ledger survives retire_frame,
         # an unscoped dev tab, an other-package phone tab, and a live phone tab that will hold an orphan phone preset
-        # proof with the obsolete meta v0 scope.
+        # proof with the obsolete meta route scope.
         status, _, shown_affected = await post({
             'action': 'frame', 'phone': dev.name, 'view': tab_affected, 'lifetime': 1,
             'package': meta, 'route_version': original_version, 'stream': True, 'refresh': True,

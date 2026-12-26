@@ -1094,7 +1094,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_director_orders(self):
         text = ' '.join((ROOT / 'kit/templates/roles/director.md').read_text().split())
         for rule in ('File the Smallest fix first. Offer extras to j3w1 only as optional.',
-                     'After every Workboard update j3w1 asked for, give https://dev.example.com/.',
+                     'After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                      'Before `run-use` after any restart, check your role status and `ps` of your parent',
                      'A typed role resume whose outcome is `unknown` may have worked: read the role record',
                      'Run long host commands in the background, never under a short timeout.',

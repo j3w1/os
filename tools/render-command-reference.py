@@ -37,7 +37,7 @@ def render() -> str:
               f'`sudo omctl {registry.FOR_REQUEST_USAGE} COMMAND [ARGS]`', '',
               registry.FOR_REQUEST_HELP, '']
     for role in registry.ROLES:
-        lines += ['### ' + cli.HOSTS[role] + ' commands', '']
+        lines += ['### ' + ('Development host' if role == 'dev' else 'Gateway') + ' commands', '']
         groups = registry.groups(role)
         for group in sorted(groups):
             specs = sorted(groups[group], key=lambda s: s.path)
