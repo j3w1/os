@@ -1520,7 +1520,7 @@ EXAMPLES = {
                          'omctl host update plan --orca --json', 'omctl host update plan --all'),
     ('host', 'update', 'status'): ('omctl host update status', 'omctl host update status --json'),
     ('host', 'update', 'apply'): ('sudo omctl host update apply',
-                          'omctl host update apply --check-only --tag v0.6.630',
+                          'omctl host update apply --check-only',
                           'sudo omctl host update apply --system',
                           'sudo omctl host update apply --orca',
                           'sudo omctl host update apply --all',

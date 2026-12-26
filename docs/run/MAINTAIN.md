@@ -264,8 +264,10 @@ operation verifies the files and ledger, recheck the release transaction and res
 Unsupported drift, including a non-symlink command alias, needs an owner SSH terminal. Interactive
 `--activate` remains an owner SSH path. Agents must use
 `dev.release.install` for post-merge `main` dev installs (working sudo in a Director Orca tab grants no
-direct post-merge dev release install under the Standing Orders), while raw `sudo omctl host update apply`
-requires the full reviewed commit and a protected source copy.
+direct post-merge dev release install under the Standing Orders). The owner's SSH command
+`sudo omctl host update apply` requires the full reviewed commit. It installs the exact protected
+checkout copy on the legacy path and the verified archive on OS 0.x. The `host admin` SSH principal guard
+applies to the administration interface only.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract does not create
 an owner CLI subcommand). The owner can review the plan separately in an SSH session.
 
