@@ -503,6 +503,7 @@ class CoreIntegrationTests(unittest.TestCase):
             absent = folder / 'absent.toml'
             first = copy.deepcopy(_example_data())
             first['gateway']['enabled'] = False
+            first['web_address'] = ''
             p1 = _write_toml(folder, 'one.toml', first, mode=0o644)
 
             second = copy.deepcopy(_example_data())
@@ -511,7 +512,7 @@ class CoreIntegrationTests(unittest.TestCase):
             second['home'] = '/home/sam'
             second['machine_name'] = 'anvil'
             second['domain'] = 'other.test'
-            second['web_address'] = ''
+            second['web_address'] = 'viewer.other.test'
             second['github_user'] = 'sam'
             second['workstations'] = ['desk-1']
             second['dev_vcpu'] = 16
@@ -538,6 +539,9 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/alex'))
                 self.assertEqual(ce_core.DEV_HOST, 'forge')
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.example.com'))
+                self.assertEqual(ce_core.VIEWER_NAME, '')
+                with self.assertRaisesRegex(ValueError, 'Invalid name'):
+                    ce_core.close_preview(self.fail, ce_core.VIEWER_NAME)
 
                 with patch.object(s, 'load_core', return_value=loaded_two):
                     importlib.reload(ce_core)
@@ -546,7 +550,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.DEV_HOST, 'anvil')
                 self.assertEqual(ce_core.EDGE_HOST, 'edge-2')
                 self.assertEqual(ce_core.DOMAIN, 'other.test')
-                self.assertEqual(ce_core.VIEWER_NAME, '')
+                self.assertEqual(ce_core.VIEWER_NAME, 'viewer.other.test')
                 self.assertEqual(ce_core.WORKSTATIONS, ('desk-1',))
                 self.assertEqual(ce_core.DEV_LAN, '192.0.2.10')
                 self.assertEqual(ce_core.EDGE_LAN, '192.0.2.12')
@@ -631,7 +635,7 @@ class CoreIntegrationTests(unittest.TestCase):
         import ce_dev.cli as cli
         import ce_stage_d
         with patch.object(cli, 'detect_role', return_value='dev'), \
-                patch.object(ce_stage_d, 'assert_no_hold'), \
+                patch.object(ce_stage_d, 'assert_no_hold'), patch('ce_install.settings_preflight'), \
                 patch.object(ce_core, 'DEV_HOST', 'anvil'), \
                 patch.object(ce_core, 'require_host', side_effect=RuntimeError('checked')) as req:
             with self.assertRaisesRegex(RuntimeError, 'checked'):

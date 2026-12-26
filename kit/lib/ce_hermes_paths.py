@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 
+import ce_core
 from ce_roles_thin import browser_server_env
 
 USER = GROUP = 'ce-hermes'
@@ -217,7 +218,8 @@ MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}\Z')
 EFFORT = re.compile(r'(?:|minimal|low|medium|high|xhigh)\Z')
 TELEGRAM_USER = re.compile(r'[1-9]\d{4,15}\Z')
 TELEGRAM_TOKEN = re.compile(r'\d{5,15}:[A-Za-z0-9_-]{30,64}\Z')
-STATE_REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
+_STATE_OWNER = getattr(ce_core, 'GITHUB_USER', ce_core._DEPLOY['github_user'])
+STATE_REPO = re.compile(re.escape(_STATE_OWNER) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z')
 AGE_RECIPIENT = re.compile(r'age1[02-9ac-hj-np-z]{58}\Z')
 

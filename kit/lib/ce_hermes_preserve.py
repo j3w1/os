@@ -188,10 +188,16 @@ def checkout(repo, branch, folder=None) -> pathlib.Path:
     root-only working copy of the same repository (OM Browser's, for its own branch)."""
     folder = folder or REPO_DIR
     ensure_known_hosts()
-    if not (folder / '.git').is_dir():
+    url = remote_url(repo)
+    if (folder / '.git').is_dir():
+        if git(repo, folder, 'remote', 'get-url', 'origin').stdout.strip() != url:
+            git(repo, folder, 'remote', 'set-url', 'origin', url)
+        if git(repo, folder, 'remote', 'get-url', '--push', '--all', 'origin').stdout.splitlines() != [url]:
+            raise Refused('The cached origin push URL does not match the configured state repository.')
+    else:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
-        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', remote_url(repo), str(folder), timeout=300)
+        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', url, str(folder), timeout=300)
     git(repo, folder, 'fetch', '-q', 'origin', timeout=300)
     return folder
 
@@ -1368,6 +1374,7 @@ def restore_dispatch(a, do_apply) -> int:
     if a.import_prepare:
         if a.import_dir or a.target or a.revision:
             raise Refused('--import-prepare takes no REVISION, --import or --target.')
+        hp.require_state_repo(hp.read_settings(), Refused)
         return import_prepare()
     if a.import_dir:
         if not a.target:

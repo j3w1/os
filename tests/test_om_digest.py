@@ -257,6 +257,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         with patch.object(broker, '_read_om_digest_jobs', return_value=[job]):
             self.assertEqual(broker.read_next_om_digest(1, now).isoformat(), job['next_run_at'])
             self.assertIsNone(broker.read_next_om_digest(1, now + 86400))
+            with patch.object(broker, 'OM_DIGEST_JOB', '333333333333'):
+                self.assertEqual(broker.om_digest_slot([job], now), ('unknown', None))
+                self.assertIsNone(broker.read_next_om_digest(1, now))
             with patch.object(broker, 'OM_DIGEST_JOB', ''):
                 self.assertEqual(broker.om_digest_slot([job], now), ('disabled', None))
                 self.assertIsNone(broker.read_next_om_digest(1, now))

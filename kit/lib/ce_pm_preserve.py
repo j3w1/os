@@ -560,6 +560,8 @@ def backup_main(do_apply) -> int:
     import ce_browser_preserve as P
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
+    settings = state_settings()
+    repo = hp.require_state_repo(settings, Refused)
     st = store()
     facts = live_facts(st)
     if facts['state'] != 'ok':
@@ -568,8 +570,7 @@ def backup_main(do_apply) -> int:
     if opened:
         raise Refused(journal_refusal(opened))
     recipient = owner_recipient()
-    settings = state_settings()
-    repo, folder = hp.require_state_repo(settings, Refused), repo_dir()
+    folder = repo_dir()
     backed = read_backed_up(st)
     since = pending_changes(facts, backed)
     with lane_refusals():

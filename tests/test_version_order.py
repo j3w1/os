@@ -39,11 +39,14 @@ class VersionOrderTests(unittest.TestCase):
         fixture.current = 'v0.6.630'
         fixture.journal['selected']['version'] = fixture.current
         fixture.journal['acceptance']['runtime']['version'] = fixture.current
-        prior = fixture.release('v5.0.630')
-        old = fixture.release('v5.0.629')
+        prior = fixture.release('v0.6.629')
+        old = fixture.release('v0.6.628')
+        newer = fixture.release('v5.0.630')
         unknown = fixture.release('v5.0.10000')
         rows = {row['path']: row for row in ce_retention._orca_rows()}
-        self.assertEqual(rows[str(prior)]['order'], os_version_key('5.0.630'))
+        self.assertEqual(rows[str(prior)]['order'], (0, 6, 629))
+        self.assertNotIn('order', rows[str(newer)])
+        self.assertTrue(rows[str(newer)]['reason'])
         self.assertEqual(rows[str(prior)]['reason'], 'One older Orca version.')
         self.assertEqual(rows[str(old)]['reason'], '')
         self.assertNotIn('order', rows[str(unknown)])

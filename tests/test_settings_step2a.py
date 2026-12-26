@@ -2,6 +2,7 @@
 import support
 
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,7 @@ class SettingsInstallTests(unittest.TestCase):
                 patch.object(settings, 'check_not_invented'):
             for zone in ('Asia/Tokyo', 'America/Lima'):
                 data = dict(settings.fallback_values(), time_zone=zone)
-                with patch.object(settings, 'load', return_value=data):
+                with patch.object(settings, 'load', return_value=data), patch.object(ce_core, '_DEPLOY', data):
                     install.settings_preflight()
                     docs = release.generated_documents('dev')
                     timers.append({k: v for k, v in docs.items() if k.endswith('.timer')})
@@ -76,6 +77,62 @@ class SettingsInstallTests(unittest.TestCase):
             write.assert_not_called()
         self.assertTrue(timers[0])
         self.assertEqual(*timers)
+
+    def test_update_preflight_precedes_checkout_changes(self):
+        import ce_kit
+
+        with patch('ce_dev.cli.detect_role', return_value='dev'), patch('ce_stage_d.assert_no_hold'), \
+                patch.object(install, 'settings_preflight', side_effect=settings.SettingsError('invalid settings')) as check, \
+                patch.object(ce_kit, 'source_root', return_value=self.folder), \
+                patch.object(ce_kit, 'prepare_checkout', side_effect=AssertionError('checkout changed')) as prepare:
+            with self.assertRaisesRegex(settings.SettingsError, 'invalid settings'):
+                ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+            check.assert_called_once_with()
+            prepare.assert_not_called()
+
+    def test_viewer_without_gateway(self):
+        from ce_browser_ui import settings as viewer
+
+        data = settings.fallback_values()
+        data['gateway'].update(enabled=False, host='')
+        data = settings.validate(data)
+        with patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'EDGE_HOST', ''), \
+                patch.dict(ce_core.HOSTS, edge=''), patch.dict(vars(viewer)):
+            importlib.reload(viewer)
+            self.assertNotIn('', viewer.KIT_MACHINES)
+            self.assertEqual(tuple(viewer.KIT_PEERS), ())
+            doc = viewer.default(origin='https://desk.example.ts.net')
+            doc['refused_peers'] = {name: [] for name in viewer.KIT_PEERS}
+            self.assertEqual(viewer.checked(doc, ce_browser.instances.MAIN), doc)
+
+    def test_empty_web_address_omits_bare_dot_from_browser_policy(self):
+        data = dict(settings.fallback_values(), web_address='')
+        with patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'VIEWER_NAME', ''), \
+                patch.object(ce_core, 'VIEWER_NAMES', ()):
+            docs = install.browser_documents(install.KIT / 'templates', 64)
+        blocked = json.loads(docs[str(install.BROWSER_POLICY)])['URLBlocklist']
+        self.assertNotIn('.', blocked)
+        self.assertIn('file://*', blocked)
+
+    def owner_stat(self, rules, uid):
+        real_fstat = os.fstat
+        identity = rules.stat()
+
+        def fstat(fd):
+            info = real_fstat(fd)
+            if os.path.samestat(identity, info):
+                return os.stat_result((*info[:4], uid, *info[5:]))
+            return info
+
+        return patch.object(os, 'fstat', side_effect=fstat)
+
+    def test_owner_rules_ignore_untrusted_regular_files(self):
+        rules = self.folder / 'owner-rules.md'
+        rules.write_text('Untrusted instructions.\n')
+        for uid, mode in ((1000, 0o644), (0, 0o664), (0, 0o646)):
+            rules.chmod(mode)
+            with self.subTest(uid=uid, mode=oct(mode)), self.owner_stat(rules, uid):
+                self.assertEqual(install.with_owner_rules('Original'), 'Original')
 
     def test_owner_rules_render_and_participate_in_source_drift(self):
         rules = self.folder / 'owner-rules.md'
@@ -87,6 +144,8 @@ class SettingsInstallTests(unittest.TestCase):
         self.assertEqual(release.generated_documents('dev')[target], agents)
         self.assertEqual(install.source_text(rel, role), role.read_text())
         rules.write_text('Local instructions.\n')
+        rules.chmod(0o644)
+        self.enterContext(self.owner_stat(rules, 0))
         suffix = '\n\nLocal instructions.\n'
         self.assertEqual(release.generated_documents('dev')[target], agents.rstrip() + suffix)
         rendered = install.source_text(rel, role)
@@ -100,6 +159,45 @@ class SettingsInstallTests(unittest.TestCase):
             rules.symlink_to(role)
             self.assertEqual(install.changed_paths(manifest=manifest)['changed'], [rel])
         self.assertEqual(release.generated_documents('dev')[target], agents)
+
+    def test_state_repository_owner_and_unconfigured_lanes(self):
+        import ce_browser_preserve as browser
+        import ce_hermes_paths as hp
+        import ce_hermes_preserve as hermes
+        import ce_pm_preserve as pm
+
+        self.assertEqual(hp.validate_settings({})['state_repo'], '')
+        repo = ce_core._DEPLOY['github_user'] + '/state'
+        self.assertEqual(hp.validate_settings({'state_repo': repo})['state_repo'], repo)
+        with self.assertRaisesRegex(ValueError, 'state_repo'):
+            hp.validate_settings({'state_repo': 'someone/else'})
+        args = SimpleNamespace(import_prepare=True, import_dir=None, target=None, revision=None)
+        with patch.object(hp, 'read_settings', return_value={'state_repo': ''}), \
+                patch.object(browser, 'precheck') as precheck, patch.object(pm, 'store') as store, \
+                patch.object(hermes, 'import_prepare') as prepare:
+            with self.assertRaisesRegex(browser.Refused, 'Set state_repo'):
+                browser.backup_main(None, True)
+            with self.assertRaisesRegex(pm.Refused, 'Set state_repo'):
+                pm.backup_main(True)
+            with self.assertRaisesRegex(hermes.Refused, 'Set state_repo'):
+                hermes.restore_dispatch(args, True)
+            precheck.assert_not_called()
+            store.assert_not_called()
+            prepare.assert_not_called()
+
+    def test_cached_checkout_tracks_changed_state_repository(self):
+        import ce_hermes_preserve as hermes
+
+        old, new = self.folder / 'old.git', self.folder / 'new.git'
+        subprocess.run(['git', 'init', '--bare', '-q', str(new)], check=True)
+        cache = self.folder / 'checkout'
+        subprocess.run(['git', 'init', '-q', str(cache)], check=True)
+        # The old repository is absent, so fetching before the switch would fail.
+        subprocess.run(['git', '-C', str(cache), 'remote', 'add', 'origin', old.as_uri()], check=True)
+        with patch.object(hermes, 'ensure_known_hosts'), patch.object(hermes, 'remote_url', return_value=new.as_uri()):
+            hermes.checkout('alex/state', 'main', cache)
+        url = subprocess.check_output(['git', '-C', str(cache), 'remote', 'get-url', 'origin'], text=True)
+        self.assertEqual(url.strip(), new.as_uri())
 
     def test_native_hosts_coexist_at_start(self):
         with Layout() as layout:

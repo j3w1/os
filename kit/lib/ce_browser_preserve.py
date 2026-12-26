@@ -449,10 +449,10 @@ def current_facts() -> dict:
 
 def backup_main(dest, do_apply) -> int:
     """`backup [DEST]`: to the state repository's ce-browser branch, or to the file DEST."""
+    if dest is None:
+        return publish_main(do_apply)
     precheck()
     recipient = owner_recipient()
-    if dest is None:
-        return publish_main(recipient, do_apply)
     target = checked_dest(dest)
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     echo(render_backup_plan(target, recipient, facts, running))
@@ -722,11 +722,14 @@ def room_line(room) -> str:
     return preserve_room_line(room, launch.mib, label='browser backups')
 
 
-def publish_main(recipient, do_apply) -> int:
+def publish_main(do_apply) -> int:
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
     settings = state_settings()
-    repo, folder = hp.require_state_repo(settings, Refused), repo_dir()
+    repo = hp.require_state_repo(settings, Refused)
+    precheck()
+    recipient = owner_recipient()
+    folder = repo_dir()
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     with hermes_refusals():
         pre = repo_preflight(settings)
