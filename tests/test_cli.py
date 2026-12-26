@@ -2636,7 +2636,7 @@ class RestrictedNetworkTests(unittest.TestCase):
 
     def test_a_rejected_key_in_an_owner_context_is_a_real_edge_failure(self):
         from ce_dev import net_probes as probes
-        d, home = self.ssh('Host ce-edge\n')
+        d, home = self.ssh('Host gateway\n')
         with d, home, patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied (publickey).')):
             p = probes.edge_checks()
         self.assertEqual(p.level, probes.FAIL)
