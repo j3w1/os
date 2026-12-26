@@ -9,24 +9,12 @@ tracked by construction. `omctl host update apply` relies on that property when 
 regenerates a stale manifest on a clean checkout.
 """
 import hashlib
-import os
 import pathlib
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'SHA256SUMS'
-ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
-ALLOWED_SYMLINK_DIGEST = hashlib.sha256(b'symlink\0' + ALLOWED_SYMLINK[1].encode()).hexdigest()
-
-
-def allowed_symlink(rel: str, path: pathlib.Path) -> bool:
-    if rel != ALLOWED_SYMLINK[0]:
-        return False
-    try:
-        return os.readlink(path) == ALLOWED_SYMLINK[1]
-    except OSError:
-        return False
 
 
 def main() -> int:
@@ -38,27 +26,16 @@ def main() -> int:
     if not tracked:
         print('FAIL manifest: git reported no tracked files; refusing to write an empty manifest.')
         return 1
-    if MANIFEST.is_symlink():
-        print('FAIL manifest: SHA256SUMS must not be a symlink.')
-        return 1
     lines = []
     for rel in tracked:
         path = ROOT / rel
         if path.is_symlink():
-            if not allowed_symlink(rel, path):
-                print('FAIL manifest: a release must not contain symlinks: ' + rel)
-                return 1
-            lines.append(ALLOWED_SYMLINK_DIGEST + '  ' + rel)
-            continue
+            print('FAIL manifest: a release must not contain symlinks: ' + rel)
+            return 1
         if not path.is_file():
             print('FAIL manifest: a tracked file is missing from the working tree: ' + rel)
             return 1
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if rel == ALLOWED_SYMLINK[0] and digest == ALLOWED_SYMLINK_DIGEST:
-            print('FAIL manifest: regular ' + rel + ' collides with the reserved symlink digest.')
-            return 1
-        lines.append(digest + '  ' + rel)
-    MANIFEST.unlink(missing_ok=True)
+        lines.append(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + rel)
     MANIFEST.write_text('\n'.join(lines) + '\n')
     print('PASS manifest: wrote ' + str(len(lines)) + ' hashes to SHA256SUMS.')
     return 0
