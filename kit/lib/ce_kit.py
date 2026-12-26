@@ -94,6 +94,20 @@ def installed_release(root: pathlib.Path | None = None) -> dict:
             'schema_version': data.get('schema_version'), 'path': str(path), 'detail': None}
 
 
+def uses_releases() -> bool:
+    """Only installed OS releases use the public catalog in the background collector."""
+    installed = installed_release()
+    return installed['state'] == 'ok' and str(installed.get('version')).startswith('0.')
+
+
+def published_source() -> dict:
+    """Status reads only public metadata. The install and verification paths remain separate."""
+    try:
+        return dict(_select_github_release(), kind='release', state='ok')
+    except (OSError, ValueError):
+        return dict(kind='release', state='not checked', version=None, commit=None)
+
+
 def source_state(root: pathlib.Path | None = None) -> dict:
     """What the canonical checkout is, independently of what is installed.
 
@@ -137,6 +151,13 @@ def relation(installed: dict, source: dict) -> str:
     import ce_core as c
     if installed.get('state') != 'ok' or source.get('state') != 'ok':
         return 'unknown'
+    if source.get('kind') == 'release':
+        was, new = c.os_version_key(installed.get('version')), c.os_version_key(source.get('version'))
+        if not was or not new or not SHA1.fullmatch(str(installed.get('source_commit'))):
+            return 'unknown'
+        if was == new:
+            return 'matches' if installed['source_commit'] == source['commit'] else 'divergent'
+        return 'ahead' if new > was else 'behind'
     def committed_match():
         if source.get('kind') == 'archive':
             return 'matches-release-archive'
@@ -241,14 +262,16 @@ def integrity_main(argv=None) -> int:
 # ---------- lifecycle status ----------
 
 def status_main(argv=None, here: pathlib.Path = INSTALLED, role: str | None = None) -> int:
-    """The local lifecycle dashboard: release, configuration, workspace, policy,
-    maintenance and the last transaction. Never a network lookup."""
+    """Compare an installed OS release to GitHub, or inspect the selected local source."""
     ap = argparse.ArgumentParser(prog='omctl host update status')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     import ce_release
-    src = source_root() if here == INSTALLED else here.parent
-    kit = src / 'kit' if (src / 'kit').is_dir() else here
+    if here == INSTALLED and uses_releases():
+        kit = here
+    else:
+        src = source_root() if here == INSTALLED else here.parent
+        kit = src / 'kit' if (src / 'kit').is_dir() else here
     m = ce_release.status_model(kit, role=role)
     code = ce_release.status_exit(m)
     if (role or m.get('role')) == 'dev':

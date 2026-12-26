@@ -14,7 +14,10 @@ sudo omctl host update integrity  # are the installed files exactly what the rel
 newer than the pins, or a new kernel waiting for a reboot. The last two are your decisions, and it
 labels them so. Add `--json` for the machine-readable form.
 
-On installed OS, the Workboard reads the release list from the background GitHub cache.
+On installed OS, `omctl host update status` compares the installed version and commit with
+the newest published release on GitHub, including pre-releases. If the lookup fails, status
+shows **not checked**. A matching version with a different commit requires investigation.
+The Workboard reads the release list from the background GitHub cache.
 It marks a pre-release separately from Latest and uses the installed receipt for the current
 version. A commit on `main` is **merged**. It becomes **released** on this host when the
 installed commit contains it. If local history cannot prove containment, the board reports

@@ -376,9 +376,7 @@ ROLE_HOSTS = {role: HOSTS[role] for role in ROLES}
 
 
 def status_model(kit=None, role=None) -> dict:
-    """Local state only: release, configuration, workspace, policy, maintenance,
-    last transaction. Subprocesses read local versions, Pod configuration, git state,
-    and systemctl status. This command performs no network lookup or package database sync."""
+    """Report installed state and available release without a package database sync."""
     import ce_core, ce_inventory, ce_kit, ce_toolchain, ce_machine_update, ce_orca
     import ce_project_contract as contract
     if role is None:
@@ -388,18 +386,27 @@ def status_model(kit=None, role=None) -> dict:
         raise ValueError('Unsupported release role.')
     kit = pathlib.Path(kit) if kit else KIT
     root = kit.parent
-    checkout = (root / 'VERSION').read_text().strip() if (root / 'VERSION').is_file() else None
+    installed = ce_kit.installed_release()
+    published = kit == ce_kit.INSTALLED
     try:
         failures, partial = ce_kit.integrity()
     except OSError as e:
         failures, partial = ['Installed tree not inspectable: ' + type(e).__name__], True
     managed = [f for f in failures if f.startswith('Managed configuration changed')]
     source_bad = [f for f in failures if f not in managed]
-    try:
-        paths = inst.changed_paths(kit)
-        pending_source = bool(paths['new'] or paths['changed'] or paths['removed'])
-    except OSError:
-        pending_source = None
+    source = ce_kit.published_source() if published else ce_kit.source_state(root)
+    stands = ce_kit.relation(installed, source)
+    checkout = source.get('version')
+    if published:
+        short_sha = (source['commit'] or '')[:12] or None
+        pending_source = None if stands == 'unknown' else stands != 'matches'
+    else:
+        short_sha = source_sha(root)
+        try:
+            paths = inst.changed_paths(kit)
+            pending_source = bool(paths['new'] or paths['changed'] or paths['removed'])
+        except OSError:
+            pending_source = None
     try:
         policy = ce_orca.policy_state()
     except Exception as e:
@@ -408,11 +415,8 @@ def status_model(kit=None, role=None) -> dict:
         workspace = contract.summary(contract.inspect(policy=policy, batch_worktrees=True))
     except Exception as e:
         workspace = {d: 'NOT_TESTED' for d in contract.DOMAINS}; workspace['detail'] = type(e).__name__
-    installed = ce_kit.installed_release()
     pins_root = ce_kit.INSTALLED
     hermes = hermes_summary(pins_root)
-    source = ce_kit.source_state(root)
-    stands = ce_kit.relation(installed, source)
     source_state = _source_grade(pending_source, stands, worktree_verified=(
         source.get('kind') != 'git' or source.get('clean') is not None))
     # Pins come from the release that is installed, never from a checkout that may propose
@@ -443,7 +447,8 @@ def status_model(kit=None, role=None) -> dict:
     return {
         'schema': 1,
         'role': role,
-        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': source_sha(root),
+        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': short_sha,
+                    **({'release_lookup': source['state']} if published else {}),
                     'checkout_commit': source.get('head') or source.get('commit'),
                     'source_state': source_state, 'integrity': 'FAIL' if source_bad else 'PARTIAL' if partial else 'PASS',
                     'failures': source_bad[:10], 'installed_state': installed['state'],
@@ -573,7 +578,8 @@ def render_status(m, style=None) -> str:
     relation = 'matches the release archive (SHA256SUMS)' if relation == 'matches-release-archive' else relation
     lines = ['OS UPDATE STATUS', '', 'Release',
              _row('Role', ROLE_HOSTS.get(role, role)),
-             _row('Checkout', str(r['checkout'] or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
+             _row('GitHub release' if 'release_lookup' in r else 'Checkout',
+                  str(r['checkout'] or r.get('release_lookup') or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
              _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + r['source_state'].lower().replace('_', ' ') + ')')),
              _row('Integrity', r['integrity'].lower() + ('; ' + '; '.join(r['failures'][:3]) if r['failures'] else '')),
              _row('Record', str(r.get('installed_state') or 'unknown')
