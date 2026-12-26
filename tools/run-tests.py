@@ -814,9 +814,13 @@ def _run_unit(unit):
                             'listing and running): run it again')
     if facts and p.returncode == 0 and isinstance(planned, list):
         skip_detail_ids = [tid for tid, _ in (facts.get('skip_details') or ())]
-        if len(planned) != len(set(planned)) or len(started) != len(set(started)):
+        whole_skips = [tid for tid in skip_detail_ids if '@' not in tid]
+        subtest_skips = [tid for tid in skip_detail_ids if '@' in tid]
+        if (len(planned) != len(set(planned)) or len(started) != len(set(started))
+                or len(skip_detail_ids) != len(set(skip_detail_ids))):
             problems.append('duplicate test IDs reported in unit')
-        elif set(started) | set(skip_detail_ids) != set(planned):
+        elif (set(started) | set(whole_skips) != set(planned)
+                or not all(tid.partition('@')[0] in set(started) for tid in subtest_skips)):
             problems.append('planned tests do not match started/skipped tests')
     code = p.returncode or (1 if problems else 0)
     note = ''.join('\n' + label + ': ' + why for why in problems)

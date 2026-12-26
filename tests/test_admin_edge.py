@@ -103,11 +103,16 @@ class FakeSsh:
         answer = self.answers[request['op']]
         if isinstance(answer, list):
             answer = answer.pop(0)
-        if isinstance(answer, BaseException):
-            raise answer
-        rc, data = answer if isinstance(answer, tuple) else (
-            0, json.dumps({'api_version': 'ce-edge/v1', 'ok': True, 'result': answer}).encode())
         with tempfile.TemporaryFile() as stream:
+            if isinstance(answer, BaseException):
+                proc = Mock(stdout=stream)
+                proc.poll.return_value = None
+                proc.wait.side_effect = answer
+                self.calls[-1]['proc'] = proc
+                yield proc
+                return
+            rc, data = answer if isinstance(answer, tuple) else (
+                0, json.dumps({'api_version': 'ce-edge/v1', 'ok': True, 'result': answer}).encode())
             stream.write(data)
             stream.seek(0)
             proc = Mock(stdout=stream)

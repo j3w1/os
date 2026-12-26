@@ -146,9 +146,14 @@ jobs:
           for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
               if len(ids) != len(set(ids)):
                   raise SystemExit(f'Duplicate {label} test IDs in inventory')
-          if set(started_all) | set(skipped_ids) != set(planned_all):
+          whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
+          subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
+          started_set = set(started_all)
+          if started_set | whole_skipped != set(planned_all):
               raise SystemExit('Planned vs started/skipped test inventory mismatch')
-          ran_ids = sorted(tid for tid in started_all if tid not in set(skipped_ids))
+          if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
+              raise SystemExit('Skipped subtest parent missing from started tests')
+          ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
           (out / 'tests-ran.txt').write_text('\n'.join(ran_ids) + '\n')
           (out / 'tests-planned.txt').write_text('\n'.join(sorted(planned_all)) + '\n')
           (out / 'tests-skipped.json').write_text(
