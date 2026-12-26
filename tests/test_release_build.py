@@ -1139,6 +1139,7 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 class RunTrialOrchestrationTests(unittest.TestCase):
     def setUp(self):
+        self.trial_keyboards = {}
         self.fixed = ce_settings.fallback_values()
         self.accounts = {self.fixed['linux_user']: (1000, self.fixed['home'])}
         migrated = hasattr(ce_settings, 'check_not_invented')
@@ -1174,13 +1175,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 with tarfile.open(archive) as tar:
                     self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
 
-    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False,
-                           keyboard: str | None = None) -> None:
+    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False) -> None:
         with tarfile.open(path, 'w:gz') as tar:
             if with_settings:
                 raw = (ROOT / 'settings.example.toml').read_bytes()
-                if keyboard is not None:
-                    raw = raw.replace(b'keyboard = "us"', f'keyboard = "{keyboard}"'.encode())
+                if version in self.trial_keyboards:
+                    raw = raw.replace(b'keyboard = "us"', f'keyboard = "{self.trial_keyboards[version]}"'.encode())
                 info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
                 info.size = len(raw)
                 tar.addfile(info, io.BytesIO(raw))
@@ -1291,8 +1291,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             prev_archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             new_archive = pathlib.Path(tmp) / 'os-0.6.631.tar.gz'
-            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True, keyboard='de')
-            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True, keyboard='fr')
+            self.trial_keyboards = {'0.6.630': 'de', '0.6.631': 'fr'}
+            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True)
+            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True)
 
             def run_upgrade(*, rollback_versions):
                 installed_ver = {'v': ''}

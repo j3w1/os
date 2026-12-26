@@ -349,9 +349,7 @@ class EffectBindingTests(AdminCase):
                     status = folder / 'machine-update-status.json'
                     prepared, late_checks = [], []
 
-                    def prepare(*_, release=None, maintenance=False):
-                        self.assertIsNone(release)
-                        self.assertEqual(maintenance, capability == 'dev.system.maintain')
+                    def prepare(*_):
                         prepared.append(marker.exists())
                         if cancelled:
                             self.store.update(op['id'], lambda row: row.update(cancel={'by': 'fixture'}))

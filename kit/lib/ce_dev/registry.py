@@ -644,9 +644,9 @@ OPTION_HELP = {
     '--missing': 'Also install declared packages and OS tools that are missing, at the reviewed pins; nothing installed changes.',
     '--yes': 'Answer the documented install/package prompts, not DRAINED.',
     '--activate': 'With --orca or --all, pre-answer the DRAINED the Orca part asks.',
-    '--pull': 'Approve a fast-forward on the legacy checkout path only.',
-    '--no-pull': 'Skip a Git pull. Installed OS still verifies the GitHub release.',
-    '--tag <v0.6.N>': 'Select a specific published release, including an older version.',
+    '--pull': 'Approve a fast-forward of the source checkout.',
+    '--no-pull': 'Do not pull the source checkout.',
+    '--tag <v0.6.N>': 'With --check-only, verify a specific published release, including an older version.',
     '--check-only': 'Download and verify the release in temporary storage without installing or asking for confirmation.',
     '--commit <sha>': 'On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',
@@ -1351,12 +1351,13 @@ HELP_NOTES = {
                             'deletes it, and replaces it. The transport key is destroyed after any apply that decrypted.'),
     ('secrets', 'password-manager'): ('Plans, then on apply writes the schema 4 binding through the configure '
                                       'transaction: lock, previous catalog kept, exact readback, bootstrap unchanged.',),
-    ('host', 'update', 'plan'): ('Installed OS verifies the GitHub release before planning. --system, --orca and --all add a network '
+    ('host', 'update', 'plan'): ('The default plan is local and cheap. --system, --orca and --all add a network '
                          'lookup of the newest versions, for the selected part only.',
                          'When Orca GitHub metadata is unavailable, the plan downloads and reads the vendor AppImage without '
                          'running it. Updates from that source require its version, byte count and SHA-256 to match the reviewed pin.'),
-    ('host', 'update', 'apply'): ('Installed OS verifies the GitHub release and its build proof. Without maintenance flags, it '
-                          'promotes source atomically, reconciles generated '
+    ('host', 'update', 'apply'): ('With --check-only, verify a GitHub release in temporary storage. No copy is kept and nothing is installed.',
+                          'Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, '
+                          'verifies the checkout, promotes source atomically, reconciles generated '
                           'configuration and stages changed Orca policy. It does '
                           'not update Arch or developer tools, and it never restarts Orca; a staged policy '
                           'is reported as pending activation. On dev it restarts a running Telegram relay '

@@ -216,7 +216,8 @@ class UpdateHandoverTests(unittest.TestCase):
     def test_every_option_the_parser_accepts_survives_a_relaunch(self):
         """Derived from the parser itself: a flag added without teaching the relaunch
         about it would otherwise be dropped silently, installing something else."""
-        values = {'--commit': 'c' * 40, '--only': 'codex', '--tag': 'v0.6.630'}       # options that take a value: a valid one
+        values = {'--commit': 'c' * 40, '--only': 'codex'}       # options that take a value: a valid one
+        values['--tag'] = 'v0.6.630'
         for action in ce_kit.update_parser()._actions:
             flag = action.option_strings[0] if action.option_strings else ''
             # Detached launch options are consumed by the installed entry before any relaunch.

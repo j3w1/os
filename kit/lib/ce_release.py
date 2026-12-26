@@ -339,10 +339,7 @@ def source_sha(root=None):
     protected = ce_kit.protected_identity(root or KIT.parent)
     if protected is not None:          # a protected copy (#62 F-1): its record names the commit
         return protected['commit'][:12]
-    folder = root or KIT.parent
-    if (folder / 'RELEASE.json').is_file() and not (folder / '.git').exists():
-        return inst.release_document(folder)['source_commit'][:12]
-    rc, out = capture(as_owner(['git', '-C', str(folder), 'rev-parse', '--short=12', 'HEAD']))
+    rc, out = capture(as_owner(['git', '-C', str(root or KIT.parent), 'rev-parse', '--short=12', 'HEAD']))
     return out.strip() if rc == 0 and out.strip() else None
 
 
@@ -379,7 +376,9 @@ ROLE_HOSTS = {role: HOSTS[role] for role in ROLES}
 
 
 def status_model(kit=None, role=None) -> dict:
-    """Installed state and the available release. No package database sync."""
+    """Local state only: release, configuration, workspace, policy, maintenance,
+    last transaction. Subprocesses read local versions, Pod configuration, git state,
+    and systemctl status. This command performs no network lookup or package database sync."""
     import ce_core, ce_inventory, ce_kit, ce_toolchain, ce_machine_update, ce_orca
     import ce_project_contract as contract
     if role is None:
@@ -412,15 +411,8 @@ def status_model(kit=None, role=None) -> dict:
     installed = ce_kit.installed_release()
     pins_root = ce_kit.INSTALLED
     hermes = hermes_summary(pins_root)
-    published = kit == ce_kit.INSTALLED and ce_kit.uses_releases()
-    source = ce_kit.source_state(None if published else root)
+    source = ce_kit.source_state(root)
     stands = ce_kit.relation(installed, source)
-    if published:
-        checkout = source['version']
-        short_sha = (source['commit'] or '')[:12] or None
-        pending_source = None if stands == 'unknown' else stands != 'matches'
-    else:
-        short_sha = source_sha(root)
     source_state = _source_grade(pending_source, stands, worktree_verified=(
         source.get('kind') != 'git' or source.get('clean') is not None))
     # Pins come from the release that is installed, never from a checkout that may propose
@@ -451,8 +443,7 @@ def status_model(kit=None, role=None) -> dict:
     return {
         'schema': 1,
         'role': role,
-        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': short_sha,
-                    **({'release_lookup': source['state']} if published else {}),
+        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': source_sha(root),
                     'checkout_commit': source.get('head') or source.get('commit'),
                     'source_state': source_state, 'integrity': 'FAIL' if source_bad else 'PARTIAL' if partial else 'PASS',
                     'failures': source_bad[:10], 'installed_state': installed['state'],
@@ -582,8 +573,7 @@ def render_status(m, style=None) -> str:
     relation = 'matches the release archive (SHA256SUMS)' if relation == 'matches-release-archive' else relation
     lines = ['OS UPDATE STATUS', '', 'Release',
              _row('Role', ROLE_HOSTS.get(role, role)),
-             _row('GitHub release' if 'release_lookup' in r else 'Checkout',
-                  str(r['checkout'] or r.get('release_lookup') or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
+             _row('Checkout', str(r['checkout'] or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
              _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + r['source_state'].lower().replace('_', ' ') + ')')),
              _row('Integrity', r['integrity'].lower() + ('; ' + '; '.join(r['failures'][:3]) if r['failures'] else '')),
              _row('Record', str(r.get('installed_state') or 'unknown')
@@ -3042,14 +3032,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
                  'update-recover apply.')
         import ce_kit
         protected_source = ce_kit.protected_identity(KIT.parent)
-        source_commit = protected_source['commit'] if protected_source is not None else None
-        if not source_commit and (KIT.parent / 'RELEASE.json').is_file() and not (KIT.parent / '.git').exists():
-            source_commit = inst.release_document(KIT.parent)['source_commit']
         tx_id = uuid.uuid4().hex
         fresh_service_inputs = _service_inputs(role, browser_changes(p.changes)) if resumed else None
         tx = Transaction(tx_id, role, iso_now().isoformat(), from_version=p.from_version,
                          to_version=p.to_version, source_sha=p.source_sha, resume_of=p.resume_of,
-                         source_commit=source_commit,
+                         source_commit=protected_source['commit'] if protected_source is not None else None,
                          services=_carried_service_restarts(
                              previous, role, resumed,
                              tx_id=tx_id, fresh_inputs=fresh_service_inputs,

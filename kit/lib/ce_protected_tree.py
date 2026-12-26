@@ -266,7 +266,7 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
     return {'commit': commit, 'tree': tree, 'files': files, 'path': str(dest)}
 
 
-def unpack_archive(archive: pathlib.Path, dest: pathlib.Path, prefix: str) -> None:
+def unpack_archive(archive: pathlib.Path | io.BytesIO, dest: pathlib.Path, prefix: str) -> None:
     """Validate the complete Cut archive before creating any files. Never use extractall."""
     try:
         with gzip.open(archive, 'rb') as stream:
