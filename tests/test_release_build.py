@@ -536,14 +536,17 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(wf.get('permissions'), {'contents': 'read'})
 
         jobs = wf['jobs']
-        for readonly_job in ('resolve', 'build', 'trial'):
+        self.assertEqual(jobs['trial_update']['name'], 'Update in a container')
+        self.assertEqual(jobs['trial_recovery']['name'], 'Recovery install in a container')
+
+        for readonly_job in ('resolve', 'build', 'trial_update', 'trial_recovery', 'gate'):
             perms = jobs[readonly_job].get('permissions') or {}
             self.assertTrue(all(v == 'read' for v in perms.values()), f'{readonly_job} must be read-only: {perms}')
 
         publish = jobs['publish']
         needs = publish['needs'] if isinstance(publish['needs'], list) else [publish['needs']]
-        self.assertIn('trial', needs)
-        self.assertIn('build', needs)
+        for required in ('resolve', 'build', 'trial_update', 'trial_recovery', 'gate'):
+            self.assertIn(required, needs)
         self.assertEqual(
             publish['permissions'],
             {'contents': 'write', 'id-token': 'write', 'attestations': 'write'},
@@ -556,7 +559,11 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
 
         raw = (ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8')
         self.assertIn('refs/heads/main', raw)
-        self.assertIn('What this trial does NOT prove', raw)
+        self.assertIn('Recovery install in a container', raw)
+        self.assertIn('Update in a container', raw)
+        self.assertNotIn('empty machine', raw.lower())
+        self.assertNotIn('clean install', raw.lower())
+        self.assertIn('check-publish-gate', raw)
         self.assertIn('--prerelease', raw)
         self.assertIn('--latest=false', raw)
 
@@ -579,6 +586,168 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('--deny-self-hosted-runners', raw)
         self.assertIn('--prerelease=false', raw)
         self.assertIn('--latest', raw)
+
+
+class InstallerFilesAndPublishGateTests(unittest.TestCase):
+    def test_installer_file_list_covers_inventory_install_sensitive(self):
+        import ce_inventory
+
+        for pattern in ce_inventory.INSTALL_SENSITIVE:
+            sample = pattern[:-3] + '/example.py' if pattern.endswith('/**') else pattern
+            self.assertTrue(
+                build_release.is_installer_file(sample),
+                f'INSTALLER_FILE_PATTERNS must cover ce_inventory.INSTALL_SENSITIVE entry {pattern!r}',
+            )
+        for extra in ('tools/verify-release.py', 'tools/build-release.py', 'settings.example.toml', 'machines/windows/a.ps1'):
+            self.assertTrue(build_release.is_installer_file(extra), f'Expected installer file: {extra}')
+        for non_installer in ('README.md', 'tests/test_release_build.py', '.github/workflows/main.yml', 'docs/build/NETWORK.md'):
+            self.assertFalse(build_release.is_installer_file(non_installer), f'Unexpected installer file: {non_installer}')
+
+    def test_detect_installer_changes_changed_not_changed_unreadable_and_first_release(self):
+        # 1. Installer files changed -> recovery install runs.
+        changed = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/ce_install.py'],
+        )
+        self.assertTrue(changed['installer_files_changed'])
+        self.assertTrue(changed['recovery_install_required'])
+        self.assertEqual(changed['recovery_install_reason'], 'installer-files-changed')
+        self.assertEqual(changed['matched_files'], ['kit/lib/ce_install.py'])
+
+        # 2. Installer files not changed -> recovery install may skip.
+        unchanged = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: ['README.md', 'tests/test_release_build.py'],
+        )
+        self.assertFalse(unchanged['installer_files_changed'])
+        self.assertFalse(unchanged['recovery_install_required'])
+        self.assertEqual(unchanged['recovery_install_reason'], 'no-installer-files-changed')
+        self.assertEqual(unchanged['matched_files'], [])
+
+        # 3. Unreadable diff list (None or exception) -> fail closed, recovery install runs.
+        unreadable_none = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=lambda _p, _s: None,
+        )
+        self.assertTrue(unreadable_none['installer_files_changed'])
+        self.assertTrue(unreadable_none['recovery_install_required'])
+        self.assertEqual(unreadable_none['recovery_install_reason'], 'unreadable-diff')
+
+        def boom(_p, _s):
+            raise OSError('git unreadable')
+
+        unreadable_err = build_release.detect_installer_changes(
+            prev_tag='v0.6.630',
+            selected_sha=SHA_B,
+            changed_files_fn=boom,
+        )
+        self.assertTrue(unreadable_err['recovery_install_required'])
+        self.assertEqual(unreadable_err['recovery_install_reason'], 'unreadable-diff')
+
+        # 4. First release (no prev_tag) -> recovery install runs.
+        first = build_release.detect_installer_changes(
+            prev_tag='',
+            selected_sha=SHA_A,
+            changed_files_fn=lambda _p, _s: [],
+        )
+        self.assertTrue(first['installer_files_changed'])
+        self.assertTrue(first['recovery_install_required'])
+        self.assertEqual(first['recovery_install_reason'], 'first-release')
+
+    def test_publish_gate_allows_valid_pass_and_proved_skip(self):
+        # First release: update skipped, recovery succeeded.
+        first = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='skipped',
+            recovery_result='success',
+            prev_tag='',
+            installer_files_changed='true',
+            recovery_install_required='true',
+        )
+        self.assertTrue(first['ok'])
+        self.assertTrue(first['first_release'])
+
+        # Subsequent release with installer files changed: both jobs succeeded.
+        both = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='success',
+            recovery_result='success',
+            prev_tag='v0.6.630',
+            installer_files_changed='true',
+            recovery_install_required='true',
+        )
+        self.assertTrue(both['ok'])
+        self.assertEqual(both['recovery_verdict'], 'ran-and-passed')
+
+        # Subsequent release with installer files NOT changed: update succeeded, recovery proved-skipped.
+        skipped_ok = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='success',
+            recovery_result='skipped',
+            prev_tag='v0.6.630',
+            installer_files_changed='false',
+            recovery_install_required='false',
+        )
+        self.assertTrue(skipped_ok['ok'])
+        self.assertEqual(skipped_ok['recovery_verdict'], 'skipped-not-changed')
+
+    def test_publish_gate_stops_on_failed_cancelled_and_wrongly_skipped(self):
+        cases = [
+            # Recovery failed or cancelled
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='failure', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='cancelled', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped when installer files changed
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped on first release
+            dict(resolve_result='success', build_result='success', update_result='skipped',
+                 recovery_result='skipped', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Recovery wrongly skipped when comparison output is unreadable / missing
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='', recovery_install_required='false'),
+            # Recovery skipped when resolve job itself did not succeed
+            dict(resolve_result='failure', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.630',
+                 installer_files_changed='false', recovery_install_required='false'),
+            # Update failed, cancelled, or wrongly skipped on a non-first release
+            dict(resolve_result='success', build_result='success', update_result='failure',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='cancelled',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='skipped',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Update failed or cancelled on first release
+            dict(resolve_result='success', build_result='success', update_result='failure',
+                 recovery_result='success', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            dict(resolve_result='success', build_result='success', update_result='cancelled',
+                 recovery_result='success', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true'),
+            # Build did not succeed
+            dict(resolve_result='success', build_result='failure', update_result='success',
+                 recovery_result='success', prev_tag='v0.6.630',
+                 installer_files_changed='true', recovery_install_required='true'),
+        ]
+        for idx, kwargs in enumerate(cases):
+            with self.subTest(case=idx, **kwargs):
+                with self.assertRaises(build_release.ReleaseError):
+                    build_release.check_publish_gate(**kwargs)
 
 
 class RunTrialOrchestrationTests(unittest.TestCase):

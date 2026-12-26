@@ -47,6 +47,30 @@ REQUIRED_JOB_NAMES = frozenset({'static', 'Check the full test inventory'})
 # Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
 ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
 
+# Single authoritative list of installer files: install.sh, the installing/recovery kit,
+# release verification/build scripts, settings example, machine assets, and runtime policy
+# documents installed into /usr/local/lib/ce-dev/docs. When in doubt, a file belongs here.
+INSTALLER_FILE_PATTERNS = (
+    'install.sh',
+    'kit/**',
+    'settings.example.toml',
+    'machines/**',
+    'tools/verify-release.py',
+    'tools/make-manifest.py',
+    'tools/build-release.py',
+    'docs/agents/ROLES.md',
+    'docs/run/ADMIN.md',
+    'docs/agents/HERMES.md',
+    'docs/site/BROWSER.md',
+    'docs/agents/MODEL-STRATEGY.md',
+    'docs/run/PROJECTS.md',
+    'docs/run/MAINTAIN.md',
+    'docs/run/PREVIEWS.md',
+    'docs/secure/SECRETS.md',
+    'docs/run/TRAPS.md',
+    'docs/agents/ORCA.md',
+)
+
 FIX_LABELS = frozenset({'bug', 'fix', 'bugfix', 'regression', 'security', 'hotfix'})
 NEW_LABELS = frozenset({'feature', 'enhancement', 'new'})
 GENERIC_LABELS = frozenset({'bug', 'fix', 'bugfix', 'regression', 'feature', 'enhancement', 'new', 'complex', 'standard'})
@@ -300,6 +324,137 @@ def select_green_commit(
         'prev_version': prev_version,
         'run_id': str(selected_run['id']),
         'run_url': str(selected_run.get('html_url') or ''),
+    }
+
+
+def is_installer_file(path: str) -> bool:
+    """Return True if a repository-relative POSIX path matches INSTALLER_FILE_PATTERNS."""
+    norm = path.strip().lstrip('./')
+    if not norm:
+        return False
+    for pattern in INSTALLER_FILE_PATTERNS:
+        if pattern.endswith('/**'):
+            prefix = pattern[:-2]  # keep trailing slash
+            if norm.startswith(prefix):
+                return True
+        elif norm == pattern:
+            return True
+    return False
+
+
+def detect_installer_changes(
+    *,
+    prev_tag: str,
+    selected_sha: str,
+    changed_files_fn: Callable[[str, str], list[str] | None],
+) -> dict[str, Any]:
+    """Decide whether `Recovery install in a container` must run for this release.
+
+    Fail-closed: runs on the first release (no prev_tag), when the changed-file list
+    cannot be read, or when any changed path matches INSTALLER_FILE_PATTERNS.
+    """
+    if not prev_tag:
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'first-release',
+            'matched_files': [],
+        }
+    try:
+        changed = changed_files_fn(prev_tag, selected_sha)
+    except Exception:
+        changed = None
+    if changed is None or not isinstance(changed, list):
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'unreadable-diff',
+            'matched_files': [],
+        }
+    matched = sorted({p for p in changed if isinstance(p, str) and is_installer_file(p)})
+    if matched:
+        return {
+            'installer_files_changed': True,
+            'recovery_install_required': True,
+            'recovery_install_reason': 'installer-files-changed',
+            'matched_files': matched,
+        }
+    return {
+        'installer_files_changed': False,
+        'recovery_install_required': False,
+        'recovery_install_reason': 'no-installer-files-changed',
+        'matched_files': [],
+    }
+
+
+def check_publish_gate(
+    *,
+    resolve_result: str,
+    build_result: str,
+    update_result: str,
+    recovery_result: str,
+    prev_tag: str,
+    installer_files_changed: str,
+    recovery_install_required: str,
+) -> dict[str, Any]:
+    """Fail-closed publish gate verifying both container jobs before anything is published.
+
+    - `resolve` and `build` must succeed.
+    - `Update in a container` must succeed on every release except the very first (prev_tag == '').
+    - `Recovery install in a container` accepts `success`, or `skipped` ONLY when `resolve`
+      succeeded and explicitly proved installer files did not change since `prev_tag`.
+      `failure`, `cancelled`, or any wrongful `skipped` stops publishing.
+    """
+    if resolve_result != 'success':
+        raise ReleaseError(f'Resolve job did not succeed ({resolve_result!r}); refusing to publish.')
+    if build_result != 'success':
+        raise ReleaseError(f'Build job did not succeed ({build_result!r}); refusing to publish.')
+    if installer_files_changed not in ('true', 'false'):
+        raise ReleaseError(
+            f'installer_files_changed output is unreadable ({installer_files_changed!r}); refusing to publish.'
+        )
+    if recovery_install_required not in ('true', 'false'):
+        raise ReleaseError(
+            f'recovery_install_required output is unreadable ({recovery_install_required!r}); refusing to publish.'
+        )
+
+    is_first = not prev_tag.strip()
+    if is_first and recovery_install_required != 'true':
+        raise ReleaseError('First release requires Recovery install in a container; refusing to publish.')
+    if installer_files_changed == 'true' and recovery_install_required != 'true':
+        raise ReleaseError('Installer files changed requires Recovery install in a container; refusing to publish.')
+
+    if is_first:
+        if update_result not in ('skipped', 'success'):
+            raise ReleaseError(
+                f'Update in a container ended with {update_result!r} on first release; refusing to publish.'
+            )
+    else:
+        if update_result != 'success':
+            raise ReleaseError(
+                f'Update in a container did not succeed ({update_result!r}); refusing to publish.'
+            )
+
+    if recovery_result == 'success':
+        recovery_verdict = 'ran-and-passed'
+    elif recovery_result == 'skipped':
+        if is_first or installer_files_changed != 'false' or recovery_install_required != 'false':
+            raise ReleaseError(
+                'Recovery install in a container was skipped without a passing "not changed" comparison; '
+                'refusing to publish.'
+            )
+        recovery_verdict = 'skipped-not-changed'
+    else:
+        raise ReleaseError(
+            f'Recovery install in a container did not pass ({recovery_result!r}); refusing to publish.'
+        )
+
+    return {
+        'ok': True,
+        'first_release': is_first,
+        'update_result': update_result,
+        'recovery_result': recovery_result,
+        'recovery_verdict': recovery_verdict,
     }
 
 
@@ -865,9 +1020,9 @@ print(json.dumps({
                 'installed_tree_intact': True,
             },
             'does_not_prove': [
-                'Full foundation Arch package installation (pacman -Syu) on an empty machine.',
-                'Full dev_configure() service enablement, Orca, Hermes, or OM Browser runtime activation.',
-                'Real server download and build-provenance verification (covered in Part B).',
+                'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
+                'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
+                'Does not test server-side release download and build-provenance verification (covered in Part B).',
             ],
         }
     finally:
@@ -1159,12 +1314,45 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
         branch=args.branch,
         first_number=args.first_number,
     )
+
+    def changed_files(prev_tag: str, sha: str) -> list[str] | None:
+        proc = _git(git_dir, 'diff', '--no-renames', '--name-only', '-z', f'refs/tags/{prev_tag}', sha)
+        if proc.returncode != 0:
+            return None
+        return [p for p in proc.stdout.split('\0') if p]
+
+    installer_check = detect_installer_changes(
+        prev_tag=result['prev_tag'],
+        selected_sha=result['sha'],
+        changed_files_fn=changed_files,
+    )
+    result['installer_files_changed'] = 'true' if installer_check['installer_files_changed'] else 'false'
+    result['recovery_install_required'] = 'true' if installer_check['recovery_install_required'] else 'false'
+    result['recovery_install_reason'] = installer_check['recovery_install_reason']
+
     if args.github_output:
         _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
     if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
+        print(json.dumps({**result, 'matched_installer_files': installer_check['matched_files']}, indent=2, sort_keys=True))
     else:
-        print(f"Selected {result['tag']} at {result['sha']} (run {result['run_id']})")
+        print(
+            f"Selected {result['tag']} at {result['sha']} (run {result['run_id']}, "
+            f"recovery_install_required={result['recovery_install_required']}: {result['recovery_install_reason']})"
+        )
+    return 0
+
+
+def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
+    verdict = check_publish_gate(
+        resolve_result=args.resolve_result,
+        build_result=args.build_result,
+        update_result=args.update_result,
+        recovery_result=args.recovery_result,
+        prev_tag=args.prev_tag,
+        installer_files_changed=args.installer_files_changed,
+        recovery_install_required=args.recovery_install_required,
+    )
+    print(json.dumps(verdict, sort_keys=True))
     return 0
 
 
@@ -1330,6 +1518,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_trial.add_argument('--prev-version', default='')
     p_trial.add_argument('--image', default='archlinux:base')
     p_trial.set_defaults(func=_cmd_run_trial)
+
+    p_gate = sub.add_parser('check-publish-gate', help='Verify container trial results before publishing')
+    p_gate.add_argument('--resolve-result', required=True)
+    p_gate.add_argument('--build-result', required=True)
+    p_gate.add_argument('--update-result', required=True)
+    p_gate.add_argument('--recovery-result', required=True)
+    p_gate.add_argument('--prev-tag', default='')
+    p_gate.add_argument('--installer-files-changed', default='')
+    p_gate.add_argument('--recovery-install-required', default='')
+    p_gate.set_defaults(func=_cmd_check_publish_gate)
 
     p_ship = sub.add_parser('select-ship', help='Validate and select open pre-release to ship')
     p_ship.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))

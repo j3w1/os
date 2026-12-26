@@ -1,26 +1,32 @@
 name: Cut release
 # One-button release cut from main:
-# 1. Pick the newest main commit whose full Main Verification run is green.
+# 1. Pick the newest main commit whose full Main Verification run is green, and
+#    compare changed files since the previous release against the single installer
+#    file list in tools/build-release.py.
 # 2. Build deterministic os-0.6.N.tar.gz (first N = 630) via `git archive`, with
 #    VERSION, RELEASE.json (full commit + tree), and regenerated SHA256SUMS.
 #    Nothing is committed to main.
-# 3. Try the archive in a throwaway Arch Linux container with systemd as PID 1,
-#    installing via `install.sh dev recovery --yes` (fresh for the first release;
-#    previous release then new release afterwards), reading back version, settings,
-#    integrity and systemd state, plus a negative control proving a tampered
-#    archive fails and leaves the installed tree intact.
-#    What this trial does NOT prove: full `foundation` Arch package installation
-#    on an empty machine, full `dev_configure()` service enablement, Orca/Hermes/
-#    browser activation, or server-side download + attestation verification.
-# 4. Attest build provenance and publish pre-release v0.6.N with one asset
-#    (os-0.6.N.tar.gz) on the exact tested commit. Never overwrites an existing
-#    tag or release.
+# 3. Run the throwaway Arch Linux + systemd PID 1 container trials (`install.sh dev recovery --yes`):
+#    - "Update in a container": runs on every release after the first (installs the
+#      previous release, then updates to the new archive).
+#    - "Recovery install in a container": runs on the first release, when installer
+#      files changed since the previous release, or when the changed-file list cannot
+#      be read (fail-closed).
+#    Both jobs read back version, settings, integrity and systemd state, and run a
+#    negative control proving a tampered archive fails and leaves the installed tree intact.
+#    Neither job proves a full `foundation` installation on a real Arch host, full
+#    `dev_configure()` service enablement, Orca/Hermes/browser activation, or server-side
+#    download + attestation verification (full `foundation` comes after the move).
+# 4. Verify container trial results in a read-only gate job (`failure`, `cancelled`, or
+#    any wrongful `skipped` stops publishing), then attest build provenance and publish
+#    pre-release v0.6.N with one asset (os-0.6.N.tar.gz) on the exact tested commit.
+#    Never overwrites an existing tag or release.
 
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run selection, build, and container trial without tagging or publishing
+        description: Run selection, build, and container trials without tagging or publishing
         required: false
         type: boolean
         default: false
@@ -53,6 +59,9 @@ jobs:
       prev_version: ${{ steps.select.outputs.prev_version }}
       run_id: ${{ steps.select.outputs.run_id }}
       run_url: ${{ steps.select.outputs.run_url }}
+      installer_files_changed: ${{ steps.select.outputs.installer_files_changed }}
+      recovery_install_required: ${{ steps.select.outputs.recovery_install_required }}
+      recovery_install_reason: ${{ steps.select.outputs.recovery_install_reason }}
     steps:
       - name: Require dispatch from main
         env:
@@ -72,7 +81,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - name: Select newest green main commit and next 0.6.N
+      - name: Select newest green main commit, next 0.6.N, and installer-file diff
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
@@ -133,9 +142,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  trial:
-    name: Try install and upgrade in throwaway Arch container
+  trial_update:
+    name: Update in a container
     needs: [resolve, build]
+    if: ${{ needs.resolve.outputs.prev_tag != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -165,8 +175,7 @@ jobs:
             echo "::error::Archive digest mismatch: expected ${EXPECTED_SHA256}, got ${actual}."
             exit 1
           fi
-      - name: Download previous release archive for upgrade trial
-        if: ${{ needs.resolve.outputs.prev_tag != '' }}
+      - name: Download and verify previous release archive
         env:
           GH_TOKEN: ${{ github.token }}
           PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
@@ -187,31 +196,114 @@ jobs:
           python3 tools/build-release.py verify-archive \
             --archive "$RUNNER_TEMP/prev/os-${PREV_VERSION}.tar.gz" \
             --expected-version "$PREV_VERSION"
-      - name: Run throwaway Arch Linux + systemd PID 1 recovery trial and negative control
+      - name: Run Update in a container (previous release to new release + negative control)
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
           VERSION: ${{ needs.resolve.outputs.version }}
-          PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
           PREV_VERSION: ${{ needs.resolve.outputs.prev_version }}
         run: |
           set -euo pipefail
-          args=(
-            --archive "$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
-            --version "$VERSION"
-            --commit "$SHA"
-          )
-          if [ -n "$PREV_TAG" ]; then
-            args+=(
-              --prev-archive "$RUNNER_TEMP/prev/os-${PREV_VERSION}.tar.gz"
-              --prev-version "$PREV_VERSION"
-            )
+          python3 tools/build-release.py run-trial \
+            --archive "$RUNNER_TEMP/release/os-${VERSION}.tar.gz" \
+            --version "$VERSION" \
+            --commit "$SHA" \
+            --prev-archive "$RUNNER_TEMP/prev/os-${PREV_VERSION}.tar.gz" \
+            --prev-version "$PREV_VERSION"
+
+  trial_recovery:
+    name: Recovery install in a container
+    needs: [resolve, build]
+    if: ${{ needs.resolve.outputs.recovery_install_required == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release
+      - name: Verify downloaded archive digest
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
+          actual=$(sha256sum "$tarball" | awk '{print $1}')
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Archive digest mismatch: expected ${EXPECTED_SHA256}, got ${actual}."
+            exit 1
           fi
-          python3 tools/build-release.py run-trial "${args[@]}"
+      - name: Run Recovery install in a container (fresh recovery install + negative control)
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/build-release.py run-trial \
+            --archive "$RUNNER_TEMP/release/os-${VERSION}.tar.gz" \
+            --version "$VERSION" \
+            --commit "$SHA"
+
+  gate:
+    name: Verify container trials before publish
+    needs: [resolve, build, trial_update, trial_recovery]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Enforce fail-closed publish gate
+        env:
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          UPDATE_RESULT: ${{ needs.trial_update.result }}
+          RECOVERY_RESULT: ${{ needs.trial_recovery.result }}
+          PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
+          INSTALLER_FILES_CHANGED: ${{ needs.resolve.outputs.installer_files_changed }}
+          RECOVERY_INSTALL_REQUIRED: ${{ needs.resolve.outputs.recovery_install_required }}
+        run: |
+          set -euo pipefail
+          python3 tools/build-release.py check-publish-gate \
+            --resolve-result "$RESOLVE_RESULT" \
+            --build-result "$BUILD_RESULT" \
+            --update-result "$UPDATE_RESULT" \
+            --recovery-result "$RECOVERY_RESULT" \
+            --prev-tag "$PREV_TAG" \
+            --installer-files-changed "$INSTALLER_FILES_CHANGED" \
+            --recovery-install-required "$RECOVERY_INSTALL_REQUIRED"
 
   publish:
     name: Attest and publish pre-release v0.6.N
-    needs: [resolve, build, trial]
-    if: ${{ !inputs.dry_run }}
+    needs: [resolve, build, trial_update, trial_recovery, gate]
+    if: >-
+      ${{ !inputs.dry_run && !cancelled() &&
+          needs.gate.result == 'success' &&
+          needs.resolve.result == 'success' &&
+          needs.build.result == 'success' &&
+          (needs.trial_update.result == 'success' ||
+           (needs.trial_update.result == 'skipped' && needs.resolve.outputs.prev_tag == '')) &&
+          (needs.trial_recovery.result == 'success' ||
+           (needs.trial_recovery.result == 'skipped' &&
+            needs.resolve.outputs.prev_tag != '' &&
+            needs.resolve.outputs.installer_files_changed == 'false' &&
+            needs.resolve.outputs.recovery_install_required == 'false')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -267,10 +359,13 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
           TAG: ${{ needs.resolve.outputs.tag }}
           RUN_URL: ${{ needs.resolve.outputs.run_url }}
+          UPDATE_RESULT: ${{ needs.trial_update.result }}
+          RECOVERY_RESULT: ${{ needs.trial_recovery.result }}
+          RECOVERY_REASON: ${{ needs.resolve.outputs.recovery_install_reason }}
         run: |
           set -euo pipefail
           tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
-          notes="Pre-release ${TAG} built from green main commit \`${SHA}\` (${RUN_URL}). Run the Ship workflow to publish as Latest with full release notes."
+          notes="Pre-release ${TAG} built from green main commit \`${SHA}\` (${RUN_URL}). Container checks: Update in a container (${UPDATE_RESULT}), Recovery install in a container (${RECOVERY_RESULT}, reason: ${RECOVERY_REASON}). Run the Ship workflow to publish as Latest with full release notes."
           gh release create "$TAG" "$tarball" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SHA" \
