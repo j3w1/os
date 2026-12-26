@@ -55,7 +55,17 @@ objective holds the task and its acceptance criteria.
   or on lead mail. Use `owner:oq-ID` for a card and
   `designer:aN` for a Designer assignment. Use `parked:REASON` only when no typed action fits.
 - To be woken at a time or when a CI run ends, never run a wait or polling loop: `omctl tasks wake --at TIME` or
-  `--ci-run ID` mails your own Run once.
+  `--ci-run ID` mails your own Run once. For every blocking hosted check (automatic push, PR open/update, rerun, merge
+  or takeover), follow [hosted check wakes](/usr/local/lib/ce-dev/docs/agents/ROLES.md#hosted-check-wakes): read status
+  once, act on completed results, verify `omctl tasks wake --ci-run RUN_ID --repo OWNER/REPO` in the owning Run (a
+  `parked:` reason alone subscribes to nothing), record the check identity, returned state and next action in the Pod
+  note, use one bounded `--at` retry for a missing run, and ask the lead via `--type question` for any uncovered
+  blocker. Recheck coverage after a handoff or changed Run.
+- Before yielding on a blocked merge or wait, distinguish work that requires upstream code (wait for code dependencies
+  to merge before starting work) from a restriction on eventual merge: do independent preparation, eligible work and
+  reviews whose prerequisites are already satisfied; preserve focused test proof before review, independent review,
+  required green checks, approved bases and existing merge authority, and never promise an earlier review when its
+  prerequisites are missing.
 
 **On a wake or a return to an open objective.** Before acting on the wake, run `pod status --local --json`
 in the objective worktree and confirm the open objective and Run. From the receiving terminal, read
@@ -82,7 +92,7 @@ takeover path. Check on these events only.
 
 ## Routes
 - Model and effort: see [MODEL-STRATEGY.md](/usr/local/lib/ce-dev/docs/agents/MODEL-STRATEGY.md).
-- OS's launcher uses the issue's `complex` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Sol medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
+- OS's launcher uses the issue's `deep` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Sol medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
 - Follow the [route-change, Pod preference and quota rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#roles-and-fixed-routes).
 
 ## Workers
@@ -103,11 +113,11 @@ takeover path. Check on these events only.
 - Run the tests for what changed once; again only after an edit or for a risky change. Required checks stay.
 - Private repos: focused tests only, at most four at a time on this shared host
   (`python3 tools/run-tests.py --jobs 4 --only M,...`); never the whole suite unless your repository says so.
-- On a CI failure in code the change does not touch, a public repository (free hosted CI) re-runs the failed jobs once, and a second failure means diagnose; a private repository (paid CI) diagnoses first, with no re-run. In both cases, file a flaky-test issue on the first failure even when a re-run passes, and never use a longer timeout or skip a test. A failure in code the change touches is always diagnosed. Decide by the repository's GitHub visibility at the time, never a fixed list. When you start a hosted GitHub Actions run, register `omctl tasks wake --ci-run RUN_ID [--repo OWNER/REPO]` instead of polling; Watch mails your bound Run once via `service:ce-dev` with run id, SHA, conclusion and failing jobs. Public repositories (check `gh repo view --json visibility`) run every test and check on hosted CI, none on this host (no quick check, no debug run); only a generator that writes files to commit may run here. Private repositories keep their own rules.
+- On a CI failure in code the change does not touch, a public repository (free hosted CI) re-runs the failed jobs once, and a second failure means diagnose; a private repository (paid CI) diagnoses first, with no re-run. In both cases, file a flaky-test issue on the first failure even when a re-run passes, and never use a longer timeout or skip a test. A failure in code the change touches is always diagnosed. Decide by the repository's GitHub visibility at the time, never a fixed list. For every blocking hosted GitHub Actions check (automatic push, PR open/update, rerun, merge or takeover), follow [hosted check wakes](/usr/local/lib/ce-dev/docs/agents/ROLES.md#hosted-check-wakes) and verify `omctl tasks wake --ci-run RUN_ID --repo OWNER/REPO` in the owning Run instead of polling; Watch mails your bound Run once via `service:ce-dev` with run id, SHA, conclusion and failing jobs. Public repositories (check `gh repo view --json visibility`) run every test and check on hosted CI, none on this host (no quick check, no debug run); only a generator that writes files to commit may run here. Private repositories keep their own rules.
 
 ## Reviews
 - Before the first review, whoever wrote the code, pass `--profile review-fast` or `--profile review-deep` explicitly.
-  Use `review-deep` for a Complex launch, a `complex` label, matched review risk paths, ten or more changed paths
+  Use `review-deep` for a Complex launch, a `deep` label, matched review risk paths, ten or more changed paths
   (both paths of a rename count), newly recognized complexity, or unreadable inputs. Compare the exact target
   base with the committed candidate. To reuse the installed matcher, run
   `python3 /usr/local/lib/ce-dev/lib/ce_review_risk.py BASE CANDIDATE --first-review standard` for an issue

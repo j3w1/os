@@ -570,9 +570,12 @@ async function checkRowLinks(browser) {
       assert.equal(await page.locator('[data-wait-unavailable="1"]').count(), 1);
       assert.equal(await page.locator('[data-dashboard-row][aria-current="true"]').count(), 0);
 
-      // Next refresh succeeds: deferred reveal must NOT have been consumed by the failed initial draw
+      // Next refresh succeeds: deferred reveal must NOT have been consumed by the failed initial draw.
+      // Wait for both board and answers fetches to settle (/updated/) so a trailing answers redraw
+      // cannot replace the row DOM node between locator resolution and activeElement evaluation.
       await page.clock.fastForward(30000);
-      await page.waitForFunction(() => document.querySelector('[data-dashboard-row][aria-current="true"]')?.dataset.dashboardRow === 'os#745');
+      await page.waitForFunction(() => document.querySelector('[data-dashboard-row][aria-current="true"]')?.dataset.dashboardRow === 'os#745'
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
       assert.equal(await page.locator('[data-queue-holds]').isVisible(), true);
       assert.equal(await page.locator('[data-dashboard-row="os#745"]').evaluate(n => document.activeElement === n), true, 'Deferred reveal must focus target once drawn');
 
@@ -1275,7 +1278,10 @@ with tempfile.TemporaryDirectory() as d:
     assert.equal(await cards.count(), 8);
     assert.equal(await timeline.locator('.tl-row').count(), 5);
     releaseBoard();
-    await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 9);
+    // Wait for both board and answers fetches to settle (/updated/) so a trailing answers redraw
+    // cannot detach the copy button handle between locator resolution and activeElement evaluation.
+    await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 9
+      && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
     boardHandler = null;
     assert.equal(await scroll.evaluate(node => node.scrollTop), scrollTop);
     assert.equal(await renderedCard.getByRole('button', { name: 'Copy command', exact: true }).evaluate(n => document.activeElement === n), true, 'Focus preserved on copy button across changed refresh');

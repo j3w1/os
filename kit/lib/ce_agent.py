@@ -117,6 +117,7 @@ def source_hashes(base: pathlib.Path = INSTALLED) -> dict:
         'ce_owner_pts.py': base / 'lib/ce_owner_pts.py',
         'ce-owner-pts': base / 'bin/ce-owner-pts',
         'ce_core.py': base / 'lib/ce_core.py',
+        'ce_settings.py': base / 'lib/ce_settings.py',
         'ce_context.py': base / 'lib/ce_context.py',
         'config.json': CONFIG,
     }

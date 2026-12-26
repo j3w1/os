@@ -480,7 +480,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
             dead = {'handle': 'term_dead-fence', 'connected': False, 'orphaned': False, 'tabId': 't-df',
                     'executionHostId': 'local', 'worktreePath': '/home/j3w1/worktrees/os/director', 'incarnationId': None,
                     'title': 'Director'}
-            prior_dir = {'role': 'director', 'project': 'os', 'state': 'running',
+            prior_dir = {'role': 'director', 'project': 'os', 'branch': rt.DIRECTOR_BRANCH, 'state': 'running',
                          'boot_id': 'boot-old', 'terminal': 'term_dir-old', 'incarnation': 'inc-old'}
             close_calls = []
 

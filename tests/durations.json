@@ -197,6 +197,7 @@
  "test_secrets_broker": 1.7,
  "test_secrets_setup": 0.5,
  "test_send_guard": 1.0,
+ "test_settings": 1.0,
  "test_ship_install": 9.2,
  "test_site_routes": 25.2,
  "test_start_ready": 0.3,
