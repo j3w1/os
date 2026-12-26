@@ -415,11 +415,14 @@ def help_data(path, spec, role):
                      ({'ACTION': 'off'}, ['off']), ({'ACTION': 'select'}, ['select']))
         for when, tokens in cases:
             op = registry.operation(spec, tokens)
+            options = op['options']
+            if when.get('--check-only') == 'omitted':
+                options = [o for o in options if o.split()[0] not in ('--tag', '--check-only')]
             variants.append({'when': when, 'mutates': op['mutates'],
                              'requires_apply': op['gated'] and not spec.internal,
                              'supports_json': op['json'],
                              'options': [{'name': o, 'description': registry.option_description(spec.path, o, role)}
-                                         for o in op['options']], 'effect': op['effect']})
+                                         for o in options], 'effect': op['effect']})
     for variant in variants:
         action = variant['when'].get('ACTION')
         if action:
