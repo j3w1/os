@@ -6322,6 +6322,22 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 probe.probe(run=lambda *a, **k: (0, '', ''))
 
+    def test_an_error_in_the_middle_of_the_probe_still_stops_its_unit(self):
+        probe, run = self.runner()
+
+        def boom(argv, timeout=60):
+            if argv[0] == 'journalctl':
+                raise RuntimeError('synthetic journal error')
+            return run(argv, timeout)
+
+        with patch('os.geteuid', return_value=0), patch.object(adm, 'executor_digest', return_value='sha256:e'), \
+                patch.object(st, 'boot_id', return_value='boot-1'), patch('time.sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'synthetic journal error'):
+                probe.probe(run=boom)
+        target = next(a for a in self.calls if a[0] == 'systemd-run' and '--no-block' in a)
+        unit = next(a.split('=', 1)[1] for a in target if a.startswith('--unit='))
+        self.assertIn(['systemctl', 'stop', unit], self.calls)
+
 
 # ---------- context labels and install ----------
 

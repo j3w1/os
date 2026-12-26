@@ -1612,6 +1612,22 @@ class PublicGuardTests(unittest.TestCase):
             if not ok:
                 self.assertIn('visibility', p.stderr)
 
+    def test_gh_completion_passes_directly_while_writes_stay_checked(self):
+        from ce_privacy_gh import gh_args, Refused
+        self.configure()
+        with patch.dict(os.environ, dict(self.env, VISIBILITY='')):
+            self.assertEqual(gh_args(self.gh, ['completion', '--shell', 'zsh']), ['completion', '--shell', 'zsh'])
+            self.assertEqual(gh_args(self.gh, ['completion', '-s', 'bash']), ['completion', '-s', 'bash'])
+        p = subprocess.run(['gh', 'completion', '--shell', 'zsh'],
+                           env=dict(self.env, VISIBILITY=''), text=True, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('SENT', p.stdout)
+        with patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(Refused, 'rule 2'):
+                gh_args(self.gh, ['issue', 'create', '--repo', 'demo/trial', '--title', 'Title', '--body', 'MauveMoon'])
+            with self.assertRaisesRegex(Refused, 'rule 2'):
+                gh_args(self.gh, ['api', 'repos/demo/trial/issues', '-f', 'body=MauveMoon'])
+
     def test_inspected_public_writes_disable_cli_prompts(self):
         import ce_send_guard as guard
         self.configure()
