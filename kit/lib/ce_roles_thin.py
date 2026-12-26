@@ -241,7 +241,7 @@ def _role_folder_exists(place) -> bool:
     return os.path.isdir(place['worktree'])
 
 
-def _director_branch_problem(role: str, place: dict, existing=None, *, check_folder: bool = True) -> tuple[str, str] | None:
+def _director_branch_problem(role: str, place: dict, existing=None) -> tuple[str, str] | None:
     """Hold Director launches and recovery when the saved record or local Git worktree is not on `place['branch']`."""
     if role != 'director':
         return None
@@ -249,8 +249,6 @@ def _director_branch_problem(role: str, place: dict, existing=None, *, check_fol
         return ('role_binding_unverified',
                 f"The saved director record is on branch {existing.get('branch')!r}, expected "
                 f"{place['branch']!r}. Old saved Director records are not converted; nothing was started.")
-    if not check_folder:
-        return None
     wt = pathlib.Path(place['worktree'])
     if not os.path.isdir(wt):
         return None
@@ -2762,7 +2760,7 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
     role, project = place['role'], place['project']
     if record is None:
         return _result('reconcile', role, project, None, code='no_record', native_state='unstarted')
-    if problem := _director_branch_problem(role, place, record, check_folder=False):
+    if problem := _director_branch_problem(role, place, record):
         return _result('reconcile', role, project, record, outcome='held', code=problem[0], message=problem[1])
     try:
         if record.get('retire_close') is not None:
@@ -4200,6 +4198,8 @@ def _director_relaunch_command(records, adapter, *, proc=pathlib.Path('/proc')):
     place = placement('director')
     project = place['project']
     record = records.get('director', project, strict=True)
+    if problem := _director_branch_problem('director', place, record):
+        raise RoleProblem('held', *problem)
     if (not settled_standing_role(record) or record['state'] != 'running'
             or record['effective_route']['agent'] != 'claude' or record['boot_id'] != st.boot_id()):
         raise _rebind_hold('record_unverified', 'The Director has no settled retained Claude binding on this boot.')
@@ -5888,6 +5888,8 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
     argv = None
     with st.admission_lock(records.store):
         record = records.get_locked(role, project, strict=True)
+        if problem := _director_branch_problem(role, place, record):
+            raise RoleProblem('held', *problem)
         route = _route(record.get('effective_route')) if record else None
         if (not record or record['state'] not in ('running', 'parked') or record.get('host') != 'local'
                 or any(record.get(key) != place[key] for key in ('worktree', 'branch'))
@@ -6706,8 +6708,10 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
         return _result('status', role, project, existing, code='status_ok',
                        native_state=native_state, observed_at=time.time())
 
-    if action not in ('park', 'retire') and (problem := _director_branch_problem(role, place, existing, check_folder=False)):
-        return _result(action, role, project, existing, outcome='held', code=problem[0], message=problem[1])
+    if action not in ('park', 'retire') and (problem := _director_branch_problem(role, place, existing)):
+        return _result(action, role, project, existing, outcome='held', code=problem[0],
+                       native_state='unstarted' if existing is None else 'unknown',
+                       message=problem[1])
 
     pending = existing.get('pending') if existing else None
     if (action in ('reconcile', 'bring-back') and existing
@@ -7002,10 +7006,6 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                        message=f"The folder {place['worktree']} does not exist. Nothing was started. Create it, then start "
                                f"again: omctl tasks add {place['project']} {folder} origin/main "
                                f"--branch {place['branch']} apply")
-    if problem := _director_branch_problem(role, place, existing):
-        return _result(action, role, project, existing, outcome='held', code=problem[0],
-                       native_state='unstarted' if existing is None else 'unknown',
-                       message=problem[1])
     if first and not card_check:
         draft, words = _role_launch_spec(action, role, existing, place, route)
         saved = _launch_first_role(role, project, records, adapter, draft, words, existing=existing, action=action)

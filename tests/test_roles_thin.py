@@ -1974,10 +1974,10 @@ class RolesThinLifecycleTests(unittest.TestCase):
                 'attempt': 'b' * 32, 'route': rt.default_route('director'),
                 'boot_id': rt.st.boot_id(), 'provider_session': '11111111-2222-4333-8444-555555555555',
                 'session_reuse': {'mode': 'fresh', 'session': '11111111-2222-4333-8444-555555555555'},
-                'dispatch_runtime': 'rt-old', 'runtime': 'rt-old',
-                'pane': {'terminal': 'term_pre_1', 'incarnation': 'inc-pre', 'orca_runtime': 'rt-old',
+                'dispatch_runtime': 'rt-old', 'runtime': 'rt-old', 'run_dispatched': True,
+                'pane': {'terminal': 'term_pre1', 'incarnation': 'inc-pre', 'orca_runtime': 'rt-old',
                          'worktree': str(dir_wt)},
-                'run_receipt': {'id': 'run_pre_1', 'generation': 1},
+                'run_receipt': {'id': 'run_pre1', 'generation': 1, 'runtime': 'rt-old', 'terminal': 'term_pre1'},
             }
             pre_switch = dict(rt.placement('director'), branch='orca/ce-director', state='unstarted',
                               host='local', run=None, terminal=None, pending=pending)
@@ -1989,6 +1989,42 @@ class RolesThinLifecycleTests(unittest.TestCase):
                     res = rt.lifecycle(action, 'director', store=self.store, native=native, **kwargs)
                     self.assertEqual((res['ok'], res['outcome'], res['code']),
                                      (False, 'held', 'role_binding_unverified'), res)
+                    self.assertEqual(native.calls, [])
+                    self.assertEqual(records.get('director', include_unstarted=True), before)
+
+            status = rt.lifecycle('status', 'director', store=self.store, native=native)
+            self.assertEqual(status['code'], 'role_launch_pending')
+
+    def test_failed_director_first_publication_then_branch_switch_held_on_reconcile_and_bring_back(self):
+        self.folders.stop()
+        records = rt.RoleRecords(self.store)
+        write = rt.st.write_atomic
+
+        def fail_publication(path, content, *args, **kwargs):
+            if json.loads(content).get('state') == 'running':
+                raise OSError('fixture publication write failed')
+            return write(path, content, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(rt.c, 'HOME', pathlib.Path(temp)):
+            dir_wt = pathlib.Path(temp) / 'worktrees/os/director'
+            subprocess.run(['git', 'init', '-q', '-b', 'os/director', str(dir_wt)], check=True)
+            native = FakeNative('os', live=False)
+            with patch.object(rt.st, 'write_atomic', side_effect=fail_publication):
+                with self.assertRaises(rt.RoleProblem):
+                    rt.lifecycle('start', 'director', store=self.store, native=native)
+            saved = records.get('director', include_unstarted=True)
+            self.assertEqual(saved['branch'], 'os/director')
+            self.assertTrue(saved['pending']['run_dispatched'])
+            self.assertIn('run_receipt', saved['pending'])
+
+            subprocess.run(['git', '-C', str(dir_wt), 'symbolic-ref', 'HEAD', 'refs/heads/orca/ce-director'], check=True)
+            before = copy.deepcopy(saved)
+            native.calls.clear()
+            for action, kwargs in (('reconcile', {'rebind': True}), ('bring-back', {})):
+                with self.subTest(action=action):
+                    res = rt.lifecycle(action, 'director', store=self.store, native=native, **kwargs)
+                    self.assertEqual((res['ok'], res['outcome'], res['code']),
+                                     (False, 'held', 'worktree_unverified'), res)
                     self.assertEqual(native.calls, [])
                     self.assertEqual(records.get('director', include_unstarted=True), before)
 
@@ -11231,10 +11267,10 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
         self.assertEqual(rt._rebind_endpoint(make_adapter(dir_pane, 'os/director'), 'rt-1', dir_pane, dir_place['branch']), 'inst-1')
         with self.assertRaises(rt.RoleProblem) as old_dir:
             rt._rebind_endpoint(make_adapter(dir_pane, 'orca/ce-director'), 'rt-1', dir_pane, dir_place['branch'])
-        self.assertEqual(old_dir.exception.code, 'worktree_unverified')
+        self.assertEqual(old_dir.exception.code, 'rebind_worktree_unverified')
         with self.assertRaises(rt.RoleProblem) as lead_held:
             rt._rebind_endpoint(make_adapter(lead_pane, 'os/director'), 'rt-1', lead_pane, lead_place['branch'])
-        self.assertEqual(lead_held.exception.code, 'worktree_unverified')
+        self.assertEqual(lead_held.exception.code, 'rebind_worktree_unverified')
 
     def test_director_auto_recovery_holds_on_wrong_branch_or_pre_switch_record_without_creating_terminal(self):
         with patch.object(rt.c, 'HOME', self.root):
@@ -11284,10 +11320,40 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
                              'pane_key': 'tab2:leaf2', 'argv': rt.provider_argv(lead_rec), 'scope': ['none']}
             with (patch.object(rt, '_reconcile_process_observation',
                                side_effect=lambda *_a, **_kw: copy.deepcopy(self.observed)),
+                  patch.object(rt, 'process_stat',
+                               return_value={'uid': os.geteuid(), 'start_ticks': '13'}),
                   patch.object(rt, '_refresh_lead_sidebar', side_effect=lambda _a, res, **_kw: res)):
                 lead_out = rt.recover_standing_roles(self.store, self.orca, effect_check=lambda: None,
                                                      fence_in_place=True, only=('lead', 'pod'))
             self.assertEqual(lead_out['items'][0]['status'], 'back', lead_out['items'][0])
+
+    def test_director_manual_relaunch_and_adopt_hold_on_wrong_branch(self):
+        with patch.object(rt.c, 'HOME', self.root):
+            dir_wt = self.root / 'worktrees/os/director'
+            subprocess.run(['git', 'init', '-q', '-b', 'orca/ce-director', str(dir_wt)], check=True)
+            self.records.change('director', None, lambda row: row.update(worktree=str(dir_wt), branch='os/director'))
+            before = copy.deepcopy(self.records.get('director'))
+            self.orca.calls.clear()
+
+            with patch.object(rt, '_relaunch_caller', return_value=({'pid': 100, 'tty': 42}, 101)):
+                with self.assertRaises(rt.RoleProblem) as relaunch_held:
+                    rt._director_relaunch_command(self.records, self.orca)
+            self.assertEqual((relaunch_held.exception.outcome, relaunch_held.exception.code),
+                             ('held', 'worktree_unverified'))
+            self.assertEqual(self.orca.calls, [])
+            self.assertEqual(self.records.get('director'), before)
+
+            with (patch.object(rt, '_adoption_caller',
+                               return_value=({'tty': 42}, {'ORCA_TERMINAL_HANDLE': 'term_owner-tab'})),
+                  patch.object(rt.os, 'getcwd', return_value=str(dir_wt)),
+                  patch.object(rt, '_exec_adopted_role') as exec_mock):
+                with self.assertRaises(rt.RoleProblem) as adopt_held:
+                    rt._adopt_this_tab(self.records, self.orca, 'director', 'os')
+            self.assertEqual((adopt_held.exception.outcome, adopt_held.exception.code),
+                             ('held', 'worktree_unverified'))
+            exec_mock.assert_not_called()
+            self.assertEqual(self.orca.calls, [])
+            self.assertEqual(self.records.get('director'), before)
 
 
 if __name__ == '__main__':
