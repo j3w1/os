@@ -17,7 +17,7 @@ param(
 $ErrorActionPreference='Stop'
 if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-character commit id dev printed.'}
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
-if ($Repository -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
+if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
 if (-not $Url) {$Url="https://github.com/$Repository.git"}
 $Git=(Get-Command git -ErrorAction Stop).Source
 $Age=(Get-Command age -ErrorAction Stop).Source

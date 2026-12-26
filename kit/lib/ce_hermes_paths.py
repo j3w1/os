@@ -408,18 +408,37 @@ def validate_mcp_servers(value):
                              'relative path, a variable or "..": only absolute paths of installed files.')
 
 
-def read_settings(repos=None) -> dict:
+def read_settings(repos=None, *, explicit_state_repo=False) -> dict:
     """The settings, defaults when the file is absent. Root-only: 0600 root."""
     try:
         text = SETTINGS.read_text()
     except FileNotFoundError:
-        return dict(SETTINGS_DEFAULT)
+        values = dict(SETTINGS_DEFAULT)
+        if explicit_state_repo:
+            values.pop('state_repo')
+        return values
     data = json.loads(text)
     # Stored legacy modes are read as the retired setting's replacement. Only activation
     # writes the migration; explicit new preference requests still pass strict validation.
     if isinstance(data, dict) and data.get('busy_messages', 'queue') != 'queue':
         data = dict(data, busy_messages='queue')
-    return validate_settings(data, repos)
+    values = validate_settings(data, repos)
+    if explicit_state_repo and 'state_repo' not in data:
+        values.pop('state_repo')
+    return values
+
+
+def restore_repository_option(repo=None) -> str:
+    """Render an owner-side export argument without advertising the built-in repository as configured."""
+    if not repo or repo == SETTINGS_DEFAULT['state_repo']:
+        try:
+            repo = read_settings(explicit_state_repo=True).get('state_repo')
+        except (OSError, ValueError):
+            repo = None
+    if repo:
+        return ' -Repository ' + repo + ' -Apply\n'
+    return (' -Repository "<your state repository>" -Apply\n'
+            '  Replace the repository placeholder with state_repo from /etc/ce-dev/hermes.json.\n')
 
 
 # ---------- the administrator mode's activation state ----------

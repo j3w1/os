@@ -5237,8 +5237,9 @@ def recover_card_html(seat_report: dict, *, stopped: bool = False,
     else:
         report_lines.append('No recorded seats found.')
 
-    post_boot = (telegram_link(WORKBOARD + 'agents', 'Post-boot seat report (Agent Map)')
-                 + ' · CLI: <code>sudo omctl tasks roles report</code>')
+    post_boot = 'CLI: <code>sudo omctl tasks roles report</code>'
+    if WORKBOARD:
+        post_boot = telegram_link(WORKBOARD + 'agents', 'Post-boot seat report (Agent Map)') + ' · ' + post_boot
     sections = [
         '\n'.join(report_lines),
         'Seats come back by themselves after an Orca start. The Director brings back only a seat this report still names, '

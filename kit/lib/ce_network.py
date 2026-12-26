@@ -1,6 +1,6 @@
 """DNS preflight preserves DNS status/sections; no silent resolver changes."""
 import argparse,ipaddress,json,os,pathlib,re,subprocess,time
-from ce_core import DOMAIN, _DEPLOY, ROLLBACK,capture,run,atomic,role_of_host,take_apply
+from ce_core import _DEPLOY, ROLLBACK,capture,run,atomic,role_of_host,take_apply
 from ce_dev.style import echo
 
 
@@ -16,7 +16,8 @@ def parse_dig(text):
     return result
 
 
-def query(server=None,name=DOMAIN,rtype='NS'):
+# A public zone apex controls resolver health independently of deployment DNS.
+def query(server=None,name='example.com',rtype='NS'):
     args=['dig','+time=3','+tries=1',name,rtype]
     if server:args+=['@'+server]
     # Allow spawn/load overhead and multiple configured resolvers beyond dig's own wait.

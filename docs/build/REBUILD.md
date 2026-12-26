@@ -7,7 +7,7 @@ which machine and shell it runs in. A capitalised word such as `COMMIT` or `PROJ
 fill in; runnable commands never use angle brackets.
 
 - **Already have a working machine?** Do not reinstall it; use [MAINTAIN.md](../run/MAINTAIN.md).
-- **Need public previews?** Configure a separate restricted gateway.
+- **Gateway.** This release requires gateway settings. Public preview use is optional.
 - **Where am I?** Once the kit is installed, `omctl host rebuild status` reads which stages
   are done and prints the next command. Run it after each step.
 - A rebuild cannot restore secrets, private keys, sessions or project data by itself. Verify a recovery path before starting.
@@ -19,6 +19,7 @@ means stop and look**: never run the next stage to see whether the problem clear
 
 ```bash
 archinstall                                                 # on the Arch ISO (step 2)
+# Copy, fill in and validate settings.toml as shown in step 4 before running install.sh.
 sudo bash install.sh dev preflight                           # the right machine? (step 4)
 sudo bash install.sh dev home /dev/sdb                       # format /home, then reboot (step 5)
 sudo bash install.sh dev foundation --yes                    # packages, kit, tools, Orca (step 6)
@@ -137,12 +138,23 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
 
    The two digests must match.
 
-2. **SSH into dev**, unpack, verify and run the preflight:
+2. **SSH into dev**, unpack and verify the release, then copy the settings template:
 
    ```bash
    sudo install -d -m 0700 /root/ce-bootstrap/os
    sudo tar -xzf /tmp/os-source.tar.gz -C /root/ce-bootstrap/os --strip-components=1
    sudo python3 /root/ce-bootstrap/os/tools/verify-release.py
+   sudo install -m 0644 /root/ce-bootstrap/os/settings.example.toml /root/ce-bootstrap/settings.toml
+   sudoedit /root/ce-bootstrap/settings.toml
+   ```
+
+   Fill in the actual deployment values, including the owner account, machine name, home device
+   and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Check the file
+   against the machine, put it in place with root ownership and mode 0644, then run the preflight:
+
+   ```bash
+   sudo python3 /root/ce-bootstrap/os/kit/lib/ce_settings.py check /root/ce-bootstrap/settings.toml --machine --strict-perms
+   sudo install -D -o root -g root -m 0644 /root/ce-bootstrap/settings.toml /etc/ce-dev/settings.toml
    sudo bash /root/ce-bootstrap/os/install.sh dev preflight
    ```
 
@@ -324,10 +336,10 @@ a sandbox, and no API key replaces a subscription login.
 
    Its Codex sign-in and Telegram bot token are never preserved; redo them as [HERMES.md](../agents/HERMES.md#set-it-up) describes.
 
-## 10. Optional gateway
+## 10. Gateway access
 
-Use [restricted gateway access](../run/SSH.md#create-dev--edge-access) for temporary previews.
-Without this integration the private viewer is available over the tailnet.
+Use [restricted gateway access](../run/SSH.md#create-dev--edge-access) if you will serve temporary previews.
+The settings file requires gateway values even when you use only the private tailnet viewer.
 
 ## 11. Previews
 

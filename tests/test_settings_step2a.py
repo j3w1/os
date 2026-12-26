@@ -274,6 +274,7 @@ class SettingsInstallTests(unittest.TestCase):
             ('kit/lib/ce_browser_preserve.py', 'laptop-2', 1, '#25'),
             ('kit/lib/ce_hermes_preserve.py', 'forge', 5, '#25'),
             ('kit/lib/ce_monitor.py', 'forge', 1, '#12'),
+            ('kit/lib/ce_network.py', 'example.com', 1, 'public control zone'),
             ('kit/lib/ce_pm_preserve.py', 'forge', 3, '#25'),
             ('kit/lib/ce_pm_preserve.py', 'laptop-1', 1, '#25'),
             ('kit/lib/ce_pm_preserve.py', 'laptop-2', 1, '#25'),

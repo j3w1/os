@@ -1331,7 +1331,7 @@ class RecoverTests(unittest.TestCase):
                  patch.object(upd, 'account', return_value=account), \
                  patch.object(pr, 'latest_preservation', return_value=found), \
                  patch.object(pr, 'create_deploy_key', side_effect=lambda s, rerun: made.append(rerun)), \
-                 patch.object(pr, 'import_prepare', side_effect=lambda rev: restored.append(rev) or 0), \
+                 patch.object(pr, 'import_prepare', side_effect=lambda rev, *, repo=None: restored.append(rev) or 0), \
                  patch.object(pr, 'restore_main', side_effect=AssertionError('recover never decrypts on this machine')), \
                  patch('getpass.getpass', side_effect=AssertionError('nothing asks for the identity on this machine')), \
                  contextlib.redirect_stdout(io.StringIO()) as out:

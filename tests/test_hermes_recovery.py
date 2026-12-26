@@ -935,6 +935,13 @@ class ExportScriptTests(unittest.TestCase):
 
     script = (ROOT / 'machines/windows/Export-HermesRestore.ps1').read_text()
 
+    def test_printed_export_command_names_the_configured_repository(self):
+        command = next(line for line in pr.import_steps('a' * 40, repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn('-Repository j3w1/restore-fixture', command)
+        for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
+            self.assertIn(option, command)
+        self.assertIn("-Revision " + "a" * 40, command)
+
     def test_it_writes_what_dev_reads(self):
         for field in ("kind='" + pr.EXPORT_KIND + "'", 'schema=1', 'repo=$Repository', 'revision=$Revision',
                       'recipient=$Recipient', 'manifest_sha256=$ManifestSha', 'files=$Files', 'sha256=', 'bytes='):

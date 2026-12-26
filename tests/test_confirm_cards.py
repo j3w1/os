@@ -4897,6 +4897,21 @@ class RecoverCardTests(CardCase):
             self._propose_action(opened, 'reboot')
         self.assertEqual(cm.exception.code, 'stopped')
 
+    def test_recover_card_without_viewer_keeps_the_cli_report_in_both_states(self):
+        import ce_telegram_relay
+
+        with patch.object(ce_telegram_relay, 'WORKBOARD', ''):
+            active = self._open_recover()
+            self.admin.stop('owner', 'test stop')
+            stopped = self._open_recover(bind=False)
+
+        self.assertIsNotNone(active['card'])
+        self.assertIsNone(stopped['card'])
+        for result in (active, stopped):
+            self.assertTrue(result['ok'])
+            self.assertNotIn('Post-boot seat report (Agent Map)', result['reply_html'])
+            self.assertIn('<code>sudo omctl tasks roles report</code>', result['reply_html'])
+
     @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_recover_director_bring_back_uses_retained_session_and_764_guards_with_director_down(self):
         import ce_roles_thin as roles

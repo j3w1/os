@@ -37,7 +37,7 @@ $PayloadName='^\d{8}T\d{6}Z(-\d+)?\.tar\.zst\.age$'
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 if ($Payload -and $Payload -cnotmatch $PayloadName) {throw 'Payload must be a backup name restore printed, such as 20261014T120000Z.tar.zst.age.'}
 if ($PSCmdlet.ParameterSetName -eq 'Repository') {
-    if ($Repository -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
+    if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
     if (-not $Url) {$Url="https://github.com/$Repository.git"}
 }
 $Age=(Get-Command age -ErrorAction Stop).Source

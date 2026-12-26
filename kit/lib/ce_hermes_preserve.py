@@ -57,7 +57,8 @@ Restore: the private identity never goes to forge. Decrypt on the owner's machin
 import (docs/agents/HERMES.md, "Preservation and restore"):
 
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Repository "<your state repository>" -Apply
+    Use state_repo in /etc/ce-dev/hermes.json for the repository.
     sudo omctl host hermes restore --import <dir> --target scratch apply   # or --target live
 
 Credentials and the Telegram bot token are never preserved: sign in and store the token again
@@ -1016,12 +1017,13 @@ def describe(repo, clone, revision, title) -> str:
     return when
 
 
-def import_steps(revision='COMMIT') -> str:
+def import_steps(revision='COMMIT', *, repo=None) -> str:
     return ('The recovery identity never comes to this machine (#62 §0.7). Decrypt on your workstation and import here:\n'
             '  1. sudo omctl host hermes restore --import-prepare     (a transport key; prints its recipient)\n'
             '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision ' + revision
-            + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder> -Apply\n'
-            '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
+            + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder>'
+            + hp.restore_repository_option(repo)
+            + '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
             '  4. To replace the live state: steps 1 and 2 again, then the same import with --target live apply '
             '(RESTORE-HERMES).')
 
@@ -1046,8 +1048,8 @@ def restore_main(revision, do_apply) -> int:
     finally:
         shutil.rmtree(clone.parent, ignore_errors=True)
     if do_apply:
-        raise Refused('restore apply needs the owner-side export; nothing was changed.\n' + import_steps(revision))
-    echo('\n' + import_steps(revision) + '\n\nNo changes made.')
+        raise Refused('restore apply needs the owner-side export; nothing was changed.\n' + import_steps(revision, repo=settings['state_repo']))
+    echo('\n' + import_steps(revision, repo=settings['state_repo']) + '\n\nNo changes made.')
     return 0
 
 
@@ -1069,7 +1071,7 @@ def destroy_transport() -> bool:
     return preserve_destroy_transport(transport_dir())
 
 
-def import_prepare(revision=None) -> int:
+def import_prepare(revision=None, *, repo=None) -> int:
     """`restore --import-prepare`: an ephemeral age key for one owner-side export. Root-only on this
     machine, never printed, replacing any earlier one; only its public recipient is shown. It decrypts
     nothing but what the owner re-encrypts to it, and is destroyed by the import that uses it or
@@ -1098,7 +1100,7 @@ def import_prepare(revision=None) -> int:
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
          'On your workstation, with your recovery identity:\n  pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision '
          + (revision or 'COMMIT') + ' -Recipient ' + recipient + ' -Identity <your recovery identity file> -Out <folder>'
-         ' -Apply\nIt prints a SHA-256; copy <folder> here, then:\n'
+         + hp.restore_repository_option(repo) + 'It prints a SHA-256; copy <folder> here, then:\n'
          '  sudo omctl host hermes restore --import <folder> --target scratch apply')
     return 0
 
@@ -1418,9 +1420,9 @@ def recover_main(do_apply) -> int:
     echo('Latest preserved revision of ' + repo + ': ' + commit + ' (preserved ' + local_time(when) + ')')
     if not do_apply:
         echo('No changes made. sudo omctl host hermes recover apply prepares the transport key (step 1) and prints '
-             'the workstation export for this revision.\n' + import_steps(commit))
+             'the workstation export for this revision.\n' + import_steps(commit, repo=repo))
         return 0
-    return import_prepare(commit)
+    return import_prepare(commit, repo=repo)
 
 
 RUNNING = ('active', 'activating', 'reloading')
