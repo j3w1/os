@@ -9759,7 +9759,7 @@ def _bound_step_growth(section, bound_ids):
 
 
 def _step_version(value):
-    return tuple(map(int, value.split('.'))) if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}', _text(value)) else ()
+    return c.os_version_key(value)
 
 
 def step_blocker(step, dev_version, *, dev_commit=None):
@@ -9782,7 +9782,7 @@ def step_blocker(step, dev_version, *, dev_commit=None):
         if bound and dev_commit != bound:
             return BOUND_RELEASE_BLOCKER
         if needed and _step_version(dev_version) < needed:
-            return 'Waiting for OS ' + '.'.join(map(str, needed)) + ' on dev'
+            return 'Waiting for OS ' + '.'.join(map(str, needed[1:])) + ' on dev'
     except Exception:
         return fallback
     return ''

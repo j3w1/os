@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib, datetime as dt, errno, fcntl, json, os, pathlib, pwd, re, socket, stat, subprocess, tempfile, time
 from contextvars import ContextVar
 from typing import Any
-import ce_browser_instances as browser_instances
 import ce_settings as _settings
 
 # ---------- the deployment settings ----------
@@ -17,10 +16,12 @@ DEV_HOST, EDGE_HOST = _DEPLOY['machine_name'], _DEPLOY['gateway']['host']
 HOSTS = {'dev': DEV_HOST, 'edge': EDGE_HOST}
 ROLES = tuple(HOSTS)
 DOMAIN = _DEPLOY['domain']
+PREVIEW_DOMAIN = _DEPLOY['preview']['address']
+TAILSCALE_LOGIN = _DEPLOY['tailscale']['login']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
-VIEWER_NAME = browser_instances.UNIFIED_VIEWER_NAME
-VIEWER_NAMES = (VIEWER_NAME,)
+VIEWER_NAME = _DEPLOY['web_address']
+VIEWER_NAMES = (VIEWER_NAME,) if VIEWER_NAME else ()
 RETIRED_VIEWER_LABELS = ('browser',)
 DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']
 PUBLIC_IPV4 = _DEPLOY['public_ipv4']
@@ -86,7 +87,16 @@ GLYPHS_BY_LEVEL = {'PASS': '✓', 'INFO': 'i', 'WARN': '!', 'DRIFT': '≠', 'FAI
 
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
-HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_DEPLOY['preview']['address']) + r'\Z')
+HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(PREVIEW_DOMAIN) + r'\Z')
+
+
+def os_version_key(version: str | None) -> tuple[int, ...]:
+    """Only the legacy 5.0.x series predates every release in the new numbering."""
+    if not isinstance(version, str) or not re.fullmatch(r'v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}', version):
+        return ()
+    major, minor, patch = map(int, version.removeprefix('v').split('.'))
+    return (0 if (major, minor) == (5, 0) else 1, major, minor, patch)
+
 
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
