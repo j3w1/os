@@ -7161,10 +7161,6 @@ class Monitor:
         return (installed, completed) if completed is not None else None
 
     @staticmethod
-    def _wait_requires_edge(row):
-        return any(wait.type == 'release' and wait.value == 'edge' for wait in row.waits or ())
-
-    @staticmethod
     def _release_wait_rows(native):
         """Every open objective. One whose own waits are unknown (`waits` None) wakes nobody and silences no other."""
         import ce_pod_reads as pod_reads
@@ -7181,11 +7177,6 @@ class Monitor:
         return native.call(['/usr/bin/git', '--no-optional-locks', '--no-replace-objects', *GIT_SAFE, *args],
                            cwd=str(c.HOME / 'dev/os'), timeout=4, bounded_read=True,
                            stdin=stdin, env_extra={'GIT_NO_LAZY_FETCH': '1'})
-
-    @classmethod
-    def _shipped_wait_issues(cls, native, installed):
-        # A checked-out commit alone cannot prove which issues shipped.
-        return None
 
     @staticmethod
     def _release_wait_issue_unheld(native, repository, issue):
@@ -7251,26 +7242,61 @@ class Monitor:
     @classmethod
     def _release_commit_live(cls, native, commit, context):
         """Is a named os commit part of the installed release? None when Git cannot tell."""
+        from ce_release_waits import commit_in_release
+
         read = context.setdefault('commits', {})
         if commit not in read:
-            rc, *_ = cls._release_wait_git(native, 'merge-base', '--is-ancestor', commit, context['installed']['source_commit'])
-            read[commit] = {0: True, 1: False}.get(rc)
+            met, reason = commit_in_release(
+                commit, context['installed'].get('source_commit'),
+                lambda *args: cls._release_wait_git(native, *args),
+            )
+            read[commit] = met
+            if reason is not None:
+                context.setdefault('commit_reasons', {})[commit] = reason
         return read[commit]
+
+    @classmethod
+    def _release_issue_live(cls, native, repository, number, context):
+        """Is the merge closing `repository#number` contained in the installed release? None when unproved."""
+        from ce_release_waits import issue_in_release
+
+        read = context.setdefault('issues', {})
+        key = (repository, number)
+        if key not in read:
+            met, reason = issue_in_release(
+                repository, number, context['installed'].get('source_commit'),
+                run_gh=lambda args: native.call(args, timeout=4, bounded_read=True),
+                run_git=lambda *args: cls._release_wait_git(native, *args),
+            )
+            read[key] = met
+            if reason is not None:
+                context.setdefault('issue_reasons', {})[key] = reason
+        return read[key]
 
     def _release_wait_ready(self, native, row, context, epoch, *, issue_trigger=False):
         import ce_pod_reads as pod_reads
         from ce_owner_requests import IDENT, Requests
         from ce_peer import Refusal
-        from ce_release_waits import issue_number, ready, release_target
+        from ce_release_waits import (
+            RETIRED_RELEASE_TARGETS, RETIRED_RELEASE_WAIT_REASON,
+            issue_number, ready, release_target,
+        )
         from ce_installed_release import _expected_owner_uid
 
         trigger_type = 'issue' if issue_trigger else 'release'
         if (not pod_reads.SLUG.fullmatch(row.repository) or not row.waits
                 or not any(wait.type == trigger_type for wait in row.waits)):
             return False
-        installed_at = context['edge_at'] if self._wait_requires_edge(row) else context['dev_at']
+        installed_at = context['dev_at']
         if installed_at is None:
             return None
+        retired = [wait for wait in row.waits if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS]
+        if retired:
+            for wait in retired:
+                context.setdefault('unproved', {})[
+                    (row.repository, row.objective, f'release:{wait.value}')
+                ] = RETIRED_RELEASE_WAIT_REASON
+            return False
 
         def owner_answer(wait):
             if not IDENT.fullmatch(wait.value):
@@ -7289,24 +7315,36 @@ class Monitor:
         def commit_live(commit):
             live = self._release_commit_live(native, commit, context)
             if live is None:
+                reason = context.get('commit_reasons', {}).get(commit, 'release_commit_unproved')
+                context.setdefault('unproved', {})[(row.repository, row.objective, f'release:{commit}')] = reason
                 raise ValueError('named commit is unreadable')
             return live
 
+        repo_slug = f'{c.OWNER}/os'
+        dev_repo = pod_reads._in(row, repo_slug)
+        release_issue_waits = {
+            target for wait in row.waits
+            if wait.type == 'release' and type(target := release_target(wait.value, row.repository)) is int
+        }
+
+        def issue_live(number):
+            if not dev_repo:
+                return False
+            live = self._release_issue_live(native, repo_slug, number, context)
+            if live is None:
+                if number in release_issue_waits:
+                    reason = context.get('issue_reasons', {}).get((repo_slug, number), 'release_issue_evidence_unavailable')
+                    context.setdefault('unproved', {})[(row.repository, row.objective, f'release:#{number}')] = reason
+                raise ValueError('named release issue is unreadable')
+            return live
+
         try:
-            dev_repo = pod_reads._in(row, f'{c.OWNER}/os')
-            shipped = context['shipped'] if dev_repo else frozenset()
-            if shipped is None:
-                if any((wait.type == 'issue' and not issue_trigger) or (wait.type == 'release'
-                       and not isinstance(release_target(wait.value, row.repository), tuple)) for wait in row.waits):
-                    return None
-                shipped = frozenset()
             _, issue = pod_reads.objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
-            own_delivery = issue in shipped and any(
-                (wait.type == 'release' and wait.value in ('train', 'edge'))
-                or (wait.type == 'issue' and issue_number(wait.value, row.repository) == issue)
+            own_issue_wait = dev_repo and issue is not None and any(
+                wait.type == 'issue' and issue_number(wait.value, row.repository) == issue
                 for wait in row.waits
             )
-            if own_delivery:
+            if not issue_trigger and own_issue_wait and self._release_issue_live(native, repo_slug, issue, context) is True:
                 landed = self._release_wait_branch_landed(native, row, context['installed'])
                 if landed is not True:
                     return landed
@@ -7318,7 +7356,7 @@ class Monitor:
             } if issue_trigger else {})
             version = context['installed']['version']
             return (ready(row, version, installed_at, own_issue=issue,
-                          shipped=shipped, owner_answer=owner_answer, commit_live=commit_live, **issue_options)
+                          owner_answer=owner_answer, commit_live=commit_live, issue_live=issue_live, **issue_options)
                     and self._release_wait_issue_unheld(native, row.repository, issue))
         except (OSError, ValueError, st.StoreError, pod_reads.Problem, Refusal):
             return None
@@ -7681,40 +7719,25 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return 'unverified'
             return None
 
-        def train_met_at(row, installed_at):
-            if installed_at is None or now - installed_at <= STALE_WAIT_SECONDS or not context['shipped']:
-                return None
-            if (row.repository, row.objective) in context.get('landed', ()):
-                return installed_at
-            try:
-                _, issue = pod_reads.objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
-                if issue in context['shipped'] and self._release_wait_branch_landed(native, row, context['installed']):
-                    return installed_at
-            except (OSError, ValueError, pod_reads.Problem, Refusal):
-                pass
-            return None
-
         def met_at(row, wait):
             if wait.type == 'designer':
                 return designer_met_at(row, wait, now)
             if wait.type == 'owner':
                 return self._owner_wait_answer_met_at(row, wait, cards.get(wait.value), epoch, now)
             if wait.type == 'release':
-                installed_at = context['edge_at'] if self._wait_requires_edge(row) else context['dev_at']
+                installed_at = context['dev_at']
                 target = release_target(wait.value, row.repository)
                 if isinstance(target, tuple):
                     version = tuple(map(int, context['installed']['version'].split('.')))
                     return installed_at if target <= version else None
-                if names_live_release(wait, row.repository):
+                if isinstance(target, str):
                     return installed_at if self._release_commit_live(native, target, context) else None
-                if row.repository == repository:
-                    if type(target) is int:
-                        return installed_at if target in (context['shipped'] or ()) else None
-                    if target in ('train', 'edge'):
-                        return train_met_at(row, installed_at)
+                if row.repository == repository and type(target) is int:
+                    return installed_at if self._release_issue_live(native, row.repository, target, context) else None
             if wait.type == 'issue' and row.repository == repository:
                 number = issue_number(wait.value, repository)
-                return (context['dev_at'] if number in (context['shipped'] or ())
+                return (context['dev_at'] if (number is not None
+                        and self._release_issue_live(native, repository, number, context) is True)
                         else accepted_issues.get(number))
             if wait.type == 'issue':        # what the wake check read this round; an unread issue is not met (#1293)
                 return context.get('closed_issues', {}).get((row.repository, issue_number(wait.value, row.repository)))
@@ -7736,8 +7759,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             context['idle_complete'] = False
         return stale_entries(rows, now, met_at=met_at, owner_warning=owner_warning,
                              candidates=candidates, idle=observed_idle,
-                             reviewed_issues={(repository, issue) for issue in accepted_issues},
-                             unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None})
+                             unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None},
+                             unknown_issues={key for key, live in context.get('issues', {}).items() if live is None})
 
     def release_wait_watch(self, native, watch, save, letter, now, quiet):
         import ce_pod_reads as pod_reads
@@ -7753,13 +7776,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return context, None
         version, commit = installed['version'], installed['source_commit']
         targets = [row for row in rows.values() if row.run and row.run not in quiet and row.waits]
-        edge_at = None  # The standalone gateway has an independent release history.
-        need_issues = any(pod_reads._in(row, f'{c.OWNER}/os')
-                          and any(wait.type == 'issue' or (wait.type == 'release'
-                                  and not isinstance(release_target(wait.value, row.repository), tuple))
-                                  for wait in row.waits or ()) for row in rows.values())
-        context.update(dev_at=dev_at, edge_at=edge_at, now=now, closed_issues={},
-                       shipped=self._shipped_wait_issues(native, installed) if need_issues else frozenset())
+        context.update(dev_at=dev_at, now=now, closed_issues={}, issues={}, commits={}, unproved={})
         epoch = self.store.state()['epoch']
         eligible = [row for row in targets if self._release_wait_ready(native, row, context, epoch)
                     and self._release_wait_recipient(native, row)]
@@ -7771,7 +7788,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         list_only = 'release-wait-active' not in watch['seen']
         context['active'] = not list_only
         for row in ([] if list_only else [*eligible, *issue_targets]):
-            requires_edge = self._wait_requires_edge(row)
             waits = [[wait.type, wait.value, wait.at] for wait in row.waits]
             if any(wait.type == 'issue' for wait in row.waits):
                 identity = ['issue', row.repository, row.objective, waits]
@@ -7779,13 +7795,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 identity = [version, commit, row.objective]
                 if not pod_reads._in(row, f'{c.OWNER}/os'):
                     identity.append(row.repository)
-                if requires_edge:
-                    identity.append('edge')
             key = 'sweep-wake:' + st.digest(identity)[7:39]
             late = False
             releases = [wait for wait in row.waits if wait.type == 'release']
             if row in eligible and all(names_live_release(wait, row.repository) for wait in releases):
-                # A named release or commit stays live: the same waits get one wake, not one per later install (#1293).
+                # A named release, issue or commit stays live: the same waits get one wake, not one per later install (#1293).
                 # The key of a row with an issue wait is made from its waits already.
                 named_key = (key if any(wait.type == 'issue' for wait in row.waits) else
                              'sweep-wake:' + st.digest(['named', row.repository, row.objective, waits])[7:39])
@@ -7798,10 +7812,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 elif mailed is not None and named_key not in watch['seen']:
                     save('seen', named_key, now)
             _, dropped = _sweep_mail_marks(key, key)
-            where = 'dev and edge' if requires_edge else 'dev'
-            ref = hashlib.sha256(f'{key}:{row.run}:release-wait:{where}'.encode()).hexdigest()[:12]
+            ref = hashlib.sha256(f'{key}:{row.run}:release-wait:dev'.encode()).hexdigest()[:12]
             subject = ('Recorded issue wait met' if row in issue_targets else
-                       f'{"Recorded release wait met: " if late else ""}OS {version} installed on {where}')
+                       f'{"Recorded release wait met: " if late else ""}OS {version} installed on dev')
             body = f'{subject}. Recheck the recorded waits for {row.objective} and continue the work that is ready.'
             desired = letter(row.run, subject, body, ref=ref)
             desired.update(mark=key, release_wait={
@@ -7810,9 +7823,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 **({'trigger': 'issue'} if row in issue_targets else {'trigger': 'named'} if late else {}),
             })
             self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
+        unproved = [
+            {'repository': repo, 'objective': obj, 'wait': wait_label, 'reason': reason}
+            for (repo, obj, wait_label), reason in sorted(context.get('unproved', {}).items())
+        ]
         report = {'version': version, 'source_commit': commit, 'mode': 'list-only' if list_only else 'wake',
                   'eligible': [{'repository': row.repository, 'objective': row.objective}
-                               for row in [*eligible, *issue_targets]]}
+                               for row in [*eligible, *issue_targets]],
+                  **({'unproved': unproved} if unproved else {})}
         return context, report
 
     def activate_release_wakes(self, version, now):
@@ -7868,9 +7886,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return False
             if mail['to'] != 'run:' + str(row.run):
                 return None  # A changed Run waits for reconciliation of the old send.
-            if self._wait_requires_edge(row):
-                return None
-            elif mail['body'].startswith(f'OS {installed["version"]} installed on dev and edge.'):
+            if mail['body'].startswith(f'OS {installed["version"]} installed on dev and edge.'):
                 return None  # Reconcile a pre-upgrade send without replaying the old wording.
             if issue_trigger:
                 context = {**context, 'now': now, 'closed_issues': {}}

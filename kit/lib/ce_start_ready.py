@@ -70,7 +70,7 @@ MIN_FREE_BUILD_SLOTS = _POLICY['min_free_build_slots']
 WAITING_OR_PARKED_WAIT_TYPES = frozenset({'owner', 'designer', 'issue', 'release', 'parked'})
 
 RECORD_SCHEMA = 'ce-start-ready-record/v1'
-RECORD_STATES = frozenset({'sequenced', 'reserved', 'launched', 'unknown', 'failed_no_effect'})
+RECORD_STATES = frozenset({'reserved', 'launched', 'unknown', 'failed_no_effect'})
 WORKER_PAGE_SIZE = 100
 WORKER_PAGE_BUDGET = 20
 ORCA_CALLER_ENV_KEYS = frozenset({
@@ -134,7 +134,6 @@ class StartReadyEnv:
     memory_reader: Callable[[], tuple[int, int | None]] | None = None
     pressure_reader: Callable[[], dict[str, Any]] | None = None
     monotonic: Callable[[], float] | None = None
-    calibration_path: pathlib.Path | None = None
     host: str | None = None
     verify_lead: Callable[[str], str] | None = None
     launch_coordinator: Callable[..., dict[str, Any]] | None = None
@@ -143,7 +142,6 @@ class StartReadyEnv:
     receipt_checker: Callable[[dict[str, Any], dict[str, dict[str, Any]]], bool] | None = None
     orca_db: pathlib.Path | None = None
     git_head_info: Callable[[str], tuple[str, float] | None] | None = None
-    installed_issues_reader: Callable[[], set[int] | None] | None = None
     watch_reservation: bool = False
 
     def resolved_pod_objectives_dir(self) -> pathlib.Path:
@@ -172,14 +170,6 @@ class StartReadyEnv:
         if self.orca_db is not None:
             return pathlib.Path(self.orca_db)
         return c.HOME / '.config' / 'orca' / 'orchestration.db'
-
-    def resolved_calibration_path(self) -> pathlib.Path:
-        if self.calibration_path is not None:
-            return pathlib.Path(self.calibration_path)
-        if self.state_dir is not None:
-            return pathlib.Path(self.state_dir) / admission.CALIBRATION
-        return c.STATE / 'release-queue-gates' / admission.CALIBRATION
-
 
     def current_host(self) -> str:
         return os.uname().nodename if self.host is None else str(self.host)
@@ -210,6 +200,7 @@ class StartReadyEnv:
         if self.watch_reservation:
             from ce_admin_fam_pod import ORCA
             from ce_hermes_broker import pod_command
+            import ce_release_waits as release_waits
 
             if args in (['pod', 'status', '--all', '--json'], ['pod', 'config', '--json']):
                 args = pod_command(*args[1:])
@@ -219,8 +210,9 @@ class StartReadyEnv:
                               ['orca', 'orchestration', 'run-list'],
                               ['orca', 'agent', 'list'], ['orca', 'agent', 'show']):
                 args = [ORCA, *args[1:]]
-            elif args[:3] not in (['gh', 'issue', 'list'], ['gh', 'issue', 'view']) and not (
-                    len(args) >= 4 and args[0] == 'git' and args[1] == '-C' and args[3] == 'show'):
+            elif (args[:3] not in (['gh', 'issue', 'list'], ['gh', 'issue', 'view'])
+                  and not release_waits.is_release_wait_graphql_cmd(args)
+                  and not release_waits.is_release_wait_git_cmd(args)):
                 return 126, '', 'unexpected_watch_reservation_command'
         run_kwargs: dict[str, Any] = {
             'stdin': subprocess.DEVNULL,
@@ -239,6 +231,10 @@ class StartReadyEnv:
                 for key, value in os.environ.items()
                 if key not in ORCA_CALLER_ENV_KEYS
             }
+        if args and os.path.basename(args[0]) == 'git':
+            env_map = dict(run_kwargs['env']) if 'env' in run_kwargs else dict(os.environ)
+            env_map['GIT_NO_LAZY_FETCH'] = '1'
+            run_kwargs['env'] = env_map
         try:
             proc = subprocess.run(args, **run_kwargs)
             return proc.returncode, proc.stdout, proc.stderr
@@ -631,13 +627,7 @@ def _list_open_github_issues(env: StartReadyEnv, *, issue_cache=None) -> list[di
         })
 
     by_number = {row['number']: row for row in issues}
-    from functools import cache
-    from ce_work_overlap import install_blocker, shipped_issues
-
-    @cache
-    def installed():
-        reader = env.installed_issues_reader
-        return reader() if reader else shipped_issues(c.HOME / 'dev' / env.project, env.repo_slug)
+    from ce_work_overlap import dependency_blocker
 
     def parent(number):
         if number not in by_number:
@@ -645,7 +635,7 @@ def _list_open_github_issues(env: StartReadyEnv, *, issue_cache=None) -> list[di
         return by_number[number]
 
     for row in issues:
-        row['blocker'] = install_blocker(row, installed)
+        row['blocker'] = dependency_blocker(row)
         if READY_LABEL in row['labels']:
             row['priority'] = priority.resolve(row, env.repo_slug, parent)
     issues.sort(key=priority.key)
@@ -856,7 +846,6 @@ def _read_state_records(dir_fd: int, *, env: StartReadyEnv) -> list[dict[str, An
             or rec.get('schema') != RECORD_SCHEMA
             or rec.get('project') != env.project
             or rec.get('issue') != expected_issue
-            or rec.get('state') not in RECORD_STATES
             or not isinstance(rec.get('worktree'), str)
             or not rec['worktree'].startswith('/')
         ):
@@ -865,15 +854,14 @@ def _read_state_records(dir_fd: int, *, env: StartReadyEnv) -> list[dict[str, An
                 f'start-ready record {name} failed schema validation.',
                 {'record': name},
             )
-        pin = rec.get('code_dependency')
-        if (pin is not None or rec['state'] == 'sequenced') and (
-            not isinstance(pin, dict) or set(pin) != {'issue', 'head', 'tree'}
-            or type(pin['issue']) is not int or not 1 <= pin['issue'] <= 9_999_999
-            or pin['issue'] == expected_issue
-            or any(not isinstance(pin[key], str) or not re.fullmatch(r'[a-f0-9]{40}', pin[key])
-                   for key in ('head', 'tree'))
-        ):
-            raise StartReadyRefused('start_ready_state_unreadable', f'Invalid reviewed dependency in {name}.')
+        if rec.get('state') == 'sequenced':
+            continue
+        if rec.get('state') not in RECORD_STATES:
+            raise StartReadyRefused(
+                'start_ready_state_unreadable',
+                f'start-ready record {name} failed schema validation.',
+                {'record': name},
+            )
         records.append(rec)
     return records
 
@@ -1157,12 +1145,10 @@ _HELD_NON_START_CODES = frozenset({
     'issue_held',
     'issue_overlap',
     'issue_blocked',
-    'issue_sequence',
 })
 
 _UNRESOLVED_BLOCKER_CODES = {
     'issue dependencies unavailable': 'issue_dependencies_unavailable',
-    'installed release evidence unavailable': 'installed_release_evidence_unavailable',
 }
 
 
@@ -1688,7 +1674,7 @@ def _record_is_live(
     state = rec['state']
     if state in ('reserved', 'unknown'):
         return True
-    if state in ('failed_no_effect', 'sequenced'):
+    if state == 'failed_no_effect':
         return False
     # state == 'launched'
     if rec['issue'] in open_by_issue:
@@ -1983,7 +1969,6 @@ PRESSURE_REFUSALS = frozenset({
     'pressure_workload_memory_full',
     'pressure_workload_io_full',
     'pressure_state_unreadable',
-    'pressure_calibration_unreadable',
 })
 PREPARED_REFUSALS = MEMORY_REFUSALS | PRESSURE_REFUSALS | {
     'window_frozen', 'window_unreadable',
@@ -2033,8 +2018,6 @@ def _check_pressure(env, *, dir_fd=None, policy=None, read_only=False):
         writer = _write_state_json if (dir_fd is not None and not read_only) else None
         result = admission.observe_pressure(
             fd, owner_uid,
-            calibration_path=env.resolved_calibration_path(),
-            host=env.current_host(),
             boot_id=env.current_boot_id(),
             policy=policy,
             write=writer,
@@ -2058,11 +2041,6 @@ def _check_pressure(env, *, dir_fd=None, policy=None, read_only=False):
             refusal['code'],
             f"Delivery pressure hold active ({refusal['code']}: {refusal['observed']}% >= {refusal['limit']}%).",
             dict(refusal),
-        )
-    if not result.get('calibration_available', True):
-        raise StartReadyRefused(
-            'pressure_calibration_unreadable',
-            'Delivery pressure calibration record is unreadable or unsafe.',
         )
     return result
 
@@ -2405,11 +2383,8 @@ def _unready_issues_with_completeness(env):
     seated = _seated_issue_reasons(env, inspect_nums, local_run_records=True) if inspect_nums else {}
     incomplete = any(row['number'] not in seated for row in incomplete_candidates)
     items = [
-        *({'number': row['number'], 'title': issue_display_name(row['number'], row['title'])}
-          for row in candidates if row['number'] not in seated),
-        *({'number': row['number'], 'title': issue_display_name(row['number'], row['title']),
-           'blocker': row['blocker']} for row in rows
-          if str(row.get('blocker', '')).startswith('closed blocker #')),
+        {'number': row['number'], 'title': issue_display_name(row['number'], row['title'])}
+        for row in candidates if row['number'] not in seated
     ]
     return items, incomplete
 
@@ -2619,10 +2594,9 @@ def run_waits(*, env: StartReadyEnv | None = None):
         return 3, {'ok': False, 'refused': True, 'code': exc.code, 'message': exc.message}
 
 
-def run_start_issue(issue_number: int, *, env: StartReadyEnv | None = None,
-                    after: int | None = None) -> tuple[int, dict[str, Any]]:
+def run_start_issue(issue_number: int, *, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any]]:
     """Run lead-only guarded start for one explicit ready GitHub issue."""
-    return _run_start_issue(issue_number, env if env is not None else StartReadyEnv(), after=after)
+    return _run_start_issue(issue_number, env if env is not None else StartReadyEnv())
 
 
 def reserve_watch_issue(issue_number: int, lead_run: str, *,
@@ -2774,11 +2748,8 @@ def evaluate_watch_queue_state(lead_run: str, *, env: StartReadyEnv | None = Non
                 env, active_records, pod_rows, open_by_issue,
                 live_terminals if need_terminals else None, restart_records_map.values(),
             )
-            dependencies = {record['issue']: record['code_dependency'] for record in records
-                            if record.get('code_dependency')}
             issue_row, _, eligible_numbers, unresolved, held_prepared = _watch_start_offer_detail(
                 open_issues, open_by_issue, active_records, live_terminals, env, lead_run,
-                dependencies=dependencies,
             )
             eligible_count = len(eligible_numbers) if eligible_numbers else (1 if issue_row is not None else 0)
             unresolved_reason = unresolved[0][1] if unresolved else None
@@ -2896,7 +2867,7 @@ class _OverlapCheckUnavailable(ValueError):
         self.code = code
 
 
-def _start_overlap(env, row, *, load_tasks, after=None, own_worktree=None, raise_unavailable=False):
+def _start_overlap(env, row, *, load_tasks, own_worktree=None, raise_unavailable=False):
     import ce_work_overlap as overlap
 
     if env.project != overlap.PROJECT:
@@ -2915,35 +2886,7 @@ def _start_overlap(env, row, *, load_tasks, after=None, own_worktree=None, raise
         return str(exc)
     parent = env.resolved_worktrees_root() / env.project
     tasks = (task for task in loaded if parent / task.task != own_worktree)
-    return overlap.start_conflict(paths, tasks, sequenced_after=after)
-
-
-class _DependencyCheckUnavailable(ValueError):
-    """Raised when a recorded --after reviewed-dependency check could not be read/verified."""
-
-    def __init__(self, message: str, *, code: str = 'reviewed_dependency_unavailable'):
-        super().__init__(message)
-        self.code = code
-
-
-def _reviewed_dependency(env, number):
-    from ce_work_overlap import reviewed_dependency
-
-    try:
-        return reviewed_dependency(number, env=env)
-    except (OSError, ValueError) as exc:
-        raise _DependencyCheckUnavailable(str(exc)) from None
-
-
-def _reviewed_start_base(env, pin, issues):
-    if pin is None:
-        return DEFAULT_BASE_BRANCH
-    predecessor = pin['issue']
-    if not any(row['number'] == predecessor for row in issues):
-        raise ValueError(f'Code dependency #{predecessor} is no longer open.')
-    if _reviewed_dependency(env, predecessor) != pin:
-        raise ValueError(f'The exact reviewed head for #{predecessor} changed. Record the sequence again.')
-    return pin['head']
+    return overlap.start_conflict(paths, tasks)
 
 
 def _watch_unresolved_reason(row, open_by_issue, active_issues, env, *, prepared=False):
@@ -2962,7 +2905,7 @@ def _watch_unresolved_reason(row, open_by_issue, active_issues, env, *, prepared
     return None
 
 
-def _watch_candidate_analysis(issues, open_by_issue, active_records, env, dependencies=None):
+def _watch_candidate_analysis(issues, open_by_issue, active_records, env):
     """Return `(eligible_rows, unresolved)` separating genuinely eligible candidates from missing-proof ones."""
     active = {record['issue'] for record in active_records}
     tasks = _overlap_loader(env, issues)
@@ -2979,17 +2922,8 @@ def _watch_candidate_analysis(issues, open_by_issue, active_records, env, depend
     for row in raw_eligible:
         if row['number'] in seated:
             continue
-        pin = (dependencies or {}).get(row['number'])
         try:
-            _reviewed_start_base(env, pin, issues)
-        except _DependencyCheckUnavailable as exc:
-            unresolved.append((row['number'], exc.code))
-            continue
-        except ValueError:
-            continue
-        try:
-            conflict = _start_overlap(env, row, load_tasks=tasks, after=pin['issue'] if pin else None,
-                                      raise_unavailable=True)
+            conflict = _start_overlap(env, row, load_tasks=tasks, raise_unavailable=True)
         except _OverlapCheckUnavailable as exc:
             unresolved.append((row['number'], exc.code))
             continue
@@ -2998,17 +2932,17 @@ def _watch_candidate_analysis(issues, open_by_issue, active_records, env, depend
     return eligible_rows, unresolved
 
 
-def _watch_candidate(issues, open_by_issue, active_records, env, dependencies=None):
-    eligible_rows, _ = _watch_candidate_analysis(issues, open_by_issue, active_records, env, dependencies)
+def _watch_candidate(issues, open_by_issue, active_records, env):
+    eligible_rows, _ = _watch_candidate_analysis(issues, open_by_issue, active_records, env)
     return eligible_rows[0] if eligible_rows else None
 
 
 def _watch_start_offer_detail(issues, open_by_issue, active_records, live_terminals, env, lead_run, *,
-                              dependencies=None, skip=()):
+                              skip=()):
     """Rank eligible starts in both Watch paths and return `(chosen, pending, eligible_numbers, unresolved, held_prepared)`.
 
-    `skip` names jobs that no new start may choose. `issues` stays whole: the overlap and dependency checks read them too."""
-    fresh_rows, unresolved = _watch_candidate_analysis(issues, open_by_issue, active_records, env, dependencies)
+    `skip` names jobs that no new start may choose. `issues` stays whole: the overlap check reads them too."""
+    fresh_rows, unresolved = _watch_candidate_analysis(issues, open_by_issue, active_records, env)
     fresh_rows = [row for row in fresh_rows if f"issue-{row['number']}" not in skip]
     chosen = fresh_rows[0] if fresh_rows else None
     eligible_numbers = {row['number'] for row in fresh_rows}
@@ -3032,28 +2966,8 @@ def _watch_start_offer_detail(issues, open_by_issue, active_records, live_termin
             if (unres := _watch_unresolved_reason(item, open_by_issue, (), env, prepared=True)) is not None:
                 unresolved.append((number, unres))
             continue
-        pin = (dependencies or {}).get(number)
         try:
-            _reviewed_start_base(env, pin, issues)
-            if pin:
-                from ce_work_overlap import _git
-
-                try:
-                    head = _git(path, 'rev-parse', 'HEAD').strip()
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    raise _DependencyCheckUnavailable(
-                        f'Could not verify prepared worktree HEAD for #{number}: {exc}',
-                        code='dependency_worktree_unavailable',
-                    ) from None
-                if head != pin['head']:
-                    continue
-        except _DependencyCheckUnavailable as exc:
-            unresolved.append((number, exc.code))
-            continue
-        except ValueError:
-            continue
-        try:
-            conflict = _start_overlap(env, item, load_tasks=tasks, after=pin['issue'] if pin else None,
+            conflict = _start_overlap(env, item, load_tasks=tasks,
                                       own_worktree=path, raise_unavailable=True)
         except _OverlapCheckUnavailable as exc:
             unresolved.append((number, exc.code))
@@ -3078,11 +2992,10 @@ def _watch_start_offer_detail(issues, open_by_issue, active_records, live_termin
 
 
 def _watch_start_offer(issues, open_by_issue, active_records, live_terminals, env, lead_run, *,
-                       dependencies=None, skip=()):
+                       skip=()):
     """Rank eligible starts in both Watch paths."""
     chosen, pending, _, _, _ = _watch_start_offer_detail(
-        issues, open_by_issue, active_records, live_terminals, env, lead_run,
-        dependencies=dependencies, skip=skip,
+        issues, open_by_issue, active_records, live_terminals, env, lead_run, skip=skip,
     )
     return chosen, pending
 
@@ -3295,22 +3208,11 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             _check_prepared_route(env, route, _read_pod_config(env))
             _check_memory(env)
             _check_pressure(env, dir_fd=fd)
-            if pin := record.get('code_dependency'):
-                pin_issues = _list_open_github_issues(env)
-                if _reviewed_start_base(env, pin, pin_issues) != pin['head']:
-                    attempt.response = dict(fail)
-                    return attempt.response
             issues = _list_open_github_issues(env)
             row = next((item for item in issues if item['number'] == issue), None)
             if row is None or row.get('blocker') or hold_or_wait_labels(row['labels']) or READY_LABEL not in row['labels']:
                 attempt.response = dict(fail)
                 return attempt.response
-            if pin := record.get('code_dependency'):
-                from ce_work_overlap import _git
-
-                if _git(path, 'rev-parse', 'HEAD').strip() != pin['head']:
-                    attempt.response = dict(fail)
-                    return attempt.response
             _fresh_issue_tier(row, env.project, reserved=recorded_tier)
             record.update(prompt_attempted=True, detail='Watch prompt submission is unconfirmed.')
             _write_state_record(fd, issue, record)
@@ -3346,7 +3248,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
 
 def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                      reservation_lead=_CALLING_SEAT, prepare=False,
-                     after: int | None = None, external_handoff_hops=None,
+                     external_handoff_hops=None,
                      include_queue_state: bool = False, seen=(), skip=()) -> tuple[int, dict[str, Any]]:
     import ce_coordinator_launch as launch
     import ce_quota_handoff as qh
@@ -3385,7 +3287,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     {'issue': issue_number},
                 )
             label_set = set(issue_row['labels']) if issue_row is not None else set()
-            if not prepare and READY_LABEL not in label_set and after is None:
+            if not prepare and READY_LABEL not in label_set:
                 raise StartReadyRefused(
                     'issue_not_ready',
                     f'GitHub issue #{issue_number} is missing the required {READY_LABEL!r} label.',
@@ -3487,11 +3389,9 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             attempt.proved_slots = True
             pending = None
             if prepare:
-                dependencies = {record['issue']: record['code_dependency'] for record in records
-                                if record.get('code_dependency')}
                 issue_row, pending, filtered_eligible, unresolved, held_prepared = _watch_start_offer_detail(
                     open_issues, open_by_issue, active_records, live_terminals, env, lead_run,
-                    dependencies=dependencies, skip=skip,
+                    skip=skip,
                 )
                 attempt.eligible = set(filtered_eligible)
                 attempt.journal_eligible = (
@@ -3531,30 +3431,10 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     return 0, attempt.response
                 issue_number = issue_row['number']
                 attempt.candidate = issue_number
-            pin = next((record.get('code_dependency') for record in records if record['issue'] == issue_number), None)
-            if after is not None:
-                try:
-                    if after == issue_number or not any(row['number'] == after for row in open_issues):
-                        raise ValueError(f'A distinct open issue is required for the code dependency #{after}.')
-                    pin = _reviewed_dependency(env, after)
-                except ValueError as exc:
-                    raise StartReadyRefused('issue_sequence', str(exc)) from None
-                _write_state_record(state_dir_fd, issue_number, {
-                    'schema': RECORD_SCHEMA, 'project': env.project, 'issue': issue_number,
-                    'state': 'sequenced', 'code_dependency': pin,
-                    'worktree': str(env.resolved_worktrees_root() / env.project / f'issue-{issue_number}'),
-                })
-                if READY_LABEL not in label_set:
-                    return 0, {'ok': True, 'state': 'sequenced', 'issue': issue_number,
-                               'dependency': after, 'head': pin['head']}
             if issue_row.get('blocker') or issue_row.get('priority') == 'unknown':
                 reason = issue_row.get('blocker') or 'priority unavailable'
                 raise StartReadyRefused('issue_blocked', f'GitHub issue #{issue_number}: {reason}.')
-            try:
-                base = _reviewed_start_base(env, pin, open_issues)
-            except ValueError as exc:
-                raise StartReadyRefused('issue_sequence', str(exc)) from None
-            if conflict := _start_overlap(env, issue_row, after=pin['issue'] if pin else None,
+            if conflict := _start_overlap(env, issue_row,
                                           load_tasks=_overlap_loader(env, open_issues),
                                           own_worktree=pathlib.Path(pending['worktree']) if pending else None):
                 raise StartReadyRefused('issue_overlap', f'GitHub issue #{issue_number}: {conflict}.')
@@ -3648,7 +3528,6 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 'terminal_handle': None,
                 'incarnation_id': None,
                 'lead_run': lead_run,
-                **({'code_dependency': pin} if pin else {}),
             }
             if reserve_only:
                 record['source'] = 'watch'
@@ -3669,8 +3548,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
 
             if prepare:
                 try:
-                    _add_watch_worktree(task_slug, worktree_path, display_name=worktree_display,
-                                        **({'base': base} if pin else {}))
+                    _add_watch_worktree(task_slug, worktree_path, display_name=worktree_display)
                     add_rc, add_out, add_err = 0, '', ''
                 except (OSError, ValueError, subprocess.SubprocessError, launch.Refused) as exc:
                     add_rc, add_out, add_err = 1, '', type(exc).__name__
@@ -3678,10 +3556,9 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 add_rc, add_out, add_err = env.exec(
                     [
                         'omctl', 'tasks', 'add',
-                        env.project, task_slug, base,
+                        env.project, task_slug, DEFAULT_BASE_BRANCH,
                         '--branch-prefix', 'orca',
                         '--display-name', worktree_display,
-                        *(['--after', str(pin['issue'])] if pin else []),
                         'apply',
                     ],
                     timeout=60,
@@ -3893,9 +3770,6 @@ def render_text(result: dict[str, Any]) -> str:
     """Stable, deterministic human-readable output for `omctl tasks start-ready`."""
     if result.get('refused'):
         return f"Refused ({result.get('code', 'refused')}): {result.get('message', '')}"
-    if result.get('state') == 'sequenced':
-        return (f"Recorded #{result['issue']} after reviewed #{result['dependency']} at {result['head']}. "
-                "Watch can start it once it is ready.")
     if result.get('waits_view'):
         from ce_telegram_relay import format_china_time
 
@@ -4047,18 +3921,14 @@ def main(argv: list[str] | None = None, *, env: StartReadyEnv | None = None) -> 
             return 2
         return _window_command(env or StartReadyEnv(), *tokens)
 
-    sequence = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-    sequence.add_argument('--after', type=int, action='append')
-    sequence.add_argument('--waits', action='count', default=0)
+    waits_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    waits_parser.add_argument('--waits', action='count', default=0)
     try:
-        options, rest = sequence.parse_known_args(tokens)
+        options, rest = waits_parser.parse_known_args(tokens)
     except argparse.ArgumentError as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 2
     mode, issue_number, err = parse_args(rest)
-    after = options.after or []
-    if after and (len(after) != 1 or mode != 'start' or not 1 <= after[0] <= 9_999_999):
-        err = '--after accepts one positive issue number with --issue.'
     if options.waits and (options.waits != 1 or mode != 'dry_run'):
         err = '--waits is available only with --dry-run.'
     if err is not None:
@@ -4070,7 +3940,7 @@ def main(argv: list[str] | None = None, *, env: StartReadyEnv | None = None) -> 
         code, result = run_dry_run(env=env)
     else:
         assert issue_number is not None
-        code, result = run_start_issue(issue_number, env=env, **({'after': after[0]} if after else {}))
+        code, result = run_start_issue(issue_number, env=env)
     stream = sys.stderr if code >= 2 else sys.stdout
     print(render_text(result), file=stream)
     return code
