@@ -703,16 +703,16 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
         from ce_ci_plan import release_focus_modules
 
         (self.tests / 'test_orders.py').write_text("import ce_orders\n")
-        (self.tests / 'test_carton_marks.py').write_text("import test_orders as fixture\n")
-        (self.tests / 'test_shipment.py').write_text("import test_carton_marks as fixture\n")
+        (self.tests / 'test_item_tags.py').write_text("import test_orders as fixture\n")
+        (self.tests / 'test_shipment.py').write_text("import test_item_tags as fixture\n")
         paths = ['kit/lib/ce_orders.py']
         wide = release_focus_modules(self.root, paths)
         self.assertIn('test_orders', wide)
-        self.assertIn('test_carton_marks', wide)
+        self.assertIn('test_item_tags', wide)
         self.assertIn('test_shipment', wide)
         narrow = release_focus_modules(self.root, paths, narrow=True)
         self.assertIn('test_orders', narrow)
-        self.assertNotIn('test_carton_marks', narrow)
+        self.assertNotIn('test_item_tags', narrow)
         self.assertNotIn('test_shipment', narrow)
 
 
@@ -781,10 +781,23 @@ class DeliveryPolicyTests(unittest.TestCase):
             self.assertEqual(ce_release.installed_pod_capacity_drift(), 'Effective Pod configuration unavailable')
 
     def test_guide_numbers_match_the_policy_and_no_github_workflow_exists(self):
+        import yaml
         from ce_delivery_policy import read_policy
 
         policy = read_policy()
-        self.assertFalse((ROOT / '.github/workflows').exists(), 'forge runs no tests on GitHub')
+        workflows = ROOT / '.github/workflows'
+        names = {p.name for p in workflows.glob('*.y*ml')}
+        self.assertTrue({'main.yml', 'pr.yml'} <= names, names)
+        self.assertEqual(names - {'main.yml', 'pr.yml', 'cut-release.yml', 'ship-release.yml'}, set(), names)
+        main_wf = yaml.safe_load((workflows / 'main.yml').read_text())
+        pr_wf = yaml.safe_load((workflows / 'pr.yml').read_text())
+        self.assertEqual(main_wf.get('permissions'), {'contents': 'read'})
+        self.assertEqual(pr_wf.get('permissions'), {'contents': 'read'})
+        self.assertIs(main_wf.get('concurrency', {}).get('cancel-in-progress'), False)
+        self.assertIn('[1,2,3,4,5,6,7,8]', str(main_wf['jobs']['tests']['strategy']['matrix']['part']))
+        self.assertIn("'--jobs', '4'", (workflows / 'main.yml').read_text())
+        self.assertEqual(pr_wf['jobs']['checks'].get('uses'), './.github/workflows/main.yml')
+        self.assertEqual(pr_wf['jobs']['verify'].get('name'), 'PR checks passed')
         reserve = policy['min_free_build_slots']
         pod_caps = '/'.join(str(policy[f'pod_{kind}_cap']) for kind in ('total', 'build', 'review'))
         phrases = {
@@ -936,6 +949,48 @@ class ParallelSuiteTests(unittest.TestCase):
                 self.assertEqual(result['failed_tests'], [f'{module}.Example.test_leaves_a_thread'])
                 self.assertIn('could not exit', result['output'])
                 self.assertIn('in left_behind', result['output'])
+
+    def test_in_test_timeout_keeps_worker_unreaped_through_tree_cleanup_and_reports_timeout(self):
+        runner = tool('run-tests')
+        with tempfile.TemporaryDirectory() as directory:
+            marker = os.path.join(directory, 'child-pid')
+            (pathlib.Path(directory) / 'test_timeout_fixture.py').write_text(
+                'import os, signal, subprocess, sys, time, unittest\n'
+                'class Example(unittest.TestCase):\n'
+                '    def test_hangs_and_exits_on_usr1(self):\n'
+                '        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                '        signal.signal(signal.SIGUSR1, lambda *_: os._exit(0))\n'
+                f'        with open({marker!r}, "w") as f: f.write(str(child.pid))\n'
+                '        time.sleep(60)\n'
+            )
+            seen_states = []
+            real_kill = runner.kill_worker_tree
+
+            def spy_kill(pid, known):
+                # Leader must still be unreaped (present in /proc/<pid>/stat as zombie or running) when kill runs.
+                seen_states.append(os.path.exists(f'/proc/{pid}/stat'))
+                return real_kill(pid, known)
+
+            with patch.object(runner, 'kill_worker_tree', side_effect=spy_kill), \
+                    patch.dict(os.environ, {'PYTHONPATH': directory, runner.UNIT_TIMEOUT_ENV: '1.5'}):
+                result = runner.run_unit(('test_timeout_fixture', ['test_timeout_fixture'], 0.1))
+            self.assertEqual(result['code'], 1)
+            self.assertTrue(result['timed_out'])
+            self.assertIn('timed out', result['output'])
+            self.assertNotIn('memory cap exceeded', result['output'])
+            self.assertEqual(seen_states, [True])
+            self.assertTrue(os.path.exists(marker), 'fixture must spawn child and arm SIGUSR1 before timeout')
+            child_pid = int(pathlib.Path(marker).read_text().strip())
+            deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.02)
+            self.assertFalse(alive, f'child process {child_pid} must be killed during timeout tree cleanup')
 
     def test_the_sleeping_clock_stands_still_while_the_code_works(self):
         import asyncio
@@ -1828,20 +1883,23 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
 
     def test_no_output_makes_a_failed_static_check_green(self):
         texts = ('', 'tail', '0', 'exit=0', '\N{SUPERSCRIPT TWO}', 'two\n\nlines\n')
-        cases = [(text, 7) for text in texts] + [('tail', 0), ('7', 0), ('exit=7', 0), ('two\n\nlines\n', 0)]
-        checks = self.static_stubs(f'text, code = {cases!r}[number]\nsys.stdout.buffer.write(text.encode())\n'
-                                   'sys.stdout.flush()\nos._exit(code)\n')
-        self.assertEqual(len(checks), len(cases))
-        proc = self.start('static')
-        out, err = proc.communicate(timeout=60)
-        self.assertEqual(proc.returncode, 7, err)
         commands = re.findall(r"^  '([^']+)'$", (ROOT / 'tests/run.sh').read_text().split('STATIC_CHECKS=(', 1)[1], re.M)
-        expected = ''
-        for command in commands[:len(cases)]:
-            text, code = cases[checks.index(command.split('.py')[0])]
-            expected += text if not text or text.endswith('\n') else text + '\n'
-            expected += f'FAIL  static check {command} (exit 7)\n' if code else ''
-        self.assertEqual(out, expected)
+        for successes in (('tail', '7'), ('exit=7', 'two\n\nlines\n')):
+            with self.subTest(successes=successes):
+                cases = [(text, 7) for text in texts] + [(text, 0) for text in successes]
+                cases.extend([('', 0)] * (len(commands) - len(cases)))
+                checks = self.static_stubs(f'text, code = {cases!r}[number]\nsys.stdout.buffer.write(text.encode())\n'
+                                           'sys.stdout.flush()\nos._exit(code)\n')
+                self.assertEqual(len(checks), len(cases))
+                proc = self.start('static')
+                out, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 7, err)
+                expected = ''
+                for command in commands:
+                    text, code = cases[checks.index(command.split('.py')[0])]
+                    expected += text if not text or text.endswith('\n') else text + '\n'
+                    expected += f'FAIL  static check {command} (exit 7)\n' if code else ''
+                self.assertEqual(out, expected)
 
     @unittest.skipUnless(shutil.which('flock'), 'flock is not installed')
     def test_whole_suite_modes_wait_for_the_lock_then_run(self):

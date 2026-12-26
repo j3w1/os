@@ -313,6 +313,23 @@ class LaunchLayerMcpScopingTests(unittest.TestCase):
         )
         self.assertEqual(agy_mcp_env['CE_BROWSER_SCOPE'], 'full')
 
+    def test_allowed_argv_accepts_all_four_codex_forms_and_rejects_wrong_flag(self):
+        base = [
+            '/fixture/codex', '--model', 'gpt-6.2-sol', '--config', 'model_reasoning_effort="high"',
+            '--config', 'tui.status_line=' + json.dumps(launch.FOOTER),
+        ]
+        session_id = '11111111-2222-3333-4444-555555555555'
+        start_with_flags = [*base, *launch.CODEX_NO_MCP_FLAGS]
+        resume_no_flags = ['/fixture/codex', 'resume', session_id, *base[1:]]
+        resume_with_flags = ['/fixture/codex', 'resume', session_id, *base[1:], *launch.CODEX_NO_MCP_FLAGS]
+        self.assertTrue(launch.allowed_argv(base))
+        self.assertTrue(launch.allowed_argv(start_with_flags))
+        self.assertTrue(launch.allowed_argv(resume_no_flags))
+        self.assertTrue(launch.allowed_argv(resume_with_flags))
+        wrong = ('--config', 'mcp_servers.other.enabled=false')
+        self.assertFalse(launch.allowed_argv([*base, *wrong]))
+        self.assertFalse(launch.allowed_argv(['/fixture/codex', 'resume', session_id, *base[1:], *wrong]))
+
 
 class QuotaHandoffTests(unittest.TestCase):
     NOW = 1_790_000_000.0

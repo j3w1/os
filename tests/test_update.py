@@ -11,6 +11,7 @@ import zipfile
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
+import support
 from support import ROOT
 import ce_install
 import ce_kit

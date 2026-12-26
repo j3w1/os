@@ -36,7 +36,7 @@ class FoldControlTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         config = Config(state=root, home=root, phone=True,
-                        fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111'))
+                        fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111'))
         self.owner = actor('owner', 'owner')
         self.fold_agent = actor('fold-agent')
         self.peer = SimpleNamespace(check=Mock())
@@ -109,7 +109,7 @@ class FoldControlTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.control('stop_agents', peer=SimpleNamespace(check=Mock(side_effect=ValueError)),
                                         phone=FOLD)
             self.assertEqual(denied['code'], 'peer_changed')
-            for fields in ({'phone': 'phone'}, {'phone': DEV_PHONE}, {'phone': None}, {'target': FOLD}):
+            for fields in ({'phone': 'Phone'}, {'phone': DEV_PHONE}, {'phone': None}, {'target': FOLD}):
                 self.assertFalse((await self.control('stop_agents', **fields))['ok'])
             self.assertFalse((await self.control('takeover', phone=FOLD))['ok'])
             self.assertFalse(connect.done())

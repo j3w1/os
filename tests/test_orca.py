@@ -311,16 +311,16 @@ class NativeMobilePairTests(unittest.TestCase):
         def command(argv, **kwargs):
             calls.append((argv, kwargs))
             if argv[0] == 'tailscale':
-                return subprocess.CompletedProcess(argv, 0, '198.51.100.39\n', 'Warning: fixture warning\n')
+                return subprocess.CompletedProcess(argv, 0, '100.64.0.39\n', 'Warning: fixture warning\n')
             return subprocess.CompletedProcess(argv, 0, json.dumps(offer))
         with patch.object(orca, 'require_host'), patch('ce_auth_heal.require_owner_terminal'), \
                 patch.object(orca.subprocess, 'run', side_effect=command), \
-                patch.object(orca, 'capture', return_value=(0, '198.51.100.39\nWarning: fixture warning')), \
+                patch.object(orca, 'capture', return_value=(0, '100.64.0.39\nWarning: fixture warning')), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(orca.main(['pair', '--mobile']), 0)
         self.assertEqual(calls[0], (['tailscale', 'ip', '-4'], dict(check=False, text=True, timeout=20,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)))
-        self.assertEqual(calls[1][0][calls[1][0].index('--address') + 1], '198.51.100.39')
+        self.assertEqual(calls[1][0][calls[1][0].index('--address') + 1], '100.64.0.39')
         self.assertNotIn('Warning', output.getvalue())
 
     def test_exit_127_address_capture_refuses_without_a_native_offer(self):
@@ -344,10 +344,10 @@ class NativeMobilePairTests(unittest.TestCase):
         with patch('ce_auth_heal.require_owner_terminal') as guard, \
                 patch.object(orca, 'require_host'), \
                 patch.object(orca.subprocess, 'run', side_effect=[
-                    subprocess.CompletedProcess([], 0, '198.51.100.39\n'),
+                    subprocess.CompletedProcess([], 0, '100.64.0.39\n'),
                     subprocess.CompletedProcess([], 0, json.dumps(offer))]) as native, \
                 patch.object(orca, 'echo') as echo, patch.object(orca, 'atomic') as atomic, \
-                patch.object(orca, 'capture', return_value=(0, '198.51.100.39')) as capture, \
+                patch.object(orca, 'capture', return_value=(0, '100.64.0.39')) as capture, \
                 patch.object(orca, 'latest_ready') as ready, \
                 patch.object(orca, 'activate_now') as activate, \
                 contextlib.redirect_stdout(io.StringIO()) as out, \
@@ -358,7 +358,7 @@ class NativeMobilePairTests(unittest.TestCase):
             call(['tailscale', 'ip', '-4'], check=False, text=True, timeout=20,
                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL),
             call([str(orca.HOME / '.config/orca/cli/bin/orca'), 'pair', '--mobile',
-             '--address', '198.51.100.39', '--environment', 'local', '--json'],
+             '--address', '100.64.0.39', '--environment', 'local', '--json'],
             check=False, text=True, timeout=60, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)])
         self.assertEqual(native.call_count, 2)
@@ -375,9 +375,9 @@ class NativeMobilePairTests(unittest.TestCase):
     def test_unreadable_or_non_tailnet_address_refuses_before_native_offer(self):
         import subprocess
         from ce_dev.model import Refused
-        for result in ((1, '198.51.100.39'), (0, ''), (0, 'unreadable'), (0, '192.0.2.20'),
+        for result in ((1, '100.64.0.39'), (0, ''), (0, 'unreadable'), (0, '192.0.2.20'),
                        (0, '100.1.2.3'), (0, 'fd7a:115c:a1e0::1'),
-                       (0, '198.51.100.39\n198.51.100.40'), OSError('address read failed')):
+                       (0, '100.64.0.39\n100.64.0.40'), OSError('address read failed')):
             with self.subTest(result=result), patch.object(orca, 'require_host'), \
                     patch('ce_auth_heal.require_owner_terminal'), \
                     patch.object(orca.subprocess, 'run', **(
@@ -413,9 +413,9 @@ class NativeMobilePairTests(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), \
                     patch.object(orca, 'require_host'), patch('ce_auth_heal.require_owner_terminal'), \
-                    patch.object(orca, 'capture', return_value=(0, '198.51.100.39')), \
+                    patch.object(orca, 'capture', return_value=(0, '100.64.0.39')), \
                     patch.object(orca.subprocess, 'run', side_effect=[
-                        subprocess.CompletedProcess([], 0, '198.51.100.39\n'), failure]), \
+                        subprocess.CompletedProcess([], 0, '100.64.0.39\n'), failure]), \
                     contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 with self.assertRaises(ValueError) as caught:

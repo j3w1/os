@@ -461,7 +461,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_doctl_context_and_active_status_without_email_or_team(self):
         self.assertEqual(self.probe('doctl', (0, 'default\nother\n', '')).state, reg.MISSING)
-        answer = self.probe('doctl', (0, 'default\nos (current)\n', ''),
+        answer = self.probe('doctl', (0, 'default\nexample (current)\n', ''),
                             (0, '[{"status":"active","email":"SENTINEL_TOKEN_63","team":{"name":"private"}}]', ''))
         self.assertEqual(answer.state, reg.AUTHENTICATED)
         self.assertEqual(answer.identity, 'example')

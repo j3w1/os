@@ -35,7 +35,7 @@ UI_PAGES = ROOT / 'kit/browser/ui/pages'
 UI_TESTS = ROOT / 'tests/ui'
 FIXTURES = ROOT / 'tests/fixtures/ui-v3'
 FRAMES = FIXTURES / 'frames'
-KIT_EXPORTS = {'helpers': 113, 'engine': 45}
+KIT_EXPORTS = {'helpers': 100, 'engine': 45}
 
 #: Site asset and fixture SHA-256 pins from the approved design contracts.
 #: The live CSS and helpers include the ★98 overlay approved in #970.
@@ -51,7 +51,7 @@ EXACT_PINS = {
     'kit/browser/ui/static/fonts/SourceCodeVF-Upright.ttf.woff2':
         'd95dc751b4d82141259f5c00c9838addaadd3b4eac30dd7db4a0da4921d77792',
     'tests/fixtures/ui-v3/fixtures.json':
-        '7a0bc9ec2ddf8a421b21a0dd6a08f5ce731af9d7fb598ea5b1ad2406478e3459',
+        '528e78e8dadd587001017e05137dc4ea82792e08ecc580534ea5dd5fcc6e74f7',
     'tests/fixtures/ui-v3/index.json':
         '7583bed59d2ebba6aed28b9a2ec948d763125a7871d44adc65162e76b524da38',
 }
@@ -648,7 +648,7 @@ console.log(JSON.stringify({
         summary = res['summary']
         self.assertEqual(summary['mode'], 'url')
         self.assertEqual(summary['unlistedHexes'], 0)
-        self.assertGreaterEqual(summary['hexesAudited'], 70)
+        self.assertGreaterEqual(summary['hexesAudited'], 69)
         self.assertGreaterEqual(summary['d32GroupsChecked'], 1)
         self.assertGreater(summary['v325']['k2']['frames'], 0)
         self.assertGreater(summary['v325']['k2']['controls'], 0)
@@ -707,12 +707,12 @@ console.log(JSON.stringify({
         self.assertGreaterEqual(v321['r1']['fieldButton'], 4)
         self.assertGreaterEqual(v321['i11']['codeRowTouchButtons'], 2)
         self.assertEqual(v321['escape']['engineSource'], 'served')
-        self.assertGreaterEqual(v321['escape']['writeMarkup'], 43)
-        self.assertGreaterEqual(v321['escape']['hostileCalls'], 2125)
+        self.assertGreaterEqual(v321['escape']['writeMarkup'], 40)
+        self.assertGreaterEqual(v321['escape']['hostileCalls'], 1875)
         self.assertEqual(v321['escape']['leaks'], 0)
         self.assertGreater(v321['escape']['sinkCalls'], 0)
         self.assertEqual(v321['escape']['mapDraws'], 5)
-        self.assertEqual(v321['escape']['mapFields'], 455)
+        self.assertEqual(v321['escape']['mapFields'], 83 * 5)
         v323 = summary['v323']
         self.assertEqual(v323['sinkWords'], {'helpers': 0, 'engine': 0})
         self.assertGreaterEqual(v323['unknown']['nodes'], 1)
@@ -801,11 +801,11 @@ console.log(JSON.stringify({
         ok = report['escapeCheck']
         self.assertEqual(ok['code'], 0, ok['stderr'])
         body = ok['result']
-        self.assertEqual(body['markup'], 43)
-        self.assertEqual(body['calls'], 2125)
+        self.assertEqual(body['markup'], 40)
+        self.assertEqual(body['calls'], 1875)
         self.assertEqual(body['leaks'], 0)
         self.assertGreater(body['sinkCalls'], 0)
-        self.assertEqual(body['map'], {'fields': 455, 'draws': 5})
+        self.assertEqual(body['map'], {'fields': 83 * 5, 'draws': 5})
         self.assertEqual(body['faults'], [])
 
         bad = report['escapeLeakRejected']

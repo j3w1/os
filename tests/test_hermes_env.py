@@ -397,17 +397,18 @@ class GoldenTests(unittest.TestCase):
     managed file holds exactly the route pins and the owner's preference block below (the 4.1.0
     rendering: preferences replaced the inert-job pins), which ship to everyone."""
 
-    MANAGED = {'off': ({}, '9a20f88a2e0b03e7974a79ef45963bd1eeb99583562fac6b13f907dc3f06d9c6'),
+    # The ownerless case is pinned by its exact delta from owner_off below.
+    MANAGED = {'off': ({}, None),
                'owner_off': ({'telegram_user_id': '123456789'},
-                             '2a5c5f860283bfa85f910ff8878d6d2278e7d6b1193c5b2c2b83604e5d96f553'),
-               'on': (ON, '702c2f217f95e2c8eb8c426b9d82004b4234ecdc2e8e8ca771f444d773a5026f'),
+                             'c83fa43fae5001d5002940d31e4d1940383a6da426e226ba30a3abceb9c8de64'),
+               'on': (ON, '9b87685a803144beb380d0a0c7c29ba4d7a0b468701e969734744e7515c94e3c'),
                'on_model': (dict(ON, model_id='gpt-5.5', effort='high'),
-                            'b51ee740ee2fcade46acfc2200f963ae4d798eb51ac03a19ba319f0f7c6d3ec0')}
+                            'e4e89f99750d1ad459201b27e866c0eddf25a924815da4d3d48ee8e7187e1e51')}
     ENV = {'off': 'da6faddc500cd5221c1f5101d7a62617ed871d464c5d8f9a3f20d1fa8077b8ab',
            'owner_off': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on_model': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb'}
-    UNIT = 'e7d7cb3163f663fe37cb9c5163b699a9e48854699fd6f3684284a6e1f9c9a504'
+    UNIT = '2a4777b54e3e2b58d001e4bf4685b398ba821bd153e92c948da9aaa7fef06a81'
     #: The only lines a pre-activation managed file gains: the route and inert-job pins.
     ROUTE_AND_INERT_CHUNKS = (
         "  # Any other base_url is the Codex route's proxy override, which would receive its OAuth token.\n"
@@ -460,10 +461,20 @@ class GoldenTests(unittest.TestCase):
             for admin in self.inactive_states():
                 with self.subTest(name=name, admin=admin):
                     text = hp.managed_text(TEMPLATE, settings, admin)
+                    if name == 'off':
+                        owner = hp.validate_settings(self.MANAGED['owner_off'][0])
+                        expected = hp.managed_text(TEMPLATE, owner, admin)
+                        allow = 'allow_from: ["123456789"]\n'
+                        home = ('  telegram:\n    home_channel: {"platform": "telegram", "chat_id": "123456789", '
+                                '"name": "Owner", "thread_id": null, "user_id": "123456789", "scope_id": null}\n')
+                        self.assertEqual(expected.count(allow), 2)
+                        self.assertEqual(expected.count(home), 1)
+                        self.assertEqual(text, expected.replace(allow, 'allow_from: []\n').replace(home, ''))
                     for chunk in self.ROUTE_AND_INERT_CHUNKS + (self.BROWSER_SERVER_CHUNK,):
                         self.assertEqual(text.count(chunk), 1)
                         text = text.replace(chunk, '')
-                    self.assertEqual(sha(text), digest)
+                    if name != 'off':
+                        self.assertEqual(sha(text), digest)
                     self.assertEqual(sha(hp.managed_env_text(settings)), self.ENV[name])
 
     def test_the_concierge_default_effort_changes_only_its_one_line(self):

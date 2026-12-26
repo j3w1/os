@@ -17,7 +17,7 @@ const { Engine } = require('../lib/engine');
 const PAGE = 'PAGECERT000000000000000000000001';
 const OTHER = 'PAGECERT000000000000000000000002';
 const OOPIF = 'IFRAMECERT0000000000000000000001';
-const LEAF = Buffer.from('synthetic leaf certificate for 192.0.2.60').toString('base64');
+const LEAF = Buffer.from('synthetic leaf certificate for 192.168.99.20').toString('base64');
 const CA = Buffer.from('synthetic issuer certificate').toString('base64');
 const NEW_LEAF = Buffer.from('another synthetic leaf certificate').toString('base64');
 const sha = b64 => crypto.createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex');
@@ -25,15 +25,15 @@ const sha = b64 => crypto.createHash('sha256').update(Buffer.from(b64, 'base64')
 function interstitialSecurity(leaf = LEAF, error = 'net::ERR_CERT_AUTHORITY_INVALID') {
   return { securityState: 'insecure', securityStateIssueIds: ['cert-missing-subject-alt-name'],
     certificateSecurityState: { protocol: 'TLS 1.3', keyExchange: '', cipher: 'AES_128_GCM', certificate: [leaf, CA],
-      subjectName: '192.0.2.60', issuer: 'synthetic', validFrom: 0, validTo: 1, certificateNetworkError: error,
+      subjectName: '192.168.99.20', issuer: 'synthetic', validFrom: 0, validTo: 1, certificateNetworkError: error,
       certificateHasWeakSignature: false, certificateHasSha1Signature: false, modernSSL: true, obsoleteSslProtocol: false,
       obsoleteSslKeyExchange: false, obsoleteSslCipher: false, obsoleteSslSignature: false } };
 }
 
 function world() {
   return [
-    { targetId: PAGE, url: 'https://192.0.2.60/', title: 'Privacy error',
-      frames: [{ id: PAGE, url: 'chrome-error://chromewebdata/', unreachableUrl: 'https://192.0.2.60/', securityOrigin: '://', loaderId: 'L-ERR' }],
+    { targetId: PAGE, url: 'https://192.168.99.20/', title: 'Privacy error',
+      frames: [{ id: PAGE, url: 'chrome-error://chromewebdata/', unreachableUrl: 'https://192.168.99.20/', securityOrigin: '://', loaderId: 'L-ERR' }],
       security: interstitialSecurity(), interstitial: { overridable: false, controller: true } },
     { targetId: OTHER, url: 'https://nas.lan:8443/', title: 'nas',
       frames: [
@@ -51,10 +51,10 @@ describe('certificate helpers', () => {
   test('the leaf digest is the SHA-256 of the DER, and only an https host is a ledger host', () => {
     assert.equal(leafSha256(LEAF), sha(LEAF));
     for (const bad of [undefined, '', 'not base64!', 7]) assert.equal(leafSha256(bad), null);
-    assert.equal(httpsHost('https://192.0.2.60:8443/x'), '192.0.2.60');
+    assert.equal(httpsHost('https://192.168.99.20:8443/x'), '192.168.99.20');
     assert.equal(httpsHost('https://[FD00::1]/'), 'fd00::1');
     assert.equal(httpsHost('https://NAS.lan/'), 'nas.lan');
-    for (const bad of ['http://192.0.2.60/', 'chrome-error://chromewebdata/', 'nonsense', undefined]) assert.equal(httpsHost(bad), null);
+    for (const bad of ['http://192.168.99.20/', 'chrome-error://chromewebdata/', 'nonsense', undefined]) assert.equal(httpsHost(bad), null);
   });
 });
 
@@ -244,7 +244,7 @@ describe('page.certificate and page.cert_proceed', () => {
 
   test('an interstitial: its host, error and leaf from Chromium, and whether it may proceed', async () => {
     const got = await w.engine.call('page.certificate', { target_id: PAGE });
-    assert.deepEqual(got, { target_id: PAGE, loader_id: 'L-ERR', interstitial: true, host: '192.0.2.60',
+    assert.deepEqual(got, { target_id: PAGE, loader_id: 'L-ERR', interstitial: true, host: '192.168.99.20',
       error: 'net::ERR_CERT_AUTHORITY_INVALID', leaf_sha256: sha(LEAF), chain_length: 2, overridable: false,
       certificate_error: true, document_verified: true });
     // Attachment now verifies pre-existing documents too. Let those concurrent reads release Security.
@@ -268,17 +268,17 @@ describe('page.certificate and page.cert_proceed', () => {
 
   test('proceed: only while Chromium lets it, for the same host and leaf; Chromium\'s own controller does it', async () => {
     const t = w.fake.targets.get(PAGE);
-    const proceed = (over = {}) => w.engine.rpc('page.cert_proceed', { target_id: PAGE, host: '192.0.2.60', sha256: sha(LEAF), ...over });
+    const proceed = (over = {}) => w.engine.rpc('page.cert_proceed', { target_id: PAGE, host: '192.168.99.20', sha256: sha(LEAF), ...over });
     assert.deepEqual((await proceed()).error.data, { refusal: 'not_overridable' });
     t.interstitial = { overridable: true, controller: true };
     assert.deepEqual((await proceed({ sha256: sha(NEW_LEAF) })).error.data, { refusal: 'certificate_changed' });
-    assert.deepEqual((await proceed({ host: '192.0.2.61' })).error.data, { refusal: 'host_changed' });
+    assert.deepEqual((await proceed({ host: '192.168.99.21' })).error.data, { refusal: 'host_changed' });
     assert.equal(t.proceeded || 0, 0, 'nothing proceeded on a refusal');
     t.security = interstitialSecurity(NEW_LEAF);
     assert.deepEqual((await proceed()).error.data, { refusal: 'certificate_changed' }, 'a changed certificate needs a new acceptance');
     t.security = interstitialSecurity();
-    assert.deepEqual(await w.engine.call('page.cert_proceed', { target_id: PAGE, host: '192.0.2.60', sha256: sha(LEAF) }),
-      { proceeded: true, host: '192.0.2.60', sha256: sha(LEAF), loader_id: 'L-ERR' });
+    assert.deepEqual(await w.engine.call('page.cert_proceed', { target_id: PAGE, host: '192.168.99.20', sha256: sha(LEAF) }),
+      { proceeded: true, host: '192.168.99.20', sha256: sha(LEAF), loader_id: 'L-ERR' });
     assert.equal(t.proceeded, 1);
     const sent = w.fake.sent('Runtime.evaluate').map(m => m.params.expression).filter(e => e.includes('proceed()'));
     assert.deepEqual(sent, ['/*ce:proceed*/ certificateErrorPageController.proceed()']);
@@ -287,7 +287,7 @@ describe('page.certificate and page.cert_proceed', () => {
     assert.equal(proceedCall.params.contextId, undefined, 'no reusable numeric context id');
     assert.deepEqual((await w.engine.rpc('page.cert_proceed', { target_id: OTHER, host: 'nas.lan', sha256: sha(LEAF) })).error.data,
       { refusal: 'not_interstitial' });
-    assert.equal((await w.engine.rpc('page.cert_proceed', { target_id: PAGE, host: '192.0.2.60', sha256: 'ABC' })).error.code, -32602);
+    assert.equal((await w.engine.rpc('page.cert_proceed', { target_id: PAGE, host: '192.168.99.20', sha256: 'ABC' })).error.code, -32602);
     t.interstitial = { overridable: false, controller: true };
     // Never a global override, for anyone.
     for (const method of ['Security.setIgnoreCertificateErrors', 'Security.setOverrideCertificateErrors', 'Security.handleCertificateError'])
@@ -332,17 +332,17 @@ describe('documents that load although their certificate has an error', () => {
     const fields = async () => (await w.engine.call('page.login_fields', { target_id: OTHER })).fields.map(f => f.certificate_error);
     assert.deepEqual(await fields(), [null], 'no response seen: unknown');
     const mark = w.engine.mark();
-    w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', remoteIPAddress: '192.0.2.68', url: 'https://nas.lan:8443/', securityState: 'insecure' });
+    w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', remoteIPAddress: '192.168.99.28', url: 'https://nas.lan:8443/', securityState: 'insecure' });
     const ev = await w.engine.waitEventAfter(mark, 'event.certificate', p => p.state === 'loaded');
     assert.deepEqual(ev.params, { state: 'loaded', target_id: OTHER, frame_id: OTHER, main_frame: true, loader_id: 'L-NAS',
-      host: 'nas.lan', error: null, leaf_sha256: sha(LEAF), remote_address: '192.0.2.68' });
+      host: 'nas.lan', error: null, leaf_sha256: sha(LEAF), remote_address: '192.168.99.28' });
     assert.deepEqual(await fields(), [true]);
     const field = (await w.engine.call('page.login_fields', { target_id: OTHER })).fields[0];
     assert.equal(field.certificate_state, 'error');
     assert.equal(field.leaf_sha256, sha(LEAF), 'the field carries its own document leaf');
     // A secure https document, and a plain http one, are no certificate error.
     const quiet = w.engine.mark();
-    w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', remoteIPAddress: '192.0.2.68', url: 'https://nas.lan:8443/', securityState: 'secure' });
+    w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', remoteIPAddress: '192.168.99.28', url: 'https://nas.lan:8443/', securityState: 'secure' });
     await until(async () => (await fields())[0] === false, 5000, 'the document to be secure');
     w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-HTTP', url: 'http://nas.lan/', securityState: 'insecure' });
     await new Promise(r => setTimeout(r, 200));
@@ -370,10 +370,10 @@ describe('documents that load although their certificate has an error', () => {
 describe('document certificate eligibility (B3/B4)', () => {
   test('unknown HTTPS follows all of the shared private-host ranges, mapped IPv4 included', () => {
     const pages = new Pages({});
-    for (const host of ['10.0.0.1', '172.16.0.1', '192.0.2.60', '169.254.0.1', '[fd00::5]', '[fe80::5]',
-      '[::ffff:192.0.2.60]', 'nas.lan', 'nas.local', 'nas.home.arpa'])
+    for (const host of ['10.0.0.1', '172.16.0.1', '192.168.99.20', '169.254.0.1', '[fd00::5]', '[fe80::5]',
+      '[::ffff:192.168.99.20]', 'nas.lan', 'nas.local', 'nas.home.arpa'])
       assert.throws(() => pages._fillCertificate({}, 'https://' + host), e => e.data.refusal === 'certificate_unknown');
-    for (const host of ['example.test', '198.51.100.16', '172.32.0.1', '[fc00::5]', 'localhost'])
+    for (const host of ['example.test', '100.64.0.16', '172.32.0.1', '[fc00::5]', 'localhost'])
       assert.doesNotThrow(() => pages._fillCertificate({}, 'https://' + host));
   });
   test('a response is pending synchronously, then pins its own leaf; failed lookups remain ineligible', async () => {
@@ -384,7 +384,7 @@ describe('document certificate eligibility (B3/B4)', () => {
     const session = { send: async method => method === 'Page.getFrameTree'
       ? { frameTree: { frame: { id: OTHER, loaderId: 'L-NAS' } } } : pending };
     const response = { type: 'Document', frameId: OTHER, loaderId: 'L-NAS',
-      response: { url: 'https://nas.lan/', securityState: 'insecure', remoteIPAddress: '192.0.2.60' } };
+      response: { url: 'https://nas.lan/', securityState: 'insecure', remoteIPAddress: '192.168.99.20' } };
     e._documentResponse(OTHER, response, session, OTHER, 'page');
     assert.deepEqual(e.certificateOf(OTHER, 'L-NAS'), { certificate_error: true, certificate_state: 'pending', leaf_sha256: null });
     resolveLeaf({ tableNames: [LEAF] });
@@ -430,13 +430,13 @@ describe('document certificate eligibility (B3/B4)', () => {
       w.fake.hooks['Network.getCertificate'] = () => ({ __noReply: true });
       await until(() => w.fake.sessionsFor(OTHER).some(s => s.network), 2000, 'the response watcher');
       w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', url: 'https://nas.lan:8443/',
-        remoteIPAddress: '192.0.2.60', securityState: 'insecure' });
+        remoteIPAddress: '192.168.99.20', securityState: 'insecure' });
       await until(async () => (await w.engine.call('page.login_fields', { target_id: OTHER })).fields[0].certificate_error === true,
         2000, 'the document response');
       await refused('certificate_pending', { certificate: { host: 'nas.lan', sha256: sha(LEAF) } });
       delete w.fake.hooks['Network.getCertificate'];
       w.fake.documentResponse(OTHER, { frameId: OTHER, loaderId: 'L-NAS', url: 'https://nas.lan:8443/',
-        remoteIPAddress: '192.0.2.60', securityState: 'insecure' });
+        remoteIPAddress: '192.168.99.20', securityState: 'insecure' });
       await until(async () => (await w.engine.call('page.login_fields', { target_id: OTHER })).fields[0].leaf_sha256 === sha(LEAF),
         2000, 'the resolved leaf');
       await refused('certificate_unaccepted');
