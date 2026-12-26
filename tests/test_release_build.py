@@ -10,11 +10,13 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT, tool
+import ce_settings
 import yaml
 
 build_release = tool('build-release')
@@ -1136,10 +1138,46 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 
 class RunTrialOrchestrationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixed = ce_settings.fallback_values()
+        self.accounts = {self.fixed['linux_user']: (1000, self.fixed['home'])}
+        migrated = hasattr(ce_settings, 'check_not_invented')
+        self.host = 'os-trial' if migrated else self.fixed['machine_name']
+        self.domain = 'trial.invalid' if migrated else self.fixed['domain']
+
+    def test_trial_seed_passes_the_real_settings_loader_for_both_archives(self):
+        example = (ROOT / 'settings.example.toml').read_bytes()
+        self.assertEqual(example.decode(), ce_settings.render_example())
+        with tempfile.TemporaryDirectory() as tmp:
+            for version in ('0.6.630', '0.6.631'):
+                archive = pathlib.Path(tmp) / f'os-{version}.tar.gz'
+                self._make_tiny_archive(archive, version, with_settings=True)
+                expected, raw = build_release._read_archive_settings(archive)
+                seed = pathlib.Path(tmp) / 'settings.toml'
+                seed.write_text(raw, encoding='utf-8')
+                seed.chmod(0o644)
+                data = ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                                        machine={'user_info': self.accounts.get})
+                self.assertEqual(expected['owner'], data['linux_user'])
+                self.assertEqual(expected['home'], data['home'])
+                self.assertEqual(expected['dev_host'], data['machine_name'])
+                self.assertEqual(expected['domain'], data['domain'])
+                self.assertEqual(ce_settings.validate(tomllib.loads(raw)), data)
+                if hasattr(ce_settings, 'check_not_invented'):
+                    ce_settings.check_not_invented(data)
+                    self.assertTrue(data['gateway']['enabled'])
+                self.assertEqual(data['machine_name'], self.host)
+                self.assertEqual(data['domain'], self.domain)
+                with self.assertRaises(ce_settings.SettingsError):
+                    ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                                     machine={'user_info': lambda _: (1000, '/wrong-home')})
+                with tarfile.open(archive) as tar:
+                    self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
+
     def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False) -> None:
         with tarfile.open(path, 'w:gz') as tar:
             if with_settings:
-                raw = b'owner = "alex"\ndomain = "example.com"\n\n[dev]\nhostname = "forge"\n'
+                raw = (ROOT / 'settings.example.toml').read_bytes()
                 info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
                 info.size = len(raw)
                 tar.addfile(info, io.BytesIO(raw))
@@ -1163,9 +1201,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             'version': '0.6.630',
                             'release_json': {'version': '0.6.630'},
                             'archive_meta': {'commit': SHA_A},
-                            'owner': 'alex',
-                            'dev_host': 'forge',
-                            'domain': 'example.com',
+                            'owner': self.fixed['linux_user'],
+                            'dev_host': self.host,
+                            'domain': self.domain,
                             'settings_toml_checked': True,
                             'rollback_count': 0,
                             'unit_templates_count': 4,
@@ -1186,6 +1224,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                  patch.object(build_release, '_run', side_effect=fake_run):
                 result = build_release.run_trial(archive, version='0.6.630', commit=SHA_A)
 
+            self.assertEqual(calls[0][calls[0].index('--hostname') + 1], self.host)
+            account = next(c for c in calls if any('useradd ' in word for word in c))
+            self.assertEqual(account[-2:], [self.fixed['linux_user'], self.fixed['home']])
             self.assertEqual(result['mode'], 'fresh')
             self.assertEqual(result['pid1'], 'systemd')
             self.assertEqual(result['negative_control']['tampered_exit_code'], 1)
@@ -1199,7 +1240,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
             archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             self._make_tiny_archive(archive, '0.6.630', with_settings=True)
 
-            def run_with(*, domain='example.com', settings_checked=True, neg_rc=1,
+            def run_with(*, domain=None, settings_checked=True, neg_rc=1,
                          neg_out='FAIL release manifest: these files do not match SHA256SUMS: VERSION\n'):
                 def fake_run(argv, **kwargs):
                     if argv[:2] == ['docker', 'exec']:
@@ -1213,9 +1254,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                                 'version': '0.6.630',
                                 'release_json': {'version': '0.6.630'},
                                 'archive_meta': {'commit': SHA_A},
-                                'owner': 'alex',
-                                'dev_host': 'forge',
-                                'domain': domain,
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain if domain is None else domain,
                                 'settings_toml_checked': settings_checked,
                                 'rollback_count': 0,
                                 'rollback_versions': [],
@@ -1247,13 +1288,20 @@ class RunTrialOrchestrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             prev_archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             new_archive = pathlib.Path(tmp) / 'os-0.6.631.tar.gz'
-            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=False)
+            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True)
             self._make_tiny_archive(new_archive, '0.6.631', with_settings=True)
 
             def run_upgrade(*, rollback_versions):
                 installed_ver = {'v': ''}
+                seeded = []
 
                 def fake_run(argv, **kwargs):
+                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
+                        # docker cp reads a private temporary file. The container sets mode 0644.
+                        data = tomllib.loads(pathlib.Path(argv[2]).read_text(encoding='utf-8'))
+                        config = ce_settings.validate(data, check_account=True,
+                                                      machine={'user_info': self.accounts.get})
+                        seeded.append(config['machine_name'])
                     if argv[:2] == ['docker', 'exec']:
                         inner = argv[3:]
                         if inner == ['cat', '/proc/1/comm']:
@@ -1273,9 +1321,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                                 'version': '0.6.631',
                                 'release_json': {'version': '0.6.631'},
                                 'archive_meta': {'commit': SHA_B},
-                                'owner': 'alex',
-                                'dev_host': 'forge',
-                                'domain': 'example.com',
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain,
                                 'settings_toml_checked': True,
                                 'rollback_count': 1,
                                 'rollback_versions': rollback_versions,
@@ -1292,10 +1340,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
                 with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
                      patch.object(build_release, '_run', side_effect=fake_run):
-                    return build_release.run_trial(
+                    result = build_release.run_trial(
                         new_archive, version='0.6.631', commit=SHA_B,
                         prev_archive=prev_archive, prev_version='0.6.630',
                     )
+                self.assertEqual(seeded, [self.host, self.host])
+                return result
 
             ok = run_upgrade(rollback_versions=['0.6.630'])
             self.assertEqual(ok['mode'], 'upgrade:0.6.630->0.6.631')

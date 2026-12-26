@@ -34,6 +34,10 @@ import time
 import tomllib
 from typing import Any, Callable
 
+# Use the checked-out settings table, never Python from an archive being inspected.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
+import ce_settings
+
 FIRST_NUMBER = 630
 VERSION_RE = re.compile(r'^0\.6\.([0-9]+)$')
 TAG_RE = re.compile(r'^v(0\.6\.([0-9]+))$')
@@ -928,8 +932,10 @@ def verify_archive(
 
 
 def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], str | None]:
-    """Read invented settings from settings.example.toml inside an archive if present."""
-    defaults = {'owner': 'j3w1', 'dev_host': 'forge', 'domain': 'example.com'}
+    """Prepare a container-only copy of the archive's generated example."""
+    fixed = ce_settings.fallback_values()
+    defaults = dict(owner=fixed['linux_user'], home=fixed['home'],
+                    dev_host=fixed['machine_name'], domain=fixed['domain'])
     match = ARCHIVE_RE.fullmatch(archive_path.name)
     if not match:
         return defaults, None
@@ -940,17 +946,39 @@ def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], 
         except KeyError:
             return defaults, None
         if not member.isreg():
-            return defaults, None
+            raise ReleaseError('Expected a regular settings.example.toml.')
         extracted = tar.extractfile(member)
         if extracted is None:
-            return defaults, None
+            raise ReleaseError('Cannot read settings.example.toml.')
         raw = extracted.read().decode('utf-8')
     data = tomllib.loads(raw)
-    owner = str(data.get('owner') or defaults['owner'])
-    domain = str(data.get('domain') or defaults['domain'])
-    dev_table = data.get('dev') if isinstance(data.get('dev'), dict) else {}
-    dev_host = str(dev_table.get('hostname') or defaults['dev_host'])
-    return {'owner': owner, 'dev_host': dev_host, 'domain': domain}, raw
+    # These must still agree with the platform's built-in account during migration.
+    for name in ('owner_name', 'linux_user', 'home', 'github_user'):
+        if name not in data:
+            raise ReleaseError(f'Missing trial setting: {name}')
+        data[name] = fixed[name]
+    # The original loader pins all core values. Its successor requires the gateway
+    # and rejects deployment placeholders, even inside a disposable container.
+    if hasattr(ce_settings, 'check_not_invented'):
+        data.update(machine_name='os-trial', domain='trial.invalid', web_address='dev.trial.invalid',
+                    workstations=['trial-one', 'trial-two'], dev_lan='198.18.0.10',
+                    esxi_lan='198.18.0.11', public_ipv4='203.0.113.10')
+        data['preview']['address'] = 'dev.trial.invalid'
+        data['tailscale']['login'] = 'operator@trial.invalid'
+        data['gateway'].update(enabled=True, lan='198.18.0.12')
+        ce_settings.check_not_invented(data)
+    else:
+        data['machine_name'] = fixed['machine_name']
+    ce_settings.validate(data)
+    # Keep the archive's own sections and keys when testing an older version.
+    lines = [f'{key} = {json.dumps(value)}' for key, value in data.items() if not isinstance(value, dict)]
+    for section, fields in data.items():
+        if isinstance(fields, dict):
+            lines.append(f'[{section}]')
+            lines.extend(f'{key} = {json.dumps(value)}' for key, value in fields.items())
+    expected = dict(owner=data['linux_user'], home=data['home'],
+                    dev_host=data['machine_name'], domain=data['domain'])
+    return expected, '\n'.join(lines) + '\n'
 
 
 def run_trial(
@@ -976,7 +1004,7 @@ def run_trial(
             f"new={new_settings['dev_host']!r}."
         )
     dev_host = new_settings['dev_host']
-    owners = sorted({new_settings['owner'], prev_settings['owner'], 'j3w1'})
+    accounts = {(s['owner'], s['home']) for s in (prev_settings, new_settings)}
     container = f'os-release-trial-{os.getpid()}-{secrets.token_hex(4)}'
 
     def dexec(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
@@ -1029,8 +1057,9 @@ def run_trial(
 
         # 2. Install minimal Python runtime and create invented owner account(s).
         dexec(['pacman', '-Sy', '--noconfirm', '--needed', 'python'], timeout=300)
-        for user in owners:
-            dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -s /bin/bash "$1"', 'trial', user])
+        for user, home in sorted(accounts):
+            dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s /bin/bash -- "$1"',
+                   'trial', user, home])
 
         dexec(['mkdir', '-p', '/opt/release-trial', '/etc/ce-dev'])
 
@@ -1107,7 +1136,9 @@ if expect_settings:
         if not hasattr(ce_settings, 'load_core'):
             print('ce_settings.load_core is missing', file=sys.stderr)
             sys.exit(2)
-        ce_settings.load_core()
+        loaded = ce_settings.load_core()
+        if loaded['home'] != str(ce_core.HOME):
+            raise ValueError('installed home does not match the settings')
         settings_ok = True
     except Exception as exc:
         print(f'settings check failed: {exc}', file=sys.stderr)
