@@ -86,6 +86,7 @@
  "test_browser_ui_v3": 42.0,
  "test_browser_viewer": 420.4,
  "test_ci_pipeline": 26.9,
+ "test_claude_link": 1.0,
  "test_claude_usage": 0.1,
  "test_cleanup_state": 0.1,
  "test_cli": 13.0,
