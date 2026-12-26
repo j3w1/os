@@ -590,7 +590,7 @@ _VAULT_FOLDERS = {'create_folders': F('bool', required=False, help='create only:
 _VAULT_DOMAIN = {'domain': F('choice', required=False, choices=vaultapi.DOMAINS,
                             help='One ordinary domain; omitted means all five. owner-recovery is excluded.')}
 _VAULT_ITEM = F('regex', pattern=vaultapi.RECOVERY_ITEM, help='Recovery item id (v + 16 hex) from secrets.recovery.')
-_VAULT_DEMO = {'target': 'example:dev:/ce-fixtures/EXAMPLE'}
+_VAULT_DEMO = {'target': vaultapi.MAIN_PROJECT + ':dev:/ce-fixtures/EXAMPLE'}
 _VAULT_NOTE = ('No values in args or ephemeral. For an owner-typed value use secrets.input; in owner.exec pipe '
                'an approved source with ... | omctl secrets set TARGET --stdin apply. Creating a key adds no '
                'alias or runtime admission to run. An unknown outcome is never retried: inspect secrets.tree and '
@@ -1029,7 +1029,7 @@ CAPABILITIES = (
                    pattern=vaultapi.ENVIRONMENT, help='One exact recorded environment; never defaults to prod.')},
                'the five ordinary domains', 'root', 'vault.tree through the secrets broker',
                'the broker tree, including completeness, partial reasons and unresolved writes', idempotency='read',
-               positive=({}, {'domain': 'example', 'environment': 'dev'}),
+               positive=({}, {'domain': vaultapi.MAIN_PROJECT, 'environment': 'dev'}),
                negative=(({'domain': 'owner-recovery'}, 'choice'), ({'environment': '../prod'}, 'format')),
                implemented='4.6.0', note=_VAULT_NOTE),
     Capability('secrets.plan', 'X', 'Plan a create, set, delete or restore against the live vault without a value or write.',

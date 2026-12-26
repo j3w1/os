@@ -127,10 +127,11 @@ neon api /projects -Q org_id=org-example-00000000
 
 ```bash
 omctl auth login doctl apply
-doctl account get --context example -o json
+doctl account get --context "$DOCTL_CONTEXT" -o json
 ```
 
-It creates the `example` context, asks for the token at a hidden prompt and sets the config
+Set the shell variable `DOCTL_CONTEXT` to `accounts.doctl_context` from the deployment settings before running the check.
+The login creates that context, asks for the token at a hidden prompt and sets the config
 folder and file to 700/600. Choose the token's scopes deliberately. To check a worker's access, run
 `omctl agents run apply example.com bash`, then `doctl account get`, then `exit`. API
 authorization is separate from the SSH keys registered with DigitalOcean.

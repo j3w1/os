@@ -369,6 +369,42 @@ class MachineCheckAndCliTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
             s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
 
+    def test_machine_check_requires_the_catalog_to_match_the_configured_domain_set(self):
+        data = s.fallback_values()
+        data['secrets']['main_project'] = 'team-vault'
+        names = s.vault_domains(data)
+        machine = self._machine(catalog_domains=s._catalog_domains)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s, '_default_machine', return_value=machine):
+            folder = pathlib.Path(tmp)
+            configured = _write_toml(folder, 'configured.toml', data)
+            legacy = _write_toml(folder, 'legacy.toml', {k: v for k, v in data.items() if k != 'secrets'})
+            catalog = {'domains': dict.fromkeys(names)}
+            with patch.object(s, 'protected_json_file', return_value=catalog), redirect_stdout(io.StringIO()):
+                self.assertEqual(s.main(['check', str(configured), '--machine']), 0)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    self.assertEqual(s.main(['check', str(legacy), '--machine']), 1)
+                self.assertIn('secrets.main_project: configured domains do not match the secrets catalog.', err.getvalue())
+                self.assertNotIn('team-vault', err.getvalue())
+            for changed_names in ((*names, 'extra'), names[:-1]):
+                with self.subTest(names=changed_names), \
+                        patch.object(s, 'protected_json_file', return_value={'domains': dict.fromkeys(changed_names)}), \
+                        redirect_stderr(io.StringIO()):
+                    self.assertEqual(s.main(['check', str(configured), '--machine']), 1)
+            with patch.object(s, 'protected_json_file', side_effect=PermissionError):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    self.assertEqual(s.main(['check', str(configured), '--machine']), 1)
+                self.assertIn('secrets.main_project: catalog domains not checked', err.getvalue())
+
+    def test_main_vault_project_must_be_a_distinct_lowercase_label(self):
+        data = s.fallback_values()
+        for name in ('owner-recovery', 'password-manager', 'providers', 'j3w1', 'Upper', 'two.labels', 'a' * 64):
+            with self.subTest(name=name):
+                data['secrets']['main_project'] = name
+                with self.assertRaisesRegex(s.SettingsError, 'secrets.main_project'):
+                    s.validate(data)
+
     def test_standalone_cli_check_passes_and_fails(self):
         out = io.StringIO()
         with redirect_stdout(out):
