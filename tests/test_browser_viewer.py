@@ -2565,5 +2565,194 @@ class EdgeCallTests(unittest.TestCase):
             call.assert_not_called()
 
 
+class DoorModeTests(NameBase):
+    """Direct door certificate target (`cert_target`) and door-mode status/enable/renew behavior."""
+
+    def setUp(self):
+        super().setUp()
+        self.door_root = self.tmp / 'door-certs'
+        self.door_dir = self.door_root / NAME
+        self.patch(V, 'CERT_TARGET_ROOT', self.door_root)
+
+    def set_cert_target(self, target):
+        doc = json.loads(self.settings.read_text())
+        if target is None:
+            doc.pop('cert_target', None)
+        else:
+            doc['cert_target'] = str(target)
+        self.settings.write_text(json.dumps(doc))
+
+    def activate_door(self):
+        self.units({
+            'ce-browser-tls.socket': {'enabled': False, 'active': False},
+            'ce-browser-tls.service': {'enabled': False, 'active': False},
+            V.DOOR_SOCKET: {'enabled': True, 'active': True},
+            'ce-browser-tls-renew.timer': {'enabled': True, 'active': True},
+        })
+
+    def test_old_cert_due_and_door_cert_fresh_keeps_without_ordering(self):
+        import datetime
+
+        self.name_mode()
+        new_chain, new_key = self.pki.pair(NAME, days=300)
+        certs.install_pair(self.door_dir, new_chain.read_text(), new_key.read_text())
+        self.set_cert_target(self.door_dir)
+
+        later = V.now() + datetime.timedelta(days=70)
+        self.assertEqual(V.certificate_state(self.current('dev')['chain'], NAME, moment=later)['state'], 'due')
+        before_orders = list(self.orders)
+        with patch.object(V, 'now', return_value=later):
+            code, out = self.run_main('renew', 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.orders, before_orders)
+        self.assertRegex(out, NAME + r': kept: \d+ of 300 days left')
+        self.assertEqual(certs.pair_current(self.door_dir)['chain'].read_text(), new_chain.read_text())
+
+    def test_door_cert_missing_orders_and_installs_pair(self):
+        self.name_mode()
+        self.set_cert_target(self.door_dir)
+        before_orders = list(self.orders)
+        old_version = self.current('dev')['version']
+
+        code, out = self.run_main('renew', 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.orders), len(before_orders) + 1)
+        self.assertIn('renewed through ce-edge (there is none)', out)
+        pair = certs.pair_current(self.door_dir)
+        self.assertIsNotNone(pair)
+        self.assertEqual(stat.S_IMODE(self.door_dir.lstat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(pair['chain'].lstat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(pair['key'].lstat().st_mode), 0o600)
+        V.check_chain(pair['chain'], pair['key'], NAME)
+        self.assertEqual(self.current('dev')['version'], old_version)
+
+        code2, out2 = self.run_main('renew', 'apply')
+        self.assertEqual((code2, len(self.orders)), (0, len(before_orders) + 1))
+        self.assertRegex(out2, NAME + r': kept: \d+ of 90 days left')
+
+    def test_install_pair_cutoff_between_renames_and_write_failure(self):
+        self.name_mode()
+        orig_chain, orig_key = self.pki.pair(NAME)
+        orig_chain_text, orig_key_text = orig_chain.read_text(), orig_key.read_text()
+        certs.install_pair(self.door_dir, orig_chain_text, orig_key_text)
+        self.set_cert_target(self.door_dir)
+
+        other_chain, other_key = self.pki.pair(NAME)
+        real_stage = certs._stage_file
+
+        def fail_chain_stage(directory, name, text):
+            if name == certs.CHAIN:
+                raise OSError(28, 'No space left on device')
+            return real_stage(directory, name, text)
+
+        with patch.object(certs, '_stage_file', fail_chain_stage):
+            with self.assertRaises(OSError):
+                certs.install_pair(self.door_dir, other_chain.read_text(), other_key.read_text())
+        self.assertEqual((self.door_dir / certs.KEY).read_text(), orig_key_text)
+        self.assertEqual((self.door_dir / certs.CHAIN).read_text(), orig_chain_text)
+        self.assertEqual(sorted(p.name for p in self.door_dir.iterdir()), [certs.CHAIN, certs.KEY])
+
+        before_orders = list(self.orders)
+        real_replace = os.replace
+
+        def fail_chain_replace(src, dst):
+            if pathlib.Path(dst) == self.door_dir / certs.CHAIN:
+                raise OSError(5, 'Input/output error')
+            return real_replace(src, dst)
+
+        with patch.object(os, 'replace', fail_chain_replace):
+            with self.assertRaisesRegex(ValueError, 'installing the certificate ce-edge issued for ' + re.escape(NAME) + ' failed'):
+                self.run_main('renew', '--force', 'apply')
+        self.assertEqual(len(self.orders), len(before_orders) + 1)
+        self.assertIsNotNone(V.take_pending(NAME))
+        with self.assertRaises(ValueError):
+            V.check_chain(self.door_dir / certs.CHAIN, self.door_dir / certs.KEY, NAME)
+
+        code, out = self.run_main('renew', 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.orders), len(before_orders) + 1)
+        self.assertIn('installed the certificate ce-edge had issued earlier (no new order)', out)
+        self.assertIsNone(V.take_pending(NAME))
+        V.check_chain(self.door_dir / certs.CHAIN, self.door_dir / certs.KEY, NAME)
+
+    def test_wrong_cert_target_is_refused(self):
+        self.name_mode()
+        self.set_cert_target(self.tmp / 'elsewhere' / NAME)
+        with self.assertRaisesRegex(ValueError, 'cert_target for ' + re.escape(NAME) + ' must be'):
+            self.run_main('status')
+
+    def test_door_status_recognizes_gateway_door_and_enable_refuses(self):
+        self.name_mode()
+        chain, key = self.pki.pair(NAME)
+        certs.install_pair(self.door_dir, chain.read_text(), key.read_text())
+        self.set_cert_target(self.door_dir)
+        self.activate_door()
+
+        code, out = self.run_main('status')
+        self.assertEqual(code, 0, out)
+        self.assertIn('door mode: ' + NAME, out)
+        self.assertIn('Door               gateway-door.socket enabled, active', out)
+        self.assertNotIn('ce-browser-tls.socket', out)
+        self.assertNotIn('  ! ', out)
+
+        for argv in (('enable',), ('enable', 'apply')):
+            with self.subTest(argv=argv), self.assertRaisesRegex(Refused, 'gateway-door\\.socket'):
+                self.run_main(*argv)
+
+        self.units({
+            V.DOOR_SOCKET: {'enabled': False, 'active': False},
+            'ce-browser-tls-renew.timer': {'enabled': False, 'active': False},
+        })
+        code, out = self.run_main('status')
+        self.assertEqual(code, 1, out)
+        self.assertIn('the door (gateway-door.socket) is not enabled and running', out)
+        self.assertIn('renewal is not scheduled (ce-browser-tls-renew.timer is not enabled and running)', out)
+        self.assertNotIn(V.ENABLE, out)
+
+    def test_door_mode_status_ignores_historical_failed_enable_record(self):
+        self.name_mode()
+        chain, key = self.pki.pair(NAME)
+        certs.install_pair(self.door_dir, chain.read_text(), key.read_text())
+        self.set_cert_target(self.door_dir)
+        self.activate_door()
+        V.write_record(enable={'at': '2026-01-01T00:00:00+00:00', 'ok': False, 'message': 'earlier failure', 'mode': 'name'})
+
+        code, out = self.run_main('status')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('the last enable failed', out)
+
+    def test_cert_target_without_names_stays_in_serve_mode(self):
+        self.serve_mode()
+        self.set_cert_target(self.door_dir)
+
+        code, out = self.run_main('status')
+        self.assertEqual(code, 0, out)
+        self.assertIn('Serve mode', out)
+        self.assertNotIn('door mode', out)
+        self.assertNotIn('gateway-door.socket', out)
+        self.assertNotIn('  ! ', out)
+
+    def test_door_mode_renew_messages_omit_old_store_and_enable(self):
+        self.name_mode()
+        chain, key = self.pki.pair(NAME)
+        certs.install_pair(self.door_dir, chain.read_text(), key.read_text())
+        self.set_cert_target(self.door_dir)
+        self.activate_door()
+        self.state(serve=json.loads(json.dumps(OTHER)))
+
+        code, out = self.run_main('renew', 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('not mapped yet', out)
+        self.assertNotIn(str(self.store), out)
+        self.assertNotIn(V.ENABLE, out)
+
+        self.sign_error = 'gateway offline'
+        with self.assertRaises(ValueError) as err:
+            self.run_main('renew', '--force', 'apply')
+        self.assertIn('The door keeps serving the installed certificates.', str(err.exception))
+        self.assertNotIn(V.ENABLE, str(err.exception))
+        self.assertNotIn('The terminator keeps serving', str(err.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

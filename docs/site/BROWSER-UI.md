@@ -322,7 +322,10 @@ receiving origin in `Origin`, and same-site fetch metadata is refused by the ses
 offer no CORS access.
 
 The shared pair lives in `/var/lib/ce-browser-tls/dev/`, under a root-only directory. The terminator
-picks up a new certificate pair automatically.
+picks up a new certificate pair automatically. When `cert_target` is set in `browser-ui.json` to
+`/etc/ce-edge/certs/<name>`, renewal checks and installs `fullchain.pem` and `privkey.pem` in that
+root-only directory for `gateway-door.socket`, `viewer status` checks `gateway-door.socket` and the
+renewal timer, and `viewer enable` refuses.
 
 ### The private name's certificate
 

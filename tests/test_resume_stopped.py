@@ -1733,7 +1733,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self._write_objective_log(second, 902)
         rows = [_make_row(first, run='run_first', worktree=str(wt)),
                 _make_row(second, run='run_second', worktree=str(other))]
-        issues = {901: {'state': 'OPEN', 'labels': ['complex', 'priority:now']},
+        issues = {901: {'state': 'OPEN', 'labels': ['deep', 'priority:now']},
                   902: {'state': 'OPEN', 'labels': ['priority:next']}}
         binding = dict(handle='term_first', incarnationId='inc_first', worktreePath=str(wt),
                        worktreeId='wid_first', tabId='tab', leafId='leaf', ptyId='pty')
@@ -2125,7 +2125,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                                                   lead_run=self.lead_run)[0]
 
             self.assertEqual(offer()['objective'], objective)
-            issue['labels'] = ['complex']
+            issue['labels'] = ['deep']
             self.assertIsNone(offer())
             issue.update(labels=[], body='Tier: Complex')
             self.assertIsNone(offer())
@@ -2610,7 +2610,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 ('on-hold:j3w1', [{'name': 'on-hold:j3w1'}]),
                 ('wait:event', [{'name': 'wait:event'}]),
                 ('malformed-entry', [{}]),
-                ('tier-conflict', [{'name': 'complex'}]),
+                ('tier-conflict', [{'name': 'deep'}]),
             ):
                 with self.subTest(case=case_name):
                     _, held_sr_env = self._build_envs(

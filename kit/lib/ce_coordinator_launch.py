@@ -31,8 +31,8 @@ import types
 import uuid
 
 from ce_roles_thin import (
-    ROLE_BROWSER_POLICY, ROLE_DENIED_MCP_SERVERS, STATUS_FILE_MAX_BYTES, STATUSLINE_INTERVALS,
-    role_browser_env, role_mcp_flags,
+    COORDINATOR_COMPLEX_LABEL, DIRECTOR_BRANCH, ROLE_BROWSER_POLICY, ROLE_DENIED_MCP_SERVERS,
+    STATUS_FILE_MAX_BYTES, STATUSLINE_INTERVALS, role_browser_env, role_mcp_flags,
 )
 
 PROC = pathlib.Path('/proc')
@@ -523,7 +523,7 @@ def analysts_root():
 
 
 RESERVED_ROLE_TASKS = frozenset({'director', 'lead'})
-RESERVED_ROLE_BRANCHES = frozenset({'orca/ce-director', 'orca/ce-lead'})
+RESERVED_ROLE_BRANCHES = frozenset({DIRECTOR_BRANCH, 'orca/ce-director', 'orca/ce-lead'})
 
 
 def is_reserved_role_branch(branch) -> bool:
@@ -9057,7 +9057,7 @@ _COMPLEX_TIER_MARKER_RE = re.compile(
     r'|^[ \t]*#{1,6}[ \t]+[^\n]+\(complex[ \t]*(?=[,)])',
     re.I | re.M,
 )
-_COMPLEX_LABEL_FIX = 'Add the `complex` label to the issue, or open from the issue with `pod open --issue N`.'
+_COMPLEX_LABEL_FIX = f'Add the `{COORDINATOR_COMPLEX_LABEL}` label to the issue, or open from the issue with `pod open --issue N`.'
 
 
 _BRIEF_LABEL = re.compile(

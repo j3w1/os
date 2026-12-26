@@ -11110,6 +11110,45 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
         self.assertEqual([words[2] for words in writes], ['--parent-worktree'])
         self.assertEqual((out['ok'], out['sidebar_parent']), (True, 'set to ★ Director'))
 
+    def test_director_starts_on_os_director_branch_and_no_other_role_uses_it(self):
+        self.assertEqual(rt.DIRECTOR_BRANCH, 'os/director')
+        dir_place = rt.placement('director')
+        lead_place = rt.placement('lead', 'os')
+        self.assertEqual(dir_place['branch'], 'os/director')
+        self.assertNotEqual(lead_place['branch'], 'os/director')
+
+        def make_adapter(pane, branch):
+            class Adapter:
+                def orca(self, *words, timeout=30):
+                    if words[:2] == ('worktree', 'show'):
+                        return {
+                            'ok': True, '_meta': {'runtimeId': 'rt-1'},
+                            'result': {'worktree': {
+                                'id': pane['worktreeId'], 'path': pane['worktreePath'], 'hostId': 'local',
+                                'isMainWorktree': False, 'branch': branch, 'instanceId': 'inst-1',
+                            }},
+                        }
+                    if words[:2] == ('terminal', 'show'):
+                        return {
+                            'ok': True, '_meta': {'runtimeId': 'rt-1'},
+                            'result': {'terminal': dict(pane, connected=True, orphaned=False)},
+                        }
+                    raise AssertionError(f'unexpected call: {words}')
+            return Adapter()
+
+        dir_pane = {'handle': 'term_dir_os', 'incarnationId': 'inc-dir', 'worktreeId': 'wid-dir',
+                    'worktreePath': dir_place['worktree'], 'tabId': 'tab-d', 'leafId': 'leaf-d'}
+        lead_pane = {'handle': 'term_lead_os', 'incarnationId': 'inc-lead', 'worktreeId': 'wid-lead',
+                     'worktreePath': lead_place['worktree'], 'tabId': 'tab-l', 'leafId': 'leaf-l'}
+
+        self.assertEqual(rt._rebind_endpoint(make_adapter(dir_pane, 'os/director'), 'rt-1', dir_pane, dir_place['branch']), 'inst-1')
+        with self.assertRaises(rt.RoleProblem) as old_dir:
+            rt._rebind_endpoint(make_adapter(dir_pane, 'orca/ce-director'), 'rt-1', dir_pane, dir_place['branch'])
+        self.assertEqual(old_dir.exception.code, 'worktree_unverified')
+        with self.assertRaises(rt.RoleProblem) as lead_held:
+            rt._rebind_endpoint(make_adapter(lead_pane, 'os/director'), 'rt-1', lead_pane, lead_place['branch'])
+        self.assertEqual(lead_held.exception.code, 'worktree_unverified')
+
 
 if __name__ == '__main__':
     unittest.main()

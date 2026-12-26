@@ -44,7 +44,7 @@ ACTIVE_ROLES = ('director', 'lead')
 CHOICE_ROLES = ('director', 'lead')
 STATES = ('unstarted', 'reserved', 'starting', 'running', 'parked', 'retired', 'unknown')
 ACTIONS = ('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish', 'switch', 'bring-back')
-DIRECTOR_BRANCH = 'orca/ce-director'
+DIRECTOR_BRANCH = 'os/director'
 ROLE_NATIVE_TIMEOUT_SECONDS = 120
 DIRECTOR_ACTOR_READ_SECONDS = 4.0
 SWITCH_TARGET_SECONDS = 180
@@ -101,7 +101,7 @@ RETIRED_COORDINATOR_ROUTES_BY_TIER = {
         {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'},
     ),
 }
-COORDINATOR_COMPLEX_LABEL = 'complex'
+COORDINATOR_COMPLEX_LABEL = 'deep'
 
 
 def coordinator_route_tier(route, *, recorded=False):
