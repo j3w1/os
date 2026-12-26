@@ -52,6 +52,7 @@ class TemplateIsolationTests(unittest.TestCase):
         for name, expected in FROZEN_MAIN_TEXT.items():
             with self.subTest(template=name):
                 expected = expected.replace('ce-devbox', 'omctl')
+                expected = expected.replace('CE Browser', 'OM Browser')
                 if name in ('ce-browser-tls.socket', 'ce-browser-ui.socket'):
                     # #776 retargets the guide named in the frozen socket comments.
                     guide = 'BROWSER-UI.md'
