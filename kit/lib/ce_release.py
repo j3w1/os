@@ -3018,6 +3018,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
     inst.owner_and_mount(role, maintenance=False)
     import ce_orca
     with transaction_lock(role):
+        inst.require_docker_free_kit(KIT, role, required=True)
         orca_recovery = False
         retired_effect = None
         if role == 'dev':
