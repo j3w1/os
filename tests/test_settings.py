@@ -228,6 +228,7 @@ class ValidationTests(unittest.TestCase):
             (('tailscale', 'login'), 'not-an-email', 'invalid form'),
             (('preview', 'address'), '', 'must not be empty'),
             (('preview', 'address'), 'not a domain', 'invalid form'),
+            (('preview', 'address'), ('a' * 60 + '.') * 3 + 'a' * 3 + '.com', 'max 189 characters'),
             (('gateway', 'ssh_host_key'), 'ssh-rsa AAAA', 'invalid form'),
             (('telegram', 'owner_id'), '0123', 'invalid form'),
             (('backups', 'repo'), 'just-a-repo', 'invalid form'),
@@ -283,8 +284,8 @@ class ValidationTests(unittest.TestCase):
 class MachineCheckAndCliTests(unittest.TestCase):
     def _machine(self, **overrides):
         base = {
-            'user_info': lambda u: (1000, '/home/alex') if u == 'alex' else None,
-            'is_dir': lambda p: p == '/home/alex',
+            'user_info': lambda u: (1000, '/home/j3w1') if u == 'j3w1' else None,
+            'is_dir': lambda p: p == '/home/j3w1',
             'is_block': lambda p: p == '/dev/sdb',
             'active_swaps': lambda: [],
         }
@@ -292,15 +293,15 @@ class MachineCheckAndCliTests(unittest.TestCase):
         return base
 
     def test_machine_check_passes_and_catches_each_mismatch(self):
-        data = _example_data()
+        data = s.fallback_values()
         data['disk']['home_device'] = '/dev/sdb'
-        self.assertEqual(s.validate(data, check_machine=True, machine=self._machine())['linux_user'], 'alex')
+        self.assertEqual(s.validate(data, check_machine=True, machine=self._machine())['linux_user'], 'j3w1')
 
         with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
             s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: None))
 
         with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
-            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (0, '/home/alex')))
+            s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (0, '/home/j3w1')))
 
         with self.assertRaisesRegex(s.SettingsError, 'does not match'):
             s.validate(data, check_machine=True, machine=self._machine(user_info=lambda _: (1000, '/home/other')))
@@ -317,10 +318,38 @@ class MachineCheckAndCliTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
             s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
 
-        bad_viewer = _example_data()
-        bad_viewer['web_address'] = 'dev.other.test'
-        with self.assertRaisesRegex(s.SettingsError, 'differs from browser viewer identity'):
-            s.validate(bad_viewer, check_machine=True, machine=self._machine())
+    def test_step1_guard_refuses_every_changed_core_setting_by_name(self):
+        alternates = {
+            'linux_user': 'alex',
+            'home': '/home/alex',
+            'machine_name': 'anvil',
+            'domain': 'other.test',
+            'web_address': 'dev.other.test',
+            'workstations': ['desk-1'],
+            'dev_vcpu': 16,
+            'dev_lan': '192.0.2.10',
+            'esxi_lan': '192.0.2.11',
+            'public_ipv4': '198.51.100.20',
+            'preview.address': 'dev.other.test',
+            'gateway.host': 'edge-2',
+            'gateway.lan': '192.0.2.12',
+        }
+        core_specs = [spec for spec in s.SETTINGS if spec.core]
+        self.assertEqual({spec.full_key for spec in core_specs}, set(alternates))
+        for spec in core_specs:
+            data = s.fallback_values()
+            if spec.section:
+                data[spec.section][spec.key] = alternates[spec.full_key]
+            else:
+                data[spec.key] = alternates[spec.full_key]
+            user, home = data['linux_user'], data['home']
+            machine = self._machine(user_info=lambda u, usr=user, h=home: (1000, h) if u == usr else None,
+                                    is_dir=lambda p, h=home: p == h)
+            expected = f'{spec.full_key} differs from the built-in value; this version cannot use it yet.'
+            with self.subTest(setting=spec.full_key):
+                self.assertEqual(s.validate(data)['machine_name'], data['machine_name'])
+                with self.assertRaisesRegex(s.SettingsError, expected):
+                    s.validate(data, check_machine=True, machine=machine)
 
     def test_standalone_cli_check_passes_and_fails(self):
         out = io.StringIO()
@@ -362,28 +391,46 @@ class CoreIntegrationTests(unittest.TestCase):
 
     def test_load_core_enforces_account_checks_and_allows_confined_services(self):
         with tempfile.TemporaryDirectory() as tmp:
-            data = _example_data()
+            data = s.fallback_values()
             data['disk']['home_device'] = '/dev/sdb'
             path = _write_toml(pathlib.Path(tmp), 'settings.toml', data, mode=0o644)
             with patch.object(s, 'SETTINGS_PATH', path), patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
                 with patch.object(s, '_default_machine', return_value=self._machine_for('other', '/home/other')):
                     with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
                         s.load_core()
-                with patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex', uid=0)):
+                with patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1', uid=0)):
                     with self.assertRaisesRegex(s.SettingsError, 'UID 0'):
                         s.load_core()
                 # Confined services (ProtectHome=yes, PrivateDevices=yes, ProcSubset=pid) still start when passwd matches.
                 confined = {
-                    'user_info': lambda u: (1000, '/home/alex') if u == 'alex' else None,
+                    'user_info': lambda u: (1000, '/home/j3w1') if u == 'j3w1' else None,
                     'is_dir': lambda _: False,
                     'is_block': lambda _: False,
                     'active_swaps': lambda: None,
                 }
                 with patch.object(s, '_default_machine', return_value=confined):
-                    self.assertEqual(s.load_core()['linux_user'], 'alex')
+                    self.assertEqual(s.load_core()['linux_user'], 'j3w1')
                 # A service that cannot read settings.toml must stop with the reason, never fall back.
                 with patch('ce_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
                     with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
+                        s.load_core()
+
+    def test_load_core_accepts_equal_file_and_refuses_changed_core_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            equal_path = _write_toml(folder, 'equal.toml', s.fallback_values(), mode=0o644)
+            changed = s.fallback_values()
+            changed['machine_name'] = 'anvil'
+            changed_path = _write_toml(folder, 'changed.toml', changed, mode=0o644)
+            with patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                    patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
+                with patch.object(s, 'SETTINGS_PATH', equal_path):
+                    self.assertEqual(s.load_core()['machine_name'], 'forge')
+                with patch.object(s, 'SETTINGS_PATH', changed_path):
+                    with self.assertRaisesRegex(
+                        s.SettingsError,
+                        'machine_name differs from the built-in value; this version cannot use it yet.',
+                    ):
                         s.load_core()
 
     def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
@@ -440,18 +487,20 @@ class CoreIntegrationTests(unittest.TestCase):
 
             orig_local_reg = ce_core.LOCAL_REG
             try:
-                with patch.object(s, 'SETTINGS_PATH', p1), \
-                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
-                        patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
+                # load() without the step-1 host guard reads both files cleanly (with and without a gateway).
+                loaded_one = s.load(p1, owner_uid=os.getuid())
+                loaded_two = s.load(p2, owner_uid=os.getuid())
+                self.assertFalse(loaded_one['gateway']['enabled'])
+                self.assertTrue(loaded_two['gateway']['enabled'])
+
+                with patch.object(s, 'load_core', return_value=loaded_one):
                     importlib.reload(ce_core)
                 self.assertEqual(ce_core.OWNER, 'alex')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/alex'))
                 self.assertEqual(ce_core.DEV_HOST, 'forge')
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.example.com'))
 
-                with patch.object(s, 'SETTINGS_PATH', p2), \
-                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
-                        patch.object(s, '_default_machine', return_value=self._machine_for('sam', '/home/sam')):
+                with patch.object(s, 'load_core', return_value=loaded_two):
                     importlib.reload(ce_core)
                 self.assertEqual(ce_core.OWNER, 'sam')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
@@ -540,15 +589,20 @@ class CoreIntegrationTests(unittest.TestCase):
                 ce_orca_update.governed_admin()
             req.assert_called_once_with('anvil')
 
-        kit_src = pathlib.Path(ce_kit.__file__).read_text(encoding='utf-8')
-        self.assertNotIn("require_host('forge')", kit_src)
-        self.assertIn('require_host(DEV_HOST)', kit_src)
+        import ce_stage_d
+        with patch.object(ce_kit, 'detect_role', return_value='dev'), \
+                patch.object(ce_stage_d, 'assert_no_hold'), \
+                patch.object(ce_core, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_core, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_kit.update_main(['apply', '--only', 'codex'], here=ce_kit.INSTALLED)
+            req.assert_called_once_with('anvil')
 
     def test_ce_core_refuses_split_viewer_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
             absent = folder / 'absent.toml'
-            split = copy.deepcopy(_example_data())
+            split = s.fallback_values()
             split['web_address'] = 'dev.other.test'
             p_split = _write_toml(folder, 'split.toml', split, mode=0o644)
 
@@ -556,8 +610,11 @@ class CoreIntegrationTests(unittest.TestCase):
             try:
                 with patch.object(s, 'SETTINGS_PATH', p_split), \
                         patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
-                        patch.object(s, '_default_machine', return_value=self._machine_for('alex', '/home/alex')):
-                    with self.assertRaisesRegex(s.SettingsError, 'differs from browser viewer identity'):
+                        patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
+                    with self.assertRaisesRegex(
+                        s.SettingsError,
+                        'web_address differs from the built-in value; this version cannot use it yet.',
+                    ):
                         importlib.reload(ce_core)
             finally:
                 self._restore_core(orig_local_reg, absent)

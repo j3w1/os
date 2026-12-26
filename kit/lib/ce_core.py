@@ -702,6 +702,8 @@ def preview_hostname(h: Any) -> str:
     if h in VIEWER_NAMES or (isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS):
         raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
                          'no preview may claim it. Choose another hostname.')
+    if not isinstance(h, str) or len(h) > 253:
+        raise ValueError(f'Invalid name: {h!r}')
     return name(h,HOST)
 
 def iso_now(): return dt.datetime.now(dt.timezone.utc)

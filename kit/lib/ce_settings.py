@@ -48,6 +48,7 @@ class Setting:
     minimum: int | None = None
     maximum: int | None = None
     fixed: bool = False
+    core: bool = False
     # Temporary step-1 fallback for fields whose current ce_core.py value differs from the example; step 2 removes it.
     fallback: Any = _UNSET
 
@@ -59,26 +60,26 @@ class Setting:
 S = Setting
 SETTINGS: tuple[Setting, ...] = (
     S('', 'owner_name', 'name', 'What agents call you.', 'alex', '1-32 letters, digits, ., _, -', _P['owner'], fallback='j3w1'),
-    S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, fallback='j3w1'),
-    S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, fallback='/home/j3w1'),
-    S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label']),
+    S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, core=True, fallback='j3w1'),
+    S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, core=True, fallback='/home/j3w1'),
+    S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label'], core=True),
     S('', 'time_zone', 'text', 'Local IANA time zone for schedules and timestamps.', 'UTC', 'IANA time zone', _P['tz']),
     S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
-    S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn']),
-    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; dev.example.com or empty until browser consumers read settings).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True),
+    S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
+    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
     S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
     S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
-    S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws']),
-    S('', 'dev_vcpu', 'number', 'Virtual CPU count of this machine.', 24, 'integer 1..256', minimum=1, maximum=256),
-    S('', 'dev_lan', 'address', 'Private LAN IPv4 address of this machine.', '192.0.2.66', 'IPv4 address'),
-    S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True),
-    S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True),
+    S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws'], core=True),
+    S('', 'dev_vcpu', 'number', 'Virtual CPU count of this machine.', 24, 'integer 1..256', minimum=1, maximum=256, core=True),
+    S('', 'dev_lan', 'address', 'Private LAN IPv4 address of this machine.', '192.0.2.66', 'IPv4 address', core=True),
+    S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True, core=True),
+    S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True, core=True),
     S('tailscale', 'login', 'text', 'The only Tailscale login allowed to open the web UI (empty when unset).', 'alex@example.com', 'email login or empty', _P['login'], allow_empty=True),
-    S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn']),
+    S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn'], core=True),
     S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
-    S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True),
-    S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True),
+    S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True, core=True),
+    S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True, core=True),
     S('gateway', 'ssh_user', 'name', 'SSH login name on the ce-edge gateway.', '', 'POSIX account name or empty', _P['user'], allow_empty=True),
     S('gateway', 'ssh_host_key', 'text', 'Pinned ssh-ed25519 host public key of the ce-edge gateway.', '', 'ssh-ed25519 public key or empty', _P['ed25519'], allow_empty=True),
     S('telegram', 'enabled', 'bool', 'Enable Telegram cards and notifications.', False, 'true or false'),
@@ -161,6 +162,8 @@ def _check_value(spec: Setting, value: Any) -> str | None:
         return f'{key}: must not be root'
     if spec.pattern == _FQDN and len(value) > 253:
         return f'{key}: domain name exceeds 253 characters'
+    if key == 'preview.address' and len(value) > 189:
+        return f'{key}: preview domain must leave room for a 63-character label and dot (max 189 characters)'
     if key == 'time_zone':
         try:
             zoneinfo.ZoneInfo(value)
@@ -194,18 +197,23 @@ def _default_machine() -> dict[str, Any]:
     }
 
 
-def _check_viewer_compatibility(data: dict[str, Any]) -> list[str]:
-    """Temporary step-1 guard until browser consumers read ce_settings in step 2."""
-    import ce_browser_instances as browser_instances
-    web = data['web_address']
-    if web and web != browser_instances.UNIFIED_VIEWER_NAME:
-        return [f"web_address: {web!r} differs from browser viewer identity "
-                f"{browser_instances.UNIFIED_VIEWER_NAME!r} (unsupported until browser consumers read settings)"]
-    return []
+def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
+    """Temporary step-1 guard: refuse any core setting that differs from today's built-in value so no
+    un-migrated file can split identity. Step 2 removes this guard as its last act once no fixed names remain."""
+    built_in = fallback_values()
+    errors: list[str] = []
+    for spec in SETTINGS:
+        if not spec.core:
+            continue
+        actual = data[spec.section][spec.key] if spec.section else data[spec.key]
+        expected = built_in[spec.section][spec.key] if spec.section else built_in[spec.key]
+        if actual != expected:
+            errors.append(f'{spec.full_key} differs from the built-in value; this version cannot use it yet.')
+    return errors
 
 
 def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
-    errors = _check_viewer_compatibility(data)
+    errors = _check_step1_compatibility(data)
     user, home = data['linux_user'], data['home']
     info = machine['user_info'](user)
     if info is None:
