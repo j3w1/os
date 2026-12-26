@@ -32,6 +32,10 @@ For the private preparation on a shared host, use `--jobs 4` at most for focused
 
 Work on a task branch based on main. Use a pull request and require the hosted checks and independent review on the proposed change. A passing fixture cannot demonstrate a working installation or a live service.
 
+Commits name only the agents that wrote part of them, and the squash text on `main` keeps these lines:
+- Claude uses its existing `Co-Authored-By:` trailer; Codex uses `Co-authored-by: Codex <noreply@openai.com>`.
+- Antigravity uses `Assisted-by: Antigravity (<model>)` (for example `Assisted-by: Antigravity (Gemini 4 Neon)`), naming the model actually used and omitting any email address because an unowned address can belong to someone else's account.
+
 ## Documentation is part of the product
 
 Agents read `/etc/ce-dev/AGENTS.md` (generated from `kit/templates/AGENTS.md`) and the guides
