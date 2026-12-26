@@ -59,7 +59,7 @@ jobs:
 
   verify:
     name: PR checks passed
-    if: ${{ !cancelled() && github.event.pull_request.draft == false }}
+    if: ${{ !cancelled() }}
     needs: [plan, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
