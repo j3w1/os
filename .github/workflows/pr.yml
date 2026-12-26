@@ -1,0 +1,71 @@
+name: PR Checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      modules: ${{ steps.select.outputs.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Select affected modules or request the full suite
+        id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys
+          sys.path.insert(0, 'kit/lib')
+          from ce_ci_plan import release_focus_plan
+
+          # Compare the checked-out merge result to its base. Empty selection means all.
+          result = subprocess.run(
+              ['git', 'diff', '--no-renames', '--name-only', '-z', os.environ['BASE'], 'HEAD'],
+              capture_output=True)
+          paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else set()
+          modules = []
+          if paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in paths):
+              plan = release_focus_plan(pathlib.Path('.'), paths, narrow=True)
+              covered = set().union(*plan.values())
+              if covered == paths and 0 < len(plan) <= 40 and all(re.fullmatch(r'test_\w+', m) for m in plan):
+                  modules = sorted(plan)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('modules=' + ','.join(modules), file=out)
+          PY
+
+  checks:
+    needs: plan
+    uses: ./.github/workflows/main.yml
+    with:
+      modules: ${{ needs.plan.outputs.modules }}
+
+  verify:
+    name: PR checks passed
+    if: ${{ !cancelled() && github.event.pull_request.draft == false }}
+    needs: [plan, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require successful selection and checks
+        env:
+          PLAN: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.checks.result }}
+        run: test "$PLAN" = success && test "$CHECKS" = success

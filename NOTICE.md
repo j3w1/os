@@ -1,0 +1,14 @@
+# Third-party notices
+
+The [MIT license](LICENSE) covers the original OS work. The following components retain their own terms.
+
+## Remote desktop
+
+- [noVNC 1.7.0](kit/browser/ui/vendor/novnc/) supplies the RFB client. The [authors](kit/browser/ui/vendor/novnc/AUTHORS) license the core under [MPL 2.0](kit/browser/ui/vendor/novnc/docs/LICENSE.MPL-2.0). The [license overview](kit/browser/ui/vendor/novnc/LICENSE.txt) and [source and patch record](kit/browser/ui/vendor/novnc/PROVENANCE.json) describe the selected files, browser fixes and local touch changes.
+- [DES implementation](kit/browser/ui/vendor/novnc/core/crypto/des.js) contains the original BSD-style notices and conditions. The distribution also includes the [two-clause](kit/browser/ui/vendor/novnc/docs/LICENSE.BSD-2-Clause) and [three-clause](kit/browser/ui/vendor/novnc/docs/LICENSE.BSD-3-Clause) BSD texts.
+- [pako](kit/browser/ui/vendor/novnc/vendor/pako/) supplies compression and decompression under the [MIT license](kit/browser/ui/vendor/novnc/vendor/pako/LICENSE), copyright 2014–2016 Vitaly Puzrin.
+
+## Type and design
+
+- Adobe's [Source Code Pro variable upright font](kit/browser/ui/static/fonts/README.md) is bundled unchanged under the [SIL Open Font License 1.1](kit/browser/ui/static/fonts/LICENSE.md).
+- [j3w1 UI Theme Spec](https://github.com/j3w1/theme), version 4.0.0, is included as a [pinned selection](theme.lock.json). The [bundled terms](vendor/j3w1-theme/LICENSE.md) cover the machine exports, tokens and schema under MIT and the prose in `agents/` and `exports/theme.compact.md` under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). The selected files are unchanged.
