@@ -66,7 +66,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
     S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn']),
-    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True),
+    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; dev.example.com or empty until browser consumers read settings).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True),
     S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
     S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
     S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws']),
@@ -117,7 +117,7 @@ def _is_abs_path(value: str) -> bool:
 
 
 def _is_valid_branch(value: str) -> bool:
-    if '..' in value or '//' in value or '@{' in value or value.endswith(('/', '.')):
+    if value == 'HEAD' or '..' in value or '//' in value or '@{' in value or value.endswith(('/', '.')):
         return False
     return all(part and not part.startswith('.') and not part.endswith(('.', '.lock')) for part in value.split('/'))
 
@@ -194,8 +194,18 @@ def _default_machine() -> dict[str, Any]:
     }
 
 
+def _check_viewer_compatibility(data: dict[str, Any]) -> list[str]:
+    """Temporary step-1 guard until browser consumers read ce_settings in step 2."""
+    import ce_browser_instances as browser_instances
+    web = data['web_address']
+    if web and web != browser_instances.UNIFIED_VIEWER_NAME:
+        return [f"web_address: {web!r} differs from browser viewer identity "
+                f"{browser_instances.UNIFIED_VIEWER_NAME!r} (unsupported until browser consumers read settings)"]
+    return []
+
+
 def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
+    errors = _check_viewer_compatibility(data)
     user, home = data['linux_user'], data['home']
     info = machine['user_info'](user)
     if info is None:

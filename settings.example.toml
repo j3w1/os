@@ -19,7 +19,7 @@ locale = "en_US.UTF-8"
 keyboard = "us"
 # Base domain name for this deployment. [address: domain name]
 domain = "example.com"
-# The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address). [address: domain name or empty]
+# The address where you open OS in your browser (Tailscale only; dev.example.com or empty until browser consumers read settings). [address: domain name or empty]
 web_address = "dev.example.com"
 # Your GitHub username for repository ownership and releases. [name: GitHub username]
 github_user = "alex"

@@ -19,11 +19,6 @@ ROLES = tuple(HOSTS)
 DOMAIN = _DEPLOY['domain']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
-# Temporary step-1 guard until browser consumers read ce_settings in step 2.
-if _DEPLOY['web_address'] and _DEPLOY['web_address'] != browser_instances.UNIFIED_VIEWER_NAME:
-    raise _settings.SettingsError(
-        f"web_address: {_DEPLOY['web_address']!r} differs from browser viewer identity "
-        f"{browser_instances.UNIFIED_VIEWER_NAME!r} (unsupported until browser consumers read settings)")
 VIEWER_NAME = browser_instances.UNIFIED_VIEWER_NAME
 VIEWER_NAMES = (VIEWER_NAME,)
 RETIRED_VIEWER_LABELS = ('browser',)
@@ -484,14 +479,17 @@ def changed_route(result, host):
 
 
 def close_preview(call, host, *, dispatch=None):
-    preview_hostname(host)
+    if not isinstance(host, str) or not host or host in VIEWER_NAMES:
+        raise ValueError(f'Invalid name: {host!r}')
     current = edge_routes(call).get(host)
     if current is None:
         return False
+    if current['kind'] != 'preview':
+        raise ValueError('Gateway did not confirm the selected preview.')
     params = {'hostname': host}
     # Only the grant owner can obtain a successful close plan for this exact preview.
     plan = call('route.preview.close', params, check=True)
-    if (current['kind'] != 'preview' or plan.get('operation') != 'route.preview.close'
+    if (plan.get('operation') != 'route.preview.close'
             or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
             or edge_route(plan.get('before')) != current):
         raise ValueError('Gateway did not confirm the selected preview.')

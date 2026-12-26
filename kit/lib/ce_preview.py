@@ -178,7 +178,7 @@ def expire_local():
 
 def local_main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    require_host('forge')
+    require_host(DEV_HOST)
     LOCAL_REG.mkdir(parents=True, exist_ok=True)
     action = argv[0] if argv else ''
     with lock(LOCKS['preview-local']):

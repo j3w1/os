@@ -912,8 +912,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             text = ce_machine_update.render_only_plan(root, role, a.only)
             print(text)
             return 1 if text.startswith('Cannot look up') else 0
-        from ce_core import require_host
-        require_host('forge')
+        from ce_core import DEV_HOST, require_host
+        require_host(DEV_HOST)
         return ce_machine_update.apply_tools(root, role, a.only)
     if root == INSTALLED:
         checkout = source_root()

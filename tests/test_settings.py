@@ -231,6 +231,7 @@ class ValidationTests(unittest.TestCase):
             (('gateway', 'ssh_host_key'), 'ssh-rsa AAAA', 'invalid form'),
             (('telegram', 'owner_id'), '0123', 'invalid form'),
             (('backups', 'repo'), 'just-a-repo', 'invalid form'),
+            (('backups', 'branch'), 'HEAD', 'invalid git branch'),
             (('backups', 'branch'), 'main..bad', 'invalid git branch'),
             (('backups', 'branch'), 'release/.next', 'invalid git branch'),
             (('backups', 'branch'), 'release.lock', 'invalid git branch'),
@@ -315,6 +316,11 @@ class MachineCheckAndCliTests(unittest.TestCase):
 
         with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
             s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
+
+        bad_viewer = _example_data()
+        bad_viewer['web_address'] = 'dev.other.test'
+        with self.assertRaisesRegex(s.SettingsError, 'differs from browser viewer identity'):
+            s.validate(bad_viewer, check_machine=True, machine=self._machine())
 
     def test_standalone_cli_check_passes_and_fails(self):
         out = io.StringIO()
@@ -465,8 +471,78 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.PROFILE['dev']['hostname'], 'anvil')
                 self.assertTrue(ce_core.HOST.fullmatch('demo.dev.other.test'))
                 self.assertIsNone(ce_core.HOST.fullmatch('demo.dev.example.com'))
+
+                # A live preview written under the previous preview.address can still be closed by exact name.
+                old_row = {
+                    'id': 'demo.dev.example.com', 'hostname': 'demo.dev.example.com',
+                    'target': '192.0.2.10:20001', 'owner': 'sam', 'health_path': '/health',
+                    'kind': 'preview', 'visibility': 'public', 'expires_at': 2000000000,
+                    'certificate': 'dev.example.com', 'dns': {'mode': 'external'},
+                }
+                closed = False
+
+                def gateway_call(op, params, *, check=False):
+                    nonlocal closed
+                    if op == 'route.list':
+                        return {'routes': [] if closed else [old_row],
+                                'last_verified': {} if closed else {'demo.dev.example.com': 1700000000}}
+                    if op == 'route.preview.close' and check:
+                        return {'operation': 'route.preview.close', 'undo': 'route.undo', 'before': old_row, 'after': None}
+                    if op == 'route.preview.close' and not check:
+                        closed = True
+                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}
+                    raise AssertionError(f'unexpected gateway op {op}')
+
+                self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))
+                self.assertTrue(closed)
+                with self.assertRaisesRegex(ValueError, 'Invalid name'):
+                    ce_core.close_preview(gateway_call, ce_core.VIEWER_NAME)
             finally:
                 self._restore_core(orig_local_reg, absent)
+
+    def test_govx_sandbox_binds_only_settings_file_and_tracks_ce_settings_digest(self):
+        import ce_admin
+        import ce_admin_capabilities as caps
+
+        cap = caps.get('github.issue.comment')
+        props = ce_admin.govx_props('op_deadbeef1234', 1, cap, args={})
+        self.assertIn(
+            'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+            props,
+        )
+        self.assertNotIn('/etc/ce-dev', next(p for p in props if p.startswith('InaccessiblePaths=')))
+        self.assertIn('TemporaryFileSystem=/etc/ce-dev:ro', props)
+        binds = [p for p in props if p.startswith('BindReadOnlyPaths=') or p.startswith('BindPaths=')]
+        self.assertEqual(binds, ['BindReadOnlyPaths=-/etc/ce-dev/settings.toml'])
+        for fence in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
+                      'PrivateDevices=yes', 'ProcSubset=pid', 'CapabilityBoundingSet=', 'AmbientCapabilities='):
+            self.assertIn(fence, props)
+        self.assertIn('lib/ce_settings.py', ce_admin.EXECUTOR_FILES)
+
+    def test_host_checks_use_dev_host_constant(self):
+        import ce_kit
+        import ce_orca_update
+        import ce_preview
+
+        with patch.object(ce_preview, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_preview, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_preview.local_main(['list'])
+            req.assert_called_once_with('anvil')
+
+        with patch.object(ce_orca_update, 'DEV_HOST', 'anvil'), \
+                patch.object(ce_orca_update, 'require_host', side_effect=RuntimeError('checked')) as req:
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_orca_update.owner_admin()
+            req.assert_called_once_with('anvil')
+            req.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, 'checked'):
+                ce_orca_update.governed_admin()
+            req.assert_called_once_with('anvil')
+
+        kit_src = pathlib.Path(ce_kit.__file__).read_text(encoding='utf-8')
+        self.assertNotIn("require_host('forge')", kit_src)
+        self.assertIn('require_host(DEV_HOST)', kit_src)
 
     def test_ce_core_refuses_split_viewer_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
