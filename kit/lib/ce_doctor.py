@@ -643,3 +643,5 @@ def render(result, details=False):
     if result['not_tested']:lines+=['',result['scope']]
     lines.append('Every row: omctl host check --details')
     return '\n'.join(lines)
+
+# Short-lived PR check proof for #1 (c3): small file runs the short set.
