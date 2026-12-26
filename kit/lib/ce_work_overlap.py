@@ -94,10 +94,10 @@ def open_task_paths(repo, parent, *, issue_bodies=None, git=_git):
     return sorted(tasks, key=lambda item: item.task)
 
 
-def start_conflict(paths, tasks, *, sequenced_after=None):
+def start_conflict(paths, tasks):
     for task in tasks:
         shared = paths & task.paths
-        if shared and (sequenced_after is None or task.issue != sequenced_after):
+        if shared:
             return f"overlaps {task.label} on {min(shared)!r}"
     return None
 
@@ -139,15 +139,11 @@ def dependency_blocker(issue):
     if not isinstance(dependencies, dict):
         return 'issue dependencies unavailable'
     nodes = dependencies.get('nodes')
-    if not isinstance(nodes, list) or dependencies.get('totalCount') != len(nodes):
+    if not isinstance(nodes, list) or type(dependencies.get('totalCount')) is not int or dependencies['totalCount'] != len(nodes):
         return 'issue dependencies unavailable'
     for node in nodes:
-        if (not isinstance(node, dict) or type(node.get('number')) is not int
+        if (not isinstance(node, dict) or type(node.get('number')) is not int or node['number'] <= 0
                 or not isinstance(node.get('state'), str)
                 or node['state'].upper() not in ('OPEN', 'CLOSED')):
             return 'issue dependencies unavailable'
     return ce_priority.blocker(issue)
-
-
-def reviewed_dependency(number, *, env=None):
-    raise ValueError(f'Wait for the merge of dependency #{number} before starting work.')

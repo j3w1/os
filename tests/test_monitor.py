@@ -17131,12 +17131,21 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from ce_pod_reads import Row, Wait
 
         name, live, unmerged, unknown = 'issue-1065', 'b' * 12, 'c' * 12, 'd' * 12
+        live_full, unmerged_full = 'b' * 40, 'c' * 40
 
         def rounds(*waits, installs=(('5.0.406', T0 - 5000),), repository='j3w1/os'):
             """One Watch pass per install, each delivering what it queued: the subjects sent and the last stale reasons."""
             def call(argv, **_):
+                if 'rev-parse' in argv:
+                    if '--is-shallow-repository' in argv:
+                        return 0, b'false\n', b''
+                    prefix = next(a.removeprefix('--disambiguate=') for a in argv if a.startswith('--disambiguate='))
+                    found = {live: live_full, unmerged: unmerged_full}.get(prefix)
+                    return 0, (f'{found}\n'.encode() if found else b''), b''
+                if 'cat-file' in argv:
+                    return 0, b'commit\n', b''
                 if 'merge-base' in argv:
-                    return {live: 0, unmerged: 1}.get(argv[argv.index('--is-ancestor') + 1], 128), b'', b''
+                    return {live_full: 0, unmerged_full: 1}.get(argv[argv.index('--is-ancestor') + 1], 128), b'', b''
                 return 0, json.dumps({'number': 1065, 'labels': []}).encode(), b''
 
             with tempfile.TemporaryDirectory() as tmp:
@@ -17492,19 +17501,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                         owner_warning=lambda *_: None, candidates={})
                 self.assertEqual(bool(entries), age > 1800)
 
-    def test_release_wait_on_reviewed_code_is_flagged_in_its_own_repository(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import stale_entries
-
-        wait = Wait('issue-1065', 'release', '#1064', T0 - 30)
-        owner = Row(wait.objective, 'j3w1/os', waits=(wait,))
-        different_repo = Row(wait.objective, 'j3w1/other', waits=(wait,))
-        entries = stale_entries([owner, different_repo], T0, met_at=lambda *_: None,
-                                owner_warning=lambda *_: None, candidates={},
-                                reviewed_issues={(owner.repository, 1064)})
-        self.assertEqual(entries, [{'repository': owner.repository, 'objective': wait.objective,
-                                    'reasons': ['reviewed_dependency']}])
-
     def test_release_train_and_edge_without_accepted_candidate_are_unreadable(self):
         from ce_pod_reads import Row, Wait
         from ce_release_waits import queue_complete, stale_entries
@@ -17837,6 +17833,20 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 self.assertEqual(monitor.watch(T0 + 2)['mailed'], 1)
                 self.assertEqual(attempts, [attempts[0]] * 2)
                 self.assertEqual(monitor.watch(T0 + 3)['mailed'], 0)
+                self.assertEqual({call.args[1] for call in send.call_args_list},
+                                 {'run:run_831', 'run:run_860', 'run:run_845', 'run:run_983'})
+                for call in send.call_args_list:
+                    self.assertIn(version, call.args[2])
+                    self.assertTrue(call.kwargs['wake'])
+
+                # Watch re-reads Pod before the send. A seat that closes after listing
+                # receives no mail, even though it appeared on the candidate list.
+                new_install = dict(installed, source_commit='c' * 40)
+                monitor._dev_release_for_waits.return_value = new_install, T0 - 15
+                native.pod_objectives.side_effect = [rows, *([[]] * 4)]
+                send.reset_mock()
+                self.assertEqual(monitor.watch(T0 + 4)['mailed'], 0)
+                send.assert_not_called()
 
     def test_release_issue_and_commit_waits_wake_when_installed_commit_contains_merge(self):
         from ce_pod_reads import Row, Wait
@@ -17846,7 +17856,9 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         installed_after = {'version': '5.0.501', 'source_commit': '2' * 40}
         merge_pr = '3' * 40
         named_commit = '4' * 12
+        named_commit_full = '4' * 40
         missing_commit = '5' * 40
+        unmet_commit = '6' * 40
         graphql_calls = []
 
         def graphql_issue(num):
@@ -17881,23 +17893,53 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                         '__typename': 'Commit', 'oid': missing_commit, 'repository': {'nameWithOwner': 'j3w1/os'},
                     }}]},
                 }
+            if num == 205:
+                return {
+                    'number': 205, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': [
+                        {'merged': True, 'mergeCommit': {'oid': unmet_commit}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                        {'merged': True, 'mergeCommit': {'oid': missing_commit}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                    ]},
+                    'timelineItems': {'nodes': [{'closer': None}]},
+                }
             raise AssertionError(num)
 
         def call(argv, **_):
             if argv[:3] == ['gh', 'api', 'graphql']:
-                num = int(next(a for a in argv if a.startswith('number=')).split('=', 1)[1])
+                self.assertEqual(len(argv), 5)
+                self.assertEqual(argv[3], '-f')
+                match = re.search(r'issue\(number:\s*(\d+)\)', argv[4])
+                self.assertIsNotNone(match)
+                num = int(match.group(1))
                 graphql_calls.append(num)
                 return 0, json.dumps({'data': {'repository': {'issue': graphql_issue(num)}}}).encode(), b''
+            if 'rev-parse' in argv:
+                if '--is-shallow-repository' in argv:
+                    return 0, b'false\n', b''
+                prefix = next(a.removeprefix('--disambiguate=') for a in argv if a.startswith('--disambiguate='))
+                known = {
+                    merge_pr: merge_pr,
+                    named_commit: named_commit_full,
+                    unmet_commit: unmet_commit,
+                }
+                found = known.get(prefix)
+                return 0, (f'{found}\n'.encode() if found else b''), b''
+            if 'cat-file' in argv:
+                return 0, b'commit\n', b''
             if 'merge-base' in argv and '--is-ancestor' in argv:
                 idx = argv.index('--is-ancestor')
                 target_sha, installed_sha = argv[idx + 1], argv[idx + 2]
-                if target_sha == missing_commit:
-                    return 128, b'', b'fatal: Not a valid object name'
-                if target_sha in (merge_pr, named_commit):
+                if target_sha == unmet_commit:
+                    return 1, b'', b''
+                if target_sha in (merge_pr, named_commit_full):
                     return (0 if installed_sha == installed_after['source_commit'] else 1), b'', b''
                 return 128, b'', b'unknown'
             if argv[:3] == ['gh', 'issue', 'view']:
-                return 0, json.dumps({'number': int(argv[3]), 'labels': []}).encode(), b''
+                num = int(argv[3])
+                if any('closedAt' in a for a in argv):
+                    closed_at = dt.datetime.fromtimestamp(T0 - 5, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+                    return 0, json.dumps({'number': num, 'state': 'CLOSED', 'closedAt': closed_at}).encode(), b''
+                return 0, json.dumps({'number': num, 'labels': []}).encode(), b''
             raise AssertionError(argv)
 
         rows = [
@@ -17913,6 +17955,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 waits=(Wait('issue-305', 'release', '#204', T0 - 50),)),
             Row('issue-306', 'j3w1/os', worktree='/work/306', run='run_306',
                 waits=(Wait('issue-306', 'release', 'edge', T0 - 50),)),
+            Row('issue-307', 'j3w1/os', worktree='/work/307', run='run_307',
+                waits=(Wait('issue-307', 'release', '#205', T0 - 50),)),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             monitor = self._monitor(tmp)
@@ -17941,9 +17985,10 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     'issue-304': CLOSED_WITHOUT_MERGE_REASON,
                     'issue-305': 'release_commit_unproved',
                     'issue-306': RETIRED_RELEASE_WAIT_REASON,
+                    'issue-307': 'release_commit_unproved',
                 })
                 # Each waited issue was read via GraphQL at most once in the pass.
-                for num in (201, 202, 203, 204):
+                for num in (201, 202, 203, 204, 205):
                     self.assertEqual(graphql_calls.count(num), 1)
                 stale_before = {e['objective']: e['reasons']
                                 for e in monitor._stale_waits(native, watch, ctx_before, T0, epoch)}
@@ -17951,6 +17996,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     'issue-304': ['unreadable'],
                     'issue-305': ['unreadable'],
                     'issue-306': ['unreadable'],
+                    'issue-307': ['unreadable'],
                 })
 
                 # After the installed commit contains the merge: both issue waits and commit wait wake once!
@@ -17964,20 +18010,15 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                      {'run:run_301', 'run:run_302', 'run:run_303'})
                     for row in watch['rows'].values():
                         self.assertTrue(monitor._release_wait_still_valid(native, row, ctx_after, T0 + 1))
-                self.assertEqual({call.args[1] for call in send.call_args_list},
-                                 {'run:run_831', 'run:run_860', 'run:run_845', 'run:run_964', 'run:run_983'})
-                for call in send.call_args_list:
-                    self.assertIn(version, call.args[2])
-                    self.assertTrue(call.kwargs['wake'])
 
-                # Watch re-reads Pod before the send. A seat that closes after listing
-                # receives no mail, even though it appeared on the candidate list.
-                new_install = dict(installed, source_commit='c' * 40)
-                monitor._dev_release_for_waits.return_value = new_install, T0 - 15
-                native.pod_objectives.side_effect = [rows, *([[]] * 4)]
-                send.reset_mock()
-                self.assertEqual(monitor.watch(T0 + 4)['mailed'], 0)
-                send.assert_not_called()
+                # Plain issue-closure wakes for a seat waiting on its own issue are not suppressed
+                # even when the local branch was squash-merged or deleted.
+                own_row = Row('issue-308', 'j3w1/os', worktree='/work/308', branch='orca/issue-308', run='run_308',
+                              waits=(Wait('issue-308', 'issue', '#308', T0 - 50),))
+                ctx_own = {'installed': installed_after, 'installed_at': T0 - 10, 'now': T0 + 1, 'closed_issues': {}}
+                with patch.object(monitor, '_release_wait_branch_landed', return_value=False) as landed:
+                    self.assertTrue(monitor._release_wait_ready(native, own_row, ctx_own, epoch, issue_trigger=True))
+                landed.assert_not_called()
 
 
 class NetworkAlertFormatTests(MonitorCase):

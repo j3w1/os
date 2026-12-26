@@ -938,11 +938,10 @@ class StartReadyCliTests(unittest.TestCase):
         view.assert_called_once_with(env=None)
         self.assertIn('Coordinator waits', output.getvalue())
 
-        refusal = {'ok': False, 'refused': True, 'code': 'issue_sequence', 'message': 'Waiting for blocker.'}
-        with (patch.object(start_ready, 'run_start_issue', return_value=(3, refusal)) as start,
+        with (patch.object(start_ready, 'run_start_issue') as start,
               contextlib.redirect_stderr(io.StringIO())):
-            self.assertEqual(cli.run(['tasks', 'start-ready', '--issue', '896', '--after', '895']), 3)
-        start.assert_called_once_with(896, env=None, after=895)
+            self.assertEqual(cli.run(['tasks', 'start-ready', '--issue', '896', '--after', '895']), 2)
+        start.assert_not_called()
 
     def test_cli_dispatch_and_strict_flags(self):
         out = io.StringIO()
@@ -1475,53 +1474,34 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
         launcher.assert_not_called()
 
-    def test_after_records_a_reviewed_code_base_before_the_issue_is_ready(self):
-        issue = _gh_issue(950, 'Sequenced issue', [])
-        parent = _gh_issue(949, 'Reviewed prerequisite', [])
-        env, calls, launcher = self._build_env(gh_issues=[issue, parent])
+    def test_leftover_sequenced_record_and_code_dependency_are_ignored(self):
         pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        with patch('ce_work_overlap.reviewed_dependency', return_value=pin):
-            code, result = start_ready.run_start_issue(950, env=env, after=949)
-        self.assertEqual((code, result['state']), (0, 'sequenced'))
-        record = json.loads((self.state_dir / 'issue-950.json').read_text())
-        self.assertEqual(record['code_dependency'], pin)
-        self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
+        (self.state_dir / 'issue-950.json').write_text(json.dumps({
+            'schema': start_ready.RECORD_SCHEMA,
+            'project': 'os',
+            'issue': 950,
+            'state': 'sequenced',
+            'code_dependency': pin,
+            'worktree': str(self.worktrees_root / 'os' / 'issue-950'),
+        }), encoding='utf-8')
+        p951 = self._write_record(951, state='failed_no_effect')
+        p951.write_text(json.dumps({**json.loads(p951.read_text()), 'code_dependency': pin}), encoding='utf-8')
+
+        unready = _gh_issue(950, 'Old sequenced issue', [])
+        env, _, launcher = self._build_env(gh_issues=[unready])
+        records = start_ready._read_state_records_readonly(env)
+        self.assertEqual([rec['issue'] for rec in records], [951])
+        selection = start_ready.select_ready_issues(env=env)
+        self.assertEqual(selection['eligible'], [])
+        code, res = start_ready.prepare_watch_start(self.lead_run, env=env)
+        self.assertEqual((code, res['state']), (0, 'none'))
         launcher.assert_not_called()
 
-    def test_ready_issue_uses_the_recorded_exact_reviewed_head_for_its_new_worktree(self):
-        issue = _gh_issue(950, 'Sequenced issue', ['ready'])
-        parent = _gh_issue(949, 'Reviewed prerequisite', [])
-        env, calls, launcher = self._build_env(gh_issues=[issue, parent])
-        pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        with patch('ce_work_overlap.reviewed_dependency', return_value=pin):
-            code, result = start_ready.run_start_issue(950, env=env, after=949)
-        self.assertEqual((code, result['ok']), (0, True))
-        add = next(call for call in calls if call[:3] == ['omctl', 'tasks', 'add'])
-        self.assertEqual(add[5], pin['head'])
-        self.assertEqual(add[add.index('--after') + 1], '949')
-        launcher.assert_called_once()
-
-    def test_watch_skips_drifted_or_cancelled_code_dependency_and_checks_the_next_issue(self):
-        issue = _gh_issue(950, 'Sequenced issue', ['ready'])
-        parent = _gh_issue(949, 'Reviewed prerequisite', [])
-        next_issue = _gh_issue(951, 'Independent issue', ['ready'])
-        env, _, _ = self._build_env(gh_issues=[parent, issue, next_issue])
-        rows = start_ready._list_open_github_issues(env)
-        pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        with patch('ce_work_overlap.reviewed_dependency', return_value={**pin, 'head': 'c' * 40}):
-            chosen = start_ready._watch_candidate(rows, {}, [], env, {950: pin})
-        self.assertEqual(chosen['number'], 951)
-        with patch('ce_work_overlap.reviewed_dependency', return_value=pin) as review:
-            chosen = start_ready._watch_candidate([row for row in rows if row['number'] != 949],
-                                                  {}, [], env, {950: pin})
-        self.assertEqual(chosen['number'], 951)
-        review.assert_not_called()
-
     def test_a_job_left_out_still_counts_in_the_overlap_and_dependency_checks(self):
-        """Review a2.1 and a2.2 of #1304: a stuck job is no candidate, but its paths and its open issue stay known."""
+        """Review a2.1 of #1304: a stuck job is no candidate, but its paths stay known."""
         from ce_work_overlap import TaskPaths, declared_paths
 
-        shared, pin = 'Touches: kit/lib/x.py', {'issue': 945, 'head': 'a' * 40, 'tree': 'b' * 40}
+        shared = 'Touches: kit/lib/x.py'
         stuck = dict(_gh_issue(945, 'Stuck job', ['ready']), body=shared)
         first, other = _gh_issue(960, 'First', ['ready', 'priority:now']), _gh_issue(970, 'Next', ['ready', 'priority:next'])
 
@@ -1529,23 +1509,17 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             paths = declared_paths(issue_bodies.get(945))
             return [TaskPaths('issue-945', 945, paths)] if paths else []
 
-        for name, issues, dependencies, expected in (
-                ('overlap', [stuck, dict(first, body=shared), other], {}, 970),
-                ('dependency', [stuck, first, other], {960: pin}, 960)):
-            with self.subTest(name):
-                env, _, _ = self._build_env(gh_issues=issues)
-                with patch('ce_work_overlap.open_task_paths', side_effect=tasks), \
-                        patch('ce_work_overlap.reviewed_dependency', return_value=pin):
-                    chosen, _ = start_ready._watch_start_offer(
-                        start_ready._list_open_github_issues(env), {}, [], {}, env, self.lead_run,
-                        dependencies=dependencies, skip=['issue-945'])
-                self.assertEqual(chosen['number'], expected)
+        env, _, _ = self._build_env(gh_issues=[stuck, dict(first, body=shared), other])
+        with patch('ce_work_overlap.open_task_paths', side_effect=tasks):
+            chosen, _ = start_ready._watch_start_offer(
+                start_ready._list_open_github_issues(env), {}, [], {}, env, self.lead_run,
+                skip=['issue-945'])
+        self.assertEqual(chosen['number'], 970)
 
     def test_prepared_watch_start_ignores_its_worktree_and_skips_drift_or_pause(self):
         from ce_work_overlap import TaskPaths
 
         issue = dict(_gh_issue(950, 'Prepared issue', ['ready', 'priority:now']), body='Touches: kit/lib/x.py')
-        parent = _gh_issue(949, 'Reviewed prerequisite')
         fresh = _gh_issue(951, 'Independent issue', ['ready'])
         path = self._write_record(950, state='unknown')
         record = json.loads(path.read_text())
@@ -1553,23 +1527,18 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                    'worktreeId': 'wid_950', 'worktreePath': record['worktree'], 'tabId': 'tab_950',
                    'leafId': 'leaf_950', 'ptyId': 'pty_950'}
         live = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
-        pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding, code_dependency=pin)))
-        env, _, _ = self._build_env(gh_issues=[parent, issue, fresh], live_terminals=[live])
-        own = TaskPaths('issue-950', 950, frozenset({'kit/lib/x.py'}), pin['head'])
-        with (patch('ce_work_overlap.open_task_paths', return_value=[own]),
-              patch('ce_work_overlap.reviewed_dependency', return_value=pin),
-              patch('ce_work_overlap._git', return_value=pin['head']) as git):
+        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding)))
+        env, _, _ = self._build_env(gh_issues=[issue, fresh], live_terminals=[live])
+        own = TaskPaths('issue-950', 950, frozenset({'kit/lib/x.py'}), 'a' * 40)
+        with patch('ce_work_overlap.open_task_paths', return_value=[own]):
             code, result = start_ready.prepare_watch_start(self.lead_run, env=env)
             self.assertEqual((code, result.get('state'), result.get('issue')), (0, 'prepared', 950))
-            for current_head, paused in (('c' * 40, []), (pin['head'], ['codex'])):
-                git.return_value = current_head
-                other, _, _ = self._build_env(gh_issues=[parent, issue, fresh], live_terminals=[live],
-                                               pod_config=_pod_config(paused=paused), memory_reading=(10 * 1024**3, None))
-                code, result = start_ready.prepare_watch_start(self.lead_run, env=other)
-                self.assertEqual((code, result.get('code')), (3, 'host_memory_low'))
-                journal = json.loads((self.state_dir / 'delivery-refusals.json').read_text())
-                self.assertEqual(journal[-1]['candidate'], 951)
+            other, _, _ = self._build_env(gh_issues=[issue, fresh], live_terminals=[live],
+                                          pod_config=_pod_config(paused=['codex']), memory_reading=(10 * 1024**3, None))
+            code, result = start_ready.prepare_watch_start(self.lead_run, env=other)
+            self.assertEqual((code, result.get('code')), (3, 'host_memory_low'))
+            journal = json.loads((self.state_dir / 'delivery-refusals.json').read_text())
+            self.assertEqual(journal[-1]['candidate'], 951)
 
     def test_waits_view_lists_an_idle_and_a_waiting_coordinator(self):
         for number in (950, 951):
@@ -1826,7 +1795,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
         # Worktree creation (`omctl tasks add`) applies the same rule: closed allows, open/unreadable refuse.
         with patch('ce_priority.read_issue', return_value=closed_issue):
-            ce_worktree._check_issue_overlap('os', 'issue-951', None, 'main')
+            ce_worktree._check_issue_overlap('os', 'issue-951')
         for bad_row, expected in (
             (open_issue, 'blocked on #950'),
             (truncated_issue, 'issue dependencies unavailable'),
@@ -1835,7 +1804,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected), patch('ce_priority.read_issue', return_value=bad_row):
                 with self.assertRaisesRegex(ValueError, expected):
-                    ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}", None, 'main')
+                    ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}")
 
     def test_unready_observation_excludes_held_blocked_ready_and_seated_issues(self):
         import sqlite3
@@ -2056,10 +2025,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 send.assert_not_called()
                 self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
-    def test_submit_watch_start_rechecks_labels_after_pin_verification(self):
+    def test_submit_watch_start_rechecks_labels_right_before_the_prompt(self):
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles
-        import ce_work_overlap as overlap
 
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
@@ -2069,14 +2037,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][0]
         receipt = {'placement': placement, 'tier': 'standard', 'route': route}
         digest = start_ready.watch_receipt_digest(receipt)
-        pin = {'issue': 895, 'head': 'a' * 40, 'tree': 'b' * 40}
         path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
         saved = dict(json.loads(path.read_text()), source='watch', terminal=binding, prepared=True,
-                     tier='standard', route=route, code_dependency=pin)
+                     tier='standard', route=route)
         path.write_text(json.dumps(saved), encoding='utf-8')
         issue_reads = [
-            [_gh_issue(895, 'Predecessor', ['ready']), _gh_issue(896, 'Ready before pin', ['ready'])],
-            [_gh_issue(895, 'Predecessor', ['ready']), _gh_issue(896, 'Held during pin', ['ready', 'wait:event'])],
+            [_gh_issue(896, 'Held before prompt', ['ready', 'wait:event'])],
         ]
         seen_reads = []
         env, _, _ = self._build_env(live_terminals=[shown])
@@ -2094,37 +2060,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 patch.object(roles, 'read_status_file', return_value=receipt), \
                 patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
                 patch.object(launch, '_local_call', side_effect=[{'terminal': shown}, {'worktrees': []}]), \
-                patch.object(start_ready, '_reviewed_start_base', return_value=pin['head']) as reviewed_base, \
-                patch.object(overlap, '_git', return_value=pin['head'] + '\n'), \
                 patch.object(launch, '_send_coordinator_prompt') as send_prompt:
             res = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
         self.assertFalse(res['ok'])
         self.assertEqual(res['code'], 'watch_launch_unconfirmed')
-        self.assertEqual(len(seen_reads), 2)
-        reviewed_base.assert_called_once()
+        self.assertEqual(len(seen_reads), 1)
         send_prompt.assert_not_called()
-        self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
-
-        # Local Git HEAD drift during the second GitHub read must also refuse before prompt_attempted.
-        issue_reads[:] = [
-            [_gh_issue(895, 'Predecessor', ['ready']), _gh_issue(896, 'Ready', ['ready'])],
-            [_gh_issue(895, 'Predecessor', ['ready']), _gh_issue(896, 'Ready', ['ready'])],
-        ]
-        seen_reads.clear()
-        with patch.object(launch, 'coordinator_status_path'), \
-                patch.object(roles, 'read_status_file', return_value=receipt), \
-                patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
-                patch.object(launch, '_local_call', side_effect=[{'terminal': shown}, {'worktrees': []}]), \
-                patch.object(start_ready, '_reviewed_start_base', return_value=pin['head']) as reviewed_base2, \
-                patch.object(overlap, '_git', return_value='c' * 40 + '\n') as git_head, \
-                patch.object(launch, '_send_coordinator_prompt') as send_prompt2:
-            res_drift = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
-        self.assertFalse(res_drift['ok'])
-        self.assertEqual(res_drift['code'], 'watch_launch_unconfirmed')
-        self.assertEqual(len(seen_reads), 2)
-        reviewed_base2.assert_called_once()
-        git_head.assert_called_once()
-        send_prompt2.assert_not_called()
         self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
     def test_prepared_complex_sol_receipt_survives_the_route_change(self):
@@ -4411,105 +4352,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(c3_after['weeks'][wk]['passes'], 3)
         self.assertEqual(c3_after['weeks'][wk]['never_started']['total'], 2)
         self.assertEqual(c3_after['weeks'][wk]['never_started']['by_reason'].get('prompt_not_taken'), 1)
-
-    def test_a7_8_unavailable_reviewed_dependency_tracks_unresolved_not_proved_empty(self):
-        ts = 1_796_788_800.0
-        pin = {'issue': 949, 'head': 'a' * 40, 'tree': 'b' * 40}
-        parent = _gh_issue(949, 'Reviewed prerequisite', [])
-        seq_unready = _gh_issue(950, 'Sequenced issue', [])
-
-        # 1. Record dependency via real run_start_issue(after=949).
-        env_seq, _, _ = self._build_env(gh_issues=[parent, seq_unready], quota_snapshot=_healthy_quota_snap(now=ts))
-        env_seq.now = ts
-        with patch('ce_work_overlap.reviewed_dependency', return_value=pin):
-            code_s, res_s = start_ready.run_start_issue(950, env=env_seq, after=949)
-        self.assertEqual((code_s, res_s['state']), (0, 'sequenced'))
-
-        # An unverified dependency never proves that the queue is empty.
-        seq_ready = _gh_issue(950, 'Sequenced issue', ['ready'])
-        bad_db = self.root / 'corrupt-orca.db'
-        bad_db.write_text('not a sqlite database', encoding='utf-8')
-        env_unavail, _, _ = self._build_env(gh_issues=[parent, seq_ready], quota_snapshot=_healthy_quota_snap(now=ts + 60))
-        env_unavail.now = ts + 60
-        env_unavail.orca_db = bad_db
-
-        # Explicit failure to verify the dependency.
-        with patch('ce_work_overlap.reviewed_dependency',
-                   side_effect=ValueError('Could not verify the pull request for #949.')):
-            code_p, res_p = start_ready.prepare_watch_start(self.lead_run, env=env_unavail, include_queue_state=True)
-            q_state = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_unavail)
-        self.assertEqual((code_p, res_p['state']), (0, 'none'))
-        self.assertEqual(res_p['queue_state'], 'unavailable')
-        self.assertNotEqual(res_p['reason'], 'proved_empty')
-        self.assertEqual(q_state['queue_state'], 'unavailable')
-        self.assertNotEqual(q_state['reason'], 'proved_empty')
-
-        # Verify the same refusal through the real provider, including a corrupt local database.
-        _write_pod_log(self.objectives_dir, 'issue-949', _issue_log_entry('issue-949', 949))
-        env_corrupt, _, _ = self._build_env(
-            gh_issues=[parent, seq_ready],
-            pod_objectives=[_pod_row('issue-949', run='run_949')],
-            quota_snapshot=_healthy_quota_snap(now=ts + 60),
-        )
-        env_corrupt.now = ts + 60
-        env_corrupt.orca_db = bad_db
-        with patch.object(start_ready, '_watch_restart_offer', return_value=None):
-            code_p2, res_p2 = start_ready.prepare_watch_start(self.lead_run, env=env_corrupt, include_queue_state=True)
-            q_state2 = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_corrupt)
-        self.assertEqual((code_p2, res_p2['state'], res_p2['queue_state']), (0, 'none', 'unavailable'))
-        self.assertEqual(res_p2['reason'], 'reviewed_dependency_unavailable')
-        self.assertEqual(q_state2['queue_state'], 'unavailable')
-        self.assertEqual(q_state2['reason'], 'reviewed_dependency_unavailable')
-
-        # (2c) Real reviewed_dependency hitting missing Orca DB also returns unavailable (not proved_empty).
-        env_missing, _, _ = self._build_env(
-            gh_issues=[parent, seq_ready],
-            quota_snapshot=_healthy_quota_snap(now=ts + 60),
-        )
-        env_missing.now = ts + 60
-        env_missing.orca_db = self.root / 'missing-orca.db'
-        code_p3, res_p3 = start_ready.prepare_watch_start(self.lead_run, env=env_missing, include_queue_state=True)
-        q_state3 = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_missing)
-        self.assertEqual((code_p3, res_p3['state'], res_p3['queue_state']), (0, 'none', 'unavailable'))
-        self.assertEqual(q_state3['queue_state'], 'unavailable')
-
-        # 3. Independent eligible candidate #951 is STILL considered when #950's dependency is unavailable!
-        independent = _gh_issue(951, 'Independent issue', ['ready'])
-        env_ind, _, _ = self._build_env(
-            gh_issues=[parent, seq_ready, independent],
-            quota_snapshot=_healthy_quota_snap(now=ts + 120),
-            memory_reading=(10 * 1024**3, None),
-        )
-        env_ind.now = ts + 120
-        with patch('ce_work_overlap.reviewed_dependency',
-                   side_effect=ValueError('Could not verify the pull request for #949.')):
-            code_ind, res_ind = start_ready.prepare_watch_start(self.lead_run, env=env_ind, include_queue_state=True)
-        self.assertEqual((code_ind, res_ind['code']), (3, 'host_memory_low'))
-        journal = json.loads((self.state_dir / 'delivery-refusals.json').read_text())
-        self.assertEqual(journal[-1]['candidate'], 951)
-
-        # 4. Prepared offer with recorded dependency + unreadable review record ALSO tracks unresolved!
-        path = self._write_record(950, state='unknown')
-        record = json.loads(path.read_text())
-        binding = {
-            'handle': record['terminal_handle'], 'incarnationId': record['incarnation_id'],
-            'worktreeId': 'wid_950', 'worktreePath': record['worktree'], 'tabId': 'tab_950',
-            'leafId': 'leaf_950', 'ptyId': 'pty_950',
-        }
-        live = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
-        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding, code_dependency=pin)))
-        env_prep, _, _ = self._build_env(
-            gh_issues=[parent, seq_ready],
-            live_terminals=[live],
-            quota_snapshot=_healthy_quota_snap(now=ts + 180),
-        )
-        env_prep.now = ts + 180
-        with patch('ce_work_overlap.reviewed_dependency',
-                   side_effect=ValueError('Could not verify the pull request for #949.')):
-            code_pp, res_pp = start_ready.prepare_watch_start(self.lead_run, env=env_prep, include_queue_state=True)
-            q_pp = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_prep)
-        self.assertEqual((code_pp, res_pp['state'], res_pp['queue_state']), (0, 'none', 'unavailable'))
-        self.assertEqual(q_pp['queue_state'], 'unavailable')
 
     def test_a7_9_watch_start_finalizes_once_on_host_receipt_and_context_failures_before_submit(self):
         import ce_coordinator_launch as launch

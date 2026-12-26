@@ -7346,7 +7346,7 @@ class Monitor:
                 wait.type == 'issue' and issue_number(wait.value, row.repository) == issue
                 for wait in row.waits
             )
-            if own_issue_wait and self._release_issue_live(native, repo_slug, issue, context) is True:
+            if not issue_trigger and own_issue_wait and self._release_issue_live(native, repo_slug, issue, context) is True:
                 landed = self._release_wait_branch_landed(native, row, context['installed'])
                 if landed is not True:
                     return landed
@@ -7761,7 +7761,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             context['idle_complete'] = False
         return stale_entries(rows, now, met_at=met_at, owner_warning=owner_warning,
                              candidates=candidates, idle=observed_idle,
-                             reviewed_issues={(repository, issue) for issue in accepted_issues},
                              unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None},
                              unknown_issues={key for key, live in context.get('issues', {}).items() if live is None})
 

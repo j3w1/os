@@ -83,11 +83,18 @@ class ResumeStoppedEnv:
     def exec(self, args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
         if self.run_cmd is not None:
             return self.run_cmd(args, timeout=timeout)
+        run_kwargs: dict[str, Any] = {
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'text': True,
+            'timeout': timeout,
+            'check': False,
+        }
+        if args and os.path.basename(args[0]) == 'git':
+            run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
         try:
-            proc = subprocess.run(
-                args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=timeout, check=False,
-            )
+            proc = subprocess.run(args, **run_kwargs)
             return proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
             return 124, '', 'timeout'
@@ -156,7 +163,8 @@ def _evaluate_waits(
 ) -> tuple[str, str | None]:
     from ce_release_waits import (
         RETIRED_RELEASE_TARGETS, RETIRED_RELEASE_WAIT_REASON,
-        commit_in_release, designer_met_at, issue_in_release, issue_number, release_target,
+        commit_in_release, designer_met_at, issue_in_release, issue_number,
+        release_target, release_wait_git_args,
     )
 
     """Return (state, detail) where state in {'no_waits', 'all_met', 'unmet', 'unknown'}."""
@@ -164,6 +172,11 @@ def _evaluate_waits(
         return 'unknown', 'unknown_waits'
     if not row.waits:
         return 'no_waits', None
+
+    # Surface retired release wait words before unrelated unmet waits mask them.
+    for wait in row.waits:
+        if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS:
+            return 'unknown', f'release:{wait.value}: {RETIRED_RELEASE_WAIT_REASON}'
 
     repo_dir = env.repo_checkout or (c.HOME / 'dev' / env.project)
 
@@ -173,10 +186,7 @@ def _evaluate_waits(
         return rel_cache['info']
 
     def run_git(*args: str) -> tuple[int, str, str]:
-        return env.exec(
-            ['git', '--no-optional-locks', '--no-replace-objects', '-C', str(repo_dir), *args],
-            timeout=10,
-        )
+        return env.exec(release_wait_git_args(repo_dir, *args), timeout=10)
 
     def run_gh(args: list[str]) -> tuple[int, str, str]:
         return env.exec(args, timeout=15)
@@ -200,9 +210,6 @@ def _evaluate_waits(
                 return 'unmet', f'wait:issue:{wait.value}'
             has_unknown = has_unknown or f'issue_evidence_unavailable:{issue}'
         elif wait.type == 'release':
-            if wait.value in RETIRED_RELEASE_TARGETS:
-                has_unknown = has_unknown or f'release:{wait.value}: {RETIRED_RELEASE_WAIT_REASON}'
-                continue
             target = release_target(wait.value, env.repo_slug)
             if isinstance(target, tuple):
                 if 'ver' not in rel_cache:
@@ -844,11 +851,18 @@ def observe_restartable_objectives(
                     cmd = list(args)
                 else:
                     return 126, '', 'unexpected_watch_restart_command'
+                run_kwargs: dict[str, Any] = {
+                    'stdin': subprocess.DEVNULL,
+                    'stdout': subprocess.PIPE,
+                    'stderr': subprocess.PIPE,
+                    'text': True,
+                    'timeout': eff,
+                    'check': False,
+                }
+                if cmd and os.path.basename(cmd[0]) == 'git':
+                    run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
                 try:
-                    proc = subprocess.run(
-                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        text=True, timeout=eff, check=False,
-                    )
+                    proc = subprocess.run(cmd, **run_kwargs)
                     return proc.returncode, proc.stdout, proc.stderr
                 except subprocess.TimeoutExpired:
                     return 124, '', 'timeout'
@@ -894,11 +908,18 @@ def _watch_restart_run_cmd(pod_command: Callable[..., list[str]] | None = None) 
             cmd = list(args)
         else:
             return 126, '', 'unexpected_watch_restart_command'
+        run_kwargs: dict[str, Any] = {
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'text': True,
+            'timeout': float(timeout),
+            'check': False,
+        }
+        if cmd and os.path.basename(cmd[0]) == 'git':
+            run_kwargs['env'] = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
         try:
-            proc = subprocess.run(
-                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=float(timeout), check=False,
-            )
+            proc = subprocess.run(cmd, **run_kwargs)
             return proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
             return 124, '', 'timeout'
@@ -1721,11 +1742,8 @@ def _prepare_watch_restart_once(
 
             if sr_env.watch_reservation:
                 issues = sr._list_open_github_issues(sr_env)
-                dependencies = {record['issue']: record['code_dependency'] for record in start_records
-                                if record.get('code_dependency')}
                 start, _ = sr._watch_start_offer(issues, open_by_issue, active_records, live_terminals,
-                                                  sr_env, lead_run, dependencies=dependencies,
-                                                  skip=skip)
+                                                  sr_env, lead_run, skip=skip)
                 if start and priority.rank(start['priority']) < priority.rank(chosen['priority']):
                     return 0, {'ok': True, 'state': 'none'}
             if pending is not None:

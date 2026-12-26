@@ -13,21 +13,8 @@ RETIRED_RELEASE_TARGETS = frozenset({'train', 'edge'})
 RETIRED_RELEASE_WAIT_REASON = 'this kind of wait no longer exists; clear it'
 CLOSED_WITHOUT_MERGE_REASON = 'closed without a merge; clear the wait or name a version'
 _ISSUE_MERGE_BYTES = 256 * 1024
-_ISSUE_MERGE_QUERY = (
-    'query($owner: String!, $name: String!, $number: Int!) {'
-    ' repository(owner: $owner, name: $name) {'
-    ' issue(number: $number) {'
-    ' number state'
-    ' closedByPullRequestsReferences(first: 20) {'
-    ' totalCount nodes { merged mergeCommit { oid } repository { nameWithOwner } }'
-    ' }'
-    ' timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {'
-    ' nodes { ... on ClosedEvent { closer { __typename'
-    ' ... on PullRequest { merged mergeCommit { oid } repository { nameWithOwner } }'
-    ' ... on Commit { oid repository { nameWithOwner } }'
-    ' } } }'
-    ' }'
-    ' } } }'
+_ISSUE_MERGE_ARG_RE = re.compile(
+    r'^query=query \{ repository\(owner: "([A-Za-z0-9_.-]+)", name: "([A-Za-z0-9_.-]+)"\) \{ issue\(number: ([1-9][0-9]{0,6})\) \{'
 )
 STALE_WAIT_SECONDS = 30 * 60
 STALE_CANDIDATE_SECONDS = 2 * 3600
@@ -38,7 +25,7 @@ STALE_REASONS = {
     'undelivered': 'Owner card not delivered', 'unverified': 'Owner answer unverified',
     'candidate': 'Release candidate waiting over 2h',
     'idle': 'Idle without reason', 'overlap': 'Shared paths',
-    'unready': 'Unready without reason', 'reviewed_dependency': 'Release wait on reviewed code',
+    'unready': 'Unready without reason',
     'install_blocker': 'Awaiting installed release evidence',
     'unreadable': 'Unreadable wait value',
     'parked_overdue': 'Parked for more than three days',
@@ -65,14 +52,25 @@ def _own(repository):
     return repository.rpartition('/')[2] == 'os'
 
 
-def _same_repo(node, repository):
+def _repo_name(node):
     repo = node.get('repository') if isinstance(node, dict) else None
     name = repo.get('nameWithOwner') if isinstance(repo, dict) else None
-    return isinstance(name, str) and name.casefold() == repository.casefold()
+    return name if isinstance(name, str) and SLUG.fullmatch(name) else None
 
 
 def _valid_oid(value):
     return value if isinstance(value, str) and SHA40_RE.fullmatch(value) else None
+
+
+def _merge_commit_oid(node):
+    """Return `(ok, oid)` for a GraphQL PullRequest's `mergeCommit` field."""
+    commit = node.get('mergeCommit')
+    if commit is None:
+        return True, None
+    if not isinstance(commit, dict):
+        return False, None
+    oid = _valid_oid(commit.get('oid'))
+    return (oid is not None), oid
 
 
 def _decode_text(raw, limit):
@@ -88,21 +86,101 @@ def _decode_text(raw, limit):
     return None
 
 
-def commit_in_release(commit, installed_commit, run_git):
-    """Check whether `installed_commit` contains `commit` locally without fetching.
+def release_wait_git_args(repo_dir, *git_args):
+    """Build the local-only Git invocation used to check release-wait commit containment."""
+    return ['git', '--no-optional-locks', '--no-replace-objects', '-C', str(repo_dir), *git_args]
 
-    Returns `(True, None)` when contained, `(False, None)` when not contained, or
-    `(None, reason)` when containment cannot be proved.
+
+def issue_merge_graphql_args(repository, number):
+    """Build a single-field read-only GraphQL query compatible with the managed gh privacy guard."""
+    if type(number) is not int or number <= 0 or not isinstance(repository, str) or not SLUG.fullmatch(repository):
+        raise ValueError('Invalid repository or issue number for release wait query.')
+    owner, _, name = repository.partition('/')
+    query = (
+        f'query {{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ '
+        f'issue(number: {number}) {{ '
+        'number state '
+        'closedByPullRequestsReferences(first: 20) { '
+        'totalCount nodes { merged mergeCommit { oid } repository { nameWithOwner } } '
+        '} '
+        'timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { '
+        'nodes { ... on ClosedEvent { closer { __typename '
+        '... on PullRequest { merged mergeCommit { oid } repository { nameWithOwner } } '
+        '... on Commit { oid repository { nameWithOwner } } '
+        '} } } '
+        '} '
+        '} } }'
+    )
+    return ['gh', 'api', 'graphql', '-f', f'query={query}']
+
+
+def is_release_wait_graphql_cmd(args):
+    """Return True only for the exact read-only GraphQL query built by `issue_merge_graphql_args`."""
+    if not (isinstance(args, list) and len(args) == 5 and args[:4] == ['gh', 'api', 'graphql', '-f']
+            and isinstance(args[4], str)):
+        return False
+    match = _ISSUE_MERGE_ARG_RE.match(args[4])
+    if match is None:
+        return False
+    try:
+        return args == issue_merge_graphql_args(f'{match.group(1)}/{match.group(2)}', int(match.group(3)))
+    except ValueError:
+        return False
+
+
+def is_release_wait_git_cmd(args):
+    """Return True only for the read-only local Git probes built by `release_wait_git_args`."""
+    if (not isinstance(args, list) or len(args) < 7
+            or args[:4] != ['git', '--no-optional-locks', '--no-replace-objects', '-C']
+            or not isinstance(args[4], str) or not args[4] or args[4].startswith('-')):
+        return False
+    tail = args[5:]
+    if len(tail) == 2 and tail[0] == 'rev-parse' and tail[1] == '--is-shallow-repository':
+        return True
+    if (len(tail) == 2 and tail[0] == 'rev-parse'
+            and isinstance(tail[1], str) and tail[1].startswith('--disambiguate=')
+            and COMMIT.fullmatch(tail[1].removeprefix('--disambiguate=')) is not None):
+        return True
+    if (len(tail) == 3 and tail[:2] == ['cat-file', '-t']
+            and isinstance(tail[2], str) and SHA40_RE.fullmatch(tail[2]) is not None):
+        return True
+    if (len(tail) == 4 and tail[:2] == ['merge-base', '--is-ancestor']
+            and all(isinstance(arg, str) and SHA40_RE.fullmatch(arg) is not None for arg in tail[2:])):
+        return True
+    return False
+
+
+def commit_in_release(commit, installed_commit, run_git):
+    """Check whether `installed_commit` contains `commit` locally without resolving refs or fetching.
+
+    Returns `(True, None)` when contained, `(False, None)` when proved not contained in full history,
+    or `(None, reason)` when containment cannot be proved.
     """
     if not isinstance(installed_commit, str) or not SHA40_RE.fullmatch(installed_commit):
         return None, 'installed_release_commit_unavailable'
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         return None, 'release_commit_invalid'
-    rc, *_ = run_git('merge-base', '--is-ancestor', commit, installed_commit)
+    # Object-only disambiguation prevents a branch or tag named like a hex prefix from matching.
+    rc, out, _ = run_git('rev-parse', f'--disambiguate={commit}')
+    text = _decode_text(out, 64 * 1024) if rc == 0 else None
+    matches = [line.strip() for line in text.splitlines() if line.strip()] if text is not None else []
+    if (rc != 0 or len(matches) != 1 or not SHA40_RE.fullmatch(matches[0])
+            or not matches[0].startswith(commit)):
+        return None, 'release_commit_unproved'
+    full_oid = matches[0]
+    rc_t, out_t, _ = run_git('cat-file', '-t', full_oid)
+    kind = _decode_text(out_t, 64) if rc_t == 0 else None
+    if rc_t != 0 or kind is None or kind.strip() != 'commit':
+        return None, 'release_commit_unproved'
+    rc, *_ = run_git('merge-base', '--is-ancestor', full_oid, installed_commit)
     if rc == 0:
         return True, None
     if rc == 1:
-        return False, None
+        rc_s, out_s, _ = run_git('rev-parse', '--is-shallow-repository')
+        shallow = _decode_text(out_s, 64) if rc_s == 0 else None
+        if rc_s == 0 and shallow is not None and shallow.strip() == 'false':
+            return False, None
+        return None, 'release_commit_unproved'
     return None, 'release_commit_unproved'
 
 
@@ -116,14 +194,7 @@ def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
         return None, 'installed_release_commit_unavailable'
     if type(number) is not int or number <= 0 or not isinstance(repository, str) or not SLUG.fullmatch(repository):
         return None, 'release_issue_invalid'
-    owner, _, name = repository.partition('/')
-    args = [
-        'gh', 'api', 'graphql',
-        '-f', f'query={_ISSUE_MERGE_QUERY}',
-        '-f', f'owner={owner}',
-        '-f', f'name={name}',
-        '-F', f'number={number}',
-    ]
+    args = issue_merge_graphql_args(repository, number)
     rc, out, _ = run_gh(args)
     text = _decode_text(out, _ISSUE_MERGE_BYTES) if rc == 0 else None
     if not text:
@@ -137,7 +208,7 @@ def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
     data = payload.get('data')
     repo_obj = data.get('repository') if isinstance(data, dict) else None
     issue = repo_obj.get('issue') if isinstance(repo_obj, dict) else None
-    if not isinstance(issue, dict) or issue.get('number') != number:
+    if not isinstance(issue, dict) or type(issue.get('number')) is not int or issue['number'] != number:
         return None, 'release_issue_evidence_unavailable'
     state = issue.get('state')
     if state == 'OPEN':
@@ -150,19 +221,28 @@ def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
     events = timeline.get('nodes') if isinstance(timeline, dict) else None
     if not isinstance(events, list) or any(not isinstance(ev, dict) for ev in events):
         return None, 'release_issue_evidence_unavailable'
-    closer = events[-1].get('closer') if events else None
+    if events and 'closer' not in events[-1]:
+        return None, 'release_issue_evidence_unavailable'
+    closer = events[-1]['closer'] if events else None
     if isinstance(closer, dict):
         kind = closer.get('__typename')
+        repo_name = _repo_name(closer)
+        if repo_name is None:
+            return None, 'release_issue_evidence_unavailable'
+        same_repo = repo_name.casefold() == repository.casefold()
         if kind == 'PullRequest':
-            if closer.get('merged') is True and _same_repo(closer, repository):
-                oid = _valid_oid((closer.get('mergeCommit') or {}).get('oid'))
-                if oid is None:
+            merged = closer.get('merged')
+            if type(merged) is not bool:
+                return None, 'release_issue_evidence_unavailable'
+            if merged and same_repo:
+                ok, oid = _merge_commit_oid(closer)
+                if not ok or oid is None:
                     return None, 'release_issue_evidence_unavailable'
                 commits.append(oid)
             else:
                 return None, CLOSED_WITHOUT_MERGE_REASON
         elif kind == 'Commit':
-            if _same_repo(closer, repository):
+            if same_repo:
                 oid = _valid_oid(closer.get('oid'))
                 if oid is None:
                     return None, 'release_issue_evidence_unavailable'
@@ -176,14 +256,19 @@ def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
     else:
         refs = issue.get('closedByPullRequestsReferences')
         nodes = refs.get('nodes') if isinstance(refs, dict) else None
-        if not isinstance(nodes, list) or refs.get('totalCount') != len(nodes):
+        total = refs.get('totalCount') if isinstance(refs, dict) else None
+        if not isinstance(nodes, list) or type(total) is not int or total != len(nodes):
             return None, 'release_issue_evidence_unavailable'
         for node in nodes:
             if not isinstance(node, dict):
                 return None, 'release_issue_evidence_unavailable'
-            if node.get('merged') is True and _same_repo(node, repository):
-                oid = _valid_oid((node.get('mergeCommit') or {}).get('oid'))
-                if oid is None:
+            merged = node.get('merged')
+            repo_name = _repo_name(node)
+            if type(merged) is not bool or repo_name is None:
+                return None, 'release_issue_evidence_unavailable'
+            if merged and repo_name.casefold() == repository.casefold():
+                ok, oid = _merge_commit_oid(node)
+                if not ok or oid is None:
                     return None, 'release_issue_evidence_unavailable'
                 if oid not in commits:
                     commits.append(oid)
@@ -191,14 +276,17 @@ def issue_in_release(repository, number, installed_commit, *, run_gh, run_git):
             return None, CLOSED_WITHOUT_MERGE_REASON
 
     unproved = None
+    unmet = False
     for oid in commits:
         met, reason = commit_in_release(oid, installed_commit, run_git)
-        if met is False:
-            return False, None
         if met is None:
             unproved = unproved or reason
+        elif met is False:
+            unmet = True
     if unproved is not None:
         return None, unproved
+    if unmet:
+        return False, None
     return True, None
 
 
@@ -312,7 +400,7 @@ def accepted_candidates(queue, now):
                  and _bounded_epoch(row.get('arrived_at')) and row['arrived_at'] <= now)
 
 
-def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None, reviewed_issues=(),
+def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None,
                   candidates_complete=False, release_landed=None, unknown_commits=(), unknown_issues=()):
     """Emit one entry per open objective with all proven stale reasons."""
     entries = []
@@ -329,9 +417,6 @@ def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None, re
                     or (wait.type == 'release' and (target is None or target in unknown_commits
                                                     or (row.repository, target) in unknown_issues))):
                 reasons.add('unreadable')
-            if (wait.type == 'release' and (issue := issue_number(wait.value.removeprefix('#'), row.repository))
-                    and (row.repository, issue) in reviewed_issues):
-                reasons.add('reviewed_dependency')
             warning = owner_warning(row, wait) if wait.type == 'owner' else None
             if warning:
                 reasons.add(warning)

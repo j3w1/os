@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -127,6 +128,7 @@ class ResumeStoppedTests(unittest.TestCase):
         issues_map = issues if issues is not None else {}
         shipped_set = set(installed_issues or ())
         live_commit_set = set(live_commits or ()) | {f'{num:040x}' for num in shipped_set}
+        live_commit_full = {c.ljust(40, '0') for c in live_commit_set}
         if installed_version is not None:
             self.release_json.write_text(json.dumps({
                 'version': installed_version, 'source_commit': 'a' * 40, 'source_tree': 'b' * 40,
@@ -192,8 +194,10 @@ class ResumeStoppedTests(unittest.TestCase):
                     return 0, json.dumps(info), ''
                 return 0, json.dumps({'state': 'OPEN', 'labels': []}), ''
             if args[:3] == ['gh', 'api', 'graphql']:
-                num_arg = next(a for a in args if a.startswith('number='))
-                num = int(num_arg.split('=', 1)[1])
+                match = re.search(r'issue\(number:\s*(\d+)\)', args[4])
+                if match is None:
+                    raise AssertionError(f'Unexpected graphql args: {args}')
+                num = int(match.group(1))
                 oid = f'{num:040x}'
                 if num in shipped_set:
                     issue_obj = {
@@ -211,9 +215,18 @@ class ResumeStoppedTests(unittest.TestCase):
                         'timelineItems': {'nodes': []},
                     }
                 return 0, json.dumps({'data': {'repository': {'issue': issue_obj}}}), ''
-            if args and args[0] == 'git' and 'merge-base' in args and '--is-ancestor' in args:
-                commit = args[args.index('--is-ancestor') + 1]
-                return (0 if commit in live_commit_set else 1), '', ''
+            if args and args[0] == 'git':
+                if '--is-shallow-repository' in args:
+                    return 0, 'false\n', ''
+                if 'rev-parse' in args:
+                    prefix = next(a.removeprefix('--disambiguate=') for a in args if a.startswith('--disambiguate='))
+                    matches = [sha for sha in live_commit_full if sha.startswith(prefix)]
+                    return 0, ('\n'.join(matches) + '\n' if matches else ''), ''
+                if 'cat-file' in args:
+                    return 0, 'commit\n', ''
+                if 'merge-base' in args and '--is-ancestor' in args:
+                    commit = args[args.index('--is-ancestor') + 1]
+                    return (0 if commit in live_commit_full else 1), '', ''
             raise AssertionError(f'Unexpected command: {args}')
 
         owner_uid = os.getuid()
@@ -337,6 +350,7 @@ class ResumeStoppedTests(unittest.TestCase):
         objective, repo, at = 'issue-894', 'j3w1/os', 1797150000
         self._write_objective_log(objective, issue_num=894)
         live_commit = 'c' * 12
+        live_commit_full = 'c' * 40
         merge_oid = 'd' * 40
         installed = {'source_commit': 'a' * 40, 'version': '5.0.406'}
         row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894', waits=tuple(
@@ -355,9 +369,18 @@ class ResumeStoppedTests(unittest.TestCase):
                         'mergeCommit': {'oid': merge_oid}, 'repository': {'nameWithOwner': repo},
                     }}]},
                 }}}}), ''
-            if args[0] == 'git' and 'merge-base' in args:
-                commit = args[args.index('--is-ancestor') + 1]
-                return (0 if commit in (live_commit, merge_oid) else 1), '', ''
+            if args and args[0] == 'git':
+                if '--is-shallow-repository' in args:
+                    return 0, 'false\n', ''
+                if 'rev-parse' in args:
+                    prefix = next(a.removeprefix('--disambiguate=') for a in args if a.startswith('--disambiguate='))
+                    found = {live_commit: live_commit_full, merge_oid: merge_oid}.get(prefix)
+                    return 0, (f'{found}\n' if found else ''), ''
+                if 'cat-file' in args:
+                    return 0, 'commit\n', ''
+                if 'merge-base' in args:
+                    commit = args[args.index('--is-ancestor') + 1]
+                    return (0 if commit in (live_commit_full, merge_oid) else 1), '', ''
             raise AssertionError(args)
 
         env = rs.ResumeStoppedEnv(
@@ -415,7 +438,11 @@ class ResumeStoppedTests(unittest.TestCase):
 
         def run_cmd(args, *, timeout=30):
             if args[:3] == ['gh', 'api', 'graphql']:
-                num = int(next(a for a in args if a.startswith('number=')).split('=', 1)[1])
+                self.assertEqual(len(args), 5)
+                self.assertEqual(args[3], '-f')
+                match = re.search(r'issue\(number:\s*(\d+)\)', args[4])
+                self.assertIsNotNone(match)
+                num = int(match.group(1))
                 graphql_calls.append(num)
                 reply = graphql_replies.get(num)
                 if reply is None:
@@ -506,11 +533,162 @@ class ResumeStoppedTests(unittest.TestCase):
         }
         self.assertEqual(eval_wait('#104'), ('unknown', 'release_commit_unproved:104'))
 
-        # 6. Retired train/edge wait words -> unknown with plain reason.
+        # 6. Retired train/edge wait words -> unknown with plain reason, even beside an open issue wait.
         for retired in ('train', 'edge'):
             st_r, det_r = eval_wait(retired)
             self.assertEqual(st_r, 'unknown')
             self.assertIn(RETIRED_RELEASE_WAIT_REASON, det_r)
+        mixed_retired_row = pod_reads.Row(
+            'issue-12', 'j3w1/os', worktree='/fixture/issue-12', run='run_12',
+            waits=(
+                pod_reads.Wait('issue-12', 'issue', '#999', 100),
+                pod_reads.Wait('issue-12', 'release', 'train', 100),
+            ),
+        )
+        env_with_open = rs.ResumeStoppedEnv(
+            pod_objectives_dir=self.pod_objectives_dir,
+            release_json_path=self.release_json,
+            repo_checkout=repo_dir,
+            run_cmd=run_cmd,
+            issue_reader=lambda _: {'state': 'OPEN'},
+        )
+        st_m, det_m = rs._evaluate_waits(mixed_retired_row, env_with_open, {}, {})
+        self.assertEqual(st_m, 'unknown')
+        self.assertIn(RETIRED_RELEASE_WAIT_REASON, det_m)
+
+        # 7. Short commit waits resolve objects only (never a branch or tag named like a hex prefix, nor a tree).
+        existing_prefixes = {sha[:7] for sha in (c_base, c_pr1, c_pr2, c_rel)}
+        branch_hex = next(f'deadb{i:02x}' for i in range(256) if f'deadb{i:02x}' not in existing_prefixes)
+        tag_hex = next(f'cafeb{i:02x}' for i in range(256) if f'cafeb{i:02x}' not in existing_prefixes)
+        git('branch', branch_hex, c_base)
+        git('tag', tag_hex, c_base)
+        c_tree = git('rev-parse', f'{c_base}^{{tree}}')
+        set_installed(c_rel)
+        self.assertEqual(eval_wait(branch_hex), ('unknown', 'release_commit_unproved:' + branch_hex))
+        self.assertEqual(eval_wait(tag_hex), ('unknown', 'release_commit_unproved:' + tag_hex))
+        self.assertEqual(eval_wait(c_tree), ('unknown', 'release_commit_unproved:' + c_tree))
+
+        # 8. Multi-PR issue with one unmet merge and one missing object returns unproved in EITHER order.
+        set_installed(c_base)
+        for idx, nodes in enumerate((
+            [
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ],
+            [
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ],
+        ), start=105):
+            graphql_replies[idx] = {
+                'number': idx, 'state': 'CLOSED',
+                'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': nodes},
+                'timelineItems': {'nodes': [{'closer': None}]},
+            }
+            self.assertEqual(eval_wait(f'#{idx}'), ('unknown', f'release_commit_unproved:{idx}'))
+
+        # 9. Malformed GraphQL shapes fail closed as release_issue_evidence_unavailable.
+        malformed_cases = (
+            {'number': 110, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+             'timelineItems': {'nodes': [{}]}},  # missing closer key
+            {'number': 111, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                {'merged': True, 'mergeCommit': 'not-a-dict', 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+            {'number': 112, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': [
+                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+            {'number': 113, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                {'merged': 1, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+        )
+        for bad in malformed_cases:
+            num = bad['number']
+            graphql_replies[num] = bad
+            self.assertEqual(eval_wait(f'#{num}'), ('unknown', f'release_issue_evidence_unavailable:{num}'))
+
+    def test_release_wait_privacy_guard_watch_allowlist_and_shallow_repo(self):
+        import ce_privacy_gh as privacy_gh
+        from ce_release_waits import (
+            commit_in_release,
+            issue_merge_graphql_args,
+            release_wait_git_args,
+        )
+
+        # 1. Managed gh privacy guard accepts our single-field read-only GraphQL query.
+        api_help = (
+            'FLAGS\n'
+            '  -f, --raw-field key=value   Add a string parameter in key=value format\n'
+            '  -F, --field key=value       Add a typed parameter in key=value format\n'
+            '  --hostname string           The GitHub hostname for the request\n'
+            '\n'
+            'INHERITED FLAGS\n'
+            '  --help[=true|false]         Show help for command\n'
+        )
+        gql_args = issue_merge_graphql_args('j3w1/os', 12)
+        with (patch.object(privacy_gh, 'read_gh', return_value=api_help),
+              patch.dict(os.environ, {'GH_HOST': 'github.com'})):
+            self.assertEqual(privacy_gh.gh_args('/fake/gh', gql_args[1:]), gql_args[1:])
+
+        # 2. StartReadyEnv(watch_reservation=True) allows exact release-wait GraphQL & Git probes,
+        #    rejects unrelated gh/git commands with 126, and enforces GIT_NO_LAZY_FETCH=1 on git runs.
+        repo_dir = self.tmp / 'repo'
+        sha_a, sha_b = 'a' * 40, 'b' * 40
+        allowed_git = [
+            release_wait_git_args(repo_dir, 'rev-parse', '--is-shallow-repository'),
+            release_wait_git_args(repo_dir, 'rev-parse', '--disambiguate=' + sha_a[:12]),
+            release_wait_git_args(repo_dir, 'cat-file', '-t', sha_a),
+            release_wait_git_args(repo_dir, 'merge-base', '--is-ancestor', sha_a, sha_b),
+        ]
+        rejected = [
+            ['gh', 'api', 'graphql', '-f', 'query=mutation { x }'],
+            ['gh', 'api', 'graphql', '-f', 'query={ viewer { login } }'],
+            ['git', '-C', str(repo_dir), 'show', 'HEAD:CHANGELOG.md'],
+            release_wait_git_args(repo_dir, 'fetch', 'origin'),
+            release_wait_git_args(repo_dir, 'merge-base', '--is-ancestor', 'refs/heads/main', sha_b),
+        ]
+        watch_env = sr.StartReadyEnv(watch_reservation=True)
+        seen_runs: list[tuple[list[str], dict | None]] = []
+
+        def fake_subproc(cmd, **kw):
+            seen_runs.append((list(cmd), kw.get('env')))
+            return Mock(returncode=0, stdout='', stderr='')
+
+        with patch('subprocess.run', side_effect=fake_subproc):
+            self.assertEqual(watch_env.exec(gql_args)[0], 0)
+            for git_cmd in allowed_git:
+                self.assertEqual(watch_env.exec(git_cmd)[0], 0)
+                self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+            before = len(seen_runs)
+            for bad_cmd in rejected:
+                self.assertEqual(watch_env.exec(bad_cmd), (126, '', 'unexpected_watch_reservation_command'))
+            self.assertEqual(len(seen_runs), before)
+
+            # ResumeStoppedEnv.exec and _watch_restart_run_cmd also set GIT_NO_LAZY_FETCH=1.
+            self.assertEqual(rs.ResumeStoppedEnv().exec(allowed_git[0])[0], 0)
+            self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+            self.assertEqual(rs._watch_restart_run_cmd(lambda *a: ['pod', *a])(allowed_git[0])[0], 0)
+            self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+
+        # 3. Ambiguous --disambiguate and shallow repository both fail closed as release_commit_unproved.
+        def ambiguous_git(*args):
+            if args[:1] == ('rev-parse',) and args[1].startswith('--disambiguate='):
+                return 0, f'{sha_a}\n{"a" * 39}1\n', ''
+            raise AssertionError(args)
+
+        self.assertEqual(commit_in_release(sha_a[:12], sha_b, ambiguous_git), (None, 'release_commit_unproved'))
+
+        def shallow_git(*args):
+            if args == ('rev-parse', f'--disambiguate={sha_a}'):
+                return 0, f'{sha_a}\n', ''
+            if args == ('cat-file', '-t', sha_a):
+                return 0, 'commit\n', ''
+            if args == ('merge-base', '--is-ancestor', sha_a, sha_b):
+                return 1, '', ''
+            if args == ('rev-parse', '--is-shallow-repository'):
+                return 0, 'true\n', ''
+            raise AssertionError(args)
+
+        self.assertEqual(commit_in_release(sha_a, sha_b, shallow_git), (None, 'release_commit_unproved'))
 
     def test_idle_live_seat_no_wait_is_stale_and_refused_on_resume(self):
         self._write_objective_log('issue-801', issue_num=801)
