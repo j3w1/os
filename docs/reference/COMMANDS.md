@@ -627,7 +627,7 @@ omctl host update plan [OPTIONS]
 
 - Supports --json.
 
-> Installed OS verifies the GitHub release before planning. --system, --orca and --all add a network lookup of the newest versions, for the selected part only.
+> The default plan is local and cheap. --system, --orca and --all add a network lookup of the newest versions, for the selected part only.
 
 > When Orca GitHub metadata is unavailable, the plan downloads and reads the vendor AppImage without running it. Updates from that source require its version, byte count and SHA-256 to match the reviewed pin.
 
@@ -669,7 +669,9 @@ sudo omctl host update apply [OPTIONS]
 - Changes state directly after its own verification; preview with the matching plan command.
 - Installation needs a terminal for any unanswered prompts.
 
-> Installed OS verifies the GitHub release and its build proof. Without maintenance flags, it promotes source atomically, reconciles generated configuration and stages changed Orca policy. It does not update Arch or developer tools, and it never restarts Orca; a staged policy is reported as pending activation. On dev it restarts a running Telegram relay that runs older code than the one installed.
+> With --check-only, verify a GitHub release in temporary storage. No copy is kept and nothing is installed.
+
+> Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, verifies the checkout, promotes source atomically, reconciles generated configuration and stages changed Orca policy. It does not update Arch or developer tools, and it never restarts Orca; a staged policy is reported as pending activation. On dev it restarts a running Telegram relay that runs older code than the one installed.
 
 > --system then upgrades Arch (PACKAGES) and the developer tools (INSTALL) with Orca running; new sessions use the updated owner tools. --orca activates staged policy and updates Orca itself; it asks DRAINED once, which --activate may pre-answer. --all does both. --yes never answers DRAINED or REPLACE.
 
@@ -686,10 +688,10 @@ sudo omctl host update apply [OPTIONS]
 | `--only <tools>` | Only these tools (comma-separated: claude, junie, agy, pnpm, codex, vercel, neonctl, oh-my-zsh, hermes), at their newest, with the installed release's installers: no release, no Arch transaction, no prompt. hermes builds OM Hermes side by side and restarts only Hermes. agy repairs the reviewed version from its pinned tarball. |
 | `--yes` | Pre-answer INSTALL and package prompts; never PULL, DRAINED or REPLACE. |
 | `--activate` | With --orca or --all, pre-answer the DRAINED the Orca part asks. |
-| `--pull` | Approve a fast-forward on the legacy checkout path only. |
-| `--no-pull` | Skip a Git pull. Installed OS still verifies the GitHub release. |
+| `--pull` | Approve a fast-forward of the source checkout. |
+| `--no-pull` | Do not pull the source checkout. |
 | `--commit <sha>` | On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it. |
-| `--tag <v0.6.N>` | Select a specific published release, including an older version. |
+| `--tag <v0.6.N>` | With --check-only, verify a specific published release, including an older version. |
 | `--check-only` | Download and verify the release in temporary storage without installing or asking for confirmation. |
 | `--detach` | Start the installation in a transient unit and mail the result to the caller’s bound Orca Run. |
 | `--resume-job <job>` | With a detached dev install, resume pending checks or service activation for the exact job and installed commit. |
