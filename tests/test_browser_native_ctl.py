@@ -459,10 +459,10 @@ class PanelTests(Base):
             w.ctl.control.takeover('owner')
             offer = await self.offer(host, frame=LAN, username='admin')
             [row] = (await ui.pm_offers())['offers']
-            self.assertEqual(row['create'], {'path': '/web/192-168-1-20-8080/admin/', 'label': '192.0.2.60:8080 (admin)'})
+            self.assertEqual(row['create'], {'path': '/web/192-168-99-20-8080/admin/', 'label': '192.168.99.20:8080 (admin)'})
             saved = await ui.pm_offer_save({'offer_id': offer, 'new': row['create']})
             self.assertEqual(saved['outcome'], 'created')
-            self.assertEqual(w.vault.held('/web/192-168-1-20-8080/admin/', PROD)['record']['origins'], [LAN])
+            self.assertEqual(w.vault.held('/web/192-168-99-20-8080/admin/', PROD)['record']['origins'], [LAN])
             self.assertEqual({c['alias'] for c in w.vault.calls if c['operation'] == 'pm.write'}, {PROD})
             asked = len(w.vault.calls)
             reply = await host('native.save_offer', frame_origin=PUBLIC_HTTP, username='u', password=TYPED,
@@ -875,7 +875,7 @@ class ViewerFillTests(Base):
             router = w.vault.add('/web/router/admin/', [LAN], alias=PROD, label='Router')
             control.takeover('owner')
             for address, signal in ((None, 'address_unknown'), ('203.0.113.7', 'address_public'),
-                                    ('198.51.100.35', 'address_public')):
+                                    ('100.64.0.35', 'address_public')):
                 with self.subTest(address=address):
                     w.site.tabs['L1'] = Tab('L1', 'lan-login')
                     with patch.dict(w.site.pages, {'lan-login': dict(PAGES['lan-login'], address=address)}):

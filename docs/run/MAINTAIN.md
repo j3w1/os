@@ -948,6 +948,14 @@ Use the reviewed source and its exact commit. Never infer acceptance from a prep
 a successful build or an earlier installation. Verify the installed release and service state
 before recording success. Keep incomplete attempts available for diagnosis.
 
+When no label decision was recorded for a commit, review intake falls back to the issue's verified
+GitHub label tier (`ce_roles_thin.coordinator_issue_tier`), failing closed to `unproved`
+(`review-deep` required) when unreadable.
+
+For an unsettled unknown operation, a confirmation card is available when the preview selects
+`resolve_without_role`. Settlement neither retries the operation nor restores a role. Never resolve
+an outcome from silence or from a missing receipt alone.
+
 Send the release notice after verification with `omctl tasks result ID TEXT --html --post-kind release_notice`.
 Follow the [release notice format](../agents/HERMES.md#release-notice).
 

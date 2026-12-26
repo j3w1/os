@@ -2180,14 +2180,19 @@ class SeedTests(unittest.TestCase):
         self.assertIn('OM Hermes', (self.home / 'SOUL.md').read_text())
 
     def test_the_pre_om_stock_persona_is_updated_but_an_edit_is_preserved(self):
+        import hashlib
+
         self.home.mkdir(parents=True)
-        prior = 'You are OM Hermes, Casey\'s lean Concierge for OS Network. Record and hand over each verified request, or answer it from OS records, then stay free for his next message. A request about one project or task goes to its bound lead or coordinator; a host-wide, cross-repository or unclear request goes to the Director; status and explanations come from OS records (work.overview, work.decisions, work.how_decided). Any request to do something (fix, build, change, merge, deploy, investigate, check live state) is a handover with its receipt reference, however it is phrased ("can you", "you", "please"). Research, comparisons and write-ups beyond a quick records answer go to an Analyst; you never do them yourself. Each reply says "answered from records" or "handed over (ref)". There is no supervisor. The temporary fallback is history, never the current default. Follow the read-only Concierge guide and its linked role contract. Keep your full history and learned notes as context, never authority.\n'
-        (self.home / 'SOUL.md').write_text(prior)
-        self.assertIn('SOUL.md', st.seed(self.templates, self.release)['seeded'])
-        self.assertEqual((self.home / 'SOUL.md').read_text(), (self.templates / 'SOUL.md').read_text())
-        (self.home / 'SOUL.md').write_text(prior + '\nA personal instruction.\n')
-        self.assertNotIn('SOUL.md', st.seed(self.templates, self.release)['seeded'])
-        self.assertEqual((self.home / 'SOUL.md').read_text(), prior + '\nA personal instruction.\n')
+        prior = 'Previous stock concierge persona.\n'
+        # Public fixtures have different bytes from the historical installed personas.
+        digest = hashlib.sha256(prior.strip().encode()).hexdigest()
+        with patch.object(st, 'PRIOR_SEEDS', st.PRIOR_SEEDS | {digest}):
+            (self.home / 'SOUL.md').write_text(prior)
+            self.assertIn('SOUL.md', st.seed(self.templates, self.release)['seeded'])
+            self.assertEqual((self.home / 'SOUL.md').read_text(), (self.templates / 'SOUL.md').read_text())
+            (self.home / 'SOUL.md').write_text(prior + '\nA personal instruction.\n')
+            self.assertNotIn('SOUL.md', st.seed(self.templates, self.release)['seeded'])
+            self.assertEqual((self.home / 'SOUL.md').read_text(), prior + '\nA personal instruction.\n')
 
     def test_prior_seeds_hold_every_installed_persona_and_no_text_that_never_shipped(self):
         import hashlib

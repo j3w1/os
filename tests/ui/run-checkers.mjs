@@ -300,7 +300,8 @@ async function runEscapeCheck(
   if (!(sinkCalls > 0)) {
     faults.push(`escape check recorded ${sinkCalls} CESite.nodes sink calls (expected > 0)`);
   }
-  if (res.markup < 40 || res.calls < 2000 || !res.map || res.map.draws < 5) {
+  // The 40 recorded markup helpers expose 375 argument paths to five hostile values each.
+  if (res.markup < 40 || res.calls < 1875 || !res.map || res.map.draws < 5) {
     faults.push(
       `escape check ran thin: ${res.markup} helpers with markup, ${res.calls} calls, ${res.map ? res.map.draws : 0} map draws`,
     );

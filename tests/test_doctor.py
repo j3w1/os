@@ -47,7 +47,7 @@ class OwnerProbeTests(unittest.TestCase):
         text = (ROOT / 'kit/lib/ce_doctor.py').read_text()
         self.assertIn("rc,o=capture(owner([exe,'version' if cmd=='doctl' else '--version']),timeout=15)", text)
         self.assertIn('for row in auth_rows(): add(*row)', text)
-        self.assertIn('rc,out=capture(owner(EDGE_SSH+[EDGE_CHECK_SCRIPT]),timeout=60)', text)
+        self.assertIn('edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))', text)
         self.assertFalse(re.search(r'capture\((?:\[cmd|cmd,|EDGE_SSH)', text), 'a bare owner probe is back')
 
     def test_auth_rows_use_every_registry_row_and_normalized_states(self):
@@ -70,6 +70,11 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertIn(rc, (0, 1, 2))  # unrelated machine checks are mocked, not acceptance evidence
         checks = {r['check'] for r in report['checks']}
         self.assertIn('browser-profile', checks)  # host check carries the OM Browser rows
+        import ce_doctor as d
+        with patch.object(d, 'edge_call', side_effect=ValueError('Gateway outcome unknown.')):
+            _, edge_report = self.host_report(extra_args=['--edge'])
+        edge_row = {r['check']: r for r in edge_report['checks']}['edge:reachable']
+        self.assertEqual((edge_row['level'], edge_row['detail']), ('WARN', 'the gateway did not answer'))
 
     def test_tailscale_payloads_with_a_version_warning(self):
         version = 'Warning: client version "1.106.4" != tailscaled server version "1.104.7"'
@@ -77,14 +82,14 @@ class OwnerProbeTests(unittest.TestCase):
         status_warning = 'Warning: an unrelated status diagnostic'
         prefs_warning = '# Warning: an unrelated preferences diagnostic'
         out = {
-            ('tailscale', 'ip', '-4'): (0, '\n'.join((version, ip_warning, '198.51.100.10'))),
+            ('tailscale', 'ip', '-4'): (0, '\n'.join((version, ip_warning, '100.64.0.10'))),
             ('tailscale', 'status', '--json'): (0, '\n'.join((version, status_warning, '{"BackendState":"Running"}'))),
             ('tailscale', 'debug', 'prefs'): (0, '\n'.join(('# ' + version, prefs_warning, '{"RunSSH":false}'))),
         }
         _, report = self.host_report(out)
         rows = report['checks']
         checks = {row['check']: row for row in rows}
-        self.assertEqual((checks['tailscale-ip']['level'], checks['tailscale-ip']['detail']), ('PASS', '198.51.100.10'))
+        self.assertEqual((checks['tailscale-ip']['level'], checks['tailscale-ip']['detail']), ('PASS', '100.64.0.10'))
         self.assertEqual(checks['tailscale-state']['level'], 'PASS')
         self.assertEqual(checks['tailscale-role']['level'], 'PASS')
         mismatch, = [row for row in rows if row['check'] == 'tailscale-version']
@@ -102,7 +107,7 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertEqual(checks['tailscale-ip']['level'], 'FAIL')
         self.assertEqual(checks['tailscale-role']['level'], 'FAIL')
 
-    def host_report(self, out=None):
+    def host_report(self, out=None, extra_args=()):
         import ce_auth_registry as auth
         import ce_doctor as d
         fixture = json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())['data']
@@ -121,7 +126,7 @@ class OwnerProbeTests(unittest.TestCase):
              patch('ce_projects.audit', return_value=[]), patch('ce_hermes.doctor_rows', return_value=[]), \
              patch('ce_browser.doctor_rows', return_value=[{'level': 'INFO', 'check': 'browser-profile', 'detail': 'mocked'}]), \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            rc = d.main(['--json', '--auth'])
+            rc = d.main(['--json', '--auth', *extra_args])
         return rc, json.loads(output.getvalue())
 
     def test_under_sudo_that_means_the_owner_account_path_home_and_directory(self):
@@ -276,10 +281,10 @@ class NodeReleaseAgreementTests(unittest.TestCase):
             self.assertGreaterEqual(d.claude_scratch_bytes(tmp), 8192)
             self.assertEqual(d.claude_scratch_bytes(tmp + '/missing'), 0)
 
-    def test_network_map_names_the_arch_package(self):
-        network = (ROOT / 'docs/build/NETWORK.md').read_text()
-        line = next(line for line in network.splitlines() if 'From Arch: Node.js' in line)
-        self.assertIn('From Arch: Node.js (nodejs), Git, GitHub CLI', line)
+    def test_source_inventory_names_the_arch_package(self):
+        inventory = (ROOT / 'docs/reference/SOURCES.md').read_text()
+        line = next(line for line in inventory.splitlines() if line.startswith('| Node.js major |'))
+        self.assertIn('| pacman | Arch extra/nodejs |', line)
 
     @contextlib.contextmanager
     def mocked_host(self, pin=None, node_version='26.13.1'):

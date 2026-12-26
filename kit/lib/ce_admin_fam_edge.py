@@ -149,12 +149,15 @@ class Session:
     def __enter__(self):
         if not isinstance(self.key, bytes) or not self.key.lstrip().startswith(PEM_BEGIN):
             raise StepError('credential', CREDENTIAL + ' is not an OpenSSH private key; nothing was sent.')
-        self.folder = tempfile.mkdtemp(prefix='ce-edge-', dir=TMP)
         try:
+            self.folder = tempfile.mkdtemp(prefix='ce-edge-', dir=TMP)
             self.key_path = os.path.join(self.folder, 'key')
             _write_private(self.key_path, self.key if self.key.endswith(b'\n') else self.key + b'\n')
             self.known_hosts = os.path.join(self.folder, 'known_hosts')
             _write_private(self.known_hosts, known_hosts(self.target))
+        except OSError:
+            self.__exit__(None, None, None)
+            raise StepError('local', 'Could not prepare the gateway connection on this host; nothing was sent.') from None
         except BaseException:
             self.__exit__(None, None, None)
             raise
@@ -165,7 +168,7 @@ class Session:
             if path:
                 try:
                     os.unlink(path)
-                except FileNotFoundError:
+                except OSError:
                     pass
         if self.folder:
             try:
@@ -220,6 +223,7 @@ def edge_step(step, key, *, open_=None):
             raise Refused('plan', 'Unbound gateway step.')
     except (Refused, ValueError) as error:
         raise StepError('plan', str(error)) from None
+    dispatched = False
     try:
         with Session(facts['edge'], key) as ssh:
             if cap_id == 'edge.health':
@@ -230,10 +234,18 @@ def edge_step(step, key, *, open_=None):
                             data=dict(routes=routes))
             from ce_admin_exec import dispatch
             host = facts['hostname']
-            present = c.close_preview(ssh, host, dispatch=dispatch)
+            def _mark_dispatch(what):
+                nonlocal dispatched
+                dispatched = True
+                dispatch(what)
+            present = c.close_preview(ssh, host, dispatch=_mark_dispatch)
             native = dict(id=host, present_before=present, registered_after=False)
             return dict(verdict='Preview removed.' if present else 'Preview already absent.', native=native, data=native)
-    except (OSError, ValueError):
+    except OSError:
+        if dispatched:
+            raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
+        raise StepError('local', 'Could not prepare the gateway connection on this host; no change was requested.') from None
+    except ValueError:
         raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
 
 

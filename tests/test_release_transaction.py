@@ -2404,8 +2404,10 @@ class BrowserUnitMappingTests(unittest.TestCase):
                 self.assertEqual(report[name]['command'], command)
 
     def test_cli_dependencies_do_not_restart_the_controller(self):
-        paths = ['lib/ce_coordinator_launch.py', 'lib/ce_orca_restart.py', 'lib/ce_roles_thin.py']
+        paths = ['lib/ce_coordinator_launch.py', 'lib/ce_orca_restart.py']
         self.assertEqual(rel.browser_loaded(paths, instances.MAIN), {})
+        self.assertEqual(rel.browser_loaded(['lib/ce_roles_thin.py'], instances.MAIN),
+                         {'lib/ce_roles_thin.py': ('ce-browser-controller.service',)})
 
     def test_main_unit_order_is_unchanged(self):
         self.assertEqual(rel.browser_units(instances.MAIN), (
