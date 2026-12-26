@@ -40,7 +40,7 @@ import ce_browser_certs as certs
 import ce_browser_instances as instances
 from ce_browser_ui import settings as ui_settings
 from ce_browser_ui import web as ui_web
-from ce_core import (DEV_HOST, DOMAIN, EDGE_SSH, HOME, HOSTS, OWNER, VAR, VIEWER_NAME, VIEWER_TLS_ADDRESS,
+from ce_core import (DEV_HOST, DOMAIN, EDGE_SSH, HOME, OWNER, VAR, VIEWER_NAME, VIEWER_TLS_ADDRESS,
                      VIEWER_TLS_DIR, atomic, capture, edge_reply, edge_request, lock, require_host)
 from ce_dev.model import Refused
 from ce_dev.style import echo
@@ -49,7 +49,7 @@ from ce_redact import ANSI, sanitize
 
 ACTIONS = ('status', 'enable', 'disable', 'renew')
 #: The kit's other machines (ce_core.HOSTS): the owner's untagged nodes dev can reach, refused as clients (FINALB-4).
-PEERS = tuple(host for host in HOSTS.values() if host != DEV_HOST)
+PEERS = ui_settings.KIT_PEERS
 MUTATING = ('enable', 'disable', 'renew')
 SOCKET = '/run/ce-browser-api/ui.sock'
 TARGET = 'unix:' + SOCKET
@@ -726,7 +726,7 @@ def render(m) -> str:
               '  Refused peers      ' + ('; '.join(name + ' ' + (', '.join(s.get('refused_peers', {}).get(name) or [])
                                                                 or 'none recorded')
                                                     + ('' if node['peers'].get(name) else ' (not on the tailnet now)')
-                                                    for name in PEERS) + ' (the kit\'s other machines, refused too)'),
+                                                    for name in PEERS) + ' (the kit\'s other machines, refused too)' if PEERS else 'none'),
               '  Tailscale operator ' + ('none' if m['operator'] == '' else m['operator'] or 'could not be read'),
               '  Other mappings     ' + ('none' if not m['other_mappings'] else 'present, never changed by this command')]
     for item in m['attention']:
@@ -1212,9 +1212,9 @@ def edge_failure(rc, err) -> str:
         if 'Host key verification failed.' in text or 'REMOTE HOST IDENTIFICATION HAS CHANGED' in text:
             return 'Gateway SSH host-key verification failed. ' + key_step
         if re.search(r'Connection (?:refused|timed out)|(?:server .* )?not responding|No route to host', text, re.I):
-            return 'ce-edge is unreachable over SSH (connection refused, timed out, or server not responding).'
+            return 'The gateway is unreachable over SSH (connection refused, timed out, or server not responding).'
         if any(re.search(r'(?:^|: )Permission denied(?: \([a-z0-9, -]+\))?\.?$', line, re.I) for line in lines):
-            return 'dev could not log in to ce-edge with its dedicated key (permission denied). ' + key_step
+            return 'dev could not log in to the gateway with its dedicated key (permission denied). ' + key_step
         return 'Gateway SSH connection failed. ' + key_step
     return 'Gateway signing failed (exit ' + str(rc) + ').'
 
@@ -1652,12 +1652,12 @@ def renew(do_apply, force=False) -> int:
         cert = m['certificates'].get(private_label(name)) or {}
         echo(render(m) + '\n\nWould:'
              + '\n  - ' + ('discard the kept certificate and renew the certificate of ' + name
-                           + ' through ce-edge: forced (one new order)' if force and cert.get('pending') else
-                           'renew the certificate of ' + name + ' through ce-edge: forced (one new order)' if force else
-                           'install the certificate ce-edge already issued (no new order)' if cert.get('pending') else
+                           + ' through the gateway: forced (one new order)' if force and cert.get('pending') else
+                           'renew the certificate of ' + name + ' through the gateway: forced (one new order)' if force else
+                           'install the certificate the gateway already issued (no new order)' if cert.get('pending') else
                            'keep the certificate of ' + name + ' (' + str(cert.get('days_left')) + ' days left)'
                            if cert.get('state') == 'valid' else
-                           'renew the certificate of ' + name + ' through ce-edge when it is missing, invalid or due '
+                           'renew the certificate of ' + name + ' through the gateway when it is missing, invalid or due '
                            '(now: ' + str(cert.get('state')) + ')')
              + '\n\nNo changes made. Add apply to renew.')
         return 0

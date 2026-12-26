@@ -65,12 +65,13 @@ VALID_FINDING_LEVELS = frozenset({'PASS', 'INFO', 'WARN', 'FAIL', 'UNKNOWN', 'PA
 OWNER_HINT_KEYS = frozenset({'relay/custody', 'relay/identity', 'relay/token', 'dev/release', 'admin/store'})
 
 WORKSTATION_NAMES = ce_core.WORKSTATIONS
-NODE_KEYS = ('dev', 'edge', *WORKSTATION_NAMES, 'fold')
-LINK_PEER_KEYS = (*WORKSTATION_NAMES, 'fold', 'edge')
+GATEWAY_KEYS = ('edge',) if ce_core.EDGE_HOST else ()
+NODE_KEYS = ('dev', *GATEWAY_KEYS, *WORKSTATION_NAMES, 'fold')
+LINK_PEER_KEYS = (*WORKSTATION_NAMES, 'fold', *GATEWAY_KEYS)
 LINK_PEER_LABELS = {
     **{name: name for name in WORKSTATION_NAMES},
     'fold': 'phone',
-    'edge': ce_core.EDGE_HOST,
+    **{key: ce_core.EDGE_HOST for key in GATEWAY_KEYS},
 }
 _TAILSCALE_IPV4_NET = ipaddress.IPv4Network('100.64.0.0/10')
 _TAILSCALE_IPV6_NET = ipaddress.IPv6Network('fd7a:115c:a1e0::/48')
@@ -387,7 +388,7 @@ def parse_tailscale_nodes(
     nodes: dict[str, dict] = {
         'dev': _node_record(doc.get('Self')),
     }
-    for key in ('edge', *WORKSTATION_NAMES):
+    for key in (*GATEWAY_KEYS, *WORKSTATION_NAMES):
         target = names.get(key)
         peer = _match_peer_by_name(peers, target) if isinstance(target, str) and target else None
         nodes[key] = _node_record(peer)
@@ -457,7 +458,7 @@ def resolve_tailscale_peer_targets(
     )
     names = peer_names if peer_names is not None else LINK_PEER_LABELS
     matched: dict[str, dict | None] = {}
-    for key in (*WORKSTATION_NAMES, 'edge'):
+    for key in (*WORKSTATION_NAMES, *GATEWAY_KEYS):
         target = names.get(key)
         matched[key] = _match_peer_by_name(peers, target) if isinstance(target, str) and target else None
     fold_peer = _match_peer_by_address(peers, fold_address) if fold_address else None

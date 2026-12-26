@@ -21,11 +21,11 @@ one of them is refused: an agent on dev is never the owner to the UI (FINALB-4).
 at start; an empty list refuses every request. These and `refused_peers` are a second line: for every request the UI
 also asks `tailscale whois` which node the address is now, and refuses the kit's machines by name (VIEWER2-2).
 
-`refused_peers` names ce-edge and any additional explicitly refused peers, each with the tailnet addresses
-`enable` found for it (none while it is not on the tailnet). Dev can reach ce-edge over SSH, and a request from edge
-would carry the owner's login. Requests from the recorded addresses are refused like requests from this machine.
-The UI adds the addresses those names have when it starts and every minute after. It serves nothing unless ce-edge
-is named (KIT_PEERS). Dynamic address discovery matches the exact host name or first DNS label.
+`refused_peers` names the configured gateway and any additional explicitly refused peers, each with the tailnet addresses
+`enable` found for it (none while it is not on the tailnet). Dev can reach the gateway over SSH, and a request
+from it would carry the owner's login. Requests from the recorded addresses are refused like requests from this machine.
+The UI adds the addresses those names have when it starts and every minute after. If a gateway is configured,
+the UI serves nothing unless that gateway is named (KIT_PEERS). Dynamic address discovery matches the exact host name or first DNS label.
 
 `origin` is where the UI is served now and the only origin it answers through Tailscale Serve; `port` is where `enable`
 maps it. After the owner changes only `port`, the two disagree until the next enable, which maps the new port and moves
@@ -46,7 +46,7 @@ import stat
 import typing
 
 import ce_browser_instances as instances
-from ce_core import EDGE_HOST, HOSTS, VIEWER_NAME
+from ce_core import EDGE_HOST, HOSTS, VIEWER_NAME, VIEWER_NAMES
 
 PATH = pathlib.Path('/etc/ce-dev/browser-ui.json')
 #: The uid that must own the file; tests point it at themselves.
@@ -56,14 +56,14 @@ KEYS = ('schema_version', 'owner_login', 'origin', 'port', 'frame_ancestors', 's
 #: Keys a file may also have; absent is the same as empty.
 OPTIONAL = ('names',)
 #: Only this machine's tailnet addresses answer for the private viewer name.
-PRIVATE_NAMES = (VIEWER_NAME,)
+PRIVATE_NAMES = VIEWER_NAMES
 MAX_NAMES = 1
 MAX_ANCESTORS = 8
 MAX_ADDRESSES = 16
 MAX_PEERS = 8
 #: Settings must refuse every other kit machine. The UI also refuses this machine itself.
-KIT_PEERS = (EDGE_HOST,)
-KIT_MACHINES = tuple(HOSTS.values())
+KIT_PEERS = (EDGE_HOST,) if EDGE_HOST else ()
+KIT_MACHINES = tuple(host for host in HOSTS.values() if host)
 PEER_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 #: Always this machine's own.
 LOOPBACK = ('127.0.0.1', '::1')
@@ -86,7 +86,7 @@ def origin_for(host: str, port: int) -> str:
     return 'https://' + host + ('' if port == 443 else ':' + str(port))
 
 
-UNIFIED_MAIN_ORIGIN = origin_for(VIEWER_NAME, instances.MAIN.viewer_port)
+UNIFIED_MAIN_ORIGIN = origin_for(VIEWER_NAME, instances.MAIN.viewer_port) if VIEWER_NAME else None
 
 
 def origin_port(origin: str) -> int:
@@ -113,7 +113,7 @@ def origins(doc) -> list:
     """Use the private name on its listener, or the unnamed Serve origin."""
     if not doc or not doc.get('origin'):
         return []
-    if names(doc):
+    if VIEWER_NAME and names(doc):
         return [origin_for(VIEWER_NAME, origin_port(doc['origin']))]
     return [doc['origin']]
 
@@ -224,6 +224,8 @@ def checked_names(value) -> list:
             or len(set(value)) != len(value):
         raise Invalid('names is a list of at most ' + str(MAX_NAMES) + ' distinct host names')
     for item in value:
+        if not PRIVATE_NAMES:
+            raise Invalid('names must be empty when the viewer is disabled')
         if item not in PRIVATE_NAMES:
             raise Invalid('names may hold only ' + ', '.join(PRIVATE_NAMES))
     return value

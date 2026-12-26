@@ -2,8 +2,10 @@
 
 import datetime
 import re
+from zoneinfo import ZoneInfo
 
 import ce_browser_instances as instances
+import ce_core
 
 
 def phone_record(phones):
@@ -46,8 +48,7 @@ FOLD_REPLY_NUMBERS = re.compile(
     r'(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])'
     r'|(?<![\w.+\-−])([+\-−]?[0-9]+)(?!\w|\.[0-9])'
 )
-#: Asia/Shanghai, which has no daylight saving time: the zone j3w1 reads times in.
-CHINA_TIME = datetime.timezone(datetime.timedelta(hours=8))
+DISPLAY_ZONE = ZoneInfo(getattr(ce_core, 'TIME_ZONE', None) or ce_core._DEPLOY['time_zone'])
 FOLD_SETUP_EXPIRY_S = 300
 FOLD_PORT_HINT_TTL_S = 900
 FOLD_READY_PORT = re.compile(
@@ -121,9 +122,9 @@ FOLD_PORT_TIMEOUT_TEXT = (
 
 
 def china_expiry_words(created: float, expires: float) -> str:
-    """`Expires 19:02.` in China time; the weekday is added when it crosses midnight."""
-    made = datetime.datetime.fromtimestamp(created, CHINA_TIME)
-    ends = datetime.datetime.fromtimestamp(expires, CHINA_TIME)
+    """`Expires 19:02.` in local time; the weekday is added when it crosses midnight."""
+    made = datetime.datetime.fromtimestamp(created, DISPLAY_ZONE)
+    ends = datetime.datetime.fromtimestamp(expires, DISPLAY_ZONE)
     day = '' if ends.date() == made.date() else ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[ends.weekday()] + ' '
     return f'Expires {day}{ends.hour:02d}:{ends.minute:02d}.'
 

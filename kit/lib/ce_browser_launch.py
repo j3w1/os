@@ -110,8 +110,10 @@ CERT_WINDOW_CLOCK_SKEW = 5             # a future mtime past this grace is expir
 #: inspects its service worker: the extension's contexts receive every password a page submits, so no DevTools (which
 #: stays) may run code in them (FINALB-3). The extension pattern names the host alone: a URLBlocklist path is a literal
 #: prefix, so ".../*" would block nothing. The leading dot on the private site entry excludes subdomains.
-REQUIRED_BLOCKED = ('.' + VIEWER_NAME, 'file://*', 'chrome://inspect', 'chrome://extensions',
-                    'chrome-extension://mknacpmbegbabgjfeficomijcpacbidb', 'chrome://serviceworker-internals')
+REQUIRED_BLOCKED = (('.' + VIEWER_NAME,) if VIEWER_NAME else ()) + (
+    'file://*', 'chrome://inspect', 'chrome://extensions',
+    'chrome-extension://mknacpmbegbabgjfeficomijcpacbidb', 'chrome://serviceworker-internals',
+)
 #: The folder in the profile where Chromium looks for user-level native-messaging hosts.
 USER_HOSTS = 'NativeMessagingHosts'
 GEOMETRY = instances.MAIN.geometry

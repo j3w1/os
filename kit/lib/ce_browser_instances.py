@@ -143,6 +143,13 @@ def browser_policy(template: str, instance=None) -> str:
     """Only checked session staging copies are natively readable, even with no engine attached."""
     instance = resolve(instance)
     policy = json.loads(template)
+    if 'URLBlocklist' in policy:
+        # Installers may already have expanded the placeholder to a bare dot.
+        policy['URLBlocklist'] = [
+            '.' + UNIFIED_VIEWER_NAME if entry == '.@WEB_ADDRESS@' else entry
+            for entry in policy['URLBlocklist']
+            if UNIFIED_VIEWER_NAME or entry not in ('.@WEB_ADDRESS@', '.')
+        ]
     policy['URLAllowlist'] = [instance.downloads.as_uri() + '/.ce-uploads/session-']
     return json.dumps(policy, indent=2) + '\n'
 

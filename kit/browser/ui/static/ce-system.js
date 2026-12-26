@@ -42,11 +42,12 @@
   const { dev, edge, workstations, viewer, preview } = C.deployment;
   const SLUG_FOR_NODE = Object.freeze({
     ...Object.fromEntries(workstations.map(name => [name, name])),
-    dev, edge, fold: 'phone',
+    dev, ...(edge ? { edge } : {}), fold: 'phone',
   });
   const NODE_SLUGS = Object.freeze(Object.fromEntries(
     Object.entries(SLUG_FOR_NODE).map(([key, slug]) => [slug, key])));
-  const LINK_ORDER = Object.freeze([...workstations, 'fold', 'edge']);
+  const devices = [...workstations, 'fold'];
+  const LINK_ORDER = Object.freeze(edge ? [...devices, 'edge'] : devices);
   const LINK_META = Object.freeze(Object.fromEntries(LINK_ORDER.map(key => {
     const label = SLUG_FOR_NODE[key];
     return [key, Object.freeze({ label, name: key === 'edge' ? `dev ↔ ${label}` : `${label} ↔ dev` })];
@@ -994,7 +995,7 @@
     const allNodes = Object.values(nodesInfo);
     const nOff = allNodes.filter(n => n.state === 'offline').length;
     const nUn = allNodes.filter(n => n.state === 'unchecked').length;
-    const nOn = 5 - nOff - nUn;
+    const nOn = allNodes.length - nOff - nUn;
     const nodesN = `${nOn} online${nOff ? ` · ${nOff} offline` : ''}${nUn ? ` · ${nUn} not checked` : ''}`;
 
     const certItem = mon.complete ? mon.byKey['edge/certificate'] || null : null;
@@ -1349,10 +1350,9 @@
     const OK = '#82d9a0', BAD = '#f07178', WARN = '#e5c07b', INFO = '#82b4ff', NEU = '#d4868b';
     const col = info => (info.state === 'offline' ? BAD : info.state === 'unchecked' ? NEU : OK);
     const mark = info => (info.state === 'offline' ? '✕' : info.state === 'unchecked' ? '?' : '✓');
-    const S = k => m.nodesInfo[k];
-    // The topology has two workstation slots and one phone slot.
-    const [first, second] = workstations;
-    const deviceCount = second ? 'three devices' : first ? 'two devices' : 'one device';
+    const S = k => m.nodesInfo[k] || nodeStatusInfo(null, k);
+    const deviceCount = devices.length === 1 ? 'one device' : `${devices.length} devices`;
+    const viewerTitle = viewer ? 'https://' + viewer : 'Viewer disabled';
 
     const edgeMonFail = m.mon.complete && m.mon.items.some(it => it.key.startsWith('edge/') && it.level === 'FAIL');
     const eCol = S('edge').state === 'offline' || edgeMonFail ? BAD
@@ -1419,8 +1419,12 @@
 
     // Below 936 px the four columns would touch: the map stands upright instead.
     if (tw < 936) {
-      const W = Math.max(330, Math.round(tw)), nw = Math.floor((W - 16 - 16) / 3), cx = W / 2, H = 478;
-      const dx = i => 8 + i * (nw + 8);
+      const W = Math.max(330, Math.round(tw)), cx = W / 2;
+      const columns = Math.min(3, devices.length), nw = Math.floor((W - 8) / columns) - 8;
+      const extra = (Math.ceil(devices.length / columns) - 1) * 116, H = 478 + extra;
+      const slots = devices.map((key, i) => ({
+        key, x: 8 + (i % columns) * (nw + 8), y: 28 + Math.floor(i / columns) * 116,
+      }));
       const devLines = k => {
         const info = S(k);
         if (info.state === 'offline') {
@@ -1446,29 +1450,36 @@
       const at = (x, y) => `left:${((x / W) * 100).toFixed(2)}%;top:${((y / H) * 100).toFixed(2)}%`;
       const narrowChips = latency
         ? [
-          first && linkChipMarkup(first, latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(dx(0) + nw / 2, 118) }),
-          second && linkChipMarkup(second, latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 118) }),
-          linkChipMarkup('fold', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(dx(2) + nw / 2, 118) }),
-          linkChipMarkup('edge', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 242) }),
+          ...slots.map(({ key, x, y }) => linkChipMarkup(key, latency, {
+            num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(x + nw / 2, y + 90),
+          })),
+          edge && linkChipMarkup('edge', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 242 + extra) }),
         ].join('')
         : '';
-      return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, top to bottom: ${deviceCount}, the dev hub, the edge, the public address">
-        <rect class="z" aria-hidden="true" x="0" y="0" width="${W}" height="318"/>${T(10, 18, 'TAILNET · PRIVATE', 'zl')}<rect class="z" aria-hidden="true" x="0" y="326" width="${W}" height="${H - 326}"/>${T(10, 344, 'PUBLIC INTERNET', 'zl')}
-        ${first ? link(`M${dx(0) + nw / 2} 90 V118 H${cx - 14} V150`, col(S(first)), { dash: S(first).state !== 'online' }) : ''}
-        ${second ? link(`M${cx} 90 V150`, col(S(second)), { dash: S(second).state !== 'online' }) : ''}
-        ${link(`M${dx(2) + nw / 2} 90 V118 H${cx + 14} V150`, col(S('fold')), { dash: S('fold').state !== 'online' })}
-        ${link(`M${cx} 222 V${edgeY}`, eCol, { w: 2 })}${link(`M${cx} 314 V356`, OK)}
-        ${first ? node(dx(0), 28, nw, 62, first, devLines(first), { col: col(S(first)), dash: S(first).state !== 'online', ...devPick(first) }) : ''}
-        ${second ? node(dx(1), 28, nw, 62, second, devLines(second), { col: col(S(second)), dash: S(second).state !== 'online', ...devPick(second) }) : ''}
-        ${node(dx(2), 28, nw, 62, 'phone', devLines('fold'), { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
+      return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, top to bottom: ${deviceCount}, the dev hub, ${edge ? 'the edge, ' : ''}the public address">
+        <rect class="z" aria-hidden="true" x="0" y="0" width="${W}" height="${318 + extra}"/>${T(10, 18, 'TAILNET · PRIVATE', 'zl')}
+        ${slots.map(({ key, x, y }) => {
+          const mid = x + nw / 2, bottom = y + 62;
+          const path = y === 28 + extra
+            ? `M${mid} ${bottom} v28 H${cx} V${150 + extra}`
+            : `M${mid} ${bottom} v28 H4 V${118 + extra} H${cx} V${150 + extra}`;
+          return link(path, col(S(key)), { dash: S(key).state !== 'online' });
+        }).join('')}
+        ${slots.map(({ key, x, y }) => node(x, y, nw, 62, NODE_LABELS[key], devLines(key),
+          { col: col(S(key)), dash: S(key).state !== 'online', ...devPick(key) })).join('')}
+        <g transform="translate(0,${extra})">
+        <rect class="z" aria-hidden="true" x="0" y="326" width="${W}" height="152"/>${T(10, 344, 'PUBLIC INTERNET', 'zl')}
+        ${edge ? link(`M${cx} 222 V${edgeY}`, eCol, { w: 2 }) + link(`M${cx} 314 V356`, OK) : ''}
         ${node(cx - 130, 150, 260, 72, dev + ' · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-        ${node(cx - edgeW / 2, edgeY, edgeW, 314 - edgeY, edge, edgeLines, { col: eCol, ...devPick('edge') })}
-        ${node(8, 356, W - 16, 52, 'https://' + viewer, [certLine], { col: certCol })}
+        ${edge && node(cx - edgeW / 2, edgeY, edgeW, 314 - edgeY, edge, edgeLines, { col: eCol, ...devPick('edge') })}
+        ${node(8, 356, W - 16, 52, viewerTitle, [certLine], { col: certCol })}
         ${link(`M${cx} 408 V420`, INFO)}${node(8, 420, W - 16, 50, prevTitle, [['public addresses under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria })}
+        </g>
       </svg>${narrowChips}`;
     }
 
-    const W = Math.round(tw), H = 300, pad = 14;
+    const W = Math.round(tw), H = Math.max(300, devices.length * 84 + 48), pad = 14;
+    const deviceY = i => 66 + i * 84;
     let dw = Math.min(190, Math.max(138, W * 0.17));
     let hw = Math.min(280, Math.max(214, W * 0.26));
     let ew = Math.min(200, Math.max(150, W * 0.16));
@@ -1497,26 +1508,27 @@
     const at = (x, y) => `left:${((x / W) * 100).toFixed(2)}%;top:${((y / H) * 100).toFixed(2)}%`;
     const wideChips = showChips
       ? [
-        first && linkChipMarkup(first, latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 62) }),
-        second && linkChipMarkup(second, latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 146) }),
-        linkChipMarkup('fold', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, 230) }),
-        linkChipMarkup('edge', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xh + hw + gap / 2, 145) }),
+        ...devices.map((key, i) => linkChipMarkup(key, latency, {
+          cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xd + dw + (gap - 10) / 2, deviceY(i) - 4),
+        })),
+        edge && linkChipMarkup('edge', latency, { cls: `on-link${stackChips ? ' stack' : ''}`, style: at(xh + hw + gap / 2, 145) }),
       ].join('')
       : '';
     const turnX = showChips ? xh - 10 : xh - g * 0.5;
 
-    return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, left to right: ${deviceCount}, the dev hub, the edge, the public address">
+    return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology, left to right: ${deviceCount}, the dev hub, ${edge ? 'the edge, ' : ''}the public address">
       <rect class="z" aria-hidden="true" x="0" y="0" width="${zx - 6}" height="${H}"/>${T(pad, 20, 'TAILNET · PRIVATE', 'zl')}<rect class="z" aria-hidden="true" x="${zx + 6}" y="0" width="${W - zx - 6}" height="${H}"/>${T(zx + 6 + pad, 20, 'PUBLIC INTERNET', 'zl')}
-      ${first ? link(`M${xd + dw} 66 H${turnX} V${hy + 24} H${xh}`, col(S(first)), { dash: S(first).state !== 'online' }) : ''}
-      ${second ? link(`M${xd + dw} 150 H${xh}`, col(S(second)), { dash: S(second).state !== 'online' }) : ''}
-      ${link(`M${xd + dw} 234 H${turnX} V${hy + hh - 24} H${xh}`, col(S('fold')), { dash: S('fold').state !== 'online' })}
-      ${link(`M${xh + hw} 150 H${xe}`, eCol, { w: 2 })}${link(`M${xe + ew} 132 H${xp}`, OK)}${link(`M${xp + 40} 162 V196`, INFO)}
-      ${first ? node(xd, 38, dw, 56, first, [devLine(first)], { col: col(S(first)), dash: S(first).state !== 'online', ...devPick(first) }) : ''}
-      ${second ? node(xd, 122, dw, 56, second, [devLine(second)], { col: col(S(second)), dash: S(second).state !== 'online', ...devPick(second) }) : ''}
-      ${node(xd, 206, dw, 56, 'phone', [devLine('fold')], { col: col(S('fold')), dash: S('fold').state !== 'online', ...devPick('fold') })}
+      ${devices.map((key, i) => {
+        const y = deviceY(i), target = Math.max(hy + 24, Math.min(y, hy + hh - 24));
+        return link(`M${xd + dw} ${y} H${turnX} V${target} H${xh}`, col(S(key)), { dash: S(key).state !== 'online' });
+      }).join('')}
+      ${edge ? link(`M${xh + hw} 150 H${xe}`, eCol, { w: 2 }) + link(`M${xe + ew} 132 H${xp}`, OK) : ''}
+      ${link(`M${xp + 40} 162 V196`, INFO)}
+      ${devices.map((key, i) => node(xd, deviceY(i) - 28, dw, 56, NODE_LABELS[key], [devLine(key)],
+        { col: col(S(key)), dash: S(key).state !== 'online', ...devPick(key) })).join('')}
       ${node(xh, hy, hw, hh, dev + ' · hub', [[devLine1, col(S('dev'))], [ramLine, null], [agentsLine, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-      ${node(xe, 112, ew, 76, edge, [[edgeRelWide, eCol], devLine('edge')], { col: eCol, ...devPick('edge') })}
-      ${node(xp, 102, pw, 60, 'https://' + viewer, [certLine], { col: certCol })}
+      ${edge && node(xe, 112, ew, 76, edge, [[edgeRelWide, eCol], devLine('edge')], { col: eCol, ...devPick('edge') })}
+      ${node(xp, 102, pw, 60, viewerTitle, [certLine], { col: certCol })}
       ${node(xp, 196, pw, 60, prevTitle, [['under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria })}
     </svg>${wideChips}`;
   };

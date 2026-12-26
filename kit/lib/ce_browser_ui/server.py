@@ -549,7 +549,7 @@ def kit_machine(node) -> str | None:
 def client_class(machine, *, owner=False):
     if machine in ('this machine', ce_core.DEV_HOST):
         return 'dev'
-    if machine == ce_core.EDGE_HOST:
+    if ce_core.EDGE_HOST and machine == ce_core.EDGE_HOST:
         return 'edge'
     return 'tailnet-owner' if owner else 'other'
 
@@ -1224,8 +1224,9 @@ class App:
                     or not settings.get('self_addresses') or any(n not in settings['refused_peers'] for n in KIT_PEERS):
                 client = (request.proxy[0] if request.proxy else None) if self.transport == 'proxy' else forwarded_client(request)
                 request.client_class = client_class(self.known_machine(client, settings))
-                reason = self.settings.error or ('no owner login, origin or self_addresses in the settings, or '
-                                                 'refused_peers does not name ' + ' and '.join(KIT_PEERS))
+                reason = self.settings.error or ('no owner login, origin or self_addresses in the settings'
+                                                 + (', or refused_peers does not name ' + ' and '.join(KIT_PEERS)
+                                                    if KIT_PEERS else ''))
                 if self.warned != reason:
                     self.warned = reason
                     log.warning('ui: not configured, refusing every request: %s', reason)
