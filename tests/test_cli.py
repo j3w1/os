@@ -2641,9 +2641,10 @@ class RestrictedNetworkTests(unittest.TestCase):
             key = root / 'gateway_id'
             key.write_text('not-read-by-probe\n', encoding='utf-8')
             for name, text in (
-                ('space', f'Host gateway\n  IdentityFile {key}\n'),
-                ('equals', f'Host gateway\n  IdentityFile={key}\n'),
-                ('spaced-equals', f'Host gateway\n  IdentityFile = {key}\n'),
+                ('space', f'Host gateway\n  HostName 198.51.100.48\n  IdentityFile {key}\n'),
+                ('equals', f'Host gateway\n  HostName=198.51.100.48\n  IdentityFile={key}\n'),
+                ('spaced-equals', f'Host gateway\n  HostName = 198.51.100.48\n  IdentityFile = {key}\n'),
+                ('quoted-host', f'Host "gateway"\n  HostName 198.51.100.48\n  IdentityFile "{key}"\n'),
             ):
                 cfg = root / f'{name}.conf'
                 cfg.write_text(text, encoding='utf-8')
@@ -2683,14 +2684,19 @@ class RestrictedNetworkTests(unittest.TestCase):
             unreadable_key.chmod(0o000)
             try:
                 bad_key_cfg = root / 'bad-key.conf'
-                bad_key_cfg.write_text(f'Host gateway\n  IdentityFile {unreadable_key}\n', encoding='utf-8')
+                bad_key_cfg.write_text(f'Host gateway\n  HostName 198.51.100.48\n  IdentityFile {unreadable_key}\n',
+                                       encoding='utf-8')
                 no_host_cfg = root / 'no-host.conf'
-                no_host_cfg.write_text(f'Host other\n  IdentityFile {readable_key}\n', encoding='utf-8')
+                no_host_cfg.write_text(f'Host other\n  HostName 198.51.100.48\n  IdentityFile {readable_key}\n',
+                                       encoding='utf-8')
+                no_hostname_cfg = root / 'no-hostname.conf'
+                no_hostname_cfg.write_text(f'Host gateway\n  IdentityFile {readable_key}\n', encoding='utf-8')
                 match_boundary_cfg = root / 'match-boundary.conf'
-                match_boundary_cfg.write_text(f'Host gateway\nMatch all\n  IdentityFile={readable_key}\n',
-                                              encoding='utf-8')
+                match_boundary_cfg.write_text(
+                    f'Host gateway\n  HostName 198.51.100.48\nMatch all\n  IdentityFile={readable_key}\n',
+                    encoding='utf-8')
                 with d, home:
-                    for cfg in (missing_cfg, bad_key_cfg, no_host_cfg, match_boundary_cfg):
+                    for cfg in (missing_cfg, bad_key_cfg, no_host_cfg, no_hostname_cfg, match_boundary_cfg):
                         with self.subTest(cfg=cfg.name), \
                                 patch.object(probes, 'EDGE_SSH_CONFIG', cfg), \
                                 patch.object(probes, 'edge_call', side_effect=ValueError('Permission denied')):

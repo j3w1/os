@@ -244,7 +244,7 @@ def edge_step(step, key, *, open_=None):
     except OSError:
         if dispatched:
             raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
-        raise StepError('local', 'Could not prepare the gateway connection on this host; nothing was sent.') from None
+        raise StepError('local', 'Could not prepare the gateway connection on this host; no change was requested.') from None
     except ValueError:
         raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
 

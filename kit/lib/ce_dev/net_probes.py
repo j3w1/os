@@ -1,5 +1,5 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
-import json, os, pathlib, re, socket, subprocess
+import json, os, pathlib, socket, subprocess
 
 from ce_core import EDGE_SSH, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
@@ -402,25 +402,14 @@ EDGE_SSH_CONFIG = pathlib.Path('/etc/ce-edge/client.conf')
 
 def _gateway_identity_readable() -> bool:
     """Whether this context can read the configured gateway SSH entry and its IdentityFile (never reads key content)."""
-    host = EDGE_SSH[-1]
+    import ce_admin_setup
     try:
-        lines = EDGE_SSH_CONFIG.read_text().splitlines() if EDGE_SSH_CONFIG.is_file() else []
-    except OSError:
+        if not EDGE_SSH_CONFIG.is_file():
+            return False
+        found = ce_admin_setup.ssh_host(EDGE_SSH_CONFIG.read_text(encoding='utf-8'), EDGE_SSH[-1])
+    except (OSError, UnicodeDecodeError, ce_admin_setup.Skip):
         return False
-    in_host = False
-    identity = None
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
-        parts = re.split(r'[ \t]*=[ \t]*|[ \t]+', line, maxsplit=1)
-        if len(parts) < 2:
-            continue
-        key, value = parts[0].lower(), parts[1].strip()
-        if key in ('host', 'match'):
-            in_host = key == 'host' and host in value.split()
-        elif in_host and key == 'identityfile' and identity is None:
-            identity = value.strip('"\'')
+    identity = found.get('identityfile')
     if not identity:
         return False
     path = (HOME / identity[2:]) if identity.startswith('~/') else pathlib.Path(identity)
