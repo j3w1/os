@@ -1,0 +1,10 @@
+* text=auto
+*.sh text eol=lf
+kit/bin/* text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+SHA256SUMS linguist-generated
+kit/templates/ce-theme.sh linguist-generated
+kit/templates/hermes-seed/skins/j3w1.yaml linguist-generated
+kit/browser/ui/static/theme.css linguist-generated

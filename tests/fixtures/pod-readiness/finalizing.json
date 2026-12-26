@@ -1,0 +1,115 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "handoff_unavailable",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 0,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "id": "implement",
+    "state": "satisfied"
+   },
+   {
+    "id": "review",
+    "state": "satisfied"
+   },
+   {
+    "id": "deliver",
+    "state": "satisfied"
+   }
+  ],
+  "revision": 3,
+  "seq": 8
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "readiness": {
+  "acts_next": "coordinator",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "__HANDLE__",
+   "liveness": "live",
+   "run": "__RUN__",
+   "runs": [
+    "__RUN__"
+   ],
+   "runtime": "rt-1"
+  },
+  "coordinator_needed": true,
+  "finalization": {
+   "finished": false,
+   "next_action": "Not finished: record delivery_record, report_consumption, closure in that order before saying the objective is finished or the coordinator safe to retire. Next: write a checkpoint with delivery: {record: gov-7f3a9c21d0}",
+   "records": {
+    "delivery_record": [
+     {
+      "derived_from": null,
+      "kind": "merge",
+      "record": "gov-7f3a9c21d0e4b5a6",
+      "state": "PASS"
+     }
+    ],
+    "report_consumption": [
+     {
+      "derived_from": null,
+      "kind": "review",
+      "record": "adm-review-1",
+      "state": "settled"
+     }
+    ]
+   },
+   "remaining": [
+    "delivery_record",
+    "report_consumption",
+    "closure"
+   ],
+   "schema": "pod-finalization/v1"
+  },
+  "state": "finalizing",
+  "summary": "Delivered but finalizing: Pod still needs the delivery record of merge gov-7f3a9c21, the review worker's report (adm-review-1) and closure; not safe to close the coordinator."
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed",
+ "successor_claim": {
+  "condition": "predecessor_live",
+  "facts": {
+   "ambiguity": [],
+   "predecessor": "__OBJECTIVE__",
+   "predecessor_owner": "__HANDLE__",
+   "runs": [
+    "__RUN__"
+   ]
+  },
+  "message": "The predecessor's recorded coordinator is live.",
+  "next_action": "Resolve the named condition before a successor claims it.",
+  "status": "claim_unavailable"
+ }
+}

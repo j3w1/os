@@ -1,0 +1,72 @@
+{
+  "ok": true,
+  "result": {
+    "rateLimits": {
+      "claude": {
+        "status": "ok",
+        "updatedAt": 1795764533426,
+        "weekly": {
+          "usedPercent": 13,
+          "windowMinutes": 10080,
+          "resetsAt": 1796241600305
+        },
+        "fableWeekly": {
+          "usedPercent": 4,
+          "windowMinutes": 10080,
+          "resetsAt": 1796241600305
+        }
+      },
+      "codex": {
+        "status": "ok",
+        "updatedAt": 1795764533981,
+        "weekly": {
+          "usedPercent": 19,
+          "windowMinutes": 10080,
+          "resetsAt": 1796357991000
+        },
+        "rateLimitResetCredits": {
+          "availableCount": 1,
+          "totalEarnedCount": 0,
+          "nextExpiresAt": 1798264969060
+        }
+      },
+      "antigravity": {
+        "status": "ok",
+        "updatedAt": 1795764537674,
+        "weekly": {
+          "usedPercent": 100,
+          "windowMinutes": 10080,
+          "resetsAt": 1796288409000
+        },
+        "session": {
+          "usedPercent": 67,
+          "windowMinutes": 300,
+          "resetsAt": 1795769790000
+        },
+        "buckets": [
+          {
+            "usedPercent": 24,
+            "windowMinutes": 10080,
+            "resetsAt": 1796283809000,
+            "group": "Gemini Models",
+            "windowName": "Weekly Limit Remaining"
+          },
+          {
+            "usedPercent": 67,
+            "windowMinutes": 300,
+            "resetsAt": 1795769790000,
+            "group": "Gemini Models",
+            "windowName": "Five Hour Limit Remaining"
+          },
+          {
+            "usedPercent": 100,
+            "windowMinutes": 10080,
+            "resetsAt": 1796288409000,
+            "group": "Claude and GPT models",
+            "windowName": "Weekly Limit Remaining"
+          }
+        ]
+      }
+    }
+  }
+}

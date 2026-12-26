@@ -1,0 +1,10 @@
+# CE Telegram relay account: the only holder of the bot token. No login, no home, never in wheel.
+# Managed by omctl.
+u ce-telegram - "CE Telegram relay" - /usr/bin/nologin
+# Members may report owner decisions to the root admission socket (/run/ce-admin/admission.sock).
+g ce-admin -
+m ce-telegram ce-admin
+# The OM Browser controller's requests and the answers the relay delivers to it (#137): the relay is a member, and
+# the controller unit gets it as a supplementary group. No person is a member.
+g ce-browser-auth -
+m ce-telegram ce-browser-auth

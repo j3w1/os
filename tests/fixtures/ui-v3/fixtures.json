@@ -1,0 +1,7826 @@
+{
+ "dashboard": {
+  "timeline": [
+   {
+    "repo": "project-3",
+    "id": "#750 (One top-bar style)",
+    "state": "working",
+    "word": "working",
+    "segs": [
+     [
+      18,
+      76,
+      "working"
+     ]
+    ],
+    "note": "Review the navigation labels · 1",
+    "dur": "4h 18m"
+   },
+   {
+    "repo": "project-3",
+    "id": "#745 (Waiting panel flicker)",
+    "state": "working",
+    "word": "working",
+    "segs": [
+     [
+      26,
+      72,
+      "working"
+     ]
+    ],
+    "note": "Restore the settings panel · 2",
+    "dur": "6h 36m"
+   },
+   {
+    "repo": "project-3",
+    "id": "#755 (Diff markers green/red)",
+    "state": "review",
+    "word": "in review",
+    "segs": [
+     [
+      12,
+      46,
+      "working"
+     ],
+     [
+      58,
+      38,
+      "review"
+     ]
+    ],
+    "note": "Check the recent activity list · 3",
+    "dur": "2h 15m"
+   },
+   {
+    "repo": "project-3",
+    "id": "#762 (Status line aligned)",
+    "state": "delivered",
+    "word": "delivered",
+    "segs": [
+     [
+      8,
+      34,
+      "working"
+     ],
+     [
+      42,
+      16,
+      "review"
+     ],
+     [
+      58,
+      12,
+      "delivered"
+     ]
+    ],
+    "note": "Verify keyboard focus · 4",
+    "dur": "1h 40m"
+   },
+   {
+    "repo": "project-3",
+    "id": "#748 (Agent Map legend below)",
+    "state": "working",
+    "word": "working",
+    "segs": [
+     [
+      40,
+      58,
+      "working"
+     ]
+    ],
+    "note": "Compare the two layouts · 5",
+    "dur": "3h 12m"
+   },
+   {
+    "repo": "project-4",
+    "id": "#741 (Agent Map parenting)",
+    "state": "danger",
+    "word": "failed",
+    "segs": [
+     [
+      22,
+      30,
+      "working"
+     ],
+     [
+      52,
+      14,
+      "failed"
+     ]
+    ],
+    "note": "Explain a failed preview · 6",
+    "dur": "1h 05m"
+   }
+  ],
+  "timelineAxis": {
+   "from": "08:00",
+   "now": "16:18"
+  },
+  "lookNote": {
+   "issue": "Add a helpful warning · 7",
+   "detail": "A preview needs another check"
+  },
+  "waiting": [
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": true,
+    "slug": "Check the sign-in form · 8",
+    "title": "Simplify the account list · 9",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Restore the settings panel · 12",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Verify keyboard focus · 14",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   }
+  ],
+  "waiting25": [
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": true,
+    "slug": "Check the sign-in form · 8",
+    "title": "Simplify the account list · 9",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Restore the settings panel · 12",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Verify keyboard focus · 14",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Explain a failed preview · 16",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Add a helpful warning · 17",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Check the sign-in form · 18",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Simplify the account list · 19",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Review a new branch · 20",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Review the navigation labels · 21",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Restore the settings panel · 22",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Check the recent activity list · 23",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Verify keyboard focus · 24",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Compare the two layouts · 25",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Explain a failed preview · 26",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Add a helpful warning · 27",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Check the sign-in form · 28",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Simplify the account list · 29",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Review a new branch · 30",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Review the navigation labels · 31",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Restore the settings panel · 32",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Check the recent activity list · 33",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Verify keyboard focus · 34",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   },
+   {
+    "kind": "Owner step",
+    "kindIcon": "steps",
+    "brand": "",
+    "time": "15:18",
+    "oldest": false,
+    "slug": "Review the navigation labels · 11",
+    "title": "Compare the two layouts · 35",
+    "meta": "Check the recent activity list · 13",
+    "cta": "Open step",
+    "ctaIcon": "steps"
+   },
+   {
+    "kind": "GitHub sign-in",
+    "kindIcon": "github",
+    "brand": "github",
+    "time": "15:02",
+    "oldest": false,
+    "title": "Explain a failed preview · 36",
+    "meta": "Compare the two layouts · 15",
+    "cta": "Open GitHub sign-in",
+    "ctaIcon": "github"
+   },
+   {
+    "kind": "Telegram card",
+    "kindIcon": "send",
+    "brand": "telegram",
+    "time": "15:02",
+    "oldest": false,
+    "slug": "Check the sign-in form · 8",
+    "title": "Add a helpful warning · 37",
+    "meta": "Review a new branch · 10",
+    "cta": "Answer in Telegram",
+    "ctaIcon": "send"
+   }
+  ],
+  "sleeping": [
+   {
+    "repo": "project-3",
+    "branch": "feature/example-1",
+    "add": 36,
+    "del": 0,
+    "age": "4d",
+    "merged": 0
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-2",
+    "add": 12,
+    "del": 3,
+    "age": "3d",
+    "merged": 0
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-3",
+    "add": 8,
+    "del": 2,
+    "age": "5d",
+    "merged": 0
+   },
+   {
+    "repo": "project-4",
+    "branch": "feature/example-4",
+    "add": 5,
+    "del": 1,
+    "age": "2d",
+    "merged": 0
+   },
+   {
+    "repo": "project-5",
+    "branch": "feature/example-5",
+    "add": 4,
+    "del": 0,
+    "age": "6d",
+    "merged": 0
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-6",
+    "add": 3,
+    "del": 0,
+    "age": "2d",
+    "merged": 0
+   },
+   {
+    "repo": "project-6",
+    "branch": "feature/example-7",
+    "add": 2,
+    "del": 1,
+    "age": "4d",
+    "merged": 0
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-8",
+    "add": 1,
+    "del": 0,
+    "age": "3d",
+    "merged": 0
+   },
+   {
+    "repo": "project-4",
+    "branch": "feature/example-9",
+    "add": 0,
+    "del": 25,
+    "age": "6d",
+    "merged": 1
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-10",
+    "add": 0,
+    "del": 14,
+    "age": "5d",
+    "merged": 1
+   },
+   {
+    "repo": "project-3",
+    "branch": "feature/example-11",
+    "add": 0,
+    "del": 9,
+    "age": "3d",
+    "merged": 1
+   },
+   {
+    "repo": "project-4",
+    "branch": "feature/example-12",
+    "add": 0,
+    "del": 4,
+    "age": "2d",
+    "merged": 1
+   }
+  ],
+  "releases": [
+   {
+    "v": "5.0.145",
+    "iss": "Review the example application",
+    "when": "15:52",
+    "where": {
+     "tone": "ok",
+     "word": "dev now"
+    }
+   },
+   {
+    "v": "5.0.144",
+    "iss": "Review the example application",
+    "when": "13:14",
+    "where": {
+     "tone": "neutral",
+     "word": "earlier"
+    }
+   },
+   {
+    "v": "5.0.143",
+    "iss": "Review the example application",
+    "when": "10:08",
+    "where": {
+     "tone": "info",
+     "word": "edge now"
+    }
+   },
+   {
+    "v": "5.0.142",
+    "iss": "Review the example application",
+    "when": "08:40",
+    "where": {
+     "tone": "neutral",
+     "word": "earlier"
+    }
+   },
+   {
+    "v": "5.0.141",
+    "iss": "Review the example application",
+    "when": "Tue 22:15",
+    "where": {
+     "tone": "neutral",
+     "word": "earlier"
+    }
+   },
+   {
+    "v": "5.0.140",
+    "iss": "Review the example application",
+    "when": "Tue 19:02",
+    "where": {
+     "tone": "neutral",
+     "word": "earlier"
+    }
+   },
+   {
+    "v": "5.0.139",
+    "iss": "Review the example application",
+    "when": "Tue 14:30",
+    "where": {
+     "tone": "neutral",
+     "word": "earlier"
+    }
+   }
+  ],
+  "recentAnswers": [
+   {
+    "time": "15:40",
+    "q": "Restore the settings panel · 2?",
+    "a": "Proceed"
+   },
+   {
+    "time": "14:12",
+    "q": "Check the recent activity list · 3?",
+    "a": "Wait"
+   },
+   {
+    "time": "12:05",
+    "q": "Verify keyboard focus · 4?",
+    "a": "Proceed"
+   }
+  ],
+  "shipped14": [
+   [
+    "Fri 20 Nov",
+    "20",
+    null
+   ],
+   [
+    "Sat 21 Nov",
+    "21",
+    0
+   ],
+   [
+    "Sun 22 Nov",
+    "22",
+    0
+   ],
+   [
+    "Mon 23 Nov",
+    "23",
+    4
+   ],
+   [
+    "Tue 24 Nov",
+    "24",
+    5
+   ],
+   [
+    "Wed 25 Nov",
+    "25",
+    3
+   ],
+   [
+    "Thu 26 Nov",
+    "26",
+    6
+   ],
+   [
+    "Fri 27 Nov",
+    "27",
+    4
+   ],
+   [
+    "Sat 28 Nov",
+    "28",
+    0
+   ],
+   [
+    "Sun 29 Nov",
+    "29",
+    2
+   ],
+   [
+    "Mon 30 Nov",
+    "30",
+    5
+   ],
+   [
+    "Tue 1 Dec",
+    "01",
+    8
+   ],
+   [
+    "Wed 2 Dec",
+    "02",
+    6
+   ],
+   [
+    "Thu 3 Dec",
+    "03",
+    7
+   ]
+  ],
+  "usage7": [
+   [
+    "Thu",
+    14,
+    9,
+    11
+   ],
+   [
+    "Fri",
+    19,
+    12,
+    8
+   ],
+   [
+    "Sat",
+    8,
+    5,
+    4
+   ],
+   [
+    "Sun",
+    6,
+    4,
+    6
+   ],
+   [
+    "Mon",
+    22,
+    15,
+    14
+   ],
+   [
+    "Tue",
+    18,
+    13,
+    12
+   ],
+   [
+    "Wed",
+    16,
+    11,
+    10
+   ]
+  ],
+  "ram24": {
+   "calm": [
+    22,
+    25,
+    23,
+    19,
+    18,
+    21,
+    20,
+    24,
+    27,
+    26,
+    25,
+    27
+   ],
+   "elevated": [
+    29,
+    32,
+    34,
+    31,
+    33,
+    35,
+    34,
+    37,
+    39,
+    40,
+    41,
+    42
+   ],
+   "struggling": [
+    34,
+    38,
+    41,
+    39,
+    42,
+    44,
+    43,
+    47,
+    50,
+    52,
+    54,
+    56
+   ]
+  },
+  "queueHolds": {
+   "paused": [
+    {
+     "work": "Check the sign-in form · 38",
+     "holder": "Simplify the account list · 39",
+     "why": "Review a new branch · 40",
+     "since": "Nov 27"
+    },
+    {
+     "work": "Review the navigation labels · 41",
+     "holder": "Restore the settings panel · 42",
+     "why": "Check the recent activity list · 43",
+     "since": "Mon 09:14"
+    },
+    {
+     "work": "Verify keyboard focus · 44",
+     "holder": "Simplify the account list · 39",
+     "why": "Review a new branch · 40",
+     "since": "Wed 14:10"
+    }
+   ],
+   "queued": [
+    {
+     "work": "Compare the two layouts · 45",
+     "holder": "Explain a failed preview · 46",
+     "why": "Add a helpful warning · 47",
+     "dep": "Check the sign-in form · 48",
+     "since": "Tue 11:02"
+    },
+    {
+     "work": "Simplify the account list · 49",
+     "holder": "Explain a failed preview · 46",
+     "why": "Add a helpful warning · 47",
+     "dep": "Compare the two layouts · 45",
+     "since": "Wed 21:40"
+    },
+    {
+     "work": "Review a new branch · 50",
+     "holder": "Explain a failed preview · 46",
+     "why": "Add a helpful warning · 47",
+     "dep": "Simplify the account list · 49",
+     "since": "Wed 21:40"
+    },
+    {
+     "work": "Review the navigation labels · 51",
+     "holder": "Explain a failed preview · 46",
+     "why": "Add a helpful warning · 47",
+     "dep": "Review a new branch · 50",
+     "since": "Wed 21:41"
+    },
+    {
+     "work": "Restore the settings panel · 52",
+     "holder": "Explain a failed preview · 46",
+     "why": "Check the recent activity list · 53",
+     "since": "09:12"
+    },
+    {
+     "work": "Verify keyboard focus · 54",
+     "holder": "Explain a failed preview · 46",
+     "why": "Check the recent activity list · 53",
+     "since": "09:12"
+    },
+    {
+     "work": "Compare the two layouts · 55",
+     "holder": "Explain a failed preview · 46",
+     "why": "Check the recent activity list · 53",
+     "since": "09:30"
+    },
+    {
+     "work": "Explain a failed preview · 56",
+     "holder": "Add a helpful warning · 57",
+     "why": "Add a helpful warning · 47",
+     "dep": "Check the sign-in form · 58",
+     "since": "10:05"
+    },
+    {
+     "work": "Simplify the account list · 59",
+     "holder": "Explain a failed preview · 46",
+     "why": "Check the recent activity list · 53",
+     "since": "11:20"
+    },
+    {
+     "work": "Review a new branch · 60",
+     "holder": "Explain a failed preview · 46",
+     "why": "Check the recent activity list · 53",
+     "since": "12:48"
+    },
+    {
+     "work": "Review the navigation labels · 61",
+     "holder": "Add a helpful warning · 57",
+     "why": "Check the recent activity list · 53",
+     "since": "14:02"
+    }
+   ]
+  },
+  "podWaits": {
+   "status": "ok",
+   "items": [
+    {
+     "repository": "os",
+     "objective": "#716 (Lean look on every page)",
+     "type": "owner",
+     "value": "oq-716-topbar",
+     "age": "1h 16m",
+     "stale": true
+    },
+    {
+     "repository": "pod",
+     "objective": "#669 (Seat recovery)",
+     "type": "issue",
+     "value": "#741",
+     "age": "18m",
+     "stale": false
+    }
+   ]
+  }
+ },
+ "needsYou": {
+  "cards": [
+   {
+    "kind": "card",
+    "icon": "send",
+    "brand": "telegram",
+    "plan": "Example 1",
+    "title": "Simplify the account list · 9",
+    "age": "1h 16m",
+    "href": "/steps/card-example-1",
+    "note": "Restore the settings panel · 62"
+   },
+   {
+    "kind": "board",
+    "icon": "steps",
+    "plan": "Example 2",
+    "title": "Restore the settings panel · 12",
+    "age": "1h",
+    "href": "/steps/card-example-2",
+    "note": "Restore the settings panel · 62"
+   }
+  ],
+  "posts": [
+   {
+    "plan": "Example plan 1",
+    "title": "Check the recent activity list · 63",
+    "sub": "Ready for review",
+    "age": "42m",
+    "href": "/files/evidence/os/plan-1.html"
+   },
+   {
+    "plan": "Example plan 2",
+    "title": "Verify keyboard focus · 64",
+    "sub": "Ready for review",
+    "age": "5h",
+    "href": "/files/evidence/os/plan-2.html"
+   },
+   {
+    "plan": "Example plan 3",
+    "title": "Compare the two layouts · 65",
+    "sub": "Ready for review",
+    "age": "19h",
+    "href": "/files/evidence/os/plan-3.html"
+   }
+  ]
+ },
+ "since": {
+  "since": "09:30",
+  "items": [
+   {
+    "key": "shipped",
+    "n": 3,
+    "tone": "ok",
+    "one": "shipped",
+    "many": "shipped",
+    "short": "shipped",
+    "href": "/releases"
+   },
+   {
+    "key": "reviews",
+    "n": 2,
+    "tone": "danger",
+    "one": "review failed",
+    "many": "reviews failed",
+    "short": "failed",
+    "href": "/steps#stuck"
+   },
+   {
+    "key": "questions",
+    "n": 1,
+    "tone": "warn",
+    "one": "new question",
+    "many": "new questions",
+    "short": "question",
+    "href": "/steps/716-top-bar-option"
+   }
+  ]
+ },
+ "stuck": {
+  "tasks": [
+   {
+    "slug": "741",
+    "id": "#741 (Agent Map parenting)",
+    "repo": "project-4",
+    "state": "danger",
+    "word": "failed",
+    "since": "16:08",
+    "segs": [
+     [
+      "queued",
+      6
+     ],
+     [
+      "working",
+      20
+     ],
+     [
+      "in review",
+      12
+     ],
+     [
+      "working",
+      16
+     ],
+     [
+      "in review",
+      11
+     ]
+    ],
+    "rounds": [
+     {
+      "n": 1,
+      "v": "FAIL",
+      "at": "15:41",
+      "by": "gpt-6.2-sol · high",
+      "why": "Explain a failed preview · 66"
+     },
+     {
+      "n": 2,
+      "v": "FAIL",
+      "at": "16:08",
+      "by": "gpt-6.2-sol · high",
+      "why": "Add a helpful warning · 67"
+     }
+    ],
+    "cost": {
+     "total": 14,
+     "by_model": [
+      {
+       "prov": "claude",
+       "model": "opus-5-5",
+       "usd": 8.6
+      },
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 5.4
+      }
+     ],
+     "by_round": [
+      {
+       "label": "Build",
+       "usd": 5.1
+      },
+      {
+       "label": "Round 1 · FAIL",
+       "usd": 4.7
+      },
+      {
+       "label": "Round 2 · FAIL",
+       "usd": 4.2
+      }
+     ]
+    }
+   },
+   {
+    "slug": "745",
+    "id": "#745 (Waiting panel flicker)",
+    "repo": "project-3",
+    "state": "working",
+    "word": "working",
+    "since": "09:42",
+    "segs": [
+     [
+      "queued",
+      65
+     ],
+     [
+      "working",
+      331
+     ]
+    ],
+    "rounds": [],
+    "cost": {
+     "total": 11.4,
+     "by_model": [
+      {
+       "prov": "claude",
+       "model": "opus-5-5",
+       "usd": 6.8
+      },
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 4.6
+      }
+     ],
+     "by_round": []
+    }
+   },
+   {
+    "slug": "750",
+    "id": "#750 (One top-bar style)",
+    "repo": "project-3",
+    "state": "working",
+    "word": "working",
+    "since": "12:00",
+    "segs": [
+     [
+      "queued",
+      22
+     ],
+     [
+      "working",
+      236
+     ]
+    ],
+    "rounds": [],
+    "cost": {
+     "total": 9.8,
+     "by_model": [
+      {
+       "prov": "claude",
+       "model": "opus-5-5",
+       "usd": 5.9
+      },
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 3.9
+      }
+     ],
+     "by_round": []
+    }
+   },
+   {
+    "slug": "748",
+    "id": "#748 (Agent Map legend below)",
+    "repo": "project-3",
+    "state": "working",
+    "word": "working",
+    "since": "13:06",
+    "segs": [
+     [
+      "queued",
+      40
+     ],
+     [
+      "working",
+      152
+     ]
+    ],
+    "rounds": [],
+    "cost": {
+     "total": 5.3,
+     "by_model": [
+      {
+       "prov": "claude",
+       "model": "sonnet-5-5",
+       "usd": 3.1
+      },
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 2.2
+      }
+     ],
+     "by_round": []
+    }
+   },
+   {
+    "slug": "755",
+    "id": "#755 (Diff markers green/red)",
+    "repo": "project-3",
+    "state": "review",
+    "word": "in review",
+    "since": "15:40",
+    "segs": [
+     [
+      "queued",
+      12
+     ],
+     [
+      "working",
+      85
+     ],
+     [
+      "in review",
+      38
+     ]
+    ],
+    "rounds": [
+     {
+      "n": 1,
+      "v": "running",
+      "at": "15:40",
+      "by": "gpt-6.2-sol · high",
+      "why": "Check the sign-in form · 68"
+     }
+    ],
+    "cost": {
+     "total": 7.2,
+     "by_model": [
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 4.3
+      },
+      {
+       "prov": "claude",
+       "model": "sonnet-5-5",
+       "usd": 2.9
+      }
+     ],
+     "by_round": [
+      {
+       "label": "Build",
+       "usd": 4.8
+      },
+      {
+       "label": "Round 1 · reviewing",
+       "usd": 2.4
+      }
+     ]
+    }
+   },
+   {
+    "slug": "762",
+    "id": "#762 (Status line aligned)",
+    "repo": "project-3",
+    "state": "ok",
+    "word": "delivered",
+    "since": "15:52",
+    "segs": [
+     [
+      "queued",
+      5
+     ],
+     [
+      "working",
+      50
+     ],
+     [
+      "in review",
+      28
+     ],
+     [
+      "awaiting publication",
+      17
+     ]
+    ],
+    "rounds": [
+     {
+      "n": 1,
+      "v": "PASS",
+      "at": "15:35",
+      "by": "gpt-6.2-sol · high",
+      "why": "Simplify the account list · 69"
+     }
+    ],
+    "cost": {
+     "total": 4.5,
+     "by_model": [
+      {
+       "prov": "claude",
+       "model": "sonnet-5-5",
+       "usd": 2.7
+      },
+      {
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "usd": 1.8
+      }
+     ],
+     "by_round": [
+      {
+       "label": "Build",
+       "usd": 2.8
+      },
+      {
+       "label": "Round 1 · PASS",
+       "usd": 1.7
+      }
+     ]
+    }
+   }
+  ],
+  "stageMedians7d": {
+   "queued": 38,
+   "working": 170,
+   "in review": 41,
+   "delivered": 22
+  },
+  "stages": [
+   "queued",
+   "working",
+   "in review",
+   "awaiting publication"
+  ]
+ },
+ "forecast": {
+  "claude": {
+   "used": 41,
+   "stop": 90,
+   "rate": 0.41,
+   "resetIn": 112.7,
+   "reset": "Mon 09:00",
+   "tpm": 340
+  },
+  "codex": {
+   "used": 54,
+   "stop": 92,
+   "rate": 0.66,
+   "resetIn": 100.7,
+   "reset": "Sun 21:00",
+   "out": "Sat 14:00",
+   "before": "31h",
+   "tpm": 190
+  },
+  "antigravity": {
+   "tpm": 260
+  },
+  "agy-gemini": {
+   "used": 32,
+   "rate": 0.9,
+   "resetIn": 15.7,
+   "reset": "Thu 08:00"
+  },
+  "agy-claude": {
+   "used": 78,
+   "rate": 0.3,
+   "resetIn": 15.7,
+   "reset": "Thu 08:00"
+  }
+ },
+ "steps": {
+  "step750": [
+   {
+    "kind": "instruction",
+    "steps": [
+     "Check the example project",
+     "Check the example project",
+     "Check the example project",
+     "Check the example project",
+     "Check the example project"
+    ]
+   },
+   {
+    "kind": "command",
+    "where": "on dev, in your SSH terminal",
+    "text": "Review the example and record the result."
+   },
+   {
+    "kind": "command",
+    "where": "on dev, in your SSH terminal",
+    "text": "Review the example and record the result."
+   },
+   {
+    "kind": "instruction",
+    "text": "Review the example and record the result."
+   },
+   {
+    "kind": "prompt",
+    "agentGlyph": "★",
+    "to": "Director · Director tab",
+    "toLabel": "the Director",
+    "text": "Review the example and record the result."
+   }
+  ]
+ },
+ "vault": {
+  "summary": "19 vault items · 1 folder · sync to Infisical on for 0",
+  "store": "Local store, generation 1, read 16:15.",
+  "sync": {
+   "synced": 0,
+   "pending": 0,
+   "failed": 0,
+   "local": 19
+  },
+  "open": "00000000-0000-4000-8000-000000000001",
+  "accounts": [
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "label": "Example app 1",
+    "path": "/examples/app1/account/",
+    "username": "user1@example.com",
+    "sites": "app1.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "15:42",
+    "site": "https://app1.example.com",
+    "fills_on": "app1.example.com",
+    "sign_in": "—",
+    "last_use": "Last used 15:42 by —",
+    "passwords": 0,
+    "note": "",
+    "totp": true,
+    "cert_exceptions": 0
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "label": "Example app 2",
+    "path": "/examples/app2/account/",
+    "username": "user2@example.com",
+    "sites": "app2.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "label": "Example app 3",
+    "path": "/examples/app3/account/",
+    "username": "user3@example.com",
+    "sites": "app3.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "label": "Example app 4",
+    "path": "/examples/app4/account/",
+    "username": "user4@example.com",
+    "sites": "app4.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "label": "Example app 5",
+    "path": "/examples/app5/account/",
+    "username": "user5@example.com",
+    "sites": "app5.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "label": "Example app 6",
+    "path": "/examples/app6/account/",
+    "username": "user6@example.com",
+    "sites": "app6.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "label": "Example app 7",
+    "path": "/examples/app7/account/",
+    "username": "user7@example.com",
+    "sites": "app7.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000008",
+    "label": "Example app 8",
+    "path": "/examples/app8/account/",
+    "username": "user8@example.com",
+    "sites": "app8.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "label": "Example app 9",
+    "path": "/examples/app9/account/",
+    "username": "user9@example.com",
+    "sites": "app9.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000010",
+    "label": "Example app 10",
+    "path": "/examples/app10/account/",
+    "username": "user10@example.com",
+    "sites": "app10.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "label": "Example app 11",
+    "path": "/examples/app11/account/",
+    "username": "user11@example.com",
+    "sites": "app11.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000012",
+    "label": "Example app 12",
+    "path": "/examples/app12/account/",
+    "username": "user12@example.com",
+    "sites": "app12.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000013",
+    "label": "Example app 13",
+    "path": "/examples/app13/account/",
+    "username": "user13@example.com",
+    "sites": "app13.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000014",
+    "label": "Example app 14",
+    "path": "/examples/app14/account/",
+    "username": "user14@example.com",
+    "sites": "app14.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000015",
+    "label": "Example app 15",
+    "path": "/examples/app15/account/",
+    "username": "user15@example.com",
+    "sites": "app15.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000016",
+    "label": "Example app 16",
+    "path": "/examples/app16/account/",
+    "username": "user16@example.com",
+    "sites": "app16.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000017",
+    "label": "Example app 17",
+    "path": "/examples/app17/account/",
+    "username": "user17@example.com",
+    "sites": "app17.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000018",
+    "label": "Example app 18",
+    "path": "/examples/app18/account/",
+    "username": "user18@example.com",
+    "sites": "app18.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000019",
+    "label": "Example app 19",
+    "path": "/examples/app19/account/",
+    "username": "user19@example.com",
+    "sites": "app19.example.com",
+    "folder": "Examples",
+    "sync": "local",
+    "changed": "—"
+   }
+  ]
+ },
+ "passwords": {
+  "waits": [
+   {
+    "request_id": "fixture-wait",
+    "kind": "code",
+    "state": "pending",
+    "service": "github",
+    "service_label": "GitHub",
+    "account_label": "github.com · enter the 6-digit code",
+    "task_label": "Scout is waiting at the sign-in page.",
+    "created_at": "15:58",
+    "expires_at": "16:11"
+   }
+  ],
+  "proposals": [
+   {
+    "id": "fixture-proposal",
+    "state": "pending",
+    "label": "—",
+    "created_at": "15:48"
+   }
+  ],
+  "counts": {
+   "waits": 1,
+   "offers": 4,
+   "accounts": 19,
+   "certWarnings": 1,
+   "certExceptions": 0,
+   "proposals": 1
+  }
+ },
+ "browser": {
+  "zoom": "100%",
+  "size": "1920 × 1080",
+  "activity": {
+   "who": "⌕ Scout",
+   "what": "Reviewing the sample project"
+  },
+  "tab": "github.com",
+  "accounts": [
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "label": "Example app 1",
+    "username": "user1@example.com",
+    "brand": "github",
+    "default": true,
+    "totp": {
+     "code": "482175",
+     "remaining": 22
+    }
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "label": "Example app 2",
+    "username": "user2@example.com",
+    "default": true
+   }
+  ],
+  "needs": {
+   "waits": 2,
+   "waits_sub": "GitHub code · OS approval · 1 click each",
+   "offers": 0,
+   "certWarnings": 0
+  }
+ },
+ "usage": {
+  "sample": "sample data · unified week Nov 27–Dec 3 (D97 · #884)",
+  "prices_as_of": "2026-12-01",
+  "daily": {
+   "day_time": "16:18",
+   "day_elapsed": 0.6791666666666667,
+   "days": [
+    {
+     "label": "Thu",
+     "full": "Thu 27 Nov"
+    },
+    {
+     "label": "Fri",
+     "full": "Fri 28 Nov"
+    },
+    {
+     "label": "Sat",
+     "full": "Sat 29 Nov"
+    },
+    {
+     "label": "Sun",
+     "full": "Sun 30 Nov"
+    },
+    {
+     "label": "Mon",
+     "full": "Mon 1 Dec"
+    },
+    {
+     "label": "Tue",
+     "full": "Tue 2 Dec"
+    },
+    {
+     "label": "Wed",
+     "full": "Wed 3 Dec",
+     "today": true
+    }
+   ],
+   "providers": [
+    {
+     "key": "claude",
+     "name": "Claude",
+     "identity": "user0@example.com",
+     "pct": [
+      14,
+      19,
+      8,
+      6,
+      22,
+      18,
+      11
+     ],
+     "tokens": [
+      16.4,
+      22.8,
+      9.6,
+      7.2,
+      26.5,
+      21.4,
+      13.1
+     ],
+     "usd": [
+      77,
+      107,
+      45,
+      34,
+      124,
+      100,
+      62
+     ],
+     "cache": [
+      79,
+      83,
+      75,
+      70,
+      89,
+      87,
+      92
+     ],
+     "cacheWeek": 84
+    },
+    {
+     "key": "codex",
+     "name": "Codex",
+     "identity": "user1@example.com",
+     "pct": [
+      9,
+      12,
+      5,
+      4,
+      15,
+      13,
+      7
+     ],
+     "tokens": [
+      6.8,
+      9.2,
+      3.8,
+      3.1,
+      11.4,
+      9.8,
+      5.4
+     ],
+     "usd": [
+      30,
+      40,
+      17,
+      13,
+      49,
+      43,
+      23
+     ],
+     "cache": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "cacheWeek": null
+    },
+    {
+     "key": "antigravity",
+     "name": "Antigravity",
+     "identity": "user2@example.com",
+     "pct": [
+      11,
+      8,
+      4,
+      6,
+      14,
+      12,
+      6
+     ],
+     "tokens": [
+      5.4,
+      3.9,
+      2,
+      2.9,
+      6.8,
+      5.9,
+      2.9
+     ],
+     "usd": [
+      26,
+      19,
+      10,
+      14,
+      33,
+      29,
+      15
+     ],
+     "cache": null,
+     "cacheWeek": null
+    }
+   ]
+  },
+  "api_value": {
+   "total_usd": 910,
+   "left_out_tokens": 0,
+   "providers": [
+    {
+     "provider": "claude",
+     "usd": 549,
+     "basis": "estimate",
+     "models": [
+      {
+       "model": "opus-5-5",
+       "share": 62,
+       "usd": 342
+      },
+      {
+       "model": "sonnet-5-5",
+       "share": 27,
+       "usd": 148
+      },
+      {
+       "model": "fable-5-2",
+       "share": 11,
+       "usd": 59
+      }
+     ]
+    },
+    {
+     "provider": "codex",
+     "usd": 215,
+     "basis": "estimate",
+     "models": [
+      {
+       "model": "gpt-6.2-sol",
+       "share": 78,
+       "usd": 168
+      },
+      {
+       "model": "gpt-5.4-codex",
+       "share": 22,
+       "usd": 47
+      }
+     ]
+    },
+    {
+     "provider": "antigravity",
+     "usd": 146,
+     "basis": "estimate",
+     "note": "Review a new branch · 70",
+     "models": [
+      {
+       "model": "gemini-4-neon",
+       "share": 64,
+       "usd": 93
+      },
+      {
+       "model": "claude-opus-5-5",
+       "share": 25,
+       "usd": 37
+      },
+      {
+       "model": "claude-sonnet-5-5",
+       "share": 11,
+       "usd": 16
+      }
+     ]
+    }
+   ]
+  },
+  "task_stats": {
+   "count": 23,
+   "median_usd": 2.97
+  },
+  "top_worktrees": [
+   {
+    "slug": "Review the navigation labels · 71",
+    "issue": "Add a helpful warning · 7",
+    "usd": 14
+   },
+   {
+    "slug": "Restore the settings panel · 72",
+    "issue": "Check the recent activity list · 73",
+    "usd": 11.4
+   },
+   {
+    "slug": "Verify keyboard focus · 74",
+    "issue": "Compare the two layouts · 75",
+    "usd": 9.8
+   },
+   {
+    "slug": "Explain a failed preview · 76",
+    "issue": "Add a helpful warning · 77",
+    "usd": 7.2
+   },
+   {
+    "slug": "Check the sign-in form · 78",
+    "issue": "Simplify the account list · 79",
+    "usd": 6.4
+   },
+   {
+    "slug": "Review a new branch · 80",
+    "issue": "Review the navigation labels · 81",
+    "usd": 5.3
+   },
+   {
+    "slug": "Restore the settings panel · 82",
+    "issue": "Check the recent activity list · 83",
+    "usd": 4.5
+   },
+   {
+    "slug": "Verify keyboard focus · 84",
+    "issue": "Compare the two layouts · 85",
+    "usd": 3.9
+   },
+   {
+    "slug": "Explain a failed preview · 86",
+    "issue": "Add a helpful warning · 87",
+    "usd": 3.4
+   },
+   {
+    "slug": "Check the sign-in form · 88",
+    "issue": "Simplify the account list · 89",
+    "usd": 3.1
+   }
+  ],
+  "by_project": [
+   {
+    "project": "project-3",
+    "usd": 318,
+    "claude_share_percent": 34,
+    "codex_share_percent": 39,
+    "antigravity_share_percent": 32,
+    "kind": "project"
+   },
+   {
+    "project": "project-4",
+    "usd": 73,
+    "claude_share_percent": 7,
+    "codex_share_percent": 9,
+    "antigravity_share_percent": 10,
+    "kind": "project"
+   },
+   {
+    "project": "project-7",
+    "usd": 46,
+    "claude_share_percent": 5,
+    "codex_share_percent": 4,
+    "antigravity_share_percent": 6,
+    "kind": "project"
+   },
+   {
+    "project": "project-8",
+    "usd": 40,
+    "claude_share_percent": 4,
+    "codex_share_percent": 5,
+    "antigravity_share_percent": 4,
+    "kind": "project"
+   },
+   {
+    "project": "project-5",
+    "usd": 27,
+    "claude_share_percent": 3,
+    "codex_share_percent": 3,
+    "antigravity_share_percent": 2,
+    "kind": "project"
+   },
+   {
+    "project": "project-9",
+    "usd": 18,
+    "claude_share_percent": 2,
+    "codex_share_percent": 1,
+    "antigravity_share_percent": 2,
+    "kind": "project"
+   },
+   {
+    "project": "project-10",
+    "usd": 14,
+    "claude_share_percent": 2,
+    "codex_share_percent": 1,
+    "antigravity_share_percent": 1,
+    "kind": "project"
+   },
+   {
+    "project": "project-11",
+    "usd": 164,
+    "claude_share_percent": 19,
+    "codex_share_percent": 16,
+    "antigravity_share_percent": 18,
+    "kind": "seat"
+   },
+   {
+    "project": "project-12",
+    "usd": 82,
+    "claude_share_percent": 10,
+    "codex_share_percent": 8,
+    "antigravity_share_percent": 9,
+    "kind": "seat"
+   },
+   {
+    "project": "project-13",
+    "usd": 64,
+    "claude_share_percent": 6,
+    "codex_share_percent": 7,
+    "antigravity_share_percent": 10,
+    "kind": "seat"
+   },
+   {
+    "project": "project-14",
+    "usd": 55,
+    "claude_share_percent": 7,
+    "codex_share_percent": 6,
+    "antigravity_share_percent": 5,
+    "kind": "seat"
+   },
+   {
+    "project": "project-15",
+    "usd": 9,
+    "claude_share_percent": 1,
+    "codex_share_percent": 1,
+    "antigravity_share_percent": 1,
+    "kind": "unattributed"
+   }
+  ],
+  "idle_projects": [
+   "project-1",
+   "project-2"
+  ],
+  "absent": {
+   "prices_as_of": "2026-12-01",
+   "daily": {
+    "day_time": "16:18",
+    "day_elapsed": 0.6791666666666667,
+    "days": [
+     {
+      "label": "Thu",
+      "full": "Thu 27 Nov"
+     },
+     {
+      "label": "Fri",
+      "full": "Fri 28 Nov"
+     },
+     {
+      "label": "Sat",
+      "full": "Sat 29 Nov"
+     },
+     {
+      "label": "Sun",
+      "full": "Sun 30 Nov"
+     },
+     {
+      "label": "Mon",
+      "full": "Mon 1 Dec"
+     },
+     {
+      "label": "Tue",
+      "full": "Tue 2 Dec"
+     },
+     {
+      "label": "Wed",
+      "full": "Wed 3 Dec",
+      "today": true
+     }
+    ],
+    "providers": [
+     {
+      "key": "claude",
+      "name": "Claude",
+      "identity": "claude",
+      "pct": [
+       14,
+       19,
+       8,
+       6,
+       22,
+       18,
+       11
+      ],
+      "tokens": [
+       16.4,
+       22.8,
+       9.6,
+       7.2,
+       26.5,
+       21.4,
+       13.1
+      ],
+      "usd": [
+       77,
+       107,
+       45,
+       34,
+       124,
+       100,
+       62
+      ],
+      "cache": [
+       79,
+       83,
+       75,
+       70,
+       89,
+       87,
+       92
+      ],
+      "cacheWeek": 84
+     },
+     {
+      "key": "codex",
+      "name": "Codex",
+      "identity": "codex",
+      "pct": [
+       9,
+       12,
+       5,
+       4,
+       15,
+       13,
+       7
+      ],
+      "tokens": [
+       6.8,
+       9.2,
+       3.8,
+       3.1,
+       11.4,
+       9.8,
+       5.4
+      ],
+      "usd": [
+       30,
+       40,
+       17,
+       13,
+       49,
+       43,
+       23
+      ],
+      "cache": [
+       null,
+       null,
+       null,
+       null,
+       null,
+       null,
+       null
+      ],
+      "cacheWeek": null
+     },
+     {
+      "key": "antigravity",
+      "name": "Antigravity",
+      "identity": "antigravity",
+      "pct": [
+       11,
+       8,
+       4,
+       6,
+       14,
+       12,
+       6
+      ],
+      "tokens": [
+       5.4,
+       3.9,
+       2,
+       2.9,
+       6.8,
+       5.9,
+       2.9
+      ],
+      "usd": [
+       26,
+       19,
+       10,
+       14,
+       33,
+       29,
+       15
+      ],
+      "cache": null,
+      "cacheWeek": null
+     }
+    ]
+   },
+   "task_stats": {
+    "count": 0,
+    "median_usd": 0
+   },
+   "top_worktrees": [],
+   "by_project": [],
+   "idle_projects": [],
+   "empty_reason": "No session records were read this week, so no project has a share.",
+   "api_value": {
+    "total_usd": 512,
+    "left_out_tokens": 1840000,
+    "providers": [
+     {
+      "provider": "claude",
+      "usd": 512,
+      "basis": "estimate",
+      "models": [
+       {
+        "model": "opus-5-5",
+        "share": 68,
+        "usd": 348
+       },
+       {
+        "model": "sonnet-5-5",
+        "share": 32,
+        "usd": 164
+       }
+      ],
+      "unpriced": [
+       {
+        "model": "claude-fable-5-2",
+        "tokens": 1840000
+       }
+      ]
+     },
+     {
+      "provider": "codex",
+      "usd": null,
+      "basis": "not measured",
+      "models": []
+     },
+     {
+      "provider": "antigravity",
+      "usd": null,
+      "basis": "not measured",
+      "models": []
+     }
+    ]
+   }
+  }
+ },
+ "releases": {
+  "rows": [
+   {
+    "v": "5.0.145",
+    "project": "project-3",
+    "when": "15:52",
+    "title": "Review a new branch · 90",
+    "issue": "Check the recent activity list · 83",
+    "where": {
+     "git": "delivered",
+     "word": "dev now",
+     "done": true
+    }
+   },
+   {
+    "v": "5.0.144",
+    "project": "project-3",
+    "when": "13:14",
+    "title": "Review the navigation labels · 91",
+    "issue": "Add a helpful warning · 77",
+    "where": {
+     "git": "closed",
+     "word": "dev earlier"
+    }
+   },
+   {
+    "v": "5.0.143",
+    "project": "project-3",
+    "when": "10:08",
+    "title": "Restore the settings panel · 92",
+    "issue": "Check the recent activity list · 73",
+    "where": {
+     "tone": "info",
+     "word": "edge now"
+    }
+   },
+   {
+    "v": "5.0.142",
+    "project": "project-4",
+    "when": "08:40",
+    "title": "Check the recent activity list · 93",
+    "issue": "Review the navigation labels · 81",
+    "where": {
+     "git": "merge",
+     "word": "merged"
+    }
+   }
+  ],
+  "shipped14": [
+   [
+    "Fri 20 Nov",
+    "20",
+    null
+   ],
+   [
+    "Sat 21 Nov",
+    "21",
+    0
+   ],
+   [
+    "Sun 22 Nov",
+    "22",
+    0
+   ],
+   [
+    "Mon 23 Nov",
+    "23",
+    4
+   ],
+   [
+    "Tue 24 Nov",
+    "24",
+    5
+   ],
+   [
+    "Wed 25 Nov",
+    "25",
+    3
+   ],
+   [
+    "Thu 26 Nov",
+    "26",
+    6
+   ],
+   [
+    "Fri 27 Nov",
+    "27",
+    4
+   ],
+   [
+    "Sat 28 Nov",
+    "28",
+    0
+   ],
+   [
+    "Sun 29 Nov",
+    "29",
+    2
+   ],
+   [
+    "Mon 30 Nov",
+    "30",
+    5
+   ],
+   [
+    "Tue 1 Dec",
+    "01",
+    8
+   ],
+   [
+    "Wed 2 Dec",
+    "02",
+    6
+   ],
+   [
+    "Thu 3 Dec",
+    "03",
+    7
+   ]
+  ]
+ },
+ "previews": {
+  "clock": "2026-12-04T08:18:00+00:00",
+  "items": [
+   {
+    "id": "preview-1",
+    "hostname": "app1.dev.example.com",
+    "project": "project-3",
+    "type": "ephemeral",
+    "port": 20001,
+    "access": "public",
+    "ttl_minutes": 1440,
+    "expires_at": "2026-12-04T21:18:00+00:00"
+   },
+   {
+    "id": "preview-2",
+    "hostname": "app2.dev.example.com",
+    "project": "project-1",
+    "type": "ephemeral",
+    "port": 20014,
+    "access": "public",
+    "ttl_minutes": 240,
+    "expires_at": "2026-12-04T08:58:00+00:00"
+   },
+   {
+    "id": "preview-3",
+    "hostname": "app3.dev.example.com",
+    "project": "project-16",
+    "type": "canary",
+    "port": 20022,
+    "access": "public",
+    "ttl_minutes": 10080,
+    "expires_at": "2026-12-07T08:18:00+00:00"
+   },
+   {
+    "id": "preview-4",
+    "hostname": "app4.dev.example.com",
+    "project": "project-5",
+    "type": "ephemeral",
+    "port": 20030,
+    "access": "public",
+    "ttl_minutes": 60,
+    "expires_at": "2026-12-04T09:16:00+00:00"
+   }
+  ]
+ },
+ "findings": {
+  "as_of": "16:14",
+  "items": [
+   {
+    "key": "dev/release",
+    "level": "WARN",
+    "detail": "5.0.146 reviewed, 5.0.145 installed",
+    "judged": "16:14"
+   },
+   {
+    "key": "edge/reboot-pending",
+    "level": "INFO",
+    "detail": "a new kernel is installed; reboot ce-edge when convenient",
+    "judged": "16:12"
+   },
+   {
+    "key": "dev/disk:/home",
+    "level": "WARN",
+    "detail": "93.0% used (42.70 GiB free)",
+    "judged": "16:14"
+   },
+   {
+    "key": "edge/certificate",
+    "level": "PASS",
+    "detail": "",
+    "judged": "16:12"
+   },
+   {
+    "key": "edge/tls-renewal",
+    "level": "PASS",
+    "detail": "active",
+    "judged": "16:12"
+   },
+   {
+    "key": "edge/nginx",
+    "level": "PASS",
+    "detail": "active",
+    "judged": "16:12"
+   }
+  ]
+ },
+ "machine": {
+  "sampledHM": "16:15",
+  "scannedHM": "04:15",
+  "memoryServices": {
+   "totalGroups": 12,
+   "items": [
+    {
+     "name": "user@1000.service",
+     "bytes": 12240656793.6
+    },
+    {
+     "name": "ce-browser-desktop.service",
+     "bytes": 5153960755.2
+    },
+    {
+     "name": "ce-demo-desktop.service",
+     "bytes": 3328599654.4
+    },
+    {
+     "name": "ce-hermes-gateway.service",
+     "bytes": 2040109465.6
+    },
+    {
+     "name": "ce-admin-relay.service",
+     "bytes": 1288490188.8
+    },
+    {
+     "name": "ce-monitor-collector.service",
+     "bytes": 837518622.72
+    },
+    {
+     "name": "podman-containers.slice",
+     "bytes": 687194767.36
+    },
+    {
+     "name": "systemd-journald.service",
+     "bytes": 450971566.08
+    },
+    {
+     "name": "tailscaled.service",
+     "bytes": 257698037.76
+    },
+    {
+     "name": "nginx-reverse-proxy.service",
+     "bytes": 171798691.84
+    },
+    {
+     "name": "sshd.service",
+     "bytes": 96636764.16
+    },
+    {
+     "name": "dbus-broker.service",
+     "bytes": 53687091.2
+    }
+   ],
+   "otherCount": 14,
+   "otherBytes": 193273528.32
+  },
+  "memoryTools": {
+   "items": [
+    {
+     "name": "chromium",
+     "procs": 18,
+     "bytes": 7945689497.6
+    },
+    {
+     "name": "node",
+     "procs": 9,
+     "bytes": 5583457484.8
+    },
+    {
+     "name": "claude",
+     "procs": 6,
+     "bytes": 4402341478.4
+    },
+    {
+     "name": "codex",
+     "procs": 5,
+     "bytes": 2791728742.4
+    },
+    {
+     "name": "python3",
+     "procs": 7,
+     "bytes": 1932735283.2
+    },
+    {
+     "name": "antigravity",
+     "procs": 3,
+     "bytes": 1610612736
+    },
+    {
+     "name": "orca-server",
+     "procs": 2,
+     "bytes": 1181116006.4
+    },
+    {
+     "name": "Xorg",
+     "procs": 2,
+     "bytes": 665719930.88
+    },
+    {
+     "name": "tailscaled",
+     "procs": 1,
+     "bytes": 257698037.76
+    },
+    {
+     "name": "nginx",
+     "procs": 3,
+     "bytes": 171798691.84
+    }
+   ],
+   "otherProcs": 22,
+   "otherBytes": 279172874.24
+  },
+  "spaceScan": {
+   "mount": "/home",
+   "mountNote": "/home · 610 GiB",
+   "folders": [
+    {
+     "label": "~/dev",
+     "path": "/home/j3w1/dev",
+     "sub": "6 subfolders",
+     "bytes": 98784247808
+    },
+    {
+     "label": "~/worktrees",
+     "path": "/home/j3w1/worktrees",
+     "sub": "9 subfolders",
+     "bytes": 73014444032
+    },
+    {
+     "label": "~/evidence",
+     "path": "/home/j3w1/evidence",
+     "sub": "4 subfolders",
+     "bytes": 44023414784
+    },
+    {
+     "label": "Orca & agent caches",
+     "path": "/home/j3w1/.cache",
+     "sub": "one total",
+     "collapsed": true,
+     "bytes": 38654705664
+    },
+    {
+     "label": "Other folders",
+     "path": "/home/j3w1",
+     "sub": "7 more folders",
+     "bytes": 25769803776
+    }
+   ],
+   "files": [
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-1.bin",
+     "bytes": 1932735283.2
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-2.bin",
+     "bytes": 987842478.08
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-3.bin",
+     "bytes": 794568949.76
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-4.bin",
+     "bytes": 654982512.64
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-5.bin",
+     "bytes": 515396075.52
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-6.bin",
+     "bytes": 375809638.4
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-7.bin",
+     "bytes": 311385128.96
+    },
+    {
+     "path": "/home/j3w1/dev/sample/assets/fixture-8.bin",
+     "bytes": 225485783.04
+    }
+   ]
+  }
+ },
+ "agents": {
+  "6": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "finished",
+     "since": "16:10"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "high",
+         "st": "working",
+         "since": "15:36",
+         "issue": "#750",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-750r",
+         "role": "reviewer",
+         "title": "Review a new branch · 100",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "issue": "#750",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "17": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "concierge": {
+    "id": "concierge",
+    "role": "concierge",
+    "title": "Review the navigation labels · 101",
+    "prov": "codex",
+    "model": "gpt-6-luna",
+    "pool": "codex",
+    "effort": "low",
+    "st": "idle",
+    "since": "09:00"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "unknown",
+     "since": "14:20",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "high",
+         "st": "working",
+         "since": "15:36",
+         "issue": "#750",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "issue": "#755",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "issue": "#745",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "issue": "#741",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "idle",
+     "since": "11:42",
+     "ln": 2,
+     "kids": []
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "12:10",
+     "ln": 3,
+     "kids": []
+    }
+   ]
+  },
+  "40": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      },
+      {
+       "id": "sc-mobile",
+       "role": "scout",
+       "title": "Verify keyboard focus · 114",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:20"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "14:20",
+     "kids": [
+      {
+       "id": "sc-demo",
+       "role": "scout",
+       "title": "Compare the two layouts · 115",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "med",
+       "st": "working",
+       "since": "16:01"
+      }
+     ]
+    },
+    {
+     "id": "an-pod",
+     "role": "analyst",
+     "title": "Explain a failed preview · 116",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "you",
+     "since": "15:05",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    },
+    {
+     "id": "sc-tls",
+     "role": "scout",
+     "title": "Add a helpful warning · 117",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "queued",
+     "since": "16:15"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:36",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-750c",
+         "role": "builder",
+         "title": "Check the sign-in form · 118",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:50",
+         "ln": 0
+        },
+        {
+         "id": "wk-750r",
+         "role": "reviewer",
+         "title": "Review a new branch · 100",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "ln": 0
+        },
+        {
+         "id": "wk-745r",
+         "role": "reviewer",
+         "title": "Simplify the account list · 119",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:15",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-755",
+       "role": "coordinator",
+       "title": "Review a new branch · 120",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "review",
+       "since": "14:50",
+       "issue": "#755",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-755b",
+         "role": "builder",
+         "title": "Review the navigation labels · 121",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:58",
+         "ln": 0
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:02",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-759",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 122",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#759",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-759b",
+         "role": "builder",
+         "title": "Check the recent activity list · 123",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:22",
+         "ln": 0
+        },
+        {
+         "id": "wk-759s",
+         "role": "scout",
+         "title": "Verify keyboard focus · 124",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:18",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "ln": 1
+        },
+        {
+         "id": "wk-669b",
+         "role": "builder",
+         "title": "Compare the two layouts · 125",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-756",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 111",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "16:09",
+       "issue": "#756",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-756b",
+         "role": "builder",
+         "title": "Explain a failed preview · 126",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:09",
+         "ln": 1
+        },
+        {
+         "id": "wk-756r",
+         "role": "reviewer",
+         "title": "Add a helpful warning · 127",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:11",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "working",
+     "since": "11:42",
+     "ln": 2,
+     "kids": [
+      {
+       "id": "co-742",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 128",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:58",
+       "issue": "#742",
+       "ln": 2,
+       "kids": [
+        {
+         "id": "wk-742b",
+         "role": "builder",
+         "title": "Simplify the account list · 129",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:03",
+         "ln": 2
+        },
+        {
+         "id": "wk-742r",
+         "role": "reviewer",
+         "title": "Review a new branch · 130",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:10",
+         "ln": 2
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "12:10",
+     "ln": 3,
+     "kids": []
+    },
+    {
+     "id": "ld-app",
+     "role": "lead",
+     "title": "Review the navigation labels · 131",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "14:02",
+     "ln": 4,
+     "kids": [
+      {
+       "id": "co-app",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 132",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:12",
+       "issue": "#88",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-app",
+         "role": "builder",
+         "title": "Check the recent activity list · 133",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:30",
+         "ln": 4
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-thm",
+     "role": "lead",
+     "title": "Verify keyboard focus · 134",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "10:30",
+     "ln": 5,
+     "kids": []
+    }
+   ]
+  },
+  "60": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      },
+      {
+       "id": "sc-mobile",
+       "role": "scout",
+       "title": "Verify keyboard focus · 114",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:20"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "14:20",
+     "kids": [
+      {
+       "id": "sc-demo",
+       "role": "scout",
+       "title": "Compare the two layouts · 115",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "med",
+       "st": "working",
+       "since": "16:01"
+      }
+     ]
+    },
+    {
+     "id": "an-pod",
+     "role": "analyst",
+     "title": "Explain a failed preview · 116",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "you",
+     "since": "15:05",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    },
+    {
+     "id": "sc-tls",
+     "role": "scout",
+     "title": "Add a helpful warning · 117",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "queued",
+     "since": "16:15"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:36",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-750c",
+         "role": "builder",
+         "title": "Check the sign-in form · 118",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:50",
+         "ln": 0
+        },
+        {
+         "id": "wk-750r",
+         "role": "reviewer",
+         "title": "Review a new branch · 100",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "ln": 0
+        },
+        {
+         "id": "wk-745r",
+         "role": "reviewer",
+         "title": "Simplify the account list · 119",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:15",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-755",
+       "role": "coordinator",
+       "title": "Review a new branch · 120",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "review",
+       "since": "14:50",
+       "issue": "#755",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-755b",
+         "role": "builder",
+         "title": "Review the navigation labels · 121",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:58",
+         "ln": 0
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:02",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-759",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 122",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#759",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-759b",
+         "role": "builder",
+         "title": "Check the recent activity list · 123",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:22",
+         "ln": 0
+        },
+        {
+         "id": "wk-759s",
+         "role": "scout",
+         "title": "Verify keyboard focus · 124",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:18",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-761",
+       "role": "coordinator",
+       "title": "Compare the two layouts · 135",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:38",
+       "issue": "#761",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-761a",
+         "role": "builder",
+         "title": "Explain a failed preview · 136",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 0
+        },
+        {
+         "id": "wk-761b",
+         "role": "reviewer",
+         "title": "Add a helpful warning · 137",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-763",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 138",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#763",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-763a",
+         "role": "builder",
+         "title": "Simplify the account list · 139",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 0
+        },
+        {
+         "id": "wk-763b",
+         "role": "scout",
+         "title": "Review a new branch · 140",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:04",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "ln": 1
+        },
+        {
+         "id": "wk-669b",
+         "role": "builder",
+         "title": "Compare the two layouts · 125",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-756",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 111",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "16:09",
+       "issue": "#756",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-756b",
+         "role": "builder",
+         "title": "Explain a failed preview · 126",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:09",
+         "ln": 1
+        },
+        {
+         "id": "wk-756r",
+         "role": "reviewer",
+         "title": "Add a helpful warning · 127",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:11",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-771",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 141",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:24",
+       "issue": "#771",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-771a",
+         "role": "builder",
+         "title": "Restore the settings panel · 142",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 1
+        },
+        {
+         "id": "wk-771b",
+         "role": "reviewer",
+         "title": "Check the recent activity list · 143",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "working",
+     "since": "11:42",
+     "ln": 2,
+     "kids": [
+      {
+       "id": "co-742",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 128",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:58",
+       "issue": "#742",
+       "ln": 2,
+       "kids": [
+        {
+         "id": "wk-742b",
+         "role": "builder",
+         "title": "Simplify the account list · 129",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:03",
+         "ln": 2
+        },
+        {
+         "id": "wk-742r",
+         "role": "reviewer",
+         "title": "Review a new branch · 130",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:10",
+         "ln": 2
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "12:10",
+     "ln": 3,
+     "kids": [
+      {
+       "id": "co-31",
+       "role": "coordinator",
+       "title": "Verify keyboard focus · 144",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#31",
+       "ln": 3,
+       "kids": [
+        {
+         "id": "wk-31a",
+         "role": "builder",
+         "title": "Compare the two layouts · 145",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 3
+        },
+        {
+         "id": "wk-31b",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 146",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:04",
+         "ln": 3
+        }
+       ]
+      },
+      {
+       "id": "co-33",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 147",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "15:17",
+       "issue": "#33",
+       "ln": 3,
+       "kids": [
+        {
+         "id": "wk-33a",
+         "role": "builder",
+         "title": "Check the sign-in form · 148",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:00",
+         "ln": 3
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-app",
+     "role": "lead",
+     "title": "Review the navigation labels · 131",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "14:02",
+     "ln": 4,
+     "kids": [
+      {
+       "id": "co-app",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 132",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:12",
+       "issue": "#88",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-app",
+         "role": "builder",
+         "title": "Check the recent activity list · 133",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:30",
+         "ln": 4
+        }
+       ]
+      },
+      {
+       "id": "co-91",
+       "role": "coordinator",
+       "title": "Simplify the account list · 149",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:17",
+       "issue": "#91",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-91a",
+         "role": "builder",
+         "title": "Review a new branch · 150",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 4
+        },
+        {
+         "id": "wk-91b",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 151",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 4
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-thm",
+     "role": "lead",
+     "title": "Verify keyboard focus · 134",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "10:30",
+     "ln": 5,
+     "kids": [
+      {
+       "id": "co-12",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 152",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#12",
+       "ln": 5,
+       "kids": [
+        {
+         "id": "wk-12a",
+         "role": "builder",
+         "title": "Check the recent activity list · 153",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 5
+        },
+        {
+         "id": "wk-12b",
+         "role": "reviewer",
+         "title": "Verify keyboard focus · 154",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 5
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "80": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      },
+      {
+       "id": "sc-mobile",
+       "role": "scout",
+       "title": "Verify keyboard focus · 114",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:20"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "14:20",
+     "kids": [
+      {
+       "id": "sc-demo",
+       "role": "scout",
+       "title": "Compare the two layouts · 115",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "med",
+       "st": "working",
+       "since": "16:01"
+      },
+      {
+       "id": "des-08",
+       "role": "designer",
+       "title": "Compare the two layouts · 155",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "15:20"
+      }
+     ]
+    },
+    {
+     "id": "an-pod",
+     "role": "analyst",
+     "title": "Explain a failed preview · 116",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "you",
+     "since": "15:05",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    },
+    {
+     "id": "sc-tls",
+     "role": "scout",
+     "title": "Add a helpful warning · 117",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "queued",
+     "since": "16:15"
+    },
+    {
+     "id": "sc-gh",
+     "role": "scout",
+     "title": "Explain a failed preview · 156",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:02"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:36",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-750c",
+         "role": "builder",
+         "title": "Check the sign-in form · 118",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:50",
+         "ln": 0
+        },
+        {
+         "id": "wk-750r",
+         "role": "reviewer",
+         "title": "Review a new branch · 100",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "ln": 0
+        },
+        {
+         "id": "wk-745r",
+         "role": "reviewer",
+         "title": "Simplify the account list · 119",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:15",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-755",
+       "role": "coordinator",
+       "title": "Review a new branch · 120",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "review",
+       "since": "14:50",
+       "issue": "#755",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-755b",
+         "role": "builder",
+         "title": "Review the navigation labels · 121",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:58",
+         "ln": 0
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:02",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-759",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 122",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#759",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-759b",
+         "role": "builder",
+         "title": "Check the recent activity list · 123",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:22",
+         "ln": 0
+        },
+        {
+         "id": "wk-759s",
+         "role": "scout",
+         "title": "Verify keyboard focus · 124",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "15:18",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-761",
+       "role": "coordinator",
+       "title": "Compare the two layouts · 135",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:38",
+       "issue": "#761",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-761a",
+         "role": "builder",
+         "title": "Explain a failed preview · 136",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 0
+        },
+        {
+         "id": "wk-761b",
+         "role": "reviewer",
+         "title": "Add a helpful warning · 137",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-763",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 138",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#763",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-763a",
+         "role": "builder",
+         "title": "Simplify the account list · 139",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 0
+        },
+        {
+         "id": "wk-763b",
+         "role": "scout",
+         "title": "Review a new branch · 140",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:04",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-765",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 157",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:52",
+       "issue": "#765",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-765a",
+         "role": "builder",
+         "title": "Check the sign-in form · 158",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 0
+        },
+        {
+         "id": "wk-765b",
+         "role": "builder",
+         "title": "Simplify the account list · 159",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:04",
+         "ln": 0
+        },
+        {
+         "id": "wk-765c",
+         "role": "reviewer",
+         "title": "Review a new branch · 160",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:08",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "ln": 1
+        },
+        {
+         "id": "wk-669b",
+         "role": "builder",
+         "title": "Compare the two layouts · 125",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-756",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 111",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "16:09",
+       "issue": "#756",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-756b",
+         "role": "builder",
+         "title": "Explain a failed preview · 126",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:09",
+         "ln": 1
+        },
+        {
+         "id": "wk-756r",
+         "role": "reviewer",
+         "title": "Add a helpful warning · 127",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:11",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-771",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 141",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:24",
+       "issue": "#771",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-771a",
+         "role": "builder",
+         "title": "Restore the settings panel · 142",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 1
+        },
+        {
+         "id": "wk-771b",
+         "role": "reviewer",
+         "title": "Check the recent activity list · 143",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 1
+        }
+       ]
+      },
+      {
+       "id": "co-773",
+       "role": "coordinator",
+       "title": "Review the navigation labels · 161",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "review",
+       "since": "15:31",
+       "issue": "#773",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-773a",
+         "role": "builder",
+         "title": "Restore the settings panel · 162",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:00",
+         "ln": 1
+        },
+        {
+         "id": "wk-773b",
+         "role": "reviewer",
+         "title": "Check the recent activity list · 163",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:04",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "working",
+     "since": "11:42",
+     "ln": 2,
+     "kids": [
+      {
+       "id": "co-742",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 128",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:58",
+       "issue": "#742",
+       "ln": 2,
+       "kids": [
+        {
+         "id": "wk-742b",
+         "role": "builder",
+         "title": "Simplify the account list · 129",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:03",
+         "ln": 2
+        },
+        {
+         "id": "wk-742r",
+         "role": "reviewer",
+         "title": "Review a new branch · 130",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:10",
+         "ln": 2
+        }
+       ]
+      },
+      {
+       "id": "co-744",
+       "role": "coordinator",
+       "title": "Verify keyboard focus · 164",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:17",
+       "issue": "#744",
+       "ln": 2,
+       "kids": [
+        {
+         "id": "wk-744a",
+         "role": "builder",
+         "title": "Compare the two layouts · 165",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 2
+        },
+        {
+         "id": "wk-744b",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 166",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 2
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "12:10",
+     "ln": 3,
+     "kids": [
+      {
+       "id": "co-31",
+       "role": "coordinator",
+       "title": "Verify keyboard focus · 144",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#31",
+       "ln": 3,
+       "kids": [
+        {
+         "id": "wk-31a",
+         "role": "builder",
+         "title": "Compare the two layouts · 145",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 3
+        },
+        {
+         "id": "wk-31b",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 146",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "review",
+         "since": "16:04",
+         "ln": 3
+        }
+       ]
+      },
+      {
+       "id": "co-33",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 147",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "15:17",
+       "issue": "#33",
+       "ln": 3,
+       "kids": [
+        {
+         "id": "wk-33a",
+         "role": "builder",
+         "title": "Check the sign-in form · 148",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:00",
+         "ln": 3
+        }
+       ]
+      },
+      {
+       "id": "co-35",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 167",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:24",
+       "issue": "#35",
+       "ln": 3,
+       "kids": [
+        {
+         "id": "wk-35a",
+         "role": "builder",
+         "title": "Check the sign-in form · 168",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 3
+        },
+        {
+         "id": "wk-35b",
+         "role": "scout",
+         "title": "Simplify the account list · 169",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:04",
+         "ln": 3
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-app",
+     "role": "lead",
+     "title": "Review the navigation labels · 131",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "14:02",
+     "ln": 4,
+     "kids": [
+      {
+       "id": "co-app",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 132",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:12",
+       "issue": "#88",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-app",
+         "role": "builder",
+         "title": "Check the recent activity list · 133",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "15:30",
+         "ln": 4
+        }
+       ]
+      },
+      {
+       "id": "co-91",
+       "role": "coordinator",
+       "title": "Simplify the account list · 149",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:17",
+       "issue": "#91",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-91a",
+         "role": "builder",
+         "title": "Review a new branch · 150",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 4
+        },
+        {
+         "id": "wk-91b",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 151",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 4
+        }
+       ]
+      },
+      {
+       "id": "co-93",
+       "role": "coordinator",
+       "title": "Review a new branch · 170",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "queued",
+       "since": "15:24",
+       "issue": "#93",
+       "ln": 4,
+       "kids": [
+        {
+         "id": "wk-93a",
+         "role": "builder",
+         "title": "Review the navigation labels · 171",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "queued",
+         "since": "16:00",
+         "ln": 4
+        },
+        {
+         "id": "wk-93b",
+         "role": "reviewer",
+         "title": "Restore the settings panel · 172",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 4
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-thm",
+     "role": "lead",
+     "title": "Verify keyboard focus · 134",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "10:30",
+     "ln": 5,
+     "kids": [
+      {
+       "id": "co-12",
+       "role": "coordinator",
+       "title": "Restore the settings panel · 152",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:10",
+       "issue": "#12",
+       "ln": 5,
+       "kids": [
+        {
+         "id": "wk-12a",
+         "role": "builder",
+         "title": "Check the recent activity list · 153",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 5
+        },
+        {
+         "id": "wk-12b",
+         "role": "reviewer",
+         "title": "Verify keyboard focus · 154",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:04",
+         "ln": 5
+        }
+       ]
+      },
+      {
+       "id": "co-14",
+       "role": "coordinator",
+       "title": "Check the recent activity list · 173",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:17",
+       "issue": "#14",
+       "ln": 5,
+       "kids": [
+        {
+         "id": "wk-14a",
+         "role": "builder",
+         "title": "Verify keyboard focus · 174",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "working",
+         "since": "16:00",
+         "ln": 5
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "17h": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "concierge": {
+    "id": "concierge",
+    "role": "concierge",
+    "title": "Review the navigation labels · 101",
+    "prov": "codex",
+    "model": "gpt-6-luna",
+    "pool": "codex",
+    "effort": "low",
+    "st": "idle",
+    "since": "09:00"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "unknown",
+     "since": "14:20",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "high",
+         "st": "working",
+         "since": "15:36",
+         "issue": "#750",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "issue": "#755",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "issue": "#745",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "issue": "#741",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "health": "absent",
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "idle",
+     "since": "11:42",
+     "ln": 2,
+     "kids": []
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "12:10",
+     "ln": 3,
+     "kids": []
+    }
+   ]
+  },
+  "17r": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "concierge": {
+    "id": "concierge",
+    "role": "concierge",
+    "title": "Review the navigation labels · 101",
+    "prov": "codex",
+    "model": "gpt-6-luna",
+    "pool": "codex",
+    "effort": "low",
+    "st": "idle",
+    "since": "09:00"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02",
+       "silent": 12,
+       "lastOut": "16:06"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "unknown",
+     "since": "14:20",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "working",
+         "since": "15:36",
+         "issue": "#750",
+         "ln": 0,
+         "req": {
+          "prov": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "pool": "agy-gemini"
+         },
+         "fb": {
+          "tag": "quota",
+          "reason": "agy-gemini is at 96%; routing to it stops at 95%."
+         },
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "issue": "#755",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "issue": "#745",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "issue": "#741",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "idle",
+     "since": "11:42",
+     "ln": 2,
+     "kids": []
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "12:10",
+     "ln": 3,
+     "kids": []
+    }
+   ]
+  },
+  "17o": {
+   "director": {
+    "id": "director",
+    "role": "director",
+    "title": "Verify keyboard focus · 94",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "16:18"
+   },
+   "concierge": {
+    "id": "concierge",
+    "role": "concierge",
+    "title": "Review the navigation labels · 101",
+    "prov": "codex",
+    "model": "gpt-6-luna",
+    "pool": "codex",
+    "effort": "low",
+    "st": "idle",
+    "since": "09:00"
+   },
+   "analysts": [
+    {
+     "id": "an-ren",
+     "role": "analyst",
+     "title": "Compare the two layouts · 95",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "working",
+     "since": "15:40",
+     "kids": [
+      {
+       "id": "des-ren",
+       "role": "designer",
+       "title": "Restore the settings panel · 102",
+       "prov": "claude",
+       "model": "fable-5-2",
+       "pool": "claude-max",
+       "effort": "high",
+       "st": "working",
+       "since": "16:02"
+      },
+      {
+       "id": "sc-prov",
+       "role": "scout",
+       "title": "Check the recent activity list · 103",
+       "prov": "antigravity",
+       "model": "gemini-4-neon",
+       "pool": "agy-gemini",
+       "effort": "low",
+       "st": "finished",
+       "since": "15:56"
+      }
+     ]
+    },
+    {
+     "id": "an-08",
+     "role": "analyst",
+     "title": "Verify keyboard focus · 104",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "high",
+     "st": "unknown",
+     "since": "14:20",
+     "kids": []
+    }
+   ],
+   "scouts": [
+    {
+     "id": "sc-orca",
+     "role": "scout",
+     "title": "Explain a failed preview · 96",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:10"
+    },
+    {
+     "id": "sc-edge",
+     "role": "scout",
+     "title": "Compare the two layouts · 105",
+     "prov": "codex",
+     "model": "gpt-6.2-sol",
+     "pool": "codex",
+     "effort": "low",
+     "st": "finished",
+     "since": "15:48"
+    }
+   ],
+   "leads": [
+    {
+     "id": "ld-dev",
+     "role": "lead",
+     "title": "Add a helpful warning · 97",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "working",
+     "since": "15:00",
+     "ln": 0,
+     "kids": [
+      {
+       "id": "co-750",
+       "role": "coordinator",
+       "title": "Check the sign-in form · 98",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:30",
+       "issue": "#750",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-750b",
+         "role": "builder",
+         "title": "Simplify the account list · 99",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "high",
+         "st": "working",
+         "since": "15:36",
+         "issue": "#750",
+         "ln": 0,
+         "source": "Pod launch record",
+         "routeDispatch": true,
+         "routeSkips": []
+        },
+        {
+         "id": "wk-755r",
+         "role": "reviewer",
+         "title": "Explain a failed preview · 106",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "queued",
+         "since": "16:12",
+         "issue": "#755",
+         "ln": 0
+        }
+       ]
+      },
+      {
+       "id": "co-745",
+       "role": "coordinator",
+       "title": "Add a helpful warning · 107",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:45",
+       "issue": "#745",
+       "ln": 0,
+       "kids": [
+        {
+         "id": "wk-745b",
+         "role": "builder",
+         "title": "Check the sign-in form · 108",
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "pool": "agy-gemini",
+         "effort": "med",
+         "st": "finished",
+         "since": "16:14",
+         "issue": "#745",
+         "ln": 0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ld-pod",
+     "role": "lead",
+     "title": "Simplify the account list · 109",
+     "prov": "claude",
+     "model": "opus-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "13:40",
+     "ln": 1,
+     "kids": [
+      {
+       "id": "co-669",
+       "role": "coordinator",
+       "title": "Review a new branch · 110",
+       "prov": "codex",
+       "model": "gpt-6.2-sol",
+       "pool": "codex",
+       "effort": "med",
+       "st": "working",
+       "since": "15:55",
+       "issue": "#669",
+       "ln": 1,
+       "kids": [
+        {
+         "id": "wk-741",
+         "role": "reviewer",
+         "title": "Review the navigation labels · 111",
+         "prov": "codex",
+         "model": "gpt-6.2-sol",
+         "pool": "codex",
+         "effort": "high",
+         "st": "failed",
+         "since": "16:08",
+         "issue": "#741",
+         "ln": 1
+        }
+       ]
+      }
+     ],
+     "source": "Pod launch record",
+     "routeDispatch": true,
+     "routeSkips": [
+      {
+       "route": "codex · gpt-6.2-sol · high",
+       "code": "author_family",
+       "detail": "Provider unavailable"
+      },
+      {
+       "route": "agy-claude · claude-sonnet-5-5 · med",
+       "code": "soft_drained_agent",
+       "detail": "Provider unavailable"
+      }
+     ]
+    },
+    {
+     "id": "ld-09",
+     "role": "lead",
+     "title": "Restore the settings panel · 112",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "med",
+     "st": "idle",
+     "since": "11:42",
+     "ln": 2,
+     "kids": []
+    },
+    {
+     "id": "ld-meta",
+     "role": "lead",
+     "title": "Check the recent activity list · 113",
+     "prov": "claude",
+     "model": "sonnet-5-5",
+     "pool": "claude-max",
+     "effort": "med",
+     "st": "idle",
+     "since": "12:10",
+     "ln": 3,
+     "kids": []
+    }
+   ],
+   "orphans": [
+    {
+     "id": "sc-orphan",
+     "role": "scout",
+     "title": "Compare the two layouts · 175",
+     "prov": "antigravity",
+     "model": "gemini-4-neon",
+     "pool": "agy-gemini",
+     "effort": "low",
+     "st": "working",
+     "since": "16:15",
+     "parentNotRecorded": true
+    }
+   ]
+  }
+ },
+ "agentLog": [
+  [
+   "16:17",
+   "wk-750b",
+   "status",
+   "Example review",
+   "Review the navigation labels · 1"
+  ],
+  [
+   "16:14",
+   "wk-745b",
+   "PASS",
+   "Example review",
+   "Restore the settings panel · 2"
+  ],
+  [
+   "16:12",
+   "wk-755r",
+   "dispatch",
+   "Example review",
+   "Check the recent activity list · 3"
+  ],
+  [
+   "16:08",
+   "wk-741",
+   "FAIL",
+   "Example review",
+   "Verify keyboard focus · 4"
+  ],
+  [
+   "15:52",
+   "sample-10",
+   "question",
+   "Example review",
+   "Compare the two layouts · 5"
+  ]
+ ],
+ "issueNames": {
+  "#750": "Review the navigation labels · 1",
+  "#745": "Restore the settings panel · 2",
+  "#755": "Check the recent activity list · 3",
+  "#669": "Verify keyboard focus · 4",
+  "#741": "Compare the two layouts · 5",
+  "#759": "Explain a failed preview · 6",
+  "#756": "Add a helpful warning · 7",
+  "#742": "Check the sign-in form · 8",
+  "#88": "Simplify the account list · 9"
+ },
+ "agentStream": [
+  {
+   "from": "director",
+   "to": "wk-750b",
+   "kind": "dispatch",
+   "text": "Review",
+   "dir": "↓",
+   "msg": "Review the navigation labels · 1",
+   "logWho": "Reviewer 1"
+  },
+  {
+   "from": "wk-745b",
+   "to": "co-745",
+   "kind": "PASS",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Restore the settings panel · 2",
+   "logWho": "Reviewer 2"
+  },
+  {
+   "from": "an-ren",
+   "to": "director",
+   "kind": "status",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Check the recent activity list · 3",
+   "logWho": "Reviewer 3"
+  },
+  {
+   "from": "wk-741",
+   "to": "co-669",
+   "kind": "FAIL",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Verify keyboard focus · 4",
+   "logWho": "Reviewer 4"
+  },
+  {
+   "from": "ld-dev",
+   "to": "co-755",
+   "kind": "dispatch",
+   "text": "Review",
+   "dir": "↓",
+   "msg": "Compare the two layouts · 5",
+   "logWho": "Reviewer 5"
+  },
+  {
+   "from": "sample-10",
+   "to": "director",
+   "kind": "question",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Explain a failed preview · 6",
+   "logWho": "Reviewer 6"
+  },
+  {
+   "from": "wk-750b",
+   "to": "co-750",
+   "kind": "status",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Add a helpful warning · 7",
+   "logWho": "Reviewer 7"
+  },
+  {
+   "from": "sc-orca",
+   "to": "director",
+   "kind": "status",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Check the sign-in form · 8",
+   "logWho": "Reviewer 8"
+  },
+  {
+   "from": "co-750",
+   "to": "ld-dev",
+   "kind": "status",
+   "text": "Review",
+   "dir": "↑",
+   "msg": "Simplify the account list · 9",
+   "logWho": "Reviewer 9"
+  }
+ ],
+ "agentSignals": {
+  "dispatch": {
+   "from": "director",
+   "to": "wk-750b",
+   "kind": "dispatch",
+   "text": "★ dispatch ↓",
+   "dir": "↓",
+   "msg": "dispatch for #750 (One top-bar style)",
+   "logWho": "wk-750b"
+  },
+  "status": {
+   "from": "wk-750b",
+   "to": "co-750",
+   "kind": "status",
+   "text": "status ↑",
+   "dir": "↑",
+   "msg": "passed 48 layout checks for #750 (One top-bar style)"
+  },
+  "pass": {
+   "from": "wk-745b",
+   "to": "co-745",
+   "kind": "PASS",
+   "text": "PASS ↑",
+   "dir": "↑",
+   "msg": "cap height verified at 411 and 1440"
+  },
+  "fail": {
+   "from": "wk-741",
+   "to": "co-669",
+   "kind": "FAIL",
+   "text": "FAIL ↑",
+   "dir": "↑",
+   "msg": "orphan seat edge case in #741 (Agent Map parenting)"
+  },
+  "question": {
+   "from": "sample-10",
+   "to": "director",
+   "kind": "question",
+   "text": "question ↑",
+   "dir": "↑",
+   "msg": "demo asks for a sign-in code"
+  },
+  "up": {
+   "from": "an-ren",
+   "to": "director",
+   "kind": "status",
+   "text": "status ↑",
+   "dir": "↑",
+   "msg": "v3.0 design ready for review"
+  }
+ },
+ "seatHealth": {
+  "absent": [
+   "absent",
+   "Recorded running · tab absent",
+   "tab absent",
+   "The role record says this seat is running, but Orca shows no tab for it."
+  ]
+ },
+ "silentFromMinutes": 10,
+ "telegram": {
+  "linkLabel": "Example reminder",
+  "card": "Example reminder",
+  "post": "Example reminder"
+ },
+ "system": {
+  "nodes": [
+   {
+    "id": "laptop-1",
+    "name": "laptop-1",
+    "kind": "workstation",
+    "state": "ok"
+   },
+   {
+    "id": "laptop-2",
+    "name": "laptop-2",
+    "kind": "workstation",
+    "state": "offline",
+    "seen": "14:04"
+   },
+   {
+    "id": "fold",
+    "name": "phone",
+    "kind": "phone",
+    "state": "ok"
+   },
+   {
+    "id": "dev",
+    "name": "forge",
+    "kind": "hub",
+    "state": "ok",
+    "release": "5.0.145",
+    "orca": "1.10.2",
+    "ram": [
+     24.8,
+     62
+    ]
+   },
+   {
+    "id": "edge",
+    "name": "ce-edge",
+    "kind": "edge",
+    "state": "ok",
+    "release": "5.0.143",
+    "behind": 2
+   }
+  ],
+  "links": {
+   "fold": {
+    "name": "phone ↔ dev",
+    "base": 9,
+    "seed": 11,
+    "samples": [
+     11,
+     10,
+     12,
+     10,
+     10,
+     11,
+     12,
+     12,
+     8,
+     11,
+     12,
+     10,
+     12,
+     8,
+     12,
+     11,
+     8,
+     13,
+     10,
+     13,
+     12,
+     11,
+     9,
+     11,
+     11,
+     11,
+     11,
+     9,
+     9,
+     12,
+     10,
+     9,
+     8,
+     9,
+     12,
+     12,
+     9,
+     8,
+     8,
+     12,
+     11,
+     9,
+     9,
+     8,
+     10,
+     10,
+     8,
+     9,
+     11,
+     10,
+     13,
+     11,
+     12,
+     13,
+     11,
+     8,
+     9,
+     8,
+     9,
+     8,
+     10,
+     9,
+     12,
+     10,
+     11,
+     11,
+     10,
+     8,
+     8,
+     11,
+     9,
+     11,
+     8,
+     13,
+     10,
+     10,
+     11,
+     13,
+     10,
+     12,
+     13,
+     12,
+     13,
+     9,
+     11,
+     9,
+     13,
+     11,
+     12,
+     9,
+     11,
+     12,
+     10,
+     11,
+     11,
+     9,
+     12,
+     168,
+     214,
+     190,
+     156,
+     10,
+     12,
+     9,
+     10,
+     11,
+     10,
+     10,
+     11,
+     12,
+     8,
+     11,
+     11,
+     11,
+     9,
+     12,
+     8,
+     12,
+     9,
+     10,
+     9,
+     10,
+     null,
+     9,
+     11,
+     10,
+     10,
+     10,
+     11,
+     10,
+     9,
+     10,
+     13,
+     9,
+     13,
+     11,
+     11,
+     11,
+     10,
+     12,
+     11,
+     12,
+     8,
+     9,
+     10,
+     12,
+     10,
+     11,
+     11,
+     12,
+     9
+    ]
+   },
+   "laptop-1": {
+    "name": "laptop-1 ↔ dev",
+    "base": 18,
+    "seed": 5,
+    "samples": [
+     20,
+     18,
+     21,
+     19,
+     21,
+     18,
+     19,
+     19,
+     19,
+     18,
+     18,
+     19,
+     20,
+     19,
+     18,
+     21,
+     18,
+     17,
+     18,
+     20,
+     19,
+     17,
+     17,
+     22,
+     19,
+     21,
+     17,
+     17,
+     22,
+     21,
+     17,
+     20,
+     21,
+     21,
+     20,
+     21,
+     21,
+     18,
+     19,
+     20,
+     21,
+     21,
+     19,
+     19,
+     21,
+     21,
+     20,
+     17,
+     18,
+     20,
+     18,
+     19,
+     20,
+     20,
+     21,
+     21,
+     21,
+     20,
+     20,
+     21,
+     19,
+     19,
+     18,
+     17,
+     21,
+     21,
+     18,
+     19,
+     20,
+     21,
+     20,
+     20,
+     22,
+     18,
+     20,
+     18,
+     19,
+     21,
+     19,
+     19,
+     22,
+     17,
+     18,
+     20,
+     18,
+     21,
+     19,
+     22,
+     21,
+     21,
+     19,
+     21,
+     19,
+     20,
+     19,
+     18,
+     22,
+     17,
+     21,
+     22,
+     18,
+     18,
+     18,
+     20,
+     21,
+     20,
+     20,
+     17,
+     20,
+     22,
+     18,
+     19,
+     21,
+     19,
+     18,
+     18,
+     18,
+     17,
+     17,
+     18,
+     20,
+     20,
+     22,
+     19,
+     22,
+     18,
+     21,
+     20,
+     19,
+     21,
+     17,
+     22,
+     20,
+     20,
+     21,
+     21,
+     19,
+     17,
+     22,
+     19,
+     18,
+     21,
+     20,
+     17,
+     17,
+     17,
+     20,
+     18,
+     19,
+     19,
+     22
+    ]
+   },
+   "laptop-2": {
+    "name": "laptop-2 ↔ dev",
+    "base": 22,
+    "seed": 9,
+    "samples": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   },
+   "edge": {
+    "name": "dev ↔ ce-edge",
+    "base": 4,
+    "seed": 3,
+    "samples": [
+     6,
+     4,
+     7,
+     7,
+     5,
+     4,
+     5,
+     6,
+     6,
+     4,
+     6,
+     8,
+     7,
+     4,
+     5,
+     4,
+     5,
+     6,
+     6,
+     6,
+     4,
+     7,
+     4,
+     8,
+     8,
+     3,
+     8,
+     7,
+     5,
+     6,
+     5,
+     6,
+     3,
+     6,
+     4,
+     5,
+     4,
+     5,
+     6,
+     5,
+     5,
+     8,
+     7,
+     4,
+     6,
+     3,
+     6,
+     3,
+     7,
+     5,
+     8,
+     3,
+     4,
+     5,
+     4,
+     4,
+     6,
+     4,
+     7,
+     5,
+     3,
+     7,
+     5,
+     4,
+     4,
+     5,
+     7,
+     7,
+     5,
+     7,
+     7,
+     6,
+     7,
+     5,
+     5,
+     7,
+     8,
+     5,
+     8,
+     4,
+     6,
+     4,
+     5,
+     3,
+     5,
+     4,
+     5,
+     6,
+     3,
+     3,
+     4,
+     4,
+     6,
+     7,
+     5,
+     4,
+     7,
+     6,
+     6,
+     4,
+     4,
+     6,
+     3,
+     8,
+     6,
+     3,
+     4,
+     5,
+     7,
+     4,
+     5,
+     6,
+     3,
+     3,
+     5,
+     7,
+     6,
+     4,
+     4,
+     6,
+     7,
+     5,
+     5,
+     6,
+     6,
+     4,
+     7,
+     7,
+     4,
+     4,
+     5,
+     7,
+     7,
+     5,
+     5,
+     4,
+     8,
+     5,
+     7,
+     8,
+     4,
+     4,
+     5,
+     7,
+     8,
+     6,
+     4,
+     4,
+     5,
+     7,
+     6
+    ]
+   }
+  },
+  "notes": 2,
+  "snapshot": "16:18"
+ },
+ "latency": {
+  "constants": {
+   "WIN": 150,
+   "MINI": 150,
+   "STEP": 2000,
+   "WARN": 150,
+   "STALE": 15000,
+   "OFFLINE": 5,
+   "YMIN": 250
+  },
+  "stream": [
+   11,
+   9,
+   11,
+   13,
+   11,
+   11,
+   12,
+   13,
+   8,
+   13,
+   9,
+   9,
+   13,
+   8,
+   10,
+   8,
+   8,
+   11,
+   13,
+   12,
+   12,
+   8,
+   11,
+   10,
+   9,
+   12,
+   8,
+   12,
+   9,
+   8,
+   12,
+   12,
+   12,
+   12,
+   168,
+   214,
+   190,
+   156,
+   9,
+   11,
+   10,
+   9,
+   12,
+   10,
+   12,
+   11,
+   9,
+   10,
+   11,
+   10,
+   null,
+   12,
+   11,
+   10,
+   12,
+   11,
+   10,
+   11,
+   9,
+   8
+  ],
+  "states": {
+   "live": [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11,
+    12,
+    12,
+    8,
+    11,
+    12,
+    10,
+    12,
+    8,
+    12,
+    11,
+    8,
+    13,
+    10,
+    13,
+    12,
+    11,
+    9,
+    11,
+    11,
+    11,
+    11,
+    9,
+    9,
+    12,
+    10,
+    9,
+    8,
+    9,
+    12,
+    12,
+    9,
+    8,
+    8,
+    12,
+    11,
+    9,
+    9,
+    8,
+    10,
+    10,
+    8,
+    9,
+    11,
+    10,
+    13,
+    11,
+    12,
+    13,
+    11,
+    8,
+    9,
+    8,
+    9,
+    8,
+    10,
+    9,
+    12,
+    10,
+    11,
+    11,
+    10,
+    8,
+    8,
+    11,
+    9,
+    11,
+    8,
+    13,
+    10,
+    10,
+    11,
+    13,
+    10,
+    12,
+    13,
+    12,
+    13,
+    9,
+    11,
+    9,
+    13,
+    11,
+    12,
+    9,
+    11,
+    12,
+    10,
+    11,
+    11,
+    9,
+    12,
+    168,
+    214,
+    190,
+    156,
+    10,
+    12,
+    9,
+    10,
+    11,
+    10,
+    10,
+    11,
+    12,
+    8,
+    11,
+    11,
+    11,
+    9,
+    12,
+    8,
+    12,
+    9,
+    10,
+    9,
+    10,
+    null,
+    9,
+    11,
+    10,
+    10,
+    10,
+    11,
+    10,
+    9,
+    10,
+    13,
+    9,
+    13,
+    11,
+    11,
+    11,
+    10,
+    12,
+    11,
+    12,
+    8,
+    9,
+    10,
+    12,
+    10,
+    11,
+    11,
+    12,
+    9
+   ],
+   "stale": [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11,
+    12,
+    12,
+    8,
+    11,
+    12,
+    10,
+    12,
+    8,
+    12,
+    11,
+    8,
+    13,
+    10,
+    13,
+    12,
+    11,
+    9,
+    11,
+    11,
+    11,
+    11,
+    9,
+    9,
+    12,
+    10,
+    9,
+    8,
+    9,
+    12,
+    12,
+    9,
+    8,
+    8,
+    12,
+    11,
+    9,
+    9,
+    8,
+    10,
+    10,
+    8,
+    9,
+    11,
+    10,
+    13,
+    11,
+    12,
+    13,
+    11,
+    8,
+    9,
+    8,
+    9,
+    8,
+    10,
+    9,
+    12,
+    10,
+    11,
+    11,
+    10,
+    8,
+    8,
+    11,
+    9,
+    11,
+    8,
+    13,
+    10,
+    10,
+    11,
+    13,
+    10,
+    12,
+    13,
+    12,
+    13,
+    9,
+    11,
+    9,
+    13,
+    11,
+    12,
+    9,
+    11,
+    12,
+    10,
+    11,
+    11,
+    9,
+    12,
+    168,
+    214,
+    190,
+    156,
+    10,
+    12,
+    9,
+    10,
+    11,
+    10,
+    10,
+    11,
+    12,
+    8,
+    11,
+    11,
+    11,
+    9,
+    12,
+    8,
+    12,
+    9,
+    10,
+    9,
+    10,
+    null,
+    9,
+    11,
+    10,
+    10,
+    10,
+    11,
+    10,
+    9,
+    10,
+    13,
+    9,
+    13,
+    11,
+    11,
+    11,
+    10,
+    12,
+    11,
+    12,
+    8,
+    9,
+    10,
+    12,
+    10,
+    11,
+    11,
+    12,
+    9
+   ],
+   "warning": [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11,
+    12,
+    12,
+    8,
+    11,
+    12,
+    10,
+    12,
+    8,
+    12,
+    11,
+    8,
+    13,
+    10,
+    13,
+    12,
+    11,
+    9,
+    11,
+    11,
+    11,
+    11,
+    9,
+    9,
+    12,
+    10,
+    9,
+    8,
+    9,
+    12,
+    12,
+    9,
+    8,
+    8,
+    12,
+    11,
+    9,
+    9,
+    8,
+    10,
+    10,
+    8,
+    9,
+    11,
+    10,
+    13,
+    11,
+    12,
+    13,
+    11,
+    8,
+    9,
+    8,
+    9,
+    8,
+    10,
+    null,
+    12,
+    10,
+    11,
+    11,
+    10,
+    8,
+    8,
+    11,
+    9,
+    11,
+    8,
+    13,
+    10,
+    10,
+    11,
+    13,
+    10,
+    12,
+    13,
+    12,
+    13,
+    9,
+    11,
+    9,
+    13,
+    11,
+    12,
+    9,
+    11,
+    12,
+    10,
+    11,
+    11,
+    9,
+    12,
+    13,
+    12,
+    8,
+    10,
+    10,
+    12,
+    9,
+    10,
+    11,
+    10,
+    10,
+    11,
+    12,
+    8,
+    11,
+    11,
+    11,
+    9,
+    12,
+    8,
+    12,
+    9,
+    10,
+    9,
+    10,
+    9,
+    9,
+    11,
+    10,
+    10,
+    10,
+    11,
+    10,
+    9,
+    10,
+    13,
+    9,
+    13,
+    11,
+    11,
+    11,
+    10,
+    12,
+    11,
+    12,
+    8,
+    96,
+    148,
+    171,
+    188,
+    203,
+    196,
+    208,
+    212
+   ],
+   "offline": [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11,
+    12,
+    12,
+    8,
+    11,
+    12,
+    10,
+    12,
+    8,
+    12,
+    11,
+    8,
+    13,
+    10,
+    13,
+    12,
+    11,
+    9,
+    11,
+    11,
+    11,
+    11,
+    9,
+    9,
+    12,
+    10,
+    9,
+    8,
+    9,
+    12,
+    12,
+    9,
+    8,
+    8,
+    12,
+    11,
+    9,
+    9,
+    8,
+    10,
+    10,
+    8,
+    9,
+    11,
+    10,
+    13,
+    11,
+    12,
+    13,
+    11,
+    8,
+    9,
+    8,
+    9,
+    8,
+    10,
+    9,
+    12,
+    10,
+    11,
+    11,
+    10,
+    8,
+    8,
+    11,
+    9,
+    11,
+    8,
+    13,
+    10,
+    10,
+    11,
+    13,
+    10,
+    12,
+    13,
+    12,
+    13,
+    9,
+    11,
+    9,
+    13,
+    11,
+    12,
+    9,
+    11,
+    12,
+    10,
+    11,
+    11,
+    9,
+    12,
+    162,
+    181,
+    8,
+    10,
+    10,
+    12,
+    9,
+    10,
+    11,
+    10,
+    10,
+    11,
+    12,
+    8,
+    11,
+    11,
+    11,
+    9,
+    12,
+    8,
+    12,
+    9,
+    10,
+    9,
+    10,
+    9,
+    9,
+    11,
+    10,
+    10,
+    10,
+    11,
+    10,
+    9,
+    10,
+    13,
+    9,
+    13,
+    11,
+    11,
+    11,
+    10,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "yourScreen": {
+   "live": [
+    "ok",
+    "84 ms"
+   ],
+   "stale": [
+    "stale",
+    "last 84 ms · 16:18"
+   ],
+   "warning": [
+    "warn",
+    "340 ms"
+   ],
+   "offline": [
+    "danger",
+    "no picture"
+   ]
+  }
+ }
+}

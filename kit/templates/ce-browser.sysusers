@@ -1,0 +1,4 @@
+# @I_TEMPLATE_TITLE@'s private runtime group. Only the @I_TEMPLATE_TITLE@ units carry it (SupplementaryGroups=@I_GROUP@);
+# no account is a member, so owner logins, Orca, Hermes and workers cannot open @I_RUNTIME@.
+# Managed by omctl.
+g @I_GROUP@ -

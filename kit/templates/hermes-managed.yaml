@@ -1,0 +1,146 @@
+# Managed by omctl: rendered from kit/templates/hermes-managed.yaml and /etc/ce-dev/hermes.json.
+# Hermes merges these keys over its own configuration on every read and refuses to change them.
+# Change a setting in /etc/ce-dev/hermes.json, then run: sudo omctl host hermes restart apply
+model:
+  provider: openai-codex
+  # Any other base_url is the Codex route's proxy override, which would receive its OAuth token.
+  base_url: https://chatgpt.com/backend-api/codex
+@@MODEL_DEFAULT@@
+fallback_providers: @@FALLBACK_PROVIDERS@@
+fallback_model: []
+delegation:
+  fallback_providers: []
+  # Subagents inherit the main route; an endpoint of their own would route them anywhere.
+  provider: ""
+  base_url: ""
+auxiliary:
+  free_only: true
+  vision:
+    provider: main
+    base_url: ""
+  # Every side task on the main route, the subscription, with no endpoint of its own (a task's
+  # base_url would send it, the whole conversation for compression, anywhere).
+  compression: {provider: main, base_url: ""}
+  skills_hub: {provider: main, base_url: ""}
+  approval: {provider: main, base_url: ""}
+  review: {provider: main, base_url: ""}
+  mcp: {provider: main, base_url: ""}
+  title_generation: {provider: main, base_url: ""}
+  memory_query_rewrite: {provider: main, base_url: ""}
+  tts_audio_tags: {provider: main, base_url: ""}
+  triage_specifier: {provider: main, base_url: ""}
+  kanban_decomposer: {provider: main, base_url: ""}
+  profile_describer: {provider: main, base_url: ""}
+  goal_judge: {provider: main, base_url: ""}
+  curator: {provider: main, base_url: ""}
+  monitor: {provider: main, base_url: ""}
+  background_review: {provider: main, base_url: ""}
+  moa_reference: {provider: main, base_url: ""}
+  moa_aggregator: {provider: main, base_url: ""}
+sessions:
+  auto_prune: false
+compression:
+  in_place: true
+web:
+  keyless_fallback: false
+  keyless_rescue: false
+auth:
+  adopt_external_logins: false
+unauthorized_dm_behavior: ignore
+# Telegram Bot API, long polling (no listener): the bot token stays root-only in
+# /etc/ce-dev/hermes/telegram.env, and only telegram_user_id is answered.
+telegram:
+  enabled: @@TELEGRAM_ENABLED@@
+  unauthorized_dm_behavior: ignore
+  dm_policy: allowlist
+  allow_from: @@ALLOW_FROM@@
+  group_policy: allowlist
+  group_allow_from: []
+  # Messages sent while the gateway is down (a chat, a restart) wait, as before; Hermes drops them
+  # at every cold start by default.
+  drop_pending_on_cold_boot: false
+@@RELAY_ENDPOINTS@@
+  # An explicit `extra:` in Hermes's own writable config.yaml would win over the keys above, so the
+  # policy is pinned there too.
+  extra:
+    unauthorized_dm_behavior: ignore
+    dm_policy: allowlist
+    allow_from: @@ALLOW_FROM@@
+    group_policy: allowlist
+    group_allow_from: []
+    drop_pending_on_cold_boot: false
+@@RELAY_EXTRA_ENDPOINTS@@
+# Retired in 2.29.0: Telegram is the one transport, and nothing may turn the old bridge back on.
+whatsapp:
+  enabled: false
+agent:
+  # The owner's scheduling preference decides cronjob; the browser toolset is not installed in this build.
+  disabled_toolsets: @@agent.disabled_toolsets@@
+  # Its start-up toolchain probe runs python3 -c, python3 -m pip and the system pip in the working
+  # directory, a workspace Hermes writes, where a module there would shadow the real one.
+  environment_probe: false
+# Owner preferences from hermes.json (ce_hermes_paths.PREFERENCES): bounded, never unlimited (0 ticks would
+# be unlimited for a /loop). A scheduled turn acts only on a verifiable owner instruction, and /ce_stop
+# stops every CE action it asks for.
+cron:
+  allow_agent_scheduling: @@cron.allow_agent_scheduling@@
+kanban:
+  dispatch_in_gateway: @@kanban.dispatch_in_gateway@@
+loops:
+  max_ticks: @@loops.max_ticks@@
+  min_interval_seconds: @@loops.min_interval_seconds@@
+  self_paced_floor_seconds: @@loops.self_paced_floor_seconds@@
+  self_paced_ceiling_seconds: @@loops.self_paced_ceiling_seconds@@
+goals:
+  max_turns: @@goals.max_turns@@
+# Mixture of Agents on the subscription only: upstream's default preset sends advisors and the
+# aggregator to OpenRouter. No preset is active at a start; another preset is refused at the start.
+moa:
+  active_preset: ""
+  default_preset: default
+  presets:
+    default:
+      reference_models: [{provider: openai-codex, model: gpt-5.5}]
+      aggregator: {provider: openai-codex, model: gpt-5.5}
+platforms:
+  # The Telegram home channel (cron and cross-platform deliveries) is the owner's direct messages:
+  # /sethome from that DM writes the same value, and nothing else may point it elsewhere.
+  telegram:
+    home_channel: @@HOME_CHANNEL@@
+  api_server:
+    enabled: false
+  webhook:
+    enabled: false
+updates:
+  check: false
+security:
+  allow_lazy_installs: false
+model_catalog:
+  enabled: @@model_catalog.enabled@@
+display:
+  # The j3w1 look, generated from the pinned theme (tools/gen-theme.py) and installed by a start.
+  skin: j3w1
+  # A message sent while Hermes works (the relay asks Steer or Queue in front of queue), and whether a
+  # memory or profile change says what changed.
+  busy_input_mode: @@display.busy_input_mode@@
+  memory_notifications: @@display.memory_notifications@@
+skills:
+  # CE's operating guide (mounted read-only from the installed release) and Hermes's own notes beside it
+  # are part of every session, not index lines the model may skip.
+  auto_load: [ce-operator, ce-operator-notes]
+mcp_servers:
+  # The key is the label Hermes shows ("CE · observe host check"); it capitalises only the first letter.
+  CE:
+    command: /usr/bin/python3
+    # -I: Hermes starts it with its own environment and HOME, whose ~/.local it can write.
+    args: [-I, @@MCP@@]
+    timeout: 900
+  # OM Browser (docs/site/BROWSER.md): the browser controller decides what Hermes may do from this process's own uid
+  # and cgroup. Not `browser`: Hermes aliases a server's name to a toolset of that name, and the browser toolset
+  # is switched off above, which would switch this server off with it.
+  CE-Browser:
+    command: /usr/bin/python3
+    args: [-I, @@BROWSER_MCP@@]
+    env: @@CE-Browser_ENV@@
+    timeout: 300
+@@MCP_EXTRA@@

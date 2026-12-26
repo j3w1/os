@@ -1,0 +1,16 @@
+#!/usr/bin/python3 -I
+"""Fixed root-only private devpts preparation and cleanup; no caller command."""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from ce_owner_pts import main
+
+try:
+    sys.exit(main())
+except KeyboardInterrupt:
+    print('ce-owner-pts: interrupted; inspect retained staging state before retrying.', file=sys.stderr)
+    sys.exit(130)
+except Exception as error:
+    print('ce-owner-pts: ' + type(error).__name__ + ': ' + str(error), file=sys.stderr)
+    sys.exit(1)

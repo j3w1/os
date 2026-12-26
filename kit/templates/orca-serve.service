@@ -1,0 +1,30 @@
+[Unit]
+Description=Orca headless development runtime
+After=network-online.target tailscaled.service nftables.service
+Wants=network-online.target tailscaled.service
+RequiresMountsFor=/home
+StartLimitIntervalSec=300
+StartLimitBurst=5
+[Service]
+Type=simple
+User=j3w1
+Group=j3w1
+WorkingDirectory=/home/j3w1/dev
+EnvironmentFile=/etc/ce-dev/environment
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Slice=ce-workloads.slice
+OOMPolicy=continue
+ExecStartPre=+/usr/local/lib/ce-dev/bin/ce-firewall-check dev
+ExecStart=/usr/local/lib/ce-dev/bin/orca-serve-start
+Restart=on-failure
+RestartPreventExitStatus=3
+# catatonit (4.3.32) reports Orca's death by a signal as 128+n; a stop by SIGHUP, SIGINT, SIGPIPE or SIGTERM stays a
+# clean stop, as it was when Orca itself was the main process.
+SuccessExitStatus=129 130 141 143
+RestartSec=10
+KillMode=process
+TimeoutStopSec=60
+UMask=0077
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target

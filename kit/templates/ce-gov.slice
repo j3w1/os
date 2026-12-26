@@ -1,0 +1,10 @@
+[Unit]
+Description=CE governed executors (managed by omctl)
+
+[Slice]
+MemoryAccounting=yes
+TasksAccounting=yes
+CPUWeight=50
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=512

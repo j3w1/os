@@ -1,0 +1,131 @@
+/* The Phone template uses the carried sub-bar, stage, dock, side panel and Link meter. */
+.vp:has(.phone-mount) { min-height: 100dvh; }
+.page:has(.phone-mount) { min-height: 0; }
+.phone-mount, .phone-main, .phone-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
+.phone-view [hidden], .phone-topbar [hidden] { display: none !important; }
+.phone-view:focus, .phone-main:focus, .phone-screen:focus { outline: none; }
+.phone-view[data-phone-empty="true"] { justify-content: center; align-items: center; text-align: center; gap: 8px; padding: 12px; }
+.phone-title { margin: 0; }
+.phone-empty p { margin: 0; }
+.phone-banner { background: var(--danger-tint); color: var(--danger-text); padding: 8px 12px; }
+.phone-column { min-height: 0; }
+.phone-split { min-height: 0; }
+.phone-stage { position: relative; min-height: 0; overflow: hidden; }
+.phone-screen { position: absolute; inset: 12px; min-width: 0; min-height: 0; display: flex;
+    align-items: center; justify-content: center; touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.phone-screen.ph-screen { position: relative; inset: auto; height: auto; max-height: 100%; max-width: 100%; padding: 0; }
+@container vp (600px <= width < 900px) {
+    .phone-screen.ph-screen { width: min(100%, 420px); aspect-ratio: 750 / 665; }
+}
+.phone-screen[data-live="true"] { cursor: crosshair; }
+.phone-frame { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.phone-view[data-phone-status="rotating"] .phone-frame { opacity: 0.5; }
+.phone-view[data-phone-mode="owner"] .phone-stage { box-shadow: inset 0 0 0 1px var(--active); }
+.phone-notice { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    width: max-content; max-width: calc(100% - 24px); display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: center; gap: 8px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--divider); }
+.phone-stage[data-notice="false"] .phone-notice { display: none; }
+.phone-stage:not([data-stream="live"]):has(.phone-frame[hidden]) .phone-notice {
+    position: static; transform: none; text-align: center;
+}
+.phone-stage:not([data-stream]):has(.phone-frame[hidden]) .phone-screen { display: none; }
+/* The canvas stays read-only. The containing screen maps presses to its fitted picture. */
+.phone-stream { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.phone-stage[data-stream="live"] .phone-stream { visibility: visible; }
+.phone-stream * { pointer-events: none; }
+.phone-ripple { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+    border: 2px solid var(--heading); opacity: 0.9; transform: scale(0.4); pointer-events: none; }
+.phone-ripple[data-on] { opacity: 0; transform: scale(1); transition: opacity 600ms, transform 600ms; }
+@media (prefers-reduced-motion: reduce) {
+    .phone-ripple, .phone-ripple[data-on] { transform: none; }
+    .phone-ripple[data-on] { transition: opacity var(--t-fast); }
+}
+.phone-control-cue { position: absolute; inset-block-start: 8px; inset-inline-start: 50%; transform: translateX(-50%);
+    margin: 0; padding: 4px 8px; white-space: nowrap; background: var(--surface); font-size: 11px; pointer-events: none; }
+.phone-stage .live-control-hint { position: fixed; left: clamp(7rem, var(--hint-x), calc(100vw - 7rem));
+    top: clamp(1rem, var(--hint-y), calc(100dvh - 1rem)); transform: translate(-50%, -50%);
+    z-index: 50; background: var(--raised); color: var(--warn); padding: 6px 10px; white-space: nowrap; pointer-events: none; }
+.phone-message { margin: 0; font-size: 12px; }
+
+.phone-chip { anchor-name: --phone-chip; min-width: 0; }
+.phone-chip > span, .phone-toggle-word { overflow: hidden; text-overflow: ellipsis; }
+.phone-picker-menu, .phone-key-menu, .phone-control-menu {
+    position: fixed; background: var(--raised); color: var(--text); border: 1px solid var(--control-border); padding: 6px;
+    max-width: calc(100vw - 16px); max-height: 65dvh; overflow: auto;
+}
+.phone-picker-menu:not(:popover-open), .phone-key-menu:not(:popover-open),
+.phone-control-menu:not(:popover-open) { display: none; }
+.phone-picker-menu { position-anchor: --phone-chip; inset: anchor(bottom) auto auto anchor(left); margin: 2px 0; width: min(320px, calc(100vw - 16px)); }
+.phone-picker, .phone-app-picker { display: grid; gap: 6px; }
+.phone-picker .btn { min-height: 44px; justify-content: space-between; }
+.phone-platform { color: var(--muted); font-size: 11px; }
+.phone-picker-menu .phone-app-picker { margin-block-start: 8px; }
+.phone-app-picker .inp { flex: 1; max-width: 100%; }
+.phone-app-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.phone-app-field > .btn { align-self: end; }
+.phone-sharpen:disabled { border-color: transparent; background: transparent; }
+.phone-app-picker > .btn { justify-self: start; }
+.phone-picker-menu .phone-app-picker button, .phone-picker-menu .phone-app-picker .inp { min-height: 44px; }
+.phone-quality button[aria-pressed="true"],
+.phone-watch[aria-pressed="true"] { background: var(--select); color: var(--heading); font-weight: 700; }
+.phone-devices.seg { width: 100%; border: 1px solid var(--control-border); }
+.phone-devices button::before, .phone-quality button::before {
+    content: "✓"; display: inline-block; width: 1ch; text-align: center; font-style: normal; font-weight: 700; visibility: hidden;
+}
+.phone-devices button[aria-checked="true"]::before, .phone-quality button[aria-pressed="true"]::before { visibility: visible; }
+.phone-devices button, .phone-quality button { padding-inline: 8px; }
+.phone-quality button:disabled { color: var(--disabled); cursor: default; }
+.phone-dock .phone-tool:disabled { background: transparent; cursor: default; }
+.phone-quality button:focus-visible { z-index: 2; }
+
+.phone-controls, .phone-profiles { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.phone-pick-spacer { display: flex; justify-content: flex-end; min-width: 0; }
+.phone-controls .split { display: inline-flex; }
+.phone-controls .btn { min-width: 0; }
+.phone-toggle { justify-content: flex-start; }
+@container vp (max-width: 899px) {
+    .phone-controls .phone-toggle { flex: 0 1 auto; }
+}
+.phone-toggle-icon { display: flex; }
+.phone-toggle[data-mode="owner"] { color: var(--ok); }
+.phone-toggle[data-mode="stopped"] { color: var(--danger-text); }
+.phone-control-more { anchor-name: --phone-control; }
+.phone-control-menu { position-anchor: --phone-control; inset: anchor(bottom) anchor(right) auto auto; margin: 2px 0; }
+.phone-control-menu:popover-open { display: grid; gap: 6px; }
+
+.phone-keys { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px;
+    border-block-start: 1px solid var(--divider); background: var(--surface); }
+.phone-keys-field { flex: 1 1 9rem; display: flex; min-width: 0; }
+.phone-keys-input { width: 100%; }
+.phone-more-keys { anchor-name: --phone-more-keys; min-height: 44px; }
+.phone-key-menu:popover-open { position-anchor: --phone-more-keys; inset: auto anchor(right) anchor(top) auto; margin: 0 0 2px;
+    display: grid; grid-template-columns: repeat(4, 44px); gap: 4px; }
+.phone-keys-note { flex: 1 1 100%; margin: 0; font-size: 11px; color: var(--danger-text); }
+.phone-key-row { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.phone-key { flex: 1 0 40px; min-height: 40px; padding: 0 4px; }
+.phone-dock { flex: none; }
+.phone-dock .phone-tool { padding: 0; }
+
+.phone-link-row { display: none; flex: none; }
+.phone-lat-top { bottom: 100%; }
+.phone-lat-mid { bottom: 50%; }
+.phone-lat-zero { bottom: 0; }
+.phone-lat-at-warn { bottom: var(--phone-lat-warn, 60%); }
+.phone-link-sheet:not([open]) { display: none; }
+.phone-link-sheet { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none;
+    max-height: calc(100dvh - 12px); overflow: auto; border: 0; border-top: 1px solid var(--border-strong);
+    color: var(--text); padding-block-end: max(12px, env(safe-area-inset-bottom)); }
+.phone-link-sheet::backdrop { background: var(--canvas); opacity: 0.65; }
+.phone-link-sheet .lat-sheet-h button { min-height: 44px; min-width: 44px; }
+.phone-link-row .lat-strip:focus-visible { outline-offset: -2px; }
+.phone-view .lat-note { white-space: normal; }
+.phone-view .lat-screen .t-stale { color: var(--subtle); }
+.phone-view [data-link-history]:empty { display: none; }
+@media (max-height: 420px) {
+    .phone-split .ph-side { gap: 8px; }
+}
+@media (max-width: 599px) {
+    .phone-link-row:not([hidden]) { display: block; }
+    .phone-toggle:has(> span:last-child:not([hidden])) .phone-toggle-word { display: none; }
+    .phone-key { flex: none; width: 44px; height: 44px; }
+}

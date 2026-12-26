@@ -1,0 +1,15 @@
+[Unit]
+Description=ADB socket for the dev phone
+
+[Socket]
+ListenStream=/run/ce-dev-phone-api/adb.sock
+FileDescriptorName=adb
+Accept=no
+FlushPending=yes
+SocketUser=root
+SocketGroup=ce-dev-phone-client
+SocketMode=0660
+DirectoryMode=0750
+
+[Install]
+WantedBy=sockets.target

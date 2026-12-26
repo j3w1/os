@@ -1,0 +1,977 @@
+# Keep it current
+
+How to install a new release of this kit, update the machine underneath it, and repair the
+`omctl` command. To build a machine from nothing, use [REBUILD.md](../build/REBUILD.md).
+
+## See where the machine stands
+
+```bash
+omctl host update status          # what is installed, what is waiting, what needs attention
+sudo omctl host update integrity  # are the installed files exactly what the release shipped?
+```
+
+`update status` exits 1 when something needs attention: a release or Orca settings waiting, tools
+newer than the pins, or a new kernel waiting for a reboot. The last two are your decisions, and it
+labels them so. Add `--json` for the machine-readable form.
+
+Live tailnet link latency on the System page (for the four fixed peers `laptop-1`, `laptop-2`, `phone`, and
+`ce-edge`) is sampled inside the existing `ce-om-comms.service` collector over Tailscale's
+observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
+`/run/ce-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
+socket admits only the OM Browser controller (verified owner UID, exact systemd unified cgroup,
+normal `NoNewPrivileges=1`, pinned by `ce_peer`), so non-viewer local connections trigger zero probes.
+Sampling runs in one 2 s in-memory batch (150-sample ring, 30 s backoff for non-responding peers) while
+a System latency stream or an authenticated Phone picture WebSocket is connected. It stops after the
+last viewer disconnects, writes no per-tick disk history, and reports unavailable if `tailscaled`
+refuses or is offline.
+
+## The confirmation words
+
+Risky steps stop and ask you to type a word. A wrong word, an empty answer or no terminal cancels
+the step and changes nothing.
+
+| Word | Asked before |
+|---|---|
+| `PULL` | moving the checkout forward to the newest reviewed commit |
+| `INSTALL` | replacing the installed kit (the old copy is kept for rollback) |
+| the full commit id | root installs a commit on dev, unless `--commit` names it |
+| `PACKAGES` | an Arch package transaction |
+| `REPLACE` | overwriting or removing a hand-edited generated file (read the difference first; may also be given by j3w1's verified tap on a `dev.config.replace` confirmation card bound to the exact diff digest delivered via `owner.file.send`, never by an agent) |
+| `DRAINED` | stopping Orca (`DRAINED` may also be given by j3w1's own verified tap on a drain confirmation card (`dev.orca.maintain` with `drain:true`) that lists every live session; never by an agent). Once Orca runs under `KillMode=process`, live terminals and agents keep running across an Orca-only stop or update; before that first restart (old `KillMode=mixed`) and on a reboot, every live terminal and agent ends |
+
+`--yes` answers `INSTALL` and `PACKAGES` for unattended runs, and pacman then takes its own
+default answers. `--activate` answers `DRAINED` for `--orca` or `--all`, when you have drained Orca
+yourself. Nothing answers `REPLACE` in advance.
+
+Governed maintenance uses [OS's existing drain gate](ADMIN.md#orca-maintenance), with
+[Director safe-point coordination](../agents/ROLES.md#who-acts). These operations never answer the
+interactive confirmation words for an agent.
+
+Confirmation words `REPLACE` and `DRAINED` come from j3w1, typed at a terminal or by his verified card tap;
+never by an agent.
+`REPLACE` is asked when a managed file was edited by hand — either typed after reading the difference at a
+terminal, or given by j3w1's verified tap on a `dev.config.replace` confirmation card that summarizes each
+supported hand-edited managed file (generated kit files, `/etc/shells`, `/etc/php/conf.d/60-ce-dev.ini`,
+managed Hermes files, Orca unit and retired Orca drop-ins, and retired ledger entries) with action, line
+count, and disclosed live effects, displays the exact diff SHA-256, and replies directly to the full
+byte-exact diff attached via `owner.file.send` (a changed diff, an unsupported drifted path such as a
+non-symlink command alias, or a tap outside the conservative 15-minute window fails closed).
+`DRAINED` is asked before Orca stops — either typed (or pre-answered with
+`--activate`) at an owner SSH terminal, or given by j3w1's verified tap on a `dev.orca.maintain` (`restart`
+or `update` with `drain:true`) confirmation card that lists every live session by plain name and count and
+binds their complete local and cgroup-reconciled session identity and label digest. Once Orca runs under
+`KillMode=process`, an Orca-only stop or update keeps live agents running; before that first restart (while
+Orca still runs under `KillMode=mixed`) and on a reboot, live sessions end. While a drain card is
+out (or preparing to stop), OS holds new Pod dispatches and governed session starts,
+finishes all blocking prep before the final complete fresh local census immediately before the stop, and
+refuses any mismatch, unlisted background activity, incomplete census, or tap outside the conservative
+15-minute window; because Orca has no native admission freeze for direct local panes,
+a terminal opened in the last moment before an old-mode stop may also end. A drain never parks,
+retires or edits a role record or receipt, so any seat that did end becomes owed and #684 resumes it in its same
+session. The current recovery reader records ended terminal handles as manual holds once Orca is ready.
+
+OS uses Pod's owner-side soft drain with a reason naming the card and a TTL matching its remaining
+lifetime. Pod 0.23.25 and later honor these holds for follow-ups. Older versions allow follow-ups through,
+so the final census also checks for sessions they start.
+The `ce-dev-drained` owner fence requires Pod 0.23.26 or later. Older versions can clear an owned hold.
+OS preserves independent provider holds and lets the TTL expire when ownership is unclear. A provider that
+quota or j3w1 already holds counts as held: the card goes out, OS drains only the others, and the last step
+before the stop refuses if that hold ended meanwhile.
+
+## Install a release on dev
+
+From an SSH login as `j3w1`, not from an Orca terminal:
+
+```bash
+omctl host update plan                              # read-only: what would change
+sudo omctl host update apply --commit FULL_COMMIT   # the merge commit you reviewed on GitHub
+```
+
+The updater installs the commit the canonical checkout (`/home/j3w1/dev/os`) is at;
+`--commit` names the commit you expect there, and a checkout at another commit is refused. With
+`--no-pull` nothing is fetched, so fast-forward the checkout to that commit first
+(`git -C /home/j3w1/dev/os merge --ff-only FULL_COMMIT`).
+
+Root never runs the checkout. It copies that one commit, checks every object against its id and
+the release's `SHA256SUMS`, and installs from the copy
+([why](../secure/SECURITY.md#root-installs-only-a-protected-copy-of-one-commit)). Orca keeps running.
+Even a tests-only release advances the installed version, full commit, tree and manifest record,
+retaining unchanged source without recopying it. Applying that exact release again keeps its identity.
+If it prints `HERMES ACTIVATION PENDING`, run `sudo omctl host hermes restart apply`.
+
+The Orca unit's `OOMPolicy=continue` takes effect when the release's policy staging runs
+`systemctl daemon-reload`. This setting needs no Orca restart. After staging, check
+`systemctl show orca-serve.service -p OOMPolicy` for `OOMPolicy=continue`.
+
+After installation, inspect `omctl host browser status --json`. A pending or unknown controller restart
+needs attention. Confirm the browser is idle, check for active downloads, control requests and authentication
+waits, and arrange a quiet window before restarting the controller. Recheck status before reapplying the release.
+A controller restart interrupts agent connections and returns control to agents.
+If the controller is busy, unreadable or pending after the retry, stop and report the unresolved state.
+
+
+The dev phone needs the declared Android tools and runtime packages. If they are missing, install
+them with `sudo omctl host update apply --missing`. The kit enables `ce-dev-phone.socket`.
+The Android service starts when the OM Browser controller connects. Activate the updated
+controller at the quiet point described above so it can use the socket.
+
+When an existing dev host upgrades to a release containing the OM Browser
+2,000,000,000-byte download staging mount (`home-j3w1-Downloads-ce\x2dbrowser.mount`), the ordinary
+release update (`sudo omctl host update apply`) stages managed source, unit definitions
+(including the inactive `.mount` unit), and the exact-backing-match udev rule
+(`/etc/udev/rules.d/90-ce-browser-download-cap.rules`), reloads udev rules, and applies the
+identity-guarded `queue/discard_max_bytes=0` setting only if `downloads.img` is already mounted on
+its proven loop device — without creating or mounting `downloads.img`, enabling the mount, moving
+files, touching `~/Downloads/ce-browser`, altering unrelated loop devices or global `fstrim.timer`,
+or restarting a live browser. While genuinely unmigrated (no committed
+`/etc/ce-dev/browser-download-cap.json` and no managed `ce-download-cap.conf` drop-ins), ordinary
+restarts of `ce-browser.service` and `ce-browser-controller.service` (`omctl host browser restart apply`,
+`omctl host browser restart --controller apply`, or `systemctl try-restart`) continue on existing
+staging, while `omctl host browser status --json` reports `download_cap.ok: false` so share-link
+downloads stay refused. Migration happens only at a scheduled quiet point (verified from
+`omctl host browser status --json` above): stop the browser, controller and its activating
+sockets so neither holds the old `~/Downloads/ce-browser` bind or stages `.ce-uploads`, review the
+read-only setup plan, apply setup to migrate and commit activation, then start OM Browser
+again:
+
+```bash
+sudo systemctl stop ce-browser.service ce-browser-controller.service ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket
+sudo omctl host browser setup         # read-only plan; changes nothing
+sudo omctl host browser setup apply   # migrate, verify, commit state/drop-ins, enable mount
+sudo omctl host browser start apply
+```
+
+Once committed, `/etc/ce-dev/browser-download-cap.json` and the managed drop-ins
+(`ce-browser.service.d/ce-download-cap.conf` and `ce-browser-controller.service.d/ce-download-cap.conf`)
+carry mount enforcement across restarts and later releases, and both
+`omctl host browser restart apply` and `omctl host browser restart --controller apply` refuse
+pre-stop if the mount is unverified. Migration refuses safely without touching originals if existing
+files in `~/Downloads/ce-browser` exceed the 2,000,000,000-byte image's ext4 headroom, if `/home`
+lacks 2,000,000,000 bytes plus 512 MiB free, if symlinks/special files/hardlinks are present, if a
+late write modifies the moved originals before rename (rolling them back intact), if activation
+state is corrupt/unsafe, or if an interrupted switch left
+`/home/.ce-browser-downloads/pre-migration-in-progress`. Pre-migration copies of non-empty
+downloads are preserved under `/home/.ce-browser-downloads/migrated-originals-*` (never deleted
+automatically).
+
+<a id="download-staging-recovery"></a>
+### Download staging recovery
+
+Never delete unverified owner files during recovery. Keep OM Browser, its controller and
+its activating sockets stopped (`sudo systemctl stop ce-browser.service ce-browser-controller.service ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket`)
+while inspecting or recovering any interrupted switch state:
+
+- **`interrupted-migration` (`/home/.ce-browser-downloads/pre-migration-in-progress` exists):**
+  1. Check whether the mount is active: `findmnt /home/j3w1/Downloads/ce-browser`.
+  2. If mounted, compare the live mounted files against `/home/.ce-browser-downloads/pre-migration-in-progress`
+     (e.g. `sudo diff -rq --no-dereference /home/.ce-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/ce-browser`, ignoring `lost+found`). Once verified identical, preserve the
+     originals under a timestamped folder (`sudo mv /home/.ce-browser-downloads/pre-migration-in-progress /home/.ce-browser-downloads/migrated-originals-$(date -u +%Y%m%dT%H%M%SZ)`), then rerun `sudo omctl host browser setup apply`.
+  3. If **not** mounted and `/home/j3w1/Downloads/ce-browser` is absent or empty, remove the empty
+     mountpoint directory if present (`sudo rmdir /home/j3w1/Downloads/ce-browser`), restore the
+     originals (`sudo mv /home/.ce-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/ce-browser`),
+     inspect any unmounted `/home/.ce-browser-downloads/downloads.img` read-only per the next bullet
+     before moving it aside, then rerun `sudo omctl host browser setup apply`.
+  4. If the unmounted download path is non-empty and both directories exist, inspect both and
+     preserve the newly created directory under a separate name before restoring the originals.
+     Follow the same read-only image check before rerunning setup.
+- **`nonempty-mountpoint-with-existing-image` (unmounted `downloads.img` beside non-empty `~/Downloads/ce-browser`):**
+  1. Mount `/home/.ce-browser-downloads/downloads.img` **read-only** at a temporary root-only folder:
+     `mnt=$(sudo mktemp -d /home/.ce-browser-downloads/inspect.XXXXXX) && sudo mount -t ext4 -o loop,ro,nodev,nosuid,noexec,nodiscard /home/.ce-browser-downloads/downloads.img "$mnt"`.
+  2. Inspect `"$mnt"` against `/home/j3w1/Downloads/ce-browser`. Copy any unique owner files from
+     `"$mnt"` to a safe location before touching `downloads.img`.
+  3. Unmount and remove the temporary mountpoint (`sudo umount "$mnt" && sudo rmdir "$mnt"`).
+  4. Only after verifying `downloads.img` holds no uncopied owner data, move it aside (or remove it:
+     `sudo rm /home/.ce-browser-downloads/downloads.img`) and rerun `sudo omctl host browser setup apply`.
+- **Interrupted stage promotion (`downloads.img` hardlinked to `.downloads.img.stage`, `nlink=2`):**
+  If a crash happens between promoting the staged image and unlinking `.downloads.img.stage` while
+  `pre-migration-in-progress` is absent and the image is unmounted, the next
+  `sudo omctl host browser setup apply` retry safely clears only that unmounted staging pair
+  without touching originals in `~/Downloads/ce-browser`. Any other hardlink (`nlink != 2` or
+  unrelated path) remains refused as `unsafe-backing`.
+- **`unsafe-state` (corrupt/unsafe `/etc/ce-dev/browser-download-cap.json` or managed drop-ins):**
+  Startup, restart and setup fail closed without overwriting untrusted symlinks or malformed state.
+  Verify `findmnt /home/j3w1/Downloads/ce-browser` and `/home/.ce-browser-downloads/downloads.img`
+  read-only, remove only the confirmed bad state/drop-in file after inspection, then rerun
+  `sudo omctl host browser setup` and `sudo omctl host browser setup apply`.
+- **`unsafe-backing` (sparse backing allocation on an exact-size live `downloads.img`, `blocks * 512 < 2,000,000,000`) and `start-limit-hit` recovery:**
+  Kernel ext4 lazy zeroout or loop `REQ_OP_WRITE_ZEROES` / discard can punch holes in the backing
+  file while logical size stays `2,000,000,000` bytes, causing `download-mount-check` (`ExecStartPre=+`,
+  exit `10`) to refuse startup and potentially trip `StartLimitBurst=5` / `StartLimitIntervalSec=300`.
+  Recover allocate-only (never `truncate`, `dd`, `fallocate --zero-range`, `fallocate --punch-hole`,
+  or `mkfs.ext4`, which would alter or destroy ext4 content):
+  1. **Prove exact mount, loop identity, backing file safety, and `/home` free space read-only first:**
+     ```bash
+     findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /home/j3w1/Downloads/ce-browser
+     # Replace loopN with the exact loop device from findmnt above:
+     cat /sys/block/loopN/loop/backing_file /sys/block/loopN/loop/offset \
+         /sys/block/loopN/loop/sizelimit /sys/block/loopN/size \
+         /sys/block/loopN/queue/discard_max_bytes
+     sudo stat -c '%F %u:%g %a nlink=%h size=%s blocks=%b' \
+         /home/.ce-browser-downloads /home/.ce-browser-downloads/downloads.img
+     df -B1 /home
+     ```
+     Confirm `/home/.ce-browser-downloads` is a root `0700` directory, `downloads.img` is a root `0600`
+     regular file (never a symlink) with `nlink=1`, exact logical `size=2000000000`, `blocks * 512 < 2000000000`,
+     and `loopN` backs `/home/.ce-browser-downloads/downloads.img` at offset `0` and `3906250` sectors.
+  2. **Restore missing extents allocate-only on the pinned existing file, `fsync`, and disable discard on that proven loop only:**
+     ```bash
+     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); import ce_browser_download_cap as c; print(c.ensure_full_allocation(c.IMAGE_PATH, phase="manual recovery"))'
+     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); import ce_browser_download_cap as c; print(c.disable_mounted_loop_discard())'
+     ```
+     `ensure_full_allocation` pins the existing file with `O_RDWR|O_NOFOLLOW` (no `O_CREAT`, no
+     `O_TRUNC`), runs allocate-only `os.posix_fallocate(fd, 0, 2_000_000_000)` without zeroing
+     existing blocks, calls `os.fsync(fd)`, and re-verifies identity, exact size, and
+     `st_blocks * 512 >= 2,000,000,000`. `disable_mounted_loop_discard` writes only writable
+     `queue/discard_max_bytes` (`0644`) on that proven loop device and never writes read-only
+     `queue/write_zeroes_max_bytes` (`0444`), which can remain non-zero in sysfs while the loop
+     driver rejects backing `fallocate` passthrough.
+  3. **Verify read-only proof and clear `start-limit-hit` if a unit stopped restarting:**
+     ```bash
+     sudo /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check
+     cat /sys/block/loopN/queue/discard_max_bytes   # must be 0
+     ```
+     Once `download-mount-check` exits `0`, if `ce-browser-controller.service` entered `failed`
+     (`start-limit-hit`), recover only the controller without restarting a running Chromium:
+     ```bash
+     sudo systemctl reset-failed ce-browser-controller.service
+     sudo systemctl start ce-browser-controller.service
+     ```
+     If `ce-browser.service` itself also hit `start-limit-hit` while stopped, run
+     `sudo systemctl reset-failed ce-browser.service` followed by `sudo omctl host browser start apply`.
+     Confirm `sudo omctl host browser status --json` reports `download_cap.ok: true`,
+     `download_cap.state: "ok"`, `download_cap.loop_discard_max_bytes: 0`, and active units.
+
+Hermes does not install releases; a Telegram request is only handed over. For the Director,
+`dev.release.install` requires a `Ship it` / `Decline` confirmation card (`oq-…`) sealing the full
+candidate SHA and approved `main` base. An install-only reissue also seals the exact merged `main` SHA.
+After PR merge, request the exact checked `main` commit once through `ce-govr-…`, which runs from
+the protected copy of that commit. The Director must supply that SHA and all checks must pass
+([ADMIN.md](ADMIN.md#confirmation-cards)). The install verdict reports whether the controller
+restart is pending or its status is unknown. If supported managed-file drift stops an install, propose a separate
+`dev.config.replace` card against the installed kit. After j3w1 approves its exact diff and the
+operation verifies the files and ledger, recheck the release transaction and resume reconciliation.
+Unsupported drift, including a non-symlink command alias, needs an owner SSH terminal. Interactive
+`--activate` remains an owner SSH path. Agents must use
+`dev.release.install` for post-merge `main` dev installs (working sudo in a Director Orca tab grants no
+direct post-merge dev release install under the Standing Orders), while raw `sudo omctl host update apply`
+enforces the exact protected checkout copy rather than the `host admin` SSH principal guard.
+`sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract does not create
+an owner CLI subcommand). The owner can review the plan separately in an SSH session.
+
+Releases of OS itself: after it is installed, do not use install.sh to deploy ordinary releases. To
+install a release, run `omctl host update plan`, then `sudo omctl host update apply --commit FULL_COMMIT`
+(or `sudo omctl host update apply`, which prompts for the full commit). Add `--system`
+only when the task actually requires Arch or developer-tool maintenance; it keeps Orca running.
+`--orca` and `--all` also update Orca and ask
+DRAINED (agents survive once Orca is already running under `KillMode=process`; before that first restart
+they still stop and are brought back).
+
+## The optional gateway
+
+Gateway operators maintain that machine independently. Use the restricted client described in
+[SSH.md](SSH.md#create-dev--edge-access) for status and preview operations.
+## Machine maintenance
+
+| Command | Does | Orca |
+|---|---|---|
+| `sudo omctl host update apply --system` | Arch upgrade, then the newest developer tools and OM Hermes | keeps running |
+| `sudo omctl host update apply --only codex,claude` | only the named tools, at their newest, with the installed release's installers: no release, no Arch upgrade, no prompt; every other tool as it is. `--only hermes` builds and activates the newest OM Hermes alone | keeps running |
+| `sudo omctl host update apply --orca` | staged Orca settings, then the newest Orca | restarted (asks `DRAINED`; OS's `dev.orca.maintain` waits for busy work it can see instead) |
+| `sudo omctl host update apply --all` | both | restarted |
+| `sudo omctl host update apply --missing` | only declared packages and tools that are absent | keeps running |
+
+Each runs the release first, in the same command; `omctl host update plan --system` shows it
+first. On dev, add `--commit FULL_COMMIT` as for a release. `--only` is the exception: it runs no
+release and needs no commit, because no checkout code runs (`omctl host update plan --only
+vercel` shows what would change). It takes claude, junie, agy, pnpm, codex, vercel, neonctl,
+oh-my-zsh and hermes. Orca and owner shells use the same installed tools; tools may also use their
+own supported update mechanisms. New sessions resolve the current owner command. Existing
+sessions may keep an older binary or environment until resumed; version readback names what ran.
+
+The update output gives each tool install or shared package transaction a start line and a timed
+result. It includes measured artifact bytes when available. The existing installed-version and
+runtime checks still determine whether the update is accepted. Claude starts its native installer
+from the selected binary after checking the completed download against its SHA-256.
+Junie is skipped. An existing installation stays unchanged. The checked installer for Junie comes later.
+npm uses a 30-second fetch timeout, including
+idle sockets, and verifies packages against the lock's integrity values. A fresh Oh My Zsh checkout
+fetches only the selected commit with shallow history.
+
+The usual release apply records the reviewed Orca pin in the kit. Foundation and `--missing`
+install that pin when Orca is absent. They try the pinned GitHub artifact first and use
+`downloads.orca.dev` if GitHub is unavailable. The fallback is a moving download. Its version,
+size and SHA-256 must match the kit before it can be installed. If it moves ahead of the pin,
+the plan names the downloaded version and reports that a reviewed pin move is required.
+While GitHub is unavailable, adopting a newer vendor AppImage requires a reviewed source change.
+The explicit Orca update plan downloads the vendor AppImage to inspect it. Routine Orca status
+keeps the lightweight GitHub metadata check and reports the latest version as unchecked during the outage.
+The private AppImage transfer enforces its byte limit and five-minute deadline from the start of
+the request. DNS, connection setup, response headers and redirects count toward the deadline and the
+60-second limit without image bytes. After the transfer, the updater checks the completed file's
+size and SHA-256. A vendor fallback uses the same protected file through extraction. Private staging
+checks durable cancellation, operation epoch and Stage D
+holds at its boundaries. The existing pre-stop gate checks native caller binding and live work after staging.
+On an existing dev host, `sudo omctl host update apply --missing` can install `squashfs-tools`,
+which reads the AppImage's packaged version without running it.
+
+Authorized maintenance commands that restart Orca capture a sealed window and record its ready
+runtime once startup is verified. Most seats come back by themselves
+([Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery)); the captured entries stay
+held for manual recovery and start nothing.
+`host orca resume-owed apply` checks the window's readiness and entries, exiting 0 when only
+manual holds remain after readiness while still failing on pending readiness, capture errors or
+genuinely owed entries. A closed older window whose recovery manifest is genuinely absent is
+settled through `host orca resume-owed apply` with a write-once `settled` window part recording
+`superseded_by` and the verified successor proof only when verified journal chronology shows a
+later closed window sealed to its own actual complete recovery manifest (never transitively
+through another superseded window); open, unreadable, corrupt, mismatched, ambiguous or
+unsuperseded missing-manifest windows still refuse after preflight. Ordinary readiness refresh may
+run before a later refusal, and a refusal during supersession preflight writes no settled records.
+Owed or held entries in any manifest keep their normal handling. Use
+[the manifest readback](../agents/ORCA.md#restore-agent-sessions-after-maintenance) and
+[the seat report](../agents/ROLES.md#orca-restart-and-reboot-recovery) after the restart.
+DRAINED and REPLACE keep their existing human-only rules.
+
+Every Orca stop/start/restart, including interrupted recovery and rollback, uses the same fixed-unit
+boundary. It captures and seals before each live stop; only positive native down facts allow a
+recorded no-live-agents skip. Prior owed manifests retain their own authorization and are deduplicated
+after final readiness. `host orca stop apply` remains stop-only, a later start settles recovery owed,
+and start while already up changes nothing. Failure that leaves Orca stopped records per-tab holds.
+
+The monitor reports maintenance automation holds and never reopens them by expiry or old outcome.
+The operation's own guarded cleanup can release them; leftovers need an explicit fresh resume.
+The owner notice and needs-you inbox explain how to ask the Director to resume Orca automations
+with fresh approval, showing the existing typed-request shape without supplying authority.
+
+Orca updates prepare the generated service policy before their first stop. Hand-edited policy in
+an unattended update refuses before stopping, with no REPLACE prompt or wait. Subsequent forward
+or prior-release starts verify the policy without rewriting it; a mismatch uses the existing
+guarded rollback and may leave an explicit hold instead of repairing policy after the stop.
+
+A verified `host orca update apply` (including `dev.orca.maintain`) prunes only
+`/opt/orca/releases`, keeping the running version and the greatest older version. Current pointers,
+launcher/service dependencies and any mounted or process-held release stay. Unfinished transactions,
+unknown package identities and incomplete checks never authorize deletion. Newer, hidden or unrecognized
+entries and legacy installer workspaces stay. The update result and `host update status` show retention
+and allocated bytes removed. A retention failure reports its holds and the healthy update stays accepted.
+
+During the first verified stop in a governed Orca update, OS can prune stale sidebar status rows
+from Orca's `last-status.db`. It protects every tab in the final live inventory or the saved local and
+host-partitioned workspace sessions of the known profiles. The reader accepts status schema 202 and
+profile database version 3 with Orca's SQLite authority marker. An unreadable session, unknown schema
+or unverified stop holds the prune.
+Only rows whose worktree paths are beneath `dev` or `worktrees` in the configured owner home can be pruned.
+Before any deletion, OS saves and syncs the original database in the private Orca window evidence.
+The window receipt and operation result give the number removed and the affected worktrees under the
+configured owner home. The regular restart uses Orca's existing restart operation. Any stale rows can
+wait for the next governed update.
+Restore the copy only with Orca proved stopped and the current database, WAL and shared-memory
+sidecars out of the restore path. Use the receipt's backup path and install as j3w1 with mode 0600.
+A partial-copy path is diagnostic evidence only.
+
+How `--only` treats your other tools:
+- **Lookups:** it looks up the newest version of the named tools only. A lookup failing for another
+  tool cannot block or change the update. An agy repair at the reviewed version uses the reviewed
+  tarball directly.
+- **Other npm tools:** every npm tool you did not name stays exactly at the version it runs now. The
+  four share one lock, so one whose launcher runs from outside OS's lock moves into it at that same
+  version, even when OS's tree has the same version. The plan, text and `--json` (`relocked`), lists it
+  ("vercel 63.1.2 kept").
+- **A named npm tool outside the lock:** naming the npm tool that runs from outside OS's lock moves
+  it into the lock even when it is already the newest. The plan reports the move.
+  The JSON report lists that tool as
+  `relinked`. After a run installs the npm lock, every npm launcher must run from it, or
+  verification fails and names the tool.
+- **OM Hermes (`--only hermes`):** the run looks up the newest stable Hermes, builds it side by side and
+  activates it exactly as `--system` does, restarting only Hermes. It runs no Arch upgrade and leaves
+  every other tool alone. Unlike in a full `--system` run, Hermes is what the run is
+  for, so anything that stops it fails the run. That includes a lookup that is blocked, a release that
+  the pristine build checks do not accept, an open Hermes chat, and a failed build or activation. Its own
+  transaction keeps or restores the previous runtime. When Hermes is not running, the new release is
+  staged for `sudo omctl host hermes restart apply`.
+- **Nothing to change:** when every named tool is already the newest and in the lock, the run
+  changes nothing and records `unchanged`. OM Hermes reports "already the newest; nothing
+  changed", never "updated".
+- **An incomplete npm tree:** when OS's current npm tree never finished installing, or its lock does
+  not record its manifest, an `--only` run of an npm tool rebuilds it from a fresh lock: the named tool
+  at its newest, every other npm tool at the version it runs. The plan reports the repair.
+- **Before the install:** OS reads every tool you did not name (claude, junie, agy, node, Oh My Zsh and the
+  npm tools) from its files. One that cannot be read refuses the run before anything changes, because
+  it could not be held unchanged.
+- **After the install:** each of those tools must still have the same identity: the same version, still
+  absent if it was absent, still readable. Any difference is named as a change and fails the run. One
+  that is unchanged but does not run is named as a warning.
+- **Failures:** each run records itself first (`phase: started`), so every exit is its own record:
+  discovery (resolving the npm lock included), preflight (an unfinished Orca update or a tool that
+  cannot be read included), install or verification (`/var/lib/ce-dev/machine-update-status.json`
+  `failed_phase`).
+- **OM Hermes:** discovery for it runs as you in a transient unit with the network, because its
+  planner has neither. The unit is otherwise confined like a coding worker: its own PID namespace, a
+  private terminal, and no capabilities. It reports that boundary from inside, and OS refuses an answer
+  from a unit without it. The answer is accepted only in the exact shape of a plan for that selection:
+  - a selected plan carries a Hermes step only when it names hermes, and then only a current or update
+    step with its pin;
+  - every npm tool you did not name is at the version its launcher runs, as root reads it;
+  - every lock record is a registry tarball with a sha512 integrity, and install scripts come only from
+    the reviewed policy.
+  The plan is rebuilt from those checked values.
+- **OM Hermes's apply:** it runs with no new privileges, so the tools cannot run in its own process.
+  After the install they run in a second confined unit with no network at all. Its answer is the only
+  verification: a selected tool that does not run there, or a unit that cannot start, fails the run.
+  Files never stand in for a run.
+- **OM Hermes's readback:** each `dev.system.maintain` run has its own attempt, and reads back only the
+  record that attempt wrote (`attempt`, `operation`). Otherwise it reports `outcome_unrecorded`, never
+  an older run's verdict. Its success readback keeps the warnings the run recorded.
+
+- **Reboot:** when `host update status` says a new kernel is waiting, reboot when convenient. On
+  dev that ends every Orca session. OS never reboots on its own.
+- **Orca after `--system`:** running sessions keep the tools they loaded; new sessions get the new
+  ones. Restart Orca when nothing runs: `sudo omctl host orca restart apply`, or request the admitted
+  maintenance operation through Director ([ADMIN.md](ADMIN.md#orca-maintenance)).
+
+## Finished-task scratch
+
+**Agents' copies.** `/tmp` is memory. Claude sessions therefore keep their scratchpad on disk, under
+`~/.cache/ce-dev/claude`: each install sets `CLAUDE_CODE_TMPDIR` in the `env` of `~/.local/state/claude/settings.json`
+when it is not set, and keeps another value. A session that runs under an Orca Claude profile does not read that file and
+stays in `/tmp/claude-<uid>`, and so does a session that was already running. `TMPDIR` is not changed, so `mktemp` and tests still use `/tmp`. To go back, a release that no longer
+sets the value is needed, plus removing it from that file; new sessions then use `/tmp` again and nothing is moved.
+
+`ce-root-hygiene` runs every hour and removes a session's scratch, in both places, once the session has ended (its tab is
+closed or its process is gone), nothing in it changed for an hour and no process holds it open; both are checked again
+directly before each removal. A Git copy with changed files, or with commits that no branch or tag of a checkout under
+`~/dev` has, stays, and the service's journal names it. Files that Git ignores, and copies without Git data, are not protected. While one live Claude
+session cannot be identified, no session scratch goes: the round looks again up to 20 times, for about 2.5 minutes, and
+then ends. `/var/lib/ce-dev/scratch-round.json` counts why folders stayed. When a round frees no session scratch, or ends
+early like that, although ten or more old folders stay for no good reason, OS Watch mails one lead once: the lead of the repository whose session holds them,
+with its folder and tab, else the os lead. After Orca starts, a folder last changed
+before that start stays for 24 hours, because its seat may be asleep or still owed; a seat that comes back later keeps
+its conversation, not its scratch. While Orca does not run, its start time cannot be read, or it restarts during the
+round, no more session scratch goes. A reboot empties `/tmp` itself; only the scratch on disk outlives it.
+`omctl host check` warns (`claude-scratch`) when the folder on
+disk passes 20 GiB. OS has no backup or sync of `~/.cache`, so nothing copies the folder elsewhere.
+
+The daily user hygiene removes `~/.cache/ce-dev/tasks/REPO/TASK` once a week when its task has no worktree and no open
+Pod objective. Before that, the lead that owns the repository may remove the folders of its finished tasks by hand, under the
+[cleanup rules](../agents/ROLES.md#completion-and-evidence-led-cleanup), without owner keep/preserve questions.
+Anything unknown or unreadable keeps the folder. A removal never touches evidence, archive, worktrees,
+OS state or tool state.
+
+`/tmp` can run out of file slots (inodes) long before it runs out of space, and then commands and tests
+fail on the whole host. `omctl host check` reports both: `space:/tmp` is WARN at 85% and FAIL at 95%, and
+`inodes:/tmp` is WARN above 85%. `ce-monitor` reads both rows at medium cadence as the incidents
+`dev/disk:/tmp` and `dev/inodes:/tmp`. By hand, use `df -h /tmp` and `df -i /tmp`. A live session's folder
+is never pruned, however many files it holds: the agent deletes its own copies.
+
+Disk space is checked on demand (and at medium monitor cadence) by `omctl host check` at WARN 85%
+and FAIL 95% for `/home`, `/`, `/boot` and `/tmp`. On every sweep, `ce-monitor` reads filesystem identity
+and `statvfs` capacity from the same open directory for `/`, `/home` and `/boot` as the incidents
+`dev/disk:/`, `dev/disk:/home` and `dev/disk:/boot`: independent `/` and `/home` round usage to one
+decimal before checking WARN >= 80% and FAIL >= 95% (so 79.96% warns and 94.96% fails), while a
+distinct `/boot` filesystem compares unrounded for exact WARN >= 80% and FAIL >= 95%. Confirmed
+shared mounts are deduplicated to one primary finding, and current `statvfs` owns every checked
+mount (including `UNKNOWN` for unreadable mounts—never falling back to older or same-sweep
+`host check` rows without current identity). Persisted disk incident state reconciles by filesystem
+identity: a filesystem still observed at another tracked mount keeps its existing incident across
+aliases, split, rejoin and swap without double-notifying, while a fresh replacement filesystem
+starts clean without inheriting pending or open streak or severity fields (opening a separate
+incident and notice when alerting). From those same bounded per-sweep observations (true 24-hour
+maximum window, fenced by boot ID and `/proc/self/mountinfo` mount identity, segmented on capacity
+changes and gaps over 30 minutes, rejecting unknown identity, and never duplicated across shared
+mounts), `ce-monitor` computes a per-mount disk-full forecast (`dev/disk-forecast:<path>`, WARN when
+under 7 days after at least 4 fresh observations spanning at least 1 hour) and publishes both the
+forecast and a daily off-peak space scan to `/run/ce-admin/om/monitor-storage.json` (`root:j3w1`,
+`0640`). The daily scan runs once per China calendar day (03:00–06:00 China time) in an isolated
+low-priority (`nice 19`) owner-credential subprocess with a hard 15 s wall-clock timeout and bounded
+output/entry/inode caps, covering each distinct mount among `/`, `/home`, and `/boot` (shared mounts
+deduplicated and labeled). It traverses fixed mount roots via `O_DIRECTORY|O_NOFOLLOW` dirfds and
+`fstat` (`-x` same-filesystem only), counts allocated 512-byte blocks (`st_blocks * 512`) with
+bounded per-filesystem hardlink inode deduplication (50k multi-link inodes), groups folders to depth
+3 with explicit remainder accounting while preserving owner-readable names (non-UTF-8 bytes safely
+escaped), skips only virtual mounts (`/proc`, `/sys`, `/dev`, `/run`) and Podman storage, collapses
+Orca and agent caches as one total, and marks partial/unreadable/stale/changed-identity coverage
+explicitly (root-only directories are unreadable by the owner credential boundary and counted as
+unreadable; hardlinks beyond the 50k dedupe cap or entries beyond the time/entry/depth caps mark
+partial). There is no separate `dev/disk-pressure` notice; host memory pressure
+(`dev/pressure:memory`, same-condition two-sweep onset, retaining the incident cause and explicit
+active/recovering/unobserved state until four consecutive good sweeps) and its observation blind
+spot (`dev/observed:pressure-memory`) are tracked separately on the monitor sweep and surfaced in
+`/run/ce-admin/om/monitor-findings.json` (see [ADMIN.md](ADMIN.md#monitoring-and-reports)). On each
+5-minute sweep, `ce-monitor` also publishes bounded per-service (`memory_services`, independent
+cgroup v2 `memory.current` frontier totals under `/sys/fs/cgroup` without parent+child
+double-counting, capped at 256 directories, depth 4, 1 s budget, top 16 plus remainder) and per-tool
+(`memory_tools`, reading only `Name` and `VmRSS` from `/proc/<pid>/status`—never `cmdline` or
+`environ`—capped at 2,500 processes, 200 groups, 4 KiB per file, 2 s budget, top 16 plus remainder,
+labeled as summed RSS because shared pages may overlap) memory summaries inside
+`/run/ce-admin/om/monitor-storage.json` with explicit partial/stale/unavailable states and no new
+request-time sampler.
+
+## Activate new Orca settings
+
+A release writes Orca's settings but never restarts it. When `host orca status` says settings are
+waiting:
+
+```bash
+sudo omctl host orca activate apply      # asks DRAINED
+```
+
+The admitted `dev.orca.maintain` restart loads waiting settings through its
+[existing safe-point gate](ADMIN.md#orca-maintenance).
+
+Staged Orca settings waiting for activation are not a failed release; do not activate or restart Orca while
+jobs are live.
+
+## Restart window plan
+
+Record the window name, lead, Director, target versions and checks owed for each issue.
+For each step, record China time, operation ID where applicable, result and evidence location.
+Stop on a failed or uncertain check and record what remains open.
+
+1. **Freeze and take the baseline.** Check that no other maintenance is in progress.
+   Wait for any active gate to finish before opening it. The lead checks that Watch starts
+   are paused, sends the freeze to each coordinator by `run:` address and confirms work has
+   stopped. Save the boot ID, installed versions, policy status, seat report, open objectives,
+   Run holders, terminal inventory and blocking dispatches. Record existing discrepancies.
+   Check which other services share this host before proceeding.
+2. **A1. Activate settings.** The Orca update refuses pending policy. If settings are waiting,
+   the Director first requests `dev.orca.maintain` with action `restart`. Verify Orca is ready,
+   the intended policy is active and the pending marker has cleared before proceeding.
+3. **A2. Update Orca.** Recheck the plan and target version, then request action `update`
+   through the same capability if needed. Verify the running version. For **each** Orca stop,
+   check the census before requesting it and follow [the confirmation rules](#the-confirmation-words).
+   Only j3w1 can give DRAINED for the complete current list. An earlier tap cannot cover a
+   later stop. After each stop compare owed seats, fences and Run holders with the baseline.
+   Count skipped and disconnected tabs without opening them. Recheck the freeze.
+4. **B2. Maintain the system.** The Director requests `dev.release.plan` with empty arguments.
+   Copy `maintenance.plan_digest` from the returned data into the `plan_digest` argument of
+   `dev.system.maintain`. The release digest identifies a different plan. If maintenance
+   planning failed or the plan expired, obtain a fresh plan before requesting confirmation.
+   Verify acceptance, package and kernel versions.
+5. **C1. Reboot.** Repeat the idle census and check for active operations, a release transaction
+   or a package lock. Once clear, the Director requests confirmation for `dev.reboot`.
+6. **C2. Verify and close.** Confirm a new boot ID, the running kernel, Orca, Hermes and relay
+   health. Repeat the seat comparison and each issue's live checks. Record manual interventions
+   separately from automatic recovery. Release only holds owned by this window, notify the
+   coordinators and restore the previous Watch start policy when the lead closes the window.
+
+## Land tool versions
+
+Publishing tool versions is not set up yet. It comes with a pull request in part 6.
+The toolchain report still compares observed versions against reviewed pins.
+### Move dev to Node 26 and Hermes v0.23.6
+
+1. Install the reviewed release on dev. With Node 24 still installed, the kit reports
+   Hermes staging blocked and keeps v0.22.2 running.
+2. From the owner's SSH shell, run `sudo omctl host update apply --system` and type
+   `PACKAGES` after reviewing the plan. In pacman, confirm the exact conflict in which
+   `nodejs` from Arch extra replaces the installed `nodejs-lts-krypton`. The governed package
+   transaction uses pacman's default No for conflict removals. `--yes` does the same, and
+   `--missing` sees the old package's `nodejs` provide as satisfied.
+3. Check the installed `nodejs` package, `/usr/bin/node --version` and the system pnpm.
+   Verify Orca, Claude Code, Codex, pnpm, agy and the browser controller on the updated host.
+4. Request `dev.system.maintain` with `only: [hermes]`. Confirm the plan names v0.23.6 at
+   `a6d60eda2aa6d0bf59189a79647ca8e35600a141`. The Node 24 maintenance plan can leave Hermes blocked
+   even when its package transaction succeeds. After the Hermes-only run, check
+   `sudo omctl host hermes status --json` and confirm `program.pin`, `program.installed` and
+   `program.running` all name that same tag and commit.
+
+To roll back, use the reviewed recovery plan for both the kit pins and the installed runtimes.
+Failed Hermes activation already tries the retained v0.22.2 runtime. Reapplying the kit keeps a
+newer installed Hermes in place, even when the kit pins an older release. After a successful
+activation, returning to v0.22.2 requires reviewed owner recovery that verifies and explicitly
+stages the sealed prior target recorded in the activation journal. Then run
+`sudo omctl host hermes restart apply` to check compatibility, snapshot state and activate that target.
+If v0.22.2 cannot read the newer state, follow
+[Hermes recovery](../agents/HERMES.md#hold-after-a-failed-activation) with the pre-upgrade database snapshot.
+Return to Node 24 through a reviewed owner-interactive pacman transaction that installs the signed
+`nodejs-lts-krypton` 24 package and removes `nodejs` together. Check npm and other dependents in that
+same transaction. Ship reviewed pins for Node 24 and Hermes v0.22.2 at
+`d923a5eb487a17c0a68801bba9ef0f56c81040a8`, and verify package, interpreter and running Hermes
+readback. A kit rollback alone leaves the installed Node package in place.
+
+### Fresh package observations through OS
+
+`dev.release.plan` selects freshly fetched mirror metadata in a separate, protected package cache,
+never by refreshing `/var/lib/pacman/sync`. The approved input binds configuration, installed
+inventory, snapshot hashes and exact transaction names, versions and artifact digests.
+A failed refresh is unavailable, not "up to date" from stale data. Tools-only plans do not inspect
+Arch metadata.
+
+Governed apply uses the accepted sync snapshot inside a private mount namespace, with the real
+installed database and pacman's native transaction lock. The update verifies the approved inputs
+when it prepares the hook. Pacman runs that hook under its lock and aborts before changing installed
+packages if the inputs drifted or the operation was cancelled. Governed apply performs the whole
+approved system upgrade, never just upgrades selected packages against a freshly changed live sync
+database. The ordinary interactive maintenance command retains its full `pacman -Syu` lifecycle.
+
+## When omctl itself is broken
+
+On dev after Docker retirement, use `install.sh` from a reviewed post-retirement release.
+The script verifies and repairs from its own directory, regardless of the checkout selected for
+ordinary updates.
+
+```bash
+sudo bash ~/dev/os/install.sh dev recovery
+sudo omctl host update apply --commit FULL_COMMIT
+```
+
+Recovery reinstalls the kit and reports a pending or unknown controller restart.
+
+Use `install.sh` for fresh-machine bootstrap or to repair a broken omctl. Direct root execution
+of older checkout scripts is outside the supported update and recovery boundary. Those scripts run
+their own code and predate the Docker-free source check.
+
+## Roll back
+
+The dev kit acceptance lane ships with `INSTALL_LANE_ENABLED = False`, separate from the install
+classification switch. Ordinary `host update apply` keeps its existing behavior while disabled:
+no lane verification, baseline, binding or journal. This lane covers dev and the kit only.
+
+Use `sudo omctl host update accept plan --json` for the detailed journal, and
+`sudo omctl host update accept apply --json` to act. The parent `host update accept` uses the
+registry's ordinary plan/apply gate: its bare command shows a generic plan; only the explicit
+`apply` word permits changes. Options may sit before or after that word. Reading the private
+journal requires root too: a non-root plan returns `record_requires_root` before opening the lock.
+Starting new acceptance while the switch is off returns `lane_disabled`; existing recovery and
+settled-result readback remain available.
+With the switch off, a release whose administrator migration changes nothing no longer rewrites
+state.json or republishes pub/status.json.
+
+With the switch on, the lane records a baseline, binds the exact prior kit and runs acceptance.
+Recorded kit-backed unit restarts are reversible. Restoration after a definite acceptance failure
+requires proof that every effect outside the kit is reversible or made no change, as detailed below.
+
+When enabled, a dev release verifies the current kit against its own manifest and captures a
+readable host-check baseline, Hermes health and boundary verdict before promotion. It also records
+the monotonic transaction start with its boot id and the pre-forward `ActiveState` of every
+concrete kit-backed inventory unit, including loaded template instances, within a 128-unit bound.
+Bare template definitions stay in the inventory name match but are never passed to `systemctl show`.
+Every state and timestamp observation has a 10-second timeout. Unreadable pre-forward states hold
+`unit_state_unreadable`; an unreadable boot id holds `boot_id_unreadable`. PREPARE runs
+the Hermes health wait and boundary probe under the apply lock, so that lock remains held during
+both probes. It binds and re-verifies the exact newly retained `rollback/kit-<ns>` prior, then
+records the candidate. Candidate verification failure is
+`candidate_unverifiable`; a mismatched retained prior is `prior_snapshot_missing`. A promotion
+that creates no new retained kit (a skipped step, or a resumed step whose source was already promoted) continues
+normally with snapshot null, restorable false and `no_retained_prior`. Acceptance can still
+complete; a later definite failure holds instead of attempting a restore without that prior.
+If the PREPARE record exceeds 64 KiB, it drops the unit baseline and writes a durable
+`HOLD lane_record_bound` before any forward change.
+An identity-only promotion retains the replaced kit under `rollback/kit-<ns>` with hard-linked
+unchanged source and is restorable.
+
+After the install and the Hermes restart, inspect the plan and apply acceptance. Blocking checks
+are installed integrity, no new host failures, Hermes health and a current boundary verdict. A
+unit already failing in the baseline is not new. A NOT_TESTED row that remains a coverage gap
+under the same id is recorded and does not block; a failure on that baseline gap is unknown,
+including any `unit:*` failure when `failed-units` was a gap. A failing check emitted only by
+the candidate's checker is unknown too: only a check observed on both sides can fail definitely.
+Unit failures compare through the observed `failed-units` row. A new gap, a baseline row missing
+after installation, or a row that was PASS/INFO before and becomes NOT_TESTED is unknown.
+Repeated row ids count as one observed check; the worst level wins, in descending order FAIL,
+DRIFT, WARN, NOT_TESTED, INFO, PASS. Failed units from repeated `failed-units` rows are combined.
+An id already failing in the baseline cannot fail newly again, even when another subject under
+that repeated id starts failing; aggregation compares ids, not individual subjects.
+Malformed reports remain unreadable. The closed nonblocking set is
+`https-egress`, `preview:*` and `edge:*`: their results are recorded, including WARN/NOT_TESTED,
+but do not trigger a kit restore. Other WARN rows remain failures in the baseline comparison.
+A Hermes health ValueError followed by a known inactive or failed service is a definite failure
+only when Hermes was healthy in the baseline. If it was already unhealthy or unknown, that
+failure is unknown. A definite boundary failure likewise counts only when the boundary baseline
+was healthy; an unhealthy, unknown or absent boundary baseline makes that failure unknown.
+Other probe exceptions except process interruptions are unknown, never a pass or a restore.
+
+`COMPLETE` accepts the candidate. A definite failure permits kit-only restoration only when no
+generated configuration or runtime policy changed, the configuration step, the administrator
+migration and the Hermes stage each reported a known no-change, the browser engine was `absent` or
+`current`, the forward transaction performed no maintenance, and every kit-backed unit it restarted
+maps to the installer's unit inventory. A migration that reports any change, warning
+or exception holds `irreversible_effect:admin-migrate`; a missing or unknown effect also holds,
+including an explicitly skipped phase without a known no-change effect. A no-op store migration
+leaves both state.json and pub/status.json untouched, including the public timestamp; history
+trimming and serialization changes count as changes. The lane uses the complete migration effect
+report and records no administrator-store digests in the release record.
+The browser engine holds `irreversible_effect:browser-engine` unless its recorded state is `absent`
+or `current`; an install, failure, missing or unreadable result holds.
+Hermes holds `irreversible_effect:hermes` unless its stage state is `current` and the managed-config
+writer explicitly reports no byte change; a missing, unreadable or incomplete result holds.
+The real `reconcile-config` phase performs writes without a complete change report, even when the
+plan lists no `GENERATED_CONFIG` changes.
+It therefore holds `irreversible_effect:reconcile-config`, and a dev restore stays unreachable until
+`reconcile_config` reports its own writes.
+After a restore, the machine lock names the candidate's kit version until the next release.
+Maintenance (`--system`, `--orca`, `--all` or `--missing`) holds `irreversible_effect:maintenance`.
+For `--missing`, the enabled lane records maintenance intent before attempting package/tool
+installation; a failed or unanswered attempt also prevents kit-only restoration.
+Recorded kit-unit restarts no longer block restoration when they can be mapped through the
+installer's rendered unit inventory, including template instances. An unreadable or unmappable
+restart inventory still holds `irreversible_effect:units`. Pending browser restart advice is not
+an actual restart. `orca-serve.service` is outside this inventory and the lane never restarts it;
+Orca maintenance owns that lifecycle.
+The certificate guard's actual restart is recorded separately from a no-op configuration migration.
+
+An eligible restore performs one atomic exchange. The exact prior becomes the live kit and the
+failed kit stays at the bound `rollback/kit-<ns>` path; neither kit is renamed afterward. If the
+exchange is unavailable or refused, including across filesystems, nothing moves and the lane
+settles `HOLD atomic_exchange_unavailable`. There is no two-rename fallback. The parent releases
+the transaction lock and replaces itself with the recorded retained-runner command, so lazy
+imports after the exchange use forward code rather than mixing it with the prior kit.
+Before the exchange, the lane renders the installer inventory once. It combines the forward
+transaction's actual relay, browser and phase restart receipts with units whose
+`ExecMainStartTimestampMonotonic` is later than the recorded transaction start. A changed boot
+id counts every observed unit as started later; an unreadable start time or boot id holds
+`unit_start_unreadable` or `boot_id_unreadable` before anything moves. Automatically restarted
+display units appear in the same receipts. A failed activation records which units started.
+`orca-serve.service` remains outside the inventory.
+
+Only that combined list is classed against the pre-forward states. A unit that was active gets
+`systemctl restart`; a unit that was failed or inactive is left alone and named, with its state,
+in `left_as_before` only after a current `ActiveState` read confirms its pre-forward state; a change
+holds `unit_state_changed` before the exchange, and an unreadable state holds `unit_state_unreadable`.
+An active unit in neither the receipts nor the observed later starts is
+left alone too. Missing or unreadable pre-forward state holds `unit_state_unreadable`. Every
+name to restart must satisfy the systemd unit-name grammar and match an inventory unit or an
+instance of an inventory template; a bare template or bad name holds `unit_name_invalid` before
+the exchange. The intent also reserves the encoded record's maximum size after unit progress,
+re-acceptance verdicts and settlement. Optional re-acceptance host-summary fields are omitted,
+with `summary_omitted` recorded, only if the full report would exceed that reservation; all four
+verdicts and their details remain. If the reservation cannot fit 64 KiB it holds
+`lane_record_bound` before the exchange, retaining enough room for every later units checkpoint
+and settlement.
+
+An `Accept=yes` per-connection instance loaded after PREPARE holds `unit_state_unreadable`
+because it has no pre-forward state to classify safely.
+A restore can therefore wait for quiet broker traffic.
+
+After reconciling aliases and before re-acceptance, the retained runner's `units` step runs
+`systemctl restart` once per stored unit with the forward relay's shared 90-second timeout. It
+uses the stored list, without rendering the restored kit's inventory. Each unit's intent and
+result are journaled with the closed progress states `running`, `done` and `failed`; an
+interruption resumes at the first unit not recorded done, repeating an unfinished restart. An
+empty list skips the step. Immediately after each restart, one combined read records `ActiveState`,
+`SubState`, `NRestarts` and `ExecMainStartTimestampMonotonic` durably beside that unit's done result.
+After all restarts, one fixed 16-second settle delay exceeds the kit's largest `RestartSec` (15 seconds),
+then one combined read per restarted unit checks the same four properties before re-acceptance.
+Each read has a 10-second timeout; both must report active/running, with the restart count and main
+start time unchanged across the delay. An unreadable or changed value names that unit as failed in
+`unit_progress` and settles `FAILED restore_failed`; recovery reuses the durable observations for
+units already done and performs the same single delay and readback.
+A restart's nonzero exit, timeout or error does the same, with the exact prior live and the
+record readback only; nothing retries in a loop, and later restarts and re-acceptance do not run.
+
+The root-only (0600) `/var/lib/ce-dev/release-lane.json` is limited to 65,536 bytes. It contains
+identities, digests, paths, statuses and short reason codes, not probe output or environments.
+Reasons/details and row ids are bounded at 160 characters. Observed blocking row ids have their
+own limit of 160 distinct ids, reserving room for failure data and both acceptance reports. The
+encoded record, including JSON escapes, must still fit 65,536 bytes. Baseline failure, coverage
+and excluded identities together retain
+the separate limit of 128, including at most 32 non-PASS excluded ids. Excluded PASS results are
+stored as a count and do not consume either identity bound; the host report itself remains limited
+to 2,048 rows. Earlier settled records are retained under `rollback/release-lane-<transaction-id>.json`.
+Rollback retention preserves the journals and the kits they reference.
+
+An interrupted restore records intent before each step. The plan reports `restore_intent_recorded`
+before the exchange and `restored_unaccepted` after it, using the recorded directory identities
+if the exchange outpaced its journal update. Text and JSON plans print the recorded command:
+
+```bash
+sudo python3 -I /var/lib/ce-dev/rollback/kit-<ns>/lib/ce_release_lane.py recover --transaction <id>
+```
+
+The retained runner prints text by default and JSON with `--json`; its exit code is 0 only for
+`COMPLETE`, including when `accept apply` hands off to it. A restored failed install exits 1.
+
+Recovery requires root, a readable 0600 journal naming this exact transaction and kit path, and
+verification against the runner digest recorded there before the exchange. A kit's own digest
+assertion cannot authorize it. Only a definite mismatch settles `FAILED recovery_runner_unverified`.
+An unreadable state observation returns `recovery_state_unreadable`, and an unreadable runner
+returns `recovery_runner_unreadable`, without rewriting the record. A pre-exchange or other active
+state is refused without effects. Recovery reconciles command aliases to the prior, removes
+a managed alias that the prior does not provide, finishes the stored unit restarts, rechecks the
+same baseline and records the final outcome. It cannot start a restore, exchange, rename, move or
+install a kit.
+Likewise, `accept apply` or the restore's initial observation returns `restore_state_unreadable`
+without writing its RESTORE journal on a transient read error; fix the read problem and retry.
+A loadable but malformed RESTORE journal, such as one missing `restore.failed_path`, can keep
+returning `restore_state_unreadable` on every retry and continue blocking new updates. Repeating
+the command cannot repair missing fields; use the manual journal procedure below.
+
+Passing re-acceptance settles `FAILED_RESTORED`: the install failed, with the exact prior restored.
+A post-exchange error or failed/unknown re-acceptance settles `FAILED restore_failed`. Settled
+COMPLETE, FAILED_RESTORED, FAILED and HOLD records are readback only: repeated apply returns
+`already_settled`. An active RESTORE journal is never automatically settled by a new update.
+A readable PREPARE/FORWARD/ACCEPT journal whose release transaction failed, was interrupted,
+was superseded or is unreadable can settle `HOLD transaction_unknown`, then be archived before
+a new update. This check runs before replacing the old release record. A still-complete transaction
+awaiting acceptance, an active restore or an unreadable lane journal returns `previous_lane_unsettled`;
+inspect it rather than deleting the journal to bypass the refusal.
+
+For an unreadable lane journal or a persistent malformed-RESTORE refusal, j3w1 follows these
+steps without deleting the journal or inventing missing identity fields:
+
+1. Inspect the journal's type, ownership and mode:
+
+   ```bash
+   sudo stat --format='%F %U:%G %a %s' /var/lib/ce-dev/release-lane.json
+   ```
+
+   If it is a regular file with only incorrect ownership or mode, repair those and read the plan
+   again. Do not apply this repair to a symlink or another file type.
+
+   ```bash
+   sudo chown root:root /var/lib/ce-dev/release-lane.json
+   sudo chmod 0600 /var/lib/ce-dev/release-lane.json
+   sudo omctl host update accept plan --json
+   ```
+
+   If the repaired journal is readable and complete, follow its plan. The recorded retained-runner
+   command can finish an observed post-exchange restore; it cannot run against an unreadable
+   journal (`recovery_record_unreadable`). No move aside is needed after successful repair/recovery.
+2. If the journal still cannot be used, inspect its readable bytes as root, the release record
+   `/var/lib/ce-dev/release-update-status.json`, the installed kit and the retained kits under
+   `/var/lib/ce-dev/rollback`. A malformed RESTORE may have stopped before or after the exchange;
+   do not infer which kit is live from its step alone. Resolve that manually from the kits' release
+   identities and manifests. Cross-check the lane journal's transaction id against the release
+   record's id, and its prior/candidate identities against the installed and retained kits before
+   using its recorded recovery command. If the live kit or command aliases cannot be established
+   safely, use
+   [the control-plane repair procedure](#when-omctl-itself-is-broken) from a separately reviewed,
+   valid release checkout: `sudo bash ~/dev/os/install.sh dev recovery`. That repair
+   verifies and reinstalls the selected source and aliases without reading the lane journal;
+   retain both kits and resolve any runtime effects separately. Do not run the ordinary update yet.
+3. Confirm `sudo omctl host update integrity` succeeds. Only after the live kit and any
+   interrupted restore are manually resolved, retain the unusable journal with this dated move,
+   then retry the update. Confirm the move actually happened: `--no-clobber` never overwrites an
+   existing retained journal. This manual action establishes neither acceptance nor an automatic
+   restore result for the damaged journal.
+
+   ```bash
+   sudo mv --no-clobber /var/lib/ce-dev/release-lane.json /var/lib/ce-dev/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json
+   ```
+
+The accepted limits of this slice are explicit:
+
+- The unchanged installer promotion still uses two renames. A crash between them can leave the live
+  kit absent, or the prior at `/usr/local/lib/.ce-dev-old-<ns>` before it reaches rollback. The lane's
+  atomic restore does not repair that pre-existing forward-promotion window; use the existing repair
+  procedure when needed.
+- Directory device/inode recovery assumes the documented ext4 single-root layout and stable device
+  identities across boots; filesystems with unstable device ids are not certified here.
+- Integrity includes managed-configuration drift. A kit restore cannot repair it, and failed
+  re-acceptance ends `FAILED restore_failed`.
+- Candidate source damage ends `FAILED recovery_runner_unverified` with the exact prior live
+  but unaccepted and aliases unreconciled, because recovery must not trust damaged candidate code.
+- `HOLD acceptance_unknown` is terminal even for a transient health gap. This differs from a read-only
+  recovery-observation refusal, which leaves its active journal available for later readback.
+- Archived lane records and their referenced kits are kept without a count limit.
+- On a dev host with OM Browser set up, every update restarts `ce-browser-cert-window.service`;
+  after integrity verification, the release checks a running `ce-telegram-relay.service` against
+  the installed launcher, kit imports and unit bytes recorded at startup for its current invocation.
+  Before promoting the kit, the release records the installed input digest. The configuration step
+  writes the unit and completes `daemon-reload` before the release checks the digest again. When bytes
+  differ or the earlier digest is unknown, the release records a boot ID and monotonic cutoff after
+  reconciliation. A matching receipt from a main process systemd spawned before or during that interval
+  can still describe newer bytes than the code or unit profile that started it. Systemd reports the loaded
+  fragment path and records `ExecMainStartTimestampMonotonic` for the `Type=simple` process before the fork
+  and preserves that timestamp across a manager reload. The release carries the digest or cutoff across
+  interrupted runs. Byte-identical rewrites of the managed inputs leave the cutoff unchanged. This
+  assumes the release transaction owns the kit and
+  managed unit writes during installation. Systemd must report the expected fragment, an up-to-date
+  manager and no unit overrides for the readback to qualify.
+
+  A running relay with changed inputs or no receipt gets one `try-restart`. A preflight that could
+  not verify the installed inputs or loaded fragment leaves a warning when the relay's start time
+  falls before the cutoff and the release has no evidence of a change.
+  A stopped relay stays stopped. The release reports a restart only after it sees a new invocation with
+  a matching receipt. If that proof has yet to appear after one short grace period, the release reports
+  a pending warning. With the checkout still at the same reviewed commit, run
+  `sudo omctl host update apply --no-pull` again. Even when the kit is already installed, apply
+  compares the current invocation's startup receipt with the installed digest and retries
+  `try-restart` if the old invocation still needs it. An invocation with verified current inputs
+  is left running, and a stopped relay stays stopped. Unreadable inputs, invalid initial evidence or a failed
+  request leave a warning with the restart command. The journaled units step can restore both kit-backed
+  units, and the release records that a relay restart may have occurred before asking systemd to do it.
+  Every dev release also runs admin-migrate; a known no-change report satisfies that phase's
+  prerequisite, while a change, warning or unknown effect holds `irreversible_effect:admin-migrate`.
+
+- **The kit** is saved under `/var/lib/ce-dev/rollback/` at promotion.
+- **Generated files** replaced or removed after `REPLACE` are saved there too.
+- **Retention.** Dev keeps the installed release, one previous `kit-*` snapshot, and the newest
+  entry per other rollback kind (`nginx`, `managed` per path, `orca`, `orca-profile`, `dns`,
+  `pod-policy`, `project-names`), with no age floor, while preserving anything held by a live
+  transaction or recovery journal. A hold preserves uncertain entries. The
+  periodic root hygiene service handles the package cache and `/tmp` pruning (with complete root
+  `/proc` open-file visibility for `j3w1`-owned items >24 h, removing ended Claude sessions' scratch as
+  [Finished-task scratch](#finished-task-scratch) says, and capping `node-compile-cache` at 512 MiB and
+  20,000 files) every hour, and the daily user
+  hygiene service handles user caches plus weekly cache pruning (npm, pnpm, unused Playwright
+  browsers, stale `*-validation.*` dirs, closed task scratch) while the full-gate lock is free and
+  no browser test runs.
+- **Orca:** its updater keeps its own backups and restores them on failure. To undo the trusted-owner
+  policy migration to 4.6.5, use an owner SSH shell outside Orca: drain work, run
+  `sudo omctl host orca stop apply`, then, as yourself, put the clean, unused canonical
+  checkout at the previous reviewed full commit with
+  `git -C ~/dev/os switch --detach PREVIOUS_REVIEWED_FULL_COMMIT`. Reinstall with
+  `sudo omctl host update apply --no-pull --commit PREVIOUS_REVIEWED_FULL_COMMIT`, run
+  `sudo omctl host orca start apply`, then return the checkout with
+  `git -C ~/dev/os switch main`; that installs nothing. Before reinstalling, the retired
+  PTY state at `/run/ce-owner-pts/orca-serve.service` must be absent, and `~/.local/bin` symlinks must resolve
+  under `/usr` or the owner's HOME. Follow [the inspection and cleanup steps](../agents/ORCA.md#activate-and-roll-back-the-trust-migration).
+  The old release refuses to stage its confined policy over a running trusted NNP=0 process.
+  The policy stage keeps removed drop-ins under `/var/lib/ce-dev/rollback/orca-*`;
+  owner tool and login state stays in place.
+- **OM Hermes:** releases stay in `/opt/ce-hermes/releases`, and a failed activation rolls back by
+  itself.
+
+## Optional login neighbour
+
+The Password Manager can serve one separately installed controller for logins.
+Without `/etc/ce-dev/neighbour.json` there is no neighbour. Only root may own and read
+this file (root group, mode `0600`). Use the controller's exact system cgroup without
+the `0::` prefix. List its controller, desk and any related units with one common
+service prefix. Never use `ce-` or `om-` for the neighbour.
+
+```json
+{"unit":"example-controller.service","cgroup":"/example.slice/example-controller.service","units":["example-controller.service","example-desk.service"]}
+```
+
+Missing or malformed entries grant no access. The broker checks the peer's UID,
+NoNewPrivileges and exact cgroup and pins the process. The neighbour cannot claim
+the owner's UI, read passwords for display, change Defaults or open certificate windows.
+
+## Release verification
+
+Start the release PR body with `## ELI5` (what this release brings, in plain words),
+following [records, questions and results](../agents/ROLES.md#records-questions-and-results).
+
+Use the reviewed source and its exact commit. Never infer acceptance from a prepared archive,
+a successful build or an earlier installation. Verify the installed release and service state
+before recording success. Keep incomplete attempts available for diagnosis.
+
+Send the release notice after verification with `omctl tasks result ID TEXT --html --post-kind release_notice`.
+Follow the [release notice format](../agents/HERMES.md#release-notice).
+
+### Delivery routing
+
+The lead decides routing per this standard.
+
+**Route by coupling, not by theme:**
+
+1. Shared files or tight coupling → one coordinator, sliced.
+2. Behaviour-preserving cleanup → waves, always with cross-provider review.
+3. Independent issues → parallel single coordinators.
+4. SEALs → a PES wave with a file-overlap map, which decides rule 1 or rule 3 per PES.
+
+**Rules for any batch:**
+
+- Start from heads with no open findings.
+- Group by shared files, and plan slices that are truly independent.
+- The slice is the unit of review, cap, ship and close. A ready slice never waits for its siblings.
+- The ledger closes after its members, never before.
+- A member closes on install plus a live check wherever mocks can't show the behaviour. Its Pod job ends at the
+  release; the live check stays as a [box on the issue](../agents/ROLES.md#completion-and-evidence-led-cleanup).
+- Routes are fixed at open.
+- Use smaller slices for the seat-lifecycle files (`ce_coordinator_launch`, `ce_roles_thin`, `ce_orca_resume`, `ce_monitor`).
+- Other lanes never pause: priority orders slots only.
+- Review rounds and cap cards stay; passed work keeps its pass.
+- The ledger is one issue with a member table: prior fails, slice, status, release, live check.

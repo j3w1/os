@@ -1,0 +1,1071 @@
+{
+ "leads_after_a_bring_back": [
+  {
+   "incarnation": "00000002-1304-4000-8000-000000000000",
+   "provider_session": "00000004-1304-4000-8000-000000000000",
+   "requested_provider_session": "00000004-1304-4000-8000-000000000000",
+   "run": "run_000000000001",
+   "run_generation": 12,
+   "runtime_history": [
+    {
+     "kind": "pending_abandoned",
+     "reason": "orca_runtime_gone"
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "00000008-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-2",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000000b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-3",
+      "worktree": "WORKTREE"
+     },
+     "kind": "reestablish",
+     "previous": {
+      "incarnation": "00000008-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-2",
+      "worktree": "WORKTREE"
+     },
+     "reason": "replaced_missing_run"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000000b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-3",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "0000000f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-4",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000011-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-5",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000014-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-6",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-7",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000011-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-5",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-8",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-7",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-9",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-8",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-9",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    },
+    {
+     "kind": "switch",
+     "prior": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-10",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "00000020-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-12",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    }
+   ],
+   "session_observation": {
+    "id": "00000004-1304-4000-8000-000000000000",
+    "incarnation": "0000001f-1304-4000-8000-000000000000",
+    "source": "provider_process",
+    "terminal": "term_made-up-11"
+   },
+   "session_reuse": {
+    "mode": "resumed",
+    "session": "00000004-1304-4000-8000-000000000000"
+   },
+   "terminal": "term_made-up-13"
+  },
+  {
+   "incarnation": "00000003-1304-4000-8000-000000000000",
+   "provider_session": "00000005-1304-4000-8000-000000000000",
+   "requested_provider_session": "00000005-1304-4000-8000-000000000000",
+   "run": "run_000000000001",
+   "run_generation": 20,
+   "runtime_history": [
+    {
+     "current": {
+      "incarnation": "00000007-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000000a-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-12",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "current": {
+      "incarnation": "0000000c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-13",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "prior": {
+      "incarnation": "00000007-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000000c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-13",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000000e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-14",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "prior": {
+      "incarnation": "0000000e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-14",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000000e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-14",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "00000011-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-15",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000013-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-16",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-17",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-18",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000013-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-16",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001a-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-19",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-18",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-20",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "0000001a-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-19",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-20",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    },
+    {
+     "current": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-21",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-21",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "switch",
+     "prior": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-21",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000020-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-22",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "00000020-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-22",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "00000020-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-22",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    }
+   ],
+   "session_observation": {
+    "id": "00000005-1304-4000-8000-000000000000",
+    "incarnation": "00000020-1304-4000-8000-000000000000",
+    "source": "provider_process",
+    "terminal": "term_made-up-22"
+   },
+   "session_reuse": {
+    "mode": "resumed",
+    "session": "00000005-1304-4000-8000-000000000000"
+   },
+   "terminal": "term_made-up-23"
+  },
+  {
+   "incarnation": "00000003-1304-4000-8000-000000000000",
+   "provider_session": "00000005-1304-4000-8000-000000000000",
+   "requested_provider_session": "00000005-1304-4000-8000-000000000000",
+   "run": "run_000000000001",
+   "run_generation": 68,
+   "runtime_history": [
+    {
+     "kind": "pending_abandoned",
+     "reason": "orca_runtime_gone"
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "00000009-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-24",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000000c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-25",
+      "worktree": "WORKTREE"
+     },
+     "kind": "reestablish",
+     "previous": {
+      "incarnation": "00000009-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-24",
+      "worktree": "WORKTREE"
+     },
+     "reason": "replaced_missing_run"
+    },
+    {
+     "kind": "park",
+     "prior": {
+      "incarnation": "0000000c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-25",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000010-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-26",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "0000000c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-25",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "00000010-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-26",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "00000010-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-26",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000012-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-27",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000014-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-28",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-29",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000012-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-27",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-30",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-29",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001a-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-31",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-30",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001a-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-31",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    },
+    {
+     "current": {
+      "incarnation": "0000001c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-32",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000001c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-32",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "switch",
+     "prior": {
+      "incarnation": "0000001c-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-32",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-33",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-33",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-33",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    }
+   ],
+   "session_observation": {
+    "id": "00000005-1304-4000-8000-000000000000",
+    "incarnation": "0000001e-1304-4000-8000-000000000000",
+    "source": "provider_process",
+    "terminal": "term_made-up-33"
+   },
+   "session_reuse": {
+    "mode": "resumed",
+    "session": "00000005-1304-4000-8000-000000000000"
+   },
+   "terminal": "term_made-up-34"
+  },
+  {
+   "incarnation": "00000003-1304-4000-8000-000000000000",
+   "provider_session": "00000005-1304-4000-8000-000000000000",
+   "requested_provider_session": "00000005-1304-4000-8000-000000000000",
+   "run": "run_000000000001",
+   "run_generation": 11,
+   "runtime_history": [
+    {
+     "kind": "pending_abandoned",
+     "reason": "orca_runtime_gone"
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "00000008-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-3",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000000b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-4",
+      "worktree": "WORKTREE"
+     },
+     "kind": "reestablish",
+     "previous": {
+      "incarnation": "00000008-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000002",
+      "terminal": "term_made-up-3",
+      "worktree": "WORKTREE"
+     },
+     "reason": "replaced_missing_run"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000000b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-4",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "retire",
+     "prior": {
+      "incarnation": "0000000f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-5",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000011-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-6",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000014-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-7",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-8",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000011-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-6",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-9",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000016-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-8",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-10",
+      "worktree": "WORKTREE"
+     },
+     "kind": "adopt-this-tab",
+     "previous": {
+      "incarnation": "00000018-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-9",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001b-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-10",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    },
+    {
+     "kind": "switch",
+     "prior": {
+      "incarnation": "0000001e-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-11",
+      "worktree": "WORKTREE"
+     }
+    },
+    {
+     "current": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-12",
+      "worktree": "WORKTREE"
+     },
+     "kind": "rebind",
+     "previous": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-12",
+      "worktree": "WORKTREE"
+     },
+     "reason": "retained_provider_session"
+    },
+    {
+     "kind": "bring-back",
+     "prior": {
+      "incarnation": "0000001f-1304-4000-8000-000000000000",
+      "project": "LEAD",
+      "role": "lead",
+      "run": "run_000000000001",
+      "terminal": "term_made-up-12",
+      "worktree": "WORKTREE"
+     },
+     "reason": "vanished_pane_resumed"
+    }
+   ],
+   "session_observation": {
+    "id": "00000005-1304-4000-8000-000000000000",
+    "incarnation": "0000001f-1304-4000-8000-000000000000",
+    "source": "provider_process",
+    "terminal": "term_made-up-12"
+   },
+   "session_reuse": {
+    "mode": "resumed",
+    "session": "00000005-1304-4000-8000-000000000000"
+   },
+   "terminal": "term_made-up-13"
+  }
+ ],
+ "sleeping_in_list": {
+  "branch": "invented-branch",
+  "connected": false,
+  "executionHostId": "local",
+  "handle": "invented-handle",
+  "incarnationId": null,
+  "lastOutputAt": null,
+  "leafId": "invented-leafId",
+  "orphaned": false,
+  "preview": "",
+  "ptyId": null,
+  "tabId": "invented-tabId",
+  "title": "invented-title",
+  "verdict": "exited",
+  "worktreeId": "invented-worktreeId",
+  "worktreePath": "invented-worktreePath",
+  "writable": false
+ },
+ "sleeping_in_show": {
+  "branch": "invented-branch",
+  "connected": false,
+  "executionHostId": "local",
+  "handle": "invented-handle",
+  "incarnationId": null,
+  "lastOutputAt": null,
+  "leafId": "invented-leafId",
+  "orphaned": false,
+  "paneRuntimeId": -1,
+  "preview": "",
+  "ptyId": null,
+  "rendererGraphEpoch": 0,
+  "tabId": "invented-tabId",
+  "title": "invented-title",
+  "verdict": "unverifiable",
+  "worktreeId": "invented-worktreeId",
+  "worktreePath": "invented-worktreePath",
+  "writable": false
+ },
+ "worker_of_the_old_orca": {
+  "agentTerminalHandle": "invented-agentTerminalHandle",
+  "coordinatedFrom": null,
+  "dispatchId": "invented-dispatchId",
+  "dispatchStatus": "dispatched",
+  "projection": {
+   "attention": {
+    "categories": [
+     "invented-categories"
+    ],
+    "requiresAction": true
+   },
+   "dispatchId": "invented-dispatchId",
+   "evidence": {
+    "durable": true,
+    "lastObservedAt": null,
+    "liveStatus": "unavailable"
+   },
+   "host": {
+    "id": "invented-id",
+    "kind": "local"
+   },
+   "id": "invented-id",
+   "liveness": {
+    "reason": "missing_status",
+    "verdict": "unverifiable"
+   },
+   "nextAction": {
+    "argv": [],
+    "kind": "none"
+   },
+   "outcome": "invented-outcome",
+   "parent": null,
+   "provider": null,
+   "resource": {
+    "state": "invented-state"
+   },
+   "role": "invented-role",
+   "runId": "invented-runId",
+   "stage": {
+    "activity": "invented-activity",
+    "detail": "invented-detail",
+    "dispatch": "invented-dispatch",
+    "worker": "invented-worker"
+   },
+   "taskId": "invented-taskId",
+   "workspace": {
+    "id": "invented-id",
+    "kind": "folder_or_worktree"
+   }
+  },
+  "resource": {
+   "archive": {
+    "source": null,
+    "status": null
+   },
+   "autoReleaseAt": null,
+   "endpointId": "invented-endpointId",
+   "endpointIncarnation": "invented-endpointIncarnation",
+   "id": "invented-id",
+   "lastRecoveryAt": null,
+   "originDispatchId": "invented-originDispatchId",
+   "ownerDispatchId": "invented-ownerDispatchId",
+   "ownershipState": "owned",
+   "priorOwnerDispatchIds": [],
+   "recoveryAttemptCount": 0,
+   "releaseCompletedAt": null,
+   "releaseError": null,
+   "releaseRequestedAt": null,
+   "releaseState": "not_requested",
+   "retainedReason": null,
+   "terminalHandle": "invented-terminalHandle",
+   "worktreeId": "invented-worktreeId"
+  },
+  "runId": "invented-runId",
+  "taskId": "invented-taskId",
+  "terminalState": "active",
+  "workerState": "ready"
+ }
+}

@@ -1,0 +1,89 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "objective_continued",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 1,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "executor": "coordinator",
+    "id": "implement",
+    "state": "active"
+   }
+  ],
+  "revision": 2,
+  "seq": 4
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "readiness": {
+  "acts_next": "successor",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "__HANDLE__",
+   "liveness": "not_read",
+   "run": "__RUN__",
+   "runs": [
+    "__RUN__"
+   ],
+   "runtime": "rt-1"
+  },
+  "coordinator_needed": false,
+  "finalization": null,
+  "reason": {
+   "succession_state": "successor_open",
+   "successor": "pod-fix-d8-successor"
+  },
+  "state": "continued",
+  "summary": "Continued by successor objective pod-fix-d8-successor (successor open); read that objective, as this record accepts no writes."
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed",
+ "succession": {
+  "continued_by": "pod-fix-d8-successor",
+  "state": "successor_open"
+ },
+ "successor_claim": {
+  "condition": "predecessor_claimed",
+  "facts": {
+   "ambiguity": [],
+   "predecessor": "__OBJECTIVE__",
+   "predecessor_owner": "__HANDLE__",
+   "runs": [
+    "__RUN__"
+   ]
+  },
+  "message": "Successor objective pod-fix-d8-successor already continues it.",
+  "next_action": "Resolve the named condition before a successor claims it.",
+  "status": "claim_unavailable"
+ }
+}

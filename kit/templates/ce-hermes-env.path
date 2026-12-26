@@ -1,0 +1,11 @@
+[Unit]
+Description=OM Hermes: render the protected .env when user.env changes (managed by omctl)
+# Shipped inactive: the owner's administrator activation enables it (docs/agents/HERMES.md).
+
+[Path]
+# Written when the file is closed after writing, created, replaced or removed.
+PathChanged=/home/ce-hermes/.hermes/user.env
+Unit=ce-hermes-env.service
+
+[Install]
+WantedBy=paths.target

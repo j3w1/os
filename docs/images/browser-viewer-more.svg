@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" width="800" height="450" viewBox="0 0 800 450" role="img" aria-label="Wireframe: OM Browser revealed bar and More menu above a request">
+  <rect x="1" y="1" width="798" height="448" fill="#fff" stroke="#555"/>
+  <text x="180" y="290" font-size="20">Synthetic remote desktop</text>
+  <rect x="1" y="1" width="798" height="76" fill="#fff" stroke="#555"/>
+  <text x="16" y="25" font-size="16">Work · Browser · Phone   You control</text>
+  <text x="300" y="57" font-size="16">Resume agents   Hold control   Stop agents   Passwords   Pin   ⋯</text>
+  <text x="16" y="57" font-size="16">Browser free</text>
+  <rect x="350" y="85" width="438" height="105" fill="#fff" stroke="#aaa"/>
+  <text x="364" y="112" font-size="15">Fixture agent wants the browser</text>
+  <text x="364" y="146" font-size="15">Let it   Not now   In 1 minute</text>
+  <rect x="590" y="77" width="198" height="245" fill="#fff" stroke="#555"/>
+  <text x="606" y="105" font-size="16">Reconnect</text>
+  <text x="606" y="137" font-size="16">Actual size / Fit</text>
+  <text x="606" y="169" font-size="16">Full screen</text>
+  <text x="606" y="201" font-size="16">Keyboard (touch)</text>
+  <text x="606" y="233" font-size="16">Files</text>
+  <text x="606" y="265" font-size="16">Connection details</text>
+  <text x="606" y="297" font-size="16">Control help</text>
+  <text x="16" y="401" font-size="14">Wireframe · More above the request · synthetic labels only</text>
+</svg>

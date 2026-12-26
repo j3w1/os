@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew @I_TEMPLATE_TITLE@'s private viewer certificates daily (managed by omctl)
+
+[Timer]
+# Away from ce-edge's wildcard renewal at 04:00; its TLS lock still serializes every DNS write.
+OnCalendar=*-*-* 13:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+# Installed by browser setup, enabled only by viewer enable in name mode.
+WantedBy=timers.target

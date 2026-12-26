@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if ! /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); from ce_orca_update import startup_guard; startup_guard()'; then
+  exit 3 # RestartPreventExitStatus: explicit recovery, never an automatic retry loop.
+fi
+[[ $EUID != 0 ]] || { echo 'Orca must not run as root.' >&2; exit 1; }
+for _ in $(seq 1 30); do
+  TS=$(tailscale ip -4 2>/dev/null | head -n1 || true)
+  [[ $TS =~ ^100\. ]] && break
+  sleep 2
+done
+[[ ${TS:-} =~ ^100\. ]] || { echo 'No Tailscale IP; refusing localhost/public advertisement.' >&2; exit 1; }
+args=(serve --json --port 6768 --pairing-address "$TS")
+[[ ${CE_ORCA_MOBILE_PAIRING:-0} == 1 ]] && args+=(--mobile-pairing)
+# One clipboard adapter, no tool copies or launcher bind. Native Orca launch prep
+# still invokes `command codex`; the adapter resolves the owner's current tool.
+export PATH="/usr/local/lib/ce-dev/orca-terminal:$PATH"
+if [ -n "${BASH_ENV:-}" ] && [ "${BASH_ENV}" != "/usr/local/lib/ce-dev/templates/orca-bash-env.sh" ]; then
+  export CE_SEND_GUARD_ORIG_BASH_ENV="${BASH_ENV}"
+fi
+export BASH_ENV="/usr/local/lib/ce-dev/templates/orca-bash-env.sh"
+# Keep orphan reaping (stablyai/orca#28147) and signal forwarding. Without a
+# private PID namespace catatonit acts as a subreaper in the host namespace.
+init=()
+[[ -x /usr/bin/catatonit ]] && init=(/usr/bin/catatonit --)
+if ! /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); from ce_stage_d import assert_no_hold; assert_no_hold("orca.start")'; then
+  exit 3 # RestartPreventExitStatus: explicit recovery, never an automatic retry loop.
+fi
+exec "${init[@]}" /opt/orca/current/AppRun "${args[@]}"

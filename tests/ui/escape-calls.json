@@ -1,0 +1,1268 @@
+{
+ "note": "One real call of every exported helper, recorded from the v3.2.1 deck (the call with the most arguments), and one Agent Map sample. Used by escape-check.mjs. { \"__raw\": html } is markup a caller passed as raw(html).",
+ "helpers": {
+  "badge": [
+   "ok",
+   "healthy"
+  ],
+  "barChart": [
+   {
+    "id": "shipped14d",
+    "caption": "Shipped per day, last 14 days",
+    "colHead": "day",
+    "ticks": [
+     0,
+     2,
+     4,
+     6,
+     8
+    ],
+    "gut": 76,
+    "gutN": 62,
+    "withTable": true,
+    "busy": "",
+    "cols": [
+     {
+      "label": "20",
+      "full": "Nov 20",
+      "today": false
+     },
+     {
+      "label": "21",
+      "full": "Nov 21",
+      "today": false
+     },
+     {
+      "label": "22",
+      "full": "Nov 22",
+      "today": false
+     },
+     {
+      "label": "23",
+      "full": "Nov 23",
+      "today": false
+     },
+     {
+      "label": "24",
+      "full": "Nov 24",
+      "today": false
+     },
+     {
+      "label": "25",
+      "full": "Nov 25",
+      "today": false
+     }
+    ],
+    "series": [
+     {
+      "name": "train",
+      "cls": "s1"
+     },
+     {
+      "name": "shipped",
+      "cls": "s2"
+     }
+    ],
+    "stack": [
+     1,
+     0
+    ],
+    "rows": [
+     [
+      2,
+      3,
+      1,
+      0,
+      4,
+      2
+     ],
+     [
+      1,
+      0,
+      1,
+      0,
+      1,
+      0
+     ]
+    ],
+    "extraRows": [
+     [
+      "total",
+      [
+       3,
+       3,
+       2,
+       0,
+       5,
+       2
+      ]
+     ]
+    ]
+   }
+  ],
+  "btnIc": [
+   {
+    "icon": "send",
+    "label": "Send to the agent",
+    "to": "agent",
+    "cls": "pri"
+   }
+  ],
+  "choice": [
+   {
+    "label": "Keep for",
+    "options": [
+     "7 days",
+     "30 days",
+     {
+      "v": "1 year",
+      "label": "1 year",
+      "disabled": true
+     },
+     "Always"
+    ],
+    "value": "30 days"
+   }
+  ],
+  "dShort": [
+   "2026-12-12"
+  ],
+  "dateCal": [
+   2026,
+   12,
+   ""
+  ],
+  "datePicker": [
+   {
+    "id": "kd3-1",
+    "label": "Invalid",
+    "typed": "Dec 40",
+    "invalid": "Not a date. Try Dec 12."
+   }
+  ],
+  "diff": [
+   36,
+   0
+  ],
+  "docCount": [
+   279,
+   2000
+  ],
+  "docEditor": [
+   {
+    "id": "kde1-1",
+    "label": "Document text",
+    "value": "Glaze defects: what to check before a package is closed.\n1. Pinholes on the rim: reject if more than two are larger than 0.5 mm.\n2. Crawling near the foot: accept only on the unglazed ring.\n3. Colour: compare with the approved sample under daylight, never under the factory lamps.",
+    "max": 2000,
+    "help": "Plain text. The field grows with the text."
+   }
+  ],
+  "esc": [
+   "ic-sm"
+  ],
+  "filesTabs": [
+   "downloads"
+  ],
+  "gitSym": [
+   "merge",
+   "merged"
+  ],
+  "ic": [
+   "stop",
+   "ic-sm"
+  ],
+  "inboxCount": [
+   {
+    "cards": [
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page): accept top bar Option A?",
+      "age": "1h 16m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style): update Orca on dev",
+      "age": "67m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code",
+      "age": "64m",
+      "href": "/steps/item-3"
+     },
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page) · item 4 of 25",
+      "age": "61m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style) · item 5 of 25",
+      "age": "58m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code · item 6 of 25",
+      "age": "55m",
+      "href": "/steps/item-6"
+     }
+    ],
+    "posts": [
+     {
+      "plan": "dev-renovation",
+      "title": "Plan so far v15",
+      "sub": "1 question",
+      "age": "42m",
+      "href": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+     },
+     {
+      "plan": "project-plan",
+      "title": "Plan so far v13",
+      "sub": "3 changes",
+      "age": "5h",
+      "href": "/files/evidence/os/analysts/project-plan/PLAN-SO-FAR-v13.md"
+     },
+     {
+      "plan": "agent-map-layout",
+      "title": "Plan so far v9",
+      "sub": "no question",
+      "age": "19h",
+      "href": "/files/evidence/os/analysts/agent-map-layout/PLAN-SO-FAR-v9.md"
+     }
+    ]
+   }
+  ],
+  "inboxList": [
+   {
+    "cards": [
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page): accept top bar Option A?",
+      "age": "1h 16m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style): update Orca on dev",
+      "age": "67m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code",
+      "age": "64m",
+      "href": "/steps/item-3"
+     },
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page) · item 4 of 25",
+      "age": "61m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style) · item 5 of 25",
+      "age": "58m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code · item 6 of 25",
+      "age": "55m",
+      "href": "/steps/item-6"
+     }
+    ],
+    "posts": [
+     {
+      "plan": "dev-renovation",
+      "title": "Plan so far v15",
+      "sub": "1 question",
+      "age": "42m",
+      "href": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+     },
+     {
+      "plan": "project-plan",
+      "title": "Plan so far v13",
+      "sub": "3 changes",
+      "age": "5h",
+      "href": "/files/evidence/os/analysts/project-plan/PLAN-SO-FAR-v13.md"
+     },
+     {
+      "plan": "agent-map-layout",
+      "title": "Plan so far v9",
+      "sub": "no question",
+      "age": "19h",
+      "href": "/files/evidence/os/analysts/agent-map-layout/PLAN-SO-FAR-v9.md"
+     }
+    ]
+   },
+   "inbox-32"
+  ],
+  "inboxName": [
+   {
+    "cards": [
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page): accept top bar Option A?",
+      "age": "1h 16m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style): update Orca on dev",
+      "age": "67m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code",
+      "age": "64m",
+      "href": "/steps/item-3"
+     },
+     {
+      "kind": "Telegram card",
+      "icon": "send",
+      "brand": "telegram",
+      "plan": "os",
+      "title": "#716 (Lean look on every page) · item 4 of 25",
+      "age": "61m",
+      "href": "/steps/716-top-bar-option"
+     },
+     {
+      "kind": "Owner step",
+      "icon": "steps",
+      "brand": "",
+      "plan": "os",
+      "title": "#750 (One top-bar style) · item 5 of 25",
+      "age": "58m",
+      "href": "/steps/750-orca-update"
+     },
+     {
+      "kind": "GitHub sign-in",
+      "icon": "github",
+      "brand": "github",
+      "plan": "os",
+      "title": "github.com · enter the 6-digit code · item 6 of 25",
+      "age": "55m",
+      "href": "/steps/item-6"
+     }
+    ],
+    "posts": [
+     {
+      "plan": "dev-renovation",
+      "title": "Plan so far v15",
+      "sub": "1 question",
+      "age": "42m",
+      "href": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+     },
+     {
+      "plan": "project-plan",
+      "title": "Plan so far v13",
+      "sub": "3 changes",
+      "age": "5h",
+      "href": "/files/evidence/os/analysts/project-plan/PLAN-SO-FAR-v13.md"
+     },
+     {
+      "plan": "agent-map-layout",
+      "title": "Plan so far v9",
+      "sub": "no question",
+      "age": "19h",
+      "href": "/files/evidence/os/analysts/agent-map-layout/PLAN-SO-FAR-v9.md"
+     }
+    ]
+   }
+  ],
+  "isTouch": [
+   1440
+  ],
+  "iss": [
+   "#741 (Agent Map parenting)"
+  ],
+  "kindInline": [
+   "send",
+   "Telegram card",
+   "telegram"
+  ],
+  "laneOf": [
+   "os"
+  ],
+  "latChip": [
+   {
+    "link": "laptop-1",
+    "state": "live",
+    "cls": "on-link stack",
+    "style": "left:19.325%;top:20.667%"
+   }
+  ],
+  "latMax": [
+   [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11
+   ]
+  ],
+  "latMeter": [
+   {
+    "link": "fold",
+    "state": "live",
+    "live": true,
+    "screen": false
+   }
+  ],
+  "latMiniMax": [
+   [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11
+   ]
+  ],
+  "latMount": [],
+  "latNow": [
+   [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11
+   ],
+   "live"
+  ],
+  "latPath": [
+   [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11
+   ],
+   250,
+   150
+  ],
+  "latSample": [
+   "live",
+   "fold"
+  ],
+  "latStats": [
+   [
+    11,
+    10,
+    12,
+    10,
+    10,
+    11
+   ]
+  ],
+  "latStrip": [
+   {
+    "state": "live",
+    "id": "lat-125-live"
+   }
+  ],
+  "lightbox": [
+   {
+    "alt": "Package mark, order CE-1124, side A",
+    "meta": "CE-1124 · side A · 1600 × 1200 · added Wed 14:20",
+    "src": "data:image/png;base64,iVBORw0KGgo="
+   }
+  ],
+  "listRow": [
+   {
+    "href": "#/files/m-1042",
+    "icon": {
+     "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+    },
+    "title": "Deposit · Example Supplies",
+    "meta": "CE-1124 · bank transfer · Tue 14:20",
+    "ends": [
+     {
+      "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥12,400.00</span></span>"
+     },
+     {
+      "__raw": "<span class=\"st p-ok\"><i class=\"sg t-ok g-ok\" aria-hidden=\"true\"></i><span>matched</span></span>"
+     }
+    ],
+    "action": {
+     "icon": "more",
+     "label": "More for this movement"
+    }
+   }
+  ],
+  "listRows": [
+   "Two-line rows",
+   [
+    {
+     "href": "#/files/m-1042",
+     "icon": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "title": "Deposit · Example Supplies",
+     "meta": "CE-1124 · bank transfer · Tue 14:20",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥12,400.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-ok\"><i class=\"sg t-ok g-ok\" aria-hidden=\"true\"></i><span>matched</span></span>"
+      }
+     ],
+     "action": {
+      "icon": "more",
+      "label": "More for this movement"
+     }
+    },
+    {
+     "href": "#/files/m-1043",
+     "icon": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "title": "Balance · Example Supplies",
+     "meta": "CE-1124 · Transfer · Wed 09:05",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥28,933.50</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-review\"><i class=\"sg t-review g-review\" aria-hidden=\"true\"></i><span>in review</span></span>"
+      }
+     ],
+     "action": {
+      "icon": "more",
+      "label": "More for this movement"
+     },
+     "current": true
+    },
+    {
+     "icon": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "title": "Freight · no document yet",
+     "meta": "a button row · held in hover",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥1,280.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-neutral\"><i class=\"sg t-neutral g-neutral\" aria-hidden=\"true\"></i><span>open</span></span>"
+      }
+     ],
+     "state": "hover",
+     "action": {
+      "icon": "more",
+      "label": "More for this movement"
+     }
+    },
+    {
+     "icon": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-lock\"/></svg>"
+     },
+     "title": "Refund · archived",
+     "meta": "cannot be opened",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-in\" data-money=\"in\"><span class=\"money-s\" aria-hidden=\"true\">+</span><span class=\"vh\">money in </span><span class=\"money-n\">¥640.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-neutral\"><i class=\"sg t-neutral g-neutral\" aria-hidden=\"true\"></i><span>closed</span></span>"
+      }
+     ],
+     "disabled": true,
+     "action": {
+      "icon": "more",
+      "label": "More for this movement"
+     }
+    }
+   ]
+  ],
+  "money": [
+   -12400,
+   {
+    "dir": "out",
+    "cur": "¥"
+   }
+  ],
+  "moneyBars": [
+   {
+    "label": "Money in and out per week",
+    "rows": [
+     {
+      "name": "wk 47",
+      "in": 0,
+      "out": 12400
+     },
+     {
+      "name": "wk 48",
+      "in": 640,
+      "out": 28933.5
+     },
+     {
+      "name": "wk 49",
+      "in": 18200,
+      "out": 1280
+     }
+    ]
+   }
+  ],
+  "moneyFmt": [
+   640,
+   "¥"
+  ],
+  "provIc": [
+   "claude"
+  ],
+  "pwTabs": [
+   "waits"
+  ],
+  "range2": [
+   {
+    "id": "kr2a-1",
+    "label": "Reply delay",
+    "min": 0,
+    "max": 120,
+    "step": 5,
+    "lo": 20,
+    "hi": 45,
+    "unit": "s"
+   }
+  ],
+  "range2Text": [
+   20,
+   45,
+   "s"
+  ],
+  "raw": [
+   "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+  ],
+  "repo": [
+   "os"
+  ],
+  "rm": [
+   "★"
+  ],
+  "rmR": [
+   {
+    "__raw": "<span class=\"sample\">sample</span>"
+   }
+  ],
+  "sg": [
+   "working"
+  ],
+  "sgName": [
+   "ok"
+  ],
+  "sgPlain": [
+   "absent",
+   "is-ch"
+  ],
+  "st": [
+   "working",
+   "working"
+  ],
+  "stackBar": [
+   {
+    "label": "In every job’s text",
+    "unit": "of 8,000 characters used",
+    "total": 6760,
+    "fmt": {
+     "__fn": 1
+    },
+    "parts": [
+     {
+      "name": "memory",
+      "n": 5120,
+      "series": "s1"
+     },
+     {
+      "name": "rules",
+      "n": 1640,
+      "series": "s2"
+     },
+     {
+      "name": "free",
+      "n": 1240,
+      "series": "free"
+     }
+    ]
+   }
+  ],
+  "tSelect": [
+   {
+    "id": "lb-rel-58",
+    "label": "Filter releases by project",
+    "listLabel": "Project filter",
+    "value": "All projects",
+    "open": false,
+    "options": [
+     [
+      "All projects",
+      "7 today"
+     ],
+     [
+      "os",
+      "5"
+     ],
+     [
+      "pod",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "tabStrip": [
+   "Work views",
+   [
+    [
+     "work",
+     "Dashboard",
+     "work-opt1",
+     "29"
+    ],
+    [
+     "agents",
+     "Agents",
+     "map",
+     "8"
+    ],
+    [
+     "releases",
+     "Releases",
+     "box",
+     "7"
+    ],
+    [
+     "steps",
+     "Steps",
+     "steps",
+     "2",
+     "has-wait "
+    ],
+    [
+     "usage",
+     "Usage",
+     "usage",
+     "41%"
+    ],
+    [
+     "system",
+     "System",
+     "sys",
+     "1"
+    ]
+   ],
+   "work",
+   ""
+  ],
+  "thumb": [
+   {
+    "alt": "Library picture: white glazed vase, 28 cm",
+    "meta": "Library · white glaze · 1200 × 1200 · added Tue 09:05",
+    "src": "data:image/png;base64,iVBORw0KGgo=",
+    "ratio": "1x1",
+    "state": "focus"
+   }
+  ],
+  "tierOf": [
+   1440
+  ],
+  "timeline": [
+   "Money movements, newest first",
+   [
+    {
+     "node": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "tone": "ok",
+     "href": "#/files/m-1043",
+     "title": "Balance paid",
+     "meta": "Transfer · Wed 09:05",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥28,933.50</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-ok\"><i class=\"sg t-ok g-ok\" aria-hidden=\"true\"></i><span>matched</span></span>"
+      }
+     ]
+    },
+    {
+     "node": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "tone": "review",
+     "href": "#/files/m-1042",
+     "title": "Deposit paid",
+     "meta": "bank transfer · Tue 14:20",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥12,400.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-review\"><i class=\"sg t-review g-review\" aria-hidden=\"true\"></i><span>in review</span></span>"
+      }
+     ],
+     "current": true
+    },
+    {
+     "node": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "href": "#/files/m-1040",
+     "title": "Freight quoted",
+     "meta": "no document yet · Mon 17:42",
+     "ends": [
+      {
+       "__raw": "<span class=\"money m-out\" data-money=\"out\"><span class=\"money-s\" aria-hidden=\"true\">−</span><span class=\"vh\">money out </span><span class=\"money-n\">¥1,280.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-neutral\"><i class=\"sg t-neutral g-neutral\" aria-hidden=\"true\"></i><span>open</span></span>"
+      }
+     ]
+    },
+    {
+     "node": {
+      "__raw": "<svg class=\"ic ic-sm\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><use href=\"#ic-file\"/></svg>"
+     },
+     "title": "Order placed",
+     "meta": "the first item · Mon 11:10",
+     "ends": [
+      {
+       "__raw": "<span class=\"money\"><span class=\"money-n\">¥0.00</span></span>"
+      },
+      {
+       "__raw": "<span class=\"st p-neutral\"><i class=\"sg t-neutral g-neutral\" aria-hidden=\"true\"></i><span>closed</span></span>"
+      }
+     ],
+     "disabled": true
+    }
+   ]
+  ],
+  "toneCls": [
+   "working"
+  ],
+  "toolbar": [
+   {
+    "label": "Movements: view, filter, act",
+    "views": {
+     "__raw": "<span class=\"sample\">sample</span>"
+    },
+    "filters": {
+     "__raw": "<button type=\"button\" class=\"chip\" aria-pressed=\"true\">this month</button><button type=\"button\" class=\"chip\" aria-pressed=\"false\">CNY</button>"
+    },
+    "actions": {
+     "__raw": "<span class=\"sample\">sample</span>"
+    }
+   }
+  ],
+  "topBar": [
+   {
+    "subject": "work-opt1",
+    "glyph": "working",
+    "status": "updated 16:18",
+    "tone": "ok",
+    "live": "live",
+    "menu": "inbox",
+    "inbox": {
+     "cards": [
+      {
+       "kind": "Telegram card",
+       "icon": "send",
+       "brand": "telegram",
+       "plan": "os",
+       "title": "#716 (Lean look on every page): accept top bar Option A?",
+       "age": "1h 16m",
+       "href": "/steps/716-top-bar-option"
+      },
+      {
+       "kind": "Owner step",
+       "icon": "steps",
+       "brand": "",
+       "plan": "os",
+       "title": "#750 (One top-bar style): update Orca on dev",
+       "age": "67m",
+       "href": "/steps/750-orca-update"
+      },
+      {
+       "kind": "GitHub sign-in",
+       "icon": "github",
+       "brand": "github",
+       "plan": "os",
+       "title": "github.com · enter the 6-digit code",
+       "age": "64m",
+       "href": "/steps/item-3"
+      },
+      {
+       "kind": "Telegram card",
+       "icon": "send",
+       "brand": "telegram",
+       "plan": "os",
+       "title": "#716 (Lean look on every page) · item 4 of 25",
+       "age": "61m",
+       "href": "/steps/716-top-bar-option"
+      },
+      {
+       "kind": "Owner step",
+       "icon": "steps",
+       "brand": "",
+       "plan": "os",
+       "title": "#750 (One top-bar style) · item 5 of 25",
+       "age": "58m",
+       "href": "/steps/750-orca-update"
+      },
+      {
+       "kind": "GitHub sign-in",
+       "icon": "github",
+       "brand": "github",
+       "plan": "os",
+       "title": "github.com · enter the 6-digit code · item 6 of 25",
+       "age": "55m",
+       "href": "/steps/item-6"
+      }
+     ],
+     "posts": [
+      {
+       "plan": "dev-renovation",
+       "title": "Plan so far v15",
+       "sub": "1 question",
+       "age": "42m",
+       "href": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+      },
+      {
+       "plan": "project-plan",
+       "title": "Plan so far v13",
+       "sub": "3 changes",
+       "age": "5h",
+       "href": "/files/evidence/os/analysts/project-plan/PLAN-SO-FAR-v13.md"
+      },
+      {
+       "plan": "agent-map-layout",
+       "title": "Plan so far v9",
+       "sub": "no question",
+       "age": "19h",
+       "href": "/files/evidence/os/analysts/agent-map-layout/PLAN-SO-FAR-v9.md"
+      }
+     ]
+    },
+    "uid": 32
+   }
+  ],
+  "url": [
+   "#/files/glaze-defects"
+  ],
+  "versionRow": [
+   false
+  ],
+  "wbTabs": [
+   "work",
+   {
+    "steps": 2
+   }
+  ]
+ },
+ "map": {
+  "director": {
+   "id": "director",
+   "role": "director",
+   "title": "Director",
+   "prov": "claude",
+   "model": "opus-5-5",
+   "pool": "claude-max",
+   "effort": "med",
+   "st": "working",
+   "since": "16:18"
+  },
+  "analysts": [
+   {
+    "id": "an-ren",
+    "role": "analyst",
+    "title": "dev-renovation",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "high",
+    "st": "working",
+    "since": "15:40",
+    "kids": [
+     {
+      "id": "des-ren",
+      "role": "designer",
+      "title": "v3.0 mockups",
+      "prov": "claude",
+      "model": "fable-5-2",
+      "pool": "claude-max",
+      "effort": "high",
+      "st": "working",
+      "since": "16:02",
+      "silent": 12,
+      "lastOut": "16:06"
+     },
+     {
+      "id": "sc-prov",
+      "role": "scout",
+      "title": "Provider colours",
+      "prov": "antigravity",
+      "model": "gemini-4-neon",
+      "pool": "agy-gemini",
+      "effort": "low",
+      "st": "finished",
+      "since": "15:56"
+     }
+    ]
+   },
+   {
+    "id": "an-08",
+    "role": "analyst",
+    "title": "Release planning",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "high",
+    "st": "idle",
+    "since": "14:20",
+    "kids": []
+   }
+  ],
+  "scouts": [
+   {
+    "id": "sc-orca",
+    "role": "scout",
+    "title": "Orca 1.10 notes",
+    "prov": "antigravity",
+    "model": "gemini-4-neon",
+    "pool": "agy-gemini",
+    "effort": "low",
+    "st": "working",
+    "since": "16:10"
+   },
+   {
+    "id": "sc-edge",
+    "role": "scout",
+    "title": "Edge link probe",
+    "prov": "codex",
+    "model": "gpt-6.2-sol",
+    "pool": "codex",
+    "effort": "low",
+    "st": "finished",
+    "since": "15:48"
+   }
+  ],
+  "leads": [
+   {
+    "id": "ld-dev",
+    "role": "lead",
+    "title": "os",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "working",
+    "since": "15:00",
+    "ln": 0,
+    "kids": [
+     {
+      "id": "co-750",
+      "role": "coordinator",
+      "title": "One top-bar style",
+      "prov": "codex",
+      "model": "gpt-6.2-sol",
+      "pool": "codex",
+      "effort": "med",
+      "st": "working",
+      "since": "15:30",
+      "issue": "#750",
+      "ln": 0,
+      "kids": [
+       {
+        "id": "wk-750b",
+        "role": "builder",
+        "title": "Top bar CSS",
+        "prov": "codex",
+        "model": "gpt-6.2-sol",
+        "pool": "codex",
+        "effort": "high",
+        "st": "working",
+        "since": "15:36",
+        "issue": "#750",
+        "ln": 0,
+        "req": {
+         "prov": "antigravity",
+         "model": "gemini-4-neon",
+         "effort": "high",
+         "pool": "agy-gemini"
+        },
+        "fb": {
+         "tag": "quota",
+         "reason": "agy-gemini is at 96%; routing to it stops at 95%."
+        }
+       },
+       {
+        "id": "wk-755r",
+        "role": "reviewer",
+        "title": "Diff markers",
+        "prov": "codex",
+        "model": "gpt-6.2-sol",
+        "pool": "codex",
+        "effort": "high",
+        "st": "queued",
+        "since": "16:12",
+        "issue": "#755",
+        "ln": 0
+       }
+      ]
+     },
+     {
+      "id": "co-745",
+      "role": "coordinator",
+      "title": "Waiting flicker",
+      "prov": "codex",
+      "model": "gpt-6.2-sol",
+      "pool": "codex",
+      "effort": "med",
+      "st": "working",
+      "since": "15:45",
+      "issue": "#745",
+      "ln": 0,
+      "kids": [
+       {
+        "id": "wk-745b",
+        "role": "builder",
+        "title": "Cap height",
+        "prov": "antigravity",
+        "model": "gemini-4-neon",
+        "pool": "agy-gemini",
+        "effort": "med",
+        "st": "finished",
+        "since": "16:14",
+        "issue": "#745",
+        "ln": 0
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ld-pod",
+    "role": "lead",
+    "title": "pod",
+    "prov": "claude",
+    "model": "opus-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "idle",
+    "since": "13:40",
+    "ln": 1,
+    "kids": [
+     {
+      "id": "co-669",
+      "role": "coordinator",
+      "title": "Seat recovery",
+      "prov": "codex",
+      "model": "gpt-6.2-sol",
+      "pool": "codex",
+      "effort": "med",
+      "st": "working",
+      "since": "15:55",
+      "issue": "#669",
+      "ln": 1,
+      "kids": [
+       {
+        "id": "wk-741",
+        "role": "reviewer",
+        "title": "Orphan parenting",
+        "prov": "codex",
+        "model": "gpt-6.2-sol",
+        "pool": "codex",
+        "effort": "high",
+        "st": "failed",
+        "since": "16:08",
+        "issue": "#741",
+        "ln": 1
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ld-09",
+    "role": "lead",
+    "title": "project.example.com",
+    "prov": "antigravity",
+    "model": "gemini-4-neon",
+    "pool": "agy-gemini",
+    "effort": "med",
+    "st": "idle",
+    "since": "11:42",
+    "ln": 2,
+    "kids": []
+   },
+   {
+    "id": "ld-meta",
+    "role": "lead",
+    "title": "demo-app",
+    "prov": "claude",
+    "model": "sonnet-5-5",
+    "pool": "claude-max",
+    "effort": "med",
+    "st": "idle",
+    "since": "12:10",
+    "ln": 3,
+    "kids": []
+   }
+  ]
+ }
+}

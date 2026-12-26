@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""ExecCondition=+ of ce-hermes.service: refuse (exit 3) a start the journal, release or managed
+configuration does not allow. `ce-assist-state effective` then checks what Hermes will load."""
+import pathlib
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+import ce_hermes  # noqa: E402
+try:
+    sys.exit(ce_hermes.guard_main())
+except KeyboardInterrupt:
+    sys.exit(130)

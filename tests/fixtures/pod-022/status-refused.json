@@ -1,0 +1,7 @@
+{
+  "refused": {
+    "code": "objective_unknown",
+    "message": "There is no objective no-such-objective.",
+    "fix": "run `pod status --all`"
+  }
+}

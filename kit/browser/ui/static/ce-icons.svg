@@ -1,0 +1,83 @@
+<svg hidden="" aria-hidden="true">
+  <symbol id="ic-work-opt1" viewBox="0 0 16 16"><path d="M2 2.5h5v4.5H2zM9 2.5h5v2.5H9zM9 7h5v6.5H9zM2 10.5h2l1-2 1.2 3 .8-1h1"/></symbol>
+  <symbol id="ic-work-opt2" viewBox="0 0 16 16"><path d="M2 2.5h12v11H2zM3.5 8.5H6l1.3-3 1.7 5 1.3-2H12.5"/></symbol>
+  <symbol id="ic-work-opt3" viewBox="0 0 16 16"><path d="M2.5 6.5h3v3h-3zM6.5 2.5h3v3h-3zM10.5 6.5h3v3h-3zM6.5 10.5h3v3h-3zM5.5 8h5M8 5.5v5"/></symbol>
+  <symbol id="ic-work-opt4" viewBox="0 0 16 16"><path d="M2.5 2.5H7v4.5H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z"/></symbol>
+  <symbol id="ic-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c2 2 2 9 0 11c-2-2-2-9 0-11z"/></symbol>
+  <symbol id="ic-phone" viewBox="0 0 16 16"><path d="M4.5 2h7v12h-7zM7 11.5h2"/></symbol>
+  <symbol id="ic-agents" viewBox="0 0 16 16"><g transform="translate(0 0.5)"><circle cx="8" cy="8" r="1.6"/><path d="M8 2v4.4M3 13l3.8-3.4M13 13l-3.8-3.4"/></g></symbol>
+  <symbol id="ic-down" viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.8l3.5-3.6"/></symbol>
+  <symbol id="ic-auto" viewBox="0 0 16 16"><path d="M9 1.5L3.5 9h4l-1 5.5L12.5 7h-4L9 1.5z"/></symbol>
+  <symbol id="ic-stop" viewBox="0 0 16 16"><path d="M4 4h8v8H4z"/></symbol>
+  <symbol id="ic-play" viewBox="0 0 16 16"><path d="M4.5 3l8 5-8 5z"/></symbol>
+  <symbol id="ic-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></symbol>
+  <symbol id="ic-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></symbol>
+  <symbol id="ic-map" viewBox="0 0 16 16"><path d="M6 2.5h4v3H6zM2 10.5h4v3H2zM10 10.5h4v3h-4zM8 5.5v2.5M4 10.5V8h8v2.5"/></symbol>
+  <symbol id="ic-box" viewBox="0 0 16 16"><path d="M2.5 5l5.5-2.5L13.5 5v6L8 13.5 2.5 11zM2.5 5L8 7.5 13.5 5M8 7.5v6"/></symbol>
+  <symbol id="ic-steps" viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h7M3 11.5h10"/></symbol>
+  <symbol id="ic-usage" viewBox="0 0 16 16"><g transform="translate(0 -0.75)"><path d="M2.5 11.5a5.5 5.5 0 1 1 11 0M8 11.5l3-4"/></g></symbol>
+  <symbol id="ic-sys" viewBox="0 0 16 16"><path d="M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h1M5 11h1"/></symbol>
+  <symbol id="ic-prev" viewBox="0 0 16 16"><path d="M2 3.5h12v9H2zM2 6h12M5 9.5l2 1.5-2 1.5M8.5 11h3"/></symbol>
+  <symbol id="ic-key" viewBox="0 0 16 16"><circle cx="5.2" cy="10.8" r="2.5"/><path d="M7.2 8.8L13 3M11 5l1.8 1.8"/></symbol>
+  <symbol id="ic-file" viewBox="0 0 16 16"><path d="M4 2h5.5l3 3v9H4zM9.5 2v3h3"/></symbol>
+  <symbol id="ic-lock" viewBox="0 0 16 16"><path d="M4 7.5h8V13H4zM5.8 7.5v-2a2.2 2.2 0 0 1 4.4 0v2"/></symbol>
+  <symbol id="ic-hand" viewBox="0 0 16 16"><path d="M3.5 2.5l3.2 10 1.6-4 4-1.6zM9 9l4 4"/></symbol>
+  <symbol id="ic-sharp" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v2.5M8 12v2.5M1.5 8H4M12 8h2.5"/></symbol>
+  <symbol id="ic-send" viewBox="0 0 16 16"><path d="M2 8l11.5-5L10.5 13.5 7.5 9.5z"/></symbol>
+  <symbol id="ic-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></symbol>
+  <symbol id="ic-cert" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.2-5 6.4-2.8-1.2-5-3.4-5-6.4v-4zM6 8l1.5 1.5L10.5 6.5"/></symbol>
+  <symbol id="ic-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="ic-copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7"/></symbol>
+  <symbol id="ic-up" viewBox="0 0 16 16"><path d="M8 13.5v-8M4.5 8.5L8 5l3.5 3.5M3 2.5h10"/></symbol>
+  <symbol id="ic-pback" viewBox="0 0 16 16"><path d="M11 3.5L5 8l6 4.5z"/></symbol>
+  <symbol id="ic-phome" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5"/></symbol>
+  <symbol id="ic-precents" viewBox="0 0 16 16"><path d="M4 4h8v8H4z"/></symbol>
+  <symbol id="ic-kbd" viewBox="0 0 16 16"><path d="M2 4.5h12v7H2zM4.5 7h1M7.5 7h1M10.5 7h1M5 9.5h6"/></symbol>
+  <symbol id="ic-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="ic-layers" viewBox="0 0 16 16"><g transform="translate(0 -0.5)"><path d="M8 2.5L2.5 5.5 8 8.5l5.5-3zM2.5 8.5L8 11.5l5.5-3M2.5 11.5L8 14.5l5.5-3"/></g></symbol>
+  <symbol id="ic-merge" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="8.5" r="1.5"/><path d="M4.5 5v6M4.5 5c0 2.5 2 3.5 5.5 3.5"/></symbol>
+  <symbol id="ic-delivered" viewBox="0 0 16 16"><path d="M2.5 5l5.5-2.5L13.5 5v6L8 13.5 2.5 11zM5.5 8.5l1.7 1.7 3.3-3.4"/></symbol>
+  <symbol id="ic-closed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 8l1.7 1.7 3.3-3.4"/></symbol>
+  <symbol id="ic-term" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10"/><path d="M4.5 6.5L7 8.5 4.5 10.5M8.5 10.5h3"/></symbol>
+  <!-- Brand Mark (D34/D38): GitHub Octocat -->
+  <symbol id="ic-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.33.06.45-.14.45-.31v-1.1c-1.82.4-2.2-.88-2.2-.88-.3-.76-.73-.96-.73-.96-.6-.41.05-.4.05-.4.66.05 1 .68 1 .68.59 1 1.54.71 1.92.54.06-.43.23-.71.42-.88-1.45-.16-2.98-.73-2.98-3.23 0-.71.26-1.3.68-1.76-.07-.16-.3-.83.06-1.73 0 0 .55-.18 1.8.67a6.3 6.3 0 0 1 3.28 0c1.25-.85 1.8-.67 1.8-.67.36.9.13 1.57.06 1.73.42.46.68 1.05.68 1.76 0 2.51-1.53 3.07-2.99 3.23.24.2.45.6.45 1.22v1.8c0 .18.12.38.45.31A6.5 6.5 0 0 0 8 1.5z"/></symbol>
+  <symbol id="ic-image" viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11z"/><path d="M2.5 10.5l3-3 2.5 2.5 2-2 3.5 3.5"/><circle cx="10.5" cy="6" r="1"/></symbol>
+  <symbol id="ic-attach" viewBox="0 0 16 16"><path d="M10.2 4.6 5.6 9.2a1.35 1.35 0 0 0 1.9 1.9l5-5a2.7 2.7 0 0 0-3.8-3.8L3.6 7.4a4 4 0 0 0 5.7 5.7l4-4"/></symbol>
+  <symbol id="ic-voice" viewBox="0 0 16 16"><path d="M8 2.5a1.75 1.75 0 0 1 1.75 1.75v3.5a1.75 1.75 0 0 1-3.5 0v-3.5A1.75 1.75 0 0 1 8 2.5z"/><path d="M4.5 7.5a3.5 3.5 0 0 0 7 0M8 11v2.5M6 13.5h4"/></symbol>
+  <symbol id="ic-cal" viewBox="0 0 16 16"><path d="M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3"/></symbol>
+  <symbol id="ic-chat" viewBox="0 0 16 16"><path d="M2.5 3h11v7.5H7.5L4.5 13v-2.5h-2z"/><path d="M5 6h6M5 8h4"/></symbol>
+  <symbol id="ic-card" viewBox="0 0 16 16"><path d="M2 3.5h12v9H2zM2 6.5h12M4.5 10h3"/></symbol>
+  <symbol id="ic-contact" viewBox="0 0 16 16"><path d="M2 3.5h12v9H2z"/><circle cx="6" cy="7" r="1.5"/><path d="M3.5 11c.3-1.4 1.3-2 2.5-2s2.2.6 2.5 2M10.5 6.5h2M10.5 9h2"/></symbol>
+  <symbol id="ic-inbox" viewBox="0 0 16 16"><path d="M2 9.5 4 3.5h8l2 6v3H2zM2 9.5h3.5l1 1.5h3l1-1.5H14"/></symbol>
+  <symbol id="ic-zoom" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></symbol>
+  <symbol id="ic-screen" viewBox="0 0 16 16"><path d="M2 3h12v8H2zM5.5 13.5h5M8 11v2.5"/></symbol>
+  <symbol id="ic-merged" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" fill="currentColor"/><circle cx="4.5" cy="12.5" r="1.5" fill="currentColor"/><circle cx="11.5" cy="8.5" r="1.5" fill="currentColor"/><path d="M4.5 5v6M4.5 5c0 3.5 2.5 3.5 5.5 3.5"/></symbol>
+  <symbol id="ic-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></symbol>
+  <symbol id="ic-copy-user" viewBox="0 0 20 20" stroke-width="1.4"><path d="M2.5 12.5v-10h10"/><path d="M6 6h11.5v11.5H6z"/><circle cx="11.75" cy="10" r="2"/><path d="M8.4 15.3c.7-1.7 1.9-2.5 3.35-2.5s2.65.8 3.35 2.5"/></symbol>
+  <symbol id="ic-copy-pass" viewBox="0 0 20 20" stroke-width="1.4"><path d="M2.5 12.5v-10h10"/><path d="M6 6h11.5v11.5H6z"/><path d="M8.9 11.75h.01M11.75 11.75h.01M14.6 11.75h.01" stroke-width="2.6"/></symbol>
+  <symbol id="ic-check" viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.5L13 4"/></symbol>
+  <symbol id="ic-arrow-left" viewBox="0 0 16 16"><path d="M13 8H3.8M7 4L3 8l4 4"/></symbol>
+  <symbol id="ic-arrow-up" viewBox="0 0 16 16"><path d="M8 13V3.8M4 7l4-4 4 4"/></symbol>
+  <symbol id="ic-arrow-down" viewBox="0 0 16 16"><path d="M8 3v9.2M4 9l4 4 4-4"/></symbol>
+  <symbol id="ic-arrow-right" viewBox="0 0 16 16"><path d="M3 8h9.2M9 4l4 4-4 4"/></symbol>
+  <symbol id="sg-ok" viewBox="0 0 10 10"><path d="M-0.19 5.78L3.88 10L10.19 1.34L8.36 0L3.64 6.48L1.44 4.21Z"/></symbol>
+  <symbol id="sg-danger" viewBox="0 0 10 10"><path d="M0 1.57L8.43 10L10 8.43L1.57 0ZM8.43 0L0 8.43L1.57 10L10 1.57Z"/></symbol>
+  <symbol id="sg-warn" viewBox="0 0 10 10"><path d="M3.9 0L6.1 0L6.1 6.3L3.9 6.3ZM3.9 7.8L6.1 7.8L6.1 10L3.9 10Z"/></symbol>
+  <symbol id="sg-review" viewBox="0 0 10 10"><path d="M3.9 0L6.1 0L6.1 2.2L3.9 2.2ZM3.9 3.6L6.1 3.6L6.1 10L3.9 10ZM2 3.6L3.9 3.6L3.9 5.3L2 5.3ZM1.6 8.3L8.4 8.3L8.4 10L1.6 10Z"/></symbol>
+  <symbol id="sg-info" viewBox="0 0 10 10"><path d="M-0.16 6.04L8.15 6.04L8.15 3.96L-0.16 3.96ZM3.58 1.49L7.18 5L3.58 8.51L5.03 10L10.16 5L5.03 0Z"/></symbol>
+  <symbol id="sg-working" viewBox="0 0 10 10"><path d="M5 0A5 5 0 1 1 5 10A5 5 0 1 1 5 0ZM5 1.6A3.4 3.4 0 0 1 5 8.4Z" fill-rule="evenodd"/></symbol>
+  <symbol id="sg-neutral" viewBox="0 0 10 10"><path d="M5 3.3A1.7 1.7 0 1 1 5 6.7A1.7 1.7 0 1 1 5 3.3Z"/></symbol>
+  <symbol id="sg-queued" viewBox="0 0 10 10"><path d="M5 0A5 5 0 1 1 5 10A5 5 0 1 1 5 0ZM5 1.5A3.5 3.5 0 1 0 5 8.5A3.5 3.5 0 1 0 5 1.5Z" fill-rule="evenodd"/></symbol>
+  <symbol id="sg-unknown" viewBox="0 0 10 10"><path d="M5 0A5 5 0 1 1 5 10A5 5 0 1 1 5 0ZM5 1A4 4 0 1 0 5 9A4 4 0 1 0 5 1ZM3.86 4.05L4.05 3.29L4.49 2.98L5.51 2.97L5.97 3.32L6.04 3.71L5.71 4.16L4.42 4.92L4.42 6.3L5.58 6.3L5.58 5.58L6.49 5.04L7.26 3.99L7.03 2.68L5.89 1.82L4.11 1.82L3.05 2.61L2.74 3.75ZM4.4 6.95L5.6 6.95L5.6 8.15L4.4 8.15Z" fill-rule="evenodd"/></symbol>
+  <symbol id="sg-absent" viewBox="0 0 10 10"><path d="M5 1.5A3.5 3.5 0 1 1 5 8.5A3.5 3.5 0 1 1 5 1.5ZM5 2.75A2.25 2.25 0 1 0 5 7.25A2.25 2.25 0 1 0 5 2.75ZM2.33 10L8.67 0.68L7.67 0L1.33 9.32Z" fill-rule="evenodd"/></symbol>
+  <symbol id="sg-fallback" viewBox="0 0 10 10"><path d="M0.5 0L2.5 0L2.5 7.1L0.5 7.1ZM0.5 5.1L7.1 5.1L7.1 7.1L0.5 7.1ZM5.5 2.2L9.5 6.1L5.5 10L5.5 2.2Z"/></symbol>
+  <symbol id="sg-silent" viewBox="0 0 10 10"><path d="M0.9 0L9.1 0L9.1 1.5L0.9 1.5ZM0.9 8.5L9.1 8.5L9.1 10L0.9 10ZM1.7 1.5L8.3 1.5L5 5.3ZM1.7 8.5L8.3 8.5L5 4.7Z"/></symbol>
+  <symbol id="sg-loading" viewBox="0 0 10 10"><path d="M5 0A.9 .9 0 1 1 5 1.8A.9 .9 0 1 1 5 0ZM7.9 1.2A.9 .9 0 1 1 7.9 3A.9 .9 0 1 1 7.9 1.2ZM9.1 4.1A.9 .9 0 1 1 9.1 5.9A.9 .9 0 1 1 9.1 4.1ZM7.9 7A.9 .9 0 1 1 7.9 8.8A.9 .9 0 1 1 7.9 7ZM5 8.2A.9 .9 0 1 1 5 10A.9 .9 0 1 1 5 8.2ZM2.1 7A.9 .9 0 1 1 2.1 8.8A.9 .9 0 1 1 2.1 7ZM0.9 4.1A.9 .9 0 1 1 0.9 5.9A.9 .9 0 1 1 0.9 4.1ZM2.1 1.2A.9 .9 0 1 1 2.1 3A.9 .9 0 1 1 2.1 1.2Z"/></symbol>
+  <symbol id="rm-star" viewBox="0 0 10 11"><path d="M5 1.2L6.07 4.48L9.52 4.48L6.73 6.51L7.79 9.79L5 7.76L2.21 9.79L3.27 6.51L0.48 4.48L3.93 4.48Z"/></symbol>
+  <symbol id="rm-target" viewBox="0 0 10 11"><path d="M5 0.5A5 5 0 1 1 5 10.5A5 5 0 1 1 5 0.5ZM5 1.45A4.05 4.05 0 1 0 5 9.55A4.05 4.05 0 1 0 5 1.45ZM5 3.05A2.45 2.45 0 1 1 5 7.95A2.45 2.45 0 1 1 5 3.05ZM5 4.2A1.3 1.3 0 1 0 5 6.8A1.3 1.3 0 1 0 5 4.2Z"/></symbol>
+  <symbol id="rm-tools" viewBox="0 0 10 11"><path d="M8.26 10.19L2.11 4.04L2.99 3.16L9.14 9.31ZM0.07 4.3L3.25 1.12L4.63 2.5L1.45 5.68ZM0.86 9.31L7.01 3.16L7.89 4.04L1.74 10.19ZM7.02 1.39L9.36 3.73L7.98 5.11L5.64 2.77ZM8.2 2.1L9.35 3.35L9.85 4.9L10 6.6L9.2 5.4L8.1 4.75L7 4.55Z"/></symbol>
+  <symbol id="rm-lens" viewBox="0 0 10 11"><path d="M5.8 2.1A2.65 2.65 0 1 1 5.8 7.4A2.65 2.65 0 1 1 5.8 2.1ZM5.8 2.95A1.8 1.8 0 1 0 5.8 6.55A1.8 1.8 0 1 0 5.8 2.95ZM4.52 6.77L2.32 8.97L1.58 8.23L3.78 6.03Z"/></symbol>
+  <symbol id="rm-pencil" viewBox="0 0 10 11"><path d="M3.91 1.23L8.24 5.95L9.03 9.77L5.29 8.65L0.97 3.93ZM3.87 2.33L2.07 3.98L5.73 7.98L7.74 8.37L7.53 6.33ZM4.32 2.82L4.66 3.19L2.86 4.84L2.52 4.47ZM3.95 3.84L6.89 7.05L6.5 7.4L3.57 4.19Z"/></symbol>
+  <symbol id="rm-lines" viewBox="0 0 10 11"><path d="M0 0.5L10 0.5L10 10.5L0 10.5ZM0.85 2.31L9.15 2.31L9.15 1.35L0.85 1.35ZM0.85 4.02L9.15 4.02L9.15 3.06L0.85 3.06ZM0.85 5.73L9.15 5.73L9.15 4.77L0.85 4.77ZM0.85 7.44L9.15 7.44L9.15 6.48L0.85 6.48ZM0.85 9.15L9.15 9.15L9.15 8.19L0.85 8.19Z"/></symbol>
+  <symbol id="rm-concierge" viewBox="0 0 10 11"><path d="M5 0.5L10 5.5L5 10.5L0 5.5ZM5 2.05L1.55 5.5L5 8.95L8.45 5.5ZM5 3.55L6.95 5.5L5 7.45L3.05 5.5Z"/></symbol>
+</svg>

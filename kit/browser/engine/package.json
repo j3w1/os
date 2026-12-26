@@ -1,0 +1,18 @@
+{
+  "name": "ce-browser-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OM Browser automation engine: a child process of the OM Browser controller that drives the persistent Chromium through Playwright over one CDP connection.",
+  "license": "MIT",
+  "main": "engine.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.83",
+    "playwright-core": "1.64.0-alpha-1790635538000"
+  }
+}

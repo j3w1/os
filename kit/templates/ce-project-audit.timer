@@ -1,0 +1,7 @@
+[Unit]
+Description=Periodic project placement check
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+[Install]
+WantedBy=timers.target

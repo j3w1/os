@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Claude Code entry point for the os lead's read-only mail preview."""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+try:
+    from ce_lead_mail import hook_main  # noqa: E402
+    sys.exit(hook_main())
+except KeyboardInterrupt:
+    sys.exit(0)

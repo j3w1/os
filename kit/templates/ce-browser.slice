@@ -1,0 +1,14 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ budget (managed by omctl)
+
+[Slice]
+# A sibling of ce-workloads.slice and ce-hermes.slice under ce.slice: the browser is never charged to
+# Hermes or the coding workers, and an out-of-memory kill in one slice never reaches another.
+# The limits come from the host's visible memory (ce_browser.memory_budget): MemoryMax is an eighth
+# of it, at least 4G and at most 16G, and MemoryHigh is 1G below that. 62.8 GiB visible: 6G and 7G.
+MemoryAccounting=yes
+TasksAccounting=yes
+CPUWeight=@I_CPU_WEIGHT@
+@I_RESERVATION@MemoryHigh=@MEMORY_HIGH@G
+MemoryMax=@MEMORY_MAX@G
+TasksMax=8192

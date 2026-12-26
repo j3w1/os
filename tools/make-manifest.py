@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Write SHA256SUMS from the git-tracked files. A maintainer step for a reviewed release.
+
+Never use it to "fix" a checksum mismatch in a downloaded release: that would bless
+whatever bytes happen to be there. The file list comes from `git ls-files`, never
+from walking the filesystem, so local-only files (editor state, anything covered
+only by a global gitignore) cannot ride into a release, and every manifest path is
+tracked by construction. `omctl host update apply` relies on that property when it
+regenerates a stale manifest on a clean checkout.
+"""
+import hashlib
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / 'SHA256SUMS'
+
+
+def main() -> int:
+    git = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True)
+    if git.returncode != 0:
+        print('FAIL manifest: run this inside the git checkout: ' + (git.stderr.strip() or 'git unavailable'))
+        return 1
+    tracked = sorted(p for p in git.stdout.split('\0') if p and p != 'SHA256SUMS')
+    if not tracked:
+        print('FAIL manifest: git reported no tracked files; refusing to write an empty manifest.')
+        return 1
+    lines = []
+    for rel in tracked:
+        path = ROOT / rel
+        if path.is_symlink():
+            print('FAIL manifest: a release must not contain symlinks: ' + rel)
+            return 1
+        if not path.is_file():
+            print('FAIL manifest: a tracked file is missing from the working tree: ' + rel)
+            return 1
+        lines.append(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + rel)
+    MANIFEST.write_text('\n'.join(lines) + '\n')
+    print('PASS manifest: wrote ' + str(len(lines)) + ' hashes to SHA256SUMS.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

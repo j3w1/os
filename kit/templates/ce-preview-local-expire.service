@@ -1,0 +1,5 @@
+[Unit]
+Description=Expire local previews without deleting source trees
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ce-dev/bin/omctl preview local expire

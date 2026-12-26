@@ -1,0 +1,12 @@
+[Unit]
+Description=Read-only project placement check
+RequiresMountsFor=/home
+[Service]
+Type=oneshot
+User=j3w1
+Group=j3w1
+EnvironmentFile=/etc/ce-dev/environment
+# Exit 1 is drift or an advisory with its own repair; only a broken layout or
+# authority (exit 2) is a failed unit.
+SuccessExitStatus=1
+ExecStart=/usr/local/lib/ce-dev/bin/omctl projects check

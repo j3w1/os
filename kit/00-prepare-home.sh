@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# DESTRUCTIVE ONLY TO THE EXPLICIT NEW, BLANK 620-GiB DATA DISK.
+set -Eeuo pipefail
+[[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
+[[ $(cat /proc/sys/kernel/hostname) == forge ]] || { echo 'Wrong host.' >&2; exit 1; }
+D=${1:-}
+[[ -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb' >&2; exit 1; }
+exec 9>/run/ce-home-prepare.lock
+flock -n 9 || { echo 'Another /home operation is running.'; exit 1; }
+if mountpoint -q /home; then
+  [[ $(findmnt -n -o FSTYPE --mountpoint /home) == ext4 && $(df --output=size -B1 /home | tail -1) -gt 600000000000 ]] || { echo '/home is mounted, but not on the intended large ext4 volume. Stop and inspect.'; exit 1; }
+  echo '/home already has the expected large ext4 volume. No formatting performed.'; exit 0
+fi
+! systemctl is-active --quiet orca-serve || { echo 'Drain and stop Orca first.'; exit 1; }
+if grep -Eq '^[^#]*[[:space:]]/home[[:space:]]' /etc/fstab; then
+  echo 'fstab already declares /home, but it is not mounted. Resolve this instead of formatting another disk.'; exit 1
+fi
+[[ $(blockdev --getsize64 "$D") == 665719930880 ]] || { echo 'Expected exactly 620 GiB. Inspect lsblk; no changes made.' >&2; exit 1; }
+[[ $(lsblk -nrpo NAME "$D" | wc -l) == 1 ]] || { echo 'Disk has partitions; refusing.' >&2; exit 1; }
+[[ -z $(wipefs --no-act --noheadings "$D") ]] || { echo 'Disk has a signature; refusing.' >&2; exit 1; }
+[[ -z $(lsblk -nrpo MOUNTPOINTS "$D" | tr -d '[:space:]') ]] || { echo 'Disk is mounted; refusing.' >&2; exit 1; }
+[[ ! -e /root/home-before-data-disk ]] || { echo 'Previous /home migration exists; inspect it first.'; exit 1; }
+command -v parted >/dev/null; command -v rsync >/dev/null
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS,MODEL
+printf '\nThis will format %s and move /home to it. Agents must not be running.\n' "$D"
+read -r -p "Type FORMAT $D 620GiB to continue: " answer
+[[ $answer == "FORMAT $D 620GiB" ]] || { echo "Confirmation did not match; nothing formatted. Required: FORMAT $D 620GiB"; exit 1; }
+parted -s "$D" mklabel gpt mkpart ce-home ext4 1MiB 100%
+udevadm settle
+P=${D}1
+mkfs.ext4 -m 1 -L ce-home "$P"
+install -d -m 0755 /mnt/ce-home-new
+mount "$P" /mnt/ce-home-new
+rsync -aHAX --numeric-ids /home/ /mnt/ce-home-new/
+UUID=$(blkid -s UUID -o value "$P")
+cp -a /etc/fstab /root/fstab-before-home
+# Fail closed if /home cannot mount; deliberately no nofail option.
+printf '\nUUID=%s /home ext4 defaults,noatime 0 2\n' "$UUID" >> /etc/fstab
+cd /
+umount /mnt/ce-home-new
+mv /home /root/home-before-data-disk
+install -d -m 0755 /home
+if ! mount /home; then
+  rmdir /home
+  mv /root/home-before-data-disk /home
+  cp -a /root/fstab-before-home /etc/fstab
+  echo 'Mount failed; original /home and fstab restored. Do not reformat the data disk.' >&2
+  exit 1
+fi
+systemctl daemon-reload
+findmnt --verify
+findmnt /home
+ls -ld /home/j3w1 /home/j3w1/.ssh
+install -d -m 0700 /var/lib/ce-dev
+install -d -m 0755 /var/lib/ce-dev-stage-d
+printf '%s\n' "$(cat /proc/sys/kernel/random/boot_id)" >/var/lib/ce-dev/home-migration-boot
+printf '\nOpen a NEW SSH session before closing the old session. Reboot before agents run.\n'
+printf 'After a verified reboot, run sudo omctl host disk finalize apply to retire the exact rollback copy.\n'

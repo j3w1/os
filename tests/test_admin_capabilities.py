@@ -1,0 +1,139 @@
+"""Mocked work.yolo capability and the GitHub body-editor observation extension."""
+import copy
+from dataclasses import replace
+import unittest
+from unittest.mock import patch
+
+import support
+import ce_admin_callers as callers
+import ce_admin_capabilities as caps
+import ce_admin_fam_github as github
+from ce_admin_exec import StepError
+
+CTX = {'projects': {'fixture', 'os'}, 'policy': {}}
+
+
+
+
+class RoleSwitchBudgetTests(unittest.TestCase):
+    def test_switch_target_action_is_explicit_and_excludes_route_overrides(self):
+        cap = caps.get('dev.roles.switch')
+        target = {'role': 'lead', 'project': 'fixture'}
+        for options in ({}, {'model': 'claude-opus-5-5', 'effort': 'high'},
+                        {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'},
+                        {'action': 'bring-back'}):
+            args = {'targets': [dict(target, **options)]}
+            self.assertEqual(cap.validate(args, CTX), args)
+        for options in ({'action': 'switch'}, {'action': None}, {'action': ['bring-back']},
+                        {'action': 'bring-back', 'agent': 'claude'},
+                        {'action': 'bring-back', 'model': 'claude-opus-5-5'},
+                        {'action': 'bring-back', 'effort': 'high'}):
+            with self.subTest(options=options), self.assertRaises(caps.Invalid):
+                cap.validate({'targets': [dict(target, **options)]}, CTX)
+
+    def test_director_switch_retains_its_provider_choices(self):
+        cap = caps.get('dev.roles.switch')
+        args = {'targets': [{'role': 'director', 'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}]}
+        self.assertEqual(cap.validate(args, CTX), args)
+
+    def test_maximum_valid_batch_fits_the_front_and_larger_batches_are_split(self):
+        import ce_admin
+        import ce_roles_thin as ce_roles
+        from ce_hermes_broker import OWNER_UNIT_COLLECTION_SECONDS
+
+        cap = caps.get('dev.roles.switch')
+        limit = cap.inputs['targets'].max
+        runtime = next(int(arg.split('=')[-1]) for arg in ce_admin.front_argv('op-' + 'a' * 12, cap)
+                       if arg.startswith('--property=RuntimeMaxSec='))
+        target = (ce_roles.SWITCH_TARGET_SECONDS + ce_roles.ROLE_NATIVE_TIMEOUT_SECONDS
+                  + OWNER_UNIT_COLLECTION_SECONDS)
+        available = runtime - caps.SWITCH_FRONT_MARGIN_SECONDS
+        self.assertEqual(limit, 8)
+        self.assertLessEqual(limit * target, available)
+        self.assertGreater((limit + 1) * target, available)
+        self.assertIn('--property=RuntimeMaxSec=1800', ce_admin.front_argv('op-' + 'a' * 12, caps.get('work.handover')))
+        projects = ['fixture-' + str(n) for n in range(2 * limit + 1)]
+        targets = [{'role': 'lead', 'project': project} for project in projects]
+        ctx = {'projects': projects}
+        self.assertEqual(cap.validate({'targets': targets[:limit]}, ctx), {'targets': targets[:limit]})
+        with self.assertRaisesRegex(caps.Invalid, 'split into 3 batches'):
+            cap.validate({'targets': targets}, ctx)
+
+
+class RelayWorkCapabilityTests(unittest.TestCase):
+    def test_relay_peer_is_registered_only_for_owner_work_handover(self):
+        self.assertIn('relay', caps.PEERS)
+        self.assertEqual({cap.id for cap in caps.CAPABILITIES if 'relay' in cap.peers},
+                         {'work.handover', 'work.how_decided'})
+        self.assertEqual(caps.problems(), [])
+        self.assertNotIn('relay', caps.get('owner.exec').peers)
+
+    def test_registering_the_relay_cannot_authorize_owner_execution(self):
+        rows = tuple(replace(cap, peers=(*cap.peers, 'relay')) if cap.id == 'owner.exec' else cap
+                     for cap in caps.CAPABILITIES)
+        with patch.object(caps, 'CAPABILITIES', rows):
+            self.assertIn('owner.exec: the relay only hands over verified owner work', caps.problems())
+
+    def test_unknown_peer_names_still_fail_the_catalog_check(self):
+        rows = tuple(replace(cap, peers=(*cap.peers, 'unregistered-peer'))
+                     if cap.id == 'work.handover' else cap for cap in caps.CAPABILITIES)
+        with patch.object(caps, 'CAPABILITIES', rows):
+            self.assertIn('work.handover: unknown peer', caps.problems())
+
+
+class YoloCapabilityTests(unittest.TestCase):
+    def test_optional_handover_yolo_is_boolean_and_does_not_allow_an_objective_claim(self):
+        cap = caps.get('work.handover')
+        args = {'summary': 'Implement the recorded issue', 'project': 'fixture', 'yolo': True}
+        self.assertEqual(cap.validate(args, CTX), args)
+        self.assertEqual(cap.validate({'summary': 'A normal handover'}, CTX), {'summary': 'A normal handover'})
+        for bad in (dict(args, yolo='true'), dict(args, objective='some-other-objective')):
+            with self.assertRaises(caps.Invalid):
+                cap.validate(bad, CTX)
+
+    def test_fixed_owner_source_capability_and_no_default_widening_or_renewal(self):
+        self.assertIn('work.yolo', caps.RETIRED)
+        self.assertNotIn('work.yolo', caps.HERMES_CAPABILITIES)
+        observation = caps.get('github.attribution')
+        self.assertEqual(observation.validate({'repo': 'j3w1/fixture', 'object': 'issue', 'number': 164,
+                                               'body_editors': True}, CTX)['body_editors'], True)
+        with self.assertRaises(caps.Invalid):
+            observation.validate({'repo': 'j3w1/fixture', 'object': 'issue_comment', 'id': 1,
+                                  'body_editors': True}, CTX)
+
+    def test_body_editors_paginate_and_compare_both_owner_login_and_numeric_id(self):
+        step = {'owner': 'j3w1', 'owner_id': 77}
+        issue = {'node_id': 'fixture-node', 'body': 'scope'}
+        def reply(editors, next_page=False, cursor=None, total=3):
+            return (200, {}, {'data': {'node': {'body': 'scope', 'userContentEdits': {
+                'nodes': [{'editor': editor, 'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': None} for editor in editors],
+                'totalCount': total, 'pageInfo': {'hasNextPage': next_page, 'endCursor': cursor}}}}})
+        pages = [reply([{'login': 'j3w1', 'databaseId': 77}], True, 'page2'),
+                 reply([{'login': 'j3w1', 'databaseId': 78}, {'login': 'agent', 'databaseId': 77}])]
+        with patch.object(github, 'gh', side_effect=pages) as read:
+            rows = github.body_editors(step, 'fixture', issue)
+        self.assertEqual([r['owner'] for r in rows], [True, False, False])
+        self.assertEqual(read.call_args_list[1].args[3]['variables']['after'], 'page2')
+
+    def test_unavailable_incomplete_changed_and_hidden_edit_history_fail_closed(self):
+        step = {'owner': 'j3w1', 'owner_id': 77}
+        issue = {'node_id': 'fixture-node', 'body': 'scope'}
+        base = {'data': {'node': {'body': 'scope', 'userContentEdits': {'nodes': [], 'totalCount': 0,
+                'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}
+        partial = copy.deepcopy(base)
+        partial['data']['node']['userContentEdits']['totalCount'] = 1
+        changed = copy.deepcopy(base)
+        changed['data']['node']['body'] = 'other'
+        for result in ({'errors': [{'message': 'fixture denied'}]}, {}, partial, changed):
+            with patch.object(github, 'gh', return_value=(200, {}, result)), self.assertRaises(StepError):
+                github.body_editors(step, 'fixture', issue)
+        hidden = copy.deepcopy(base)
+        edits = hidden['data']['node']['userContentEdits']
+        edits.update(nodes=[{'editor': {'login': 'j3w1', 'databaseId': 77},
+                             'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': '2026-10-19T01:00:00Z'}], totalCount=1)
+        with patch.object(github, 'gh', return_value=(200, {}, hidden)):
+            self.assertFalse(github.body_editors(step, 'fixture', issue)[0]['owner'])
+
+
+if __name__ == '__main__':
+    unittest.main()

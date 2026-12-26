@@ -1,0 +1,1223 @@
+{
+ "font": {
+  "stack": [
+   "CE Source Code Pro",
+   "SauceCodePro NFM",
+   "Source Code Pro",
+   "Cascadia Mono",
+   "Consolas",
+   "Liberation Mono",
+   "DejaVu Sans Mono",
+   "monospace"
+  ],
+  "used": "SourceCodeVF"
+ },
+ "frames": [
+  {
+   "file": "agent-3440x1440.png",
+   "page": "agent",
+   "screen": [
+    3440,
+    1440
+   ],
+   "size": [
+    3440,
+    1440
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-3440x1440.png",
+   "page": "previews",
+   "screen": [
+    3440,
+    1440
+   ],
+   "size": [
+    3440,
+    1440
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-3440x1440.png",
+   "page": "phone",
+   "screen": [
+    3440,
+    1440
+   ],
+   "size": [
+    3440,
+    1440
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-3440x1440.png",
+   "page": "passwords",
+   "screen": [
+    3440,
+    1440
+   ],
+   "size": [
+    3440,
+    1440
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-2560x1440.png",
+   "page": "agent",
+   "screen": [
+    2560,
+    1440
+   ],
+   "size": [
+    2560,
+    1440
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-2560x1440.png",
+   "page": "previews",
+   "screen": [
+    2560,
+    1440
+   ],
+   "size": [
+    2560,
+    1440
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-2560x1440.png",
+   "page": "phone",
+   "screen": [
+    2560,
+    1440
+   ],
+   "size": [
+    2560,
+    1440
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-2560x1440.png",
+   "page": "passwords",
+   "screen": [
+    2560,
+    1440
+   ],
+   "size": [
+    2560,
+    1440
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-1920x1080.png",
+   "page": "agent",
+   "screen": [
+    1920,
+    1080
+   ],
+   "size": [
+    1920,
+    1122
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-1920x1080.png",
+   "page": "previews",
+   "screen": [
+    1920,
+    1080
+   ],
+   "size": [
+    1920,
+    1080
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-1920x1080.png",
+   "page": "phone",
+   "screen": [
+    1920,
+    1080
+   ],
+   "size": [
+    1920,
+    1080
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-1920x1080.png",
+   "page": "passwords",
+   "screen": [
+    1920,
+    1080
+   ],
+   "size": [
+    1920,
+    1080
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-1440x900.png",
+   "page": "agent",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1172
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-1440x900.png",
+   "page": "previews",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-1440x900.png",
+   "page": "phone",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-1440x900.png",
+   "page": "passwords",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-1024x768.png",
+   "page": "agent",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    1394
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-1024x768.png",
+   "page": "previews",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-1024x768.png",
+   "page": "phone",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-1024x768.png",
+   "page": "passwords",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-768x1024.png",
+   "page": "agent",
+   "screen": [
+    768,
+    1024
+   ],
+   "size": [
+    768,
+    1539
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-768x1024.png",
+   "page": "previews",
+   "screen": [
+    768,
+    1024
+   ],
+   "size": [
+    768,
+    1024
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-768x1024.png",
+   "page": "phone",
+   "screen": [
+    768,
+    1024
+   ],
+   "size": [
+    768,
+    1024
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-768x1024.png",
+   "page": "passwords",
+   "screen": [
+    768,
+    1024
+   ],
+   "size": [
+    768,
+    1024
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-750x665.png",
+   "page": "agent",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    1235
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-750x665.png",
+   "page": "previews",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    665
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-750x665.png",
+   "page": "phone",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    665
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-750x665.png",
+   "page": "passwords",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    665
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-411x793.png",
+   "page": "agent",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1804
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-411x793.png",
+   "page": "previews",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    833
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-411x793.png",
+   "page": "phone",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    793
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-411x793.png",
+   "page": "passwords",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    793
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "agent-390x844.png",
+   "page": "agent",
+   "screen": [
+    390,
+    844
+   ],
+   "size": [
+    390,
+    1855
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "previews-390x844.png",
+   "page": "previews",
+   "screen": [
+    390,
+    844
+   ],
+   "size": [
+    390,
+    844
+   ],
+   "bar": 40,
+   "url": "/previews/example-pr41"
+  },
+  {
+   "file": "phone-390x844.png",
+   "page": "phone",
+   "screen": [
+    390,
+    844
+   ],
+   "size": [
+    390,
+    844
+   ],
+   "bar": 40,
+   "url": "/phone/device"
+  },
+  {
+   "file": "passwords-390x844.png",
+   "page": "passwords",
+   "screen": [
+    390,
+    844
+   ],
+   "size": [
+    390,
+    844
+   ],
+   "bar": 40,
+   "url": "/passwords/sign-ins"
+  },
+  {
+   "file": "state-needs-you-open-1440x900.png",
+   "page": "state",
+   "state": "needs-you-open",
+   "frame": "1.N-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1967
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-needs-you-open-750x665.png",
+   "page": "state",
+   "state": "needs-you-open",
+   "frame": "1.N-750",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    2669
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-needs-you-open-411x793.png",
+   "page": "state",
+   "state": "needs-you-open",
+   "frame": "1.N-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    2061
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-needs-you-zero-411x793.png",
+   "page": "state",
+   "state": "needs-you-zero",
+   "frame": "1.N-zero",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1519
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-needs-you-posts-1024x768.png",
+   "page": "state",
+   "state": "needs-you-posts",
+   "frame": "1.N-posts",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    525
+   ],
+   "bar": 40,
+   "url": "/steps"
+  },
+  {
+   "file": "state-needs-you-many-1024x768.png",
+   "page": "state",
+   "state": "needs-you-many",
+   "frame": "1.N-many",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    1919
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-work-nothing-new-1440x900.png",
+   "page": "state",
+   "state": "work-nothing-new",
+   "frame": "2.S-none",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1927
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-work-nothing-new-411x793.png",
+   "page": "state",
+   "state": "work-nothing-new",
+   "frame": "2.S-none-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    2023
+   ],
+   "bar": 40,
+   "url": "/"
+  },
+  {
+   "file": "state-file-arrived-411x793.png",
+   "page": "state",
+   "state": "file-arrived",
+   "frame": "T.post-land-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    533
+   ],
+   "bar": 40,
+   "url": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+  },
+  {
+   "file": "state-file-arrived-1440x900.png",
+   "page": "state",
+   "state": "file-arrived",
+   "frame": "T.post-land-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    303
+   ],
+   "bar": 40,
+   "url": "/files/evidence/os/analysts/dev-renovation/PLAN-SO-FAR-v15.md"
+  },
+  {
+   "file": "state-releases-date-open-1440x900.png",
+   "page": "state",
+   "state": "releases-date-open",
+   "frame": "6.3-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1041
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-date-open-411x793.png",
+   "page": "state",
+   "state": "releases-date-open",
+   "frame": "6.3-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1091
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-date-chosen-1440x900.png",
+   "page": "state",
+   "state": "releases-date-chosen",
+   "frame": "6.4-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    857
+   ],
+   "bar": 40,
+   "url": "/releases?date=2026-12-03"
+  },
+  {
+   "file": "state-releases-date-chosen-411x793.png",
+   "page": "state",
+   "state": "releases-date-chosen",
+   "frame": "6.4-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1091
+   ],
+   "bar": 40,
+   "url": "/releases?date=2026-12-03"
+  },
+  {
+   "file": "state-releases-date-invalid-1440x900.png",
+   "page": "state",
+   "state": "releases-date-invalid",
+   "frame": "6.5-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    879
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-date-invalid-411x793.png",
+   "page": "state",
+   "state": "releases-date-invalid",
+   "frame": "6.5-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1113
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-browser-takeover-411x793.png",
+   "page": "state",
+   "state": "browser-takeover",
+   "frame": "11.T-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    793
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-browser-takeover-750x665.png",
+   "page": "state",
+   "state": "browser-takeover",
+   "frame": "11.T-750",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    665
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-browser-takeover-1440x900.png",
+   "page": "state",
+   "state": "browser-takeover",
+   "frame": "11.T-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-browser-takeover-quickfill-411x793.png",
+   "page": "state",
+   "state": "browser-takeover-quickfill",
+   "frame": "11.Q-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    793
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-browser-takeover-quickfill-750x665.png",
+   "page": "state",
+   "state": "browser-takeover-quickfill",
+   "frame": "11.Q-750",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    665
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-browser-takeover-quickfill-1440x900.png",
+   "page": "state",
+   "state": "browser-takeover-quickfill",
+   "frame": "11.Q-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/browser"
+  },
+  {
+   "file": "state-releases-search-1440x900.png",
+   "page": "state",
+   "state": "releases-search",
+   "frame": "6.Q-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    770
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-search-411x793.png",
+   "page": "state",
+   "state": "releases-search",
+   "frame": "6.Q-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    872
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-search-empty-1440x900.png",
+   "page": "state",
+   "state": "releases-search-empty",
+   "frame": "6.Q0-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    783
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-search-empty-411x793.png",
+   "page": "state",
+   "state": "releases-search-empty",
+   "frame": "6.Q0-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    863
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-search-none-1440x900.png",
+   "page": "state",
+   "state": "releases-search-none",
+   "frame": "6.QX-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    857
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-releases-search-none-411x793.png",
+   "page": "state",
+   "state": "releases-search-none",
+   "frame": "6.QX-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1091
+   ],
+   "bar": 40,
+   "url": "/releases"
+  },
+  {
+   "file": "state-vault-411x793.png",
+   "page": "state",
+   "state": "vault",
+   "frame": "13.V-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    793
+   ],
+   "bar": 40,
+   "url": "/passwords/vault"
+  },
+  {
+   "file": "state-vault-1440x900.png",
+   "page": "state",
+   "state": "vault",
+   "frame": "13.V-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    900
+   ],
+   "bar": 40,
+   "url": "/passwords/vault"
+  },
+  {
+   "file": "state-usage-absent-1440x900.png",
+   "page": "state",
+   "state": "usage-absent",
+   "frame": "8.A-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1171
+   ],
+   "bar": 40,
+   "url": "/usage"
+  },
+  {
+   "file": "state-usage-absent-411x793.png",
+   "page": "state",
+   "state": "usage-absent",
+   "frame": "8.A-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1704
+   ],
+   "bar": 40,
+   "url": "/usage"
+  },
+  {
+   "file": "agents-3440x1440.png",
+   "page": "agents",
+   "screen": [
+    3440,
+    1440
+   ],
+   "size": [
+    3440,
+    1440
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-2560x1440.png",
+   "page": "agents",
+   "screen": [
+    2560,
+    1440
+   ],
+   "size": [
+    2560,
+    1440
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-1920x1080.png",
+   "page": "agents",
+   "screen": [
+    1920,
+    1080
+   ],
+   "size": [
+    1920,
+    1122
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-1440x900.png",
+   "page": "agents",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1128
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-1024x768.png",
+   "page": "agents",
+   "screen": [
+    1024,
+    768
+   ],
+   "size": [
+    1024,
+    1077
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-768x1024.png",
+   "page": "agents",
+   "screen": [
+    768,
+    1024
+   ],
+   "size": [
+    768,
+    1265
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-750x665.png",
+   "page": "agents",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    1187
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-411x793.png",
+   "page": "agents",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1743
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "agents-390x844.png",
+   "page": "agents",
+   "screen": [
+    390,
+    844
+   ],
+   "size": [
+    390,
+    1759
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "state-agents-routes-1440x900.png",
+   "page": "state",
+   "state": "agents-routes",
+   "frame": "9.R-1440",
+   "screen": [
+    1440,
+    900
+   ],
+   "size": [
+    1440,
+    1172
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "state-agents-routes-750x665.png",
+   "page": "state",
+   "state": "agents-routes",
+   "frame": "9.R-750",
+   "screen": [
+    750,
+    665
+   ],
+   "size": [
+    750,
+    1235
+   ],
+   "bar": 40,
+   "url": "/agents/wk-750b"
+  },
+  {
+   "file": "state-agents-routes-411x793.png",
+   "page": "state",
+   "state": "agents-routes",
+   "frame": "9.R-411",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1783
+   ],
+   "bar": 40,
+   "url": "/agents"
+  },
+  {
+   "file": "state-agent-silent-411x793.png",
+   "page": "state",
+   "state": "agent-silent",
+   "frame": "9.R-411-sheet",
+   "screen": [
+    411,
+    793
+   ],
+   "size": [
+    411,
+    1804
+   ],
+   "bar": 40,
+   "url": "/agents/des-ren"
+  }
+ ]
+}

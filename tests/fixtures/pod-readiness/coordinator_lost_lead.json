@@ -1,0 +1,438 @@
+{
+ "active_constraints": [],
+ "assignments": {
+  "active": [],
+  "settled": []
+ },
+ "blocker": "handoff_available",
+ "bundle_identity": {
+  "checkpoint": {
+   "bundle_digest": "cde1cdca60f0fdbc89f387754fd07bf5115676ba3a47d31eedb3258b0e98acde",
+   "version": "0.21.0"
+  },
+  "drift": false,
+  "running": {
+   "bundle_digest": "cde1cdca60f0fdbc89f387754fd07bf5115676ba3a47d31eedb3258b0e98acde",
+   "version": "0.21.0"
+  }
+ },
+ "checkpoint_join": {
+  "assignments": [],
+  "candidate": "140d8600e85707525385738a98dbf62f0bab9ef3",
+  "native_refs": [
+   {
+    "runId": "run-3",
+    "runtime": "runtime-new"
+   }
+  ],
+  "plan_revision": "plan"
+ },
+ "constraints": [],
+ "cost": "unknown",
+ "delivery": null,
+ "effective_unknown": false,
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "installed_version_detail": null,
+ "installed_version_drift": false,
+ "native": {
+  "complete": true,
+  "scope": {
+   "run": "run-3",
+   "source": "flag"
+  },
+  "worker_count": 1
+ },
+ "native_references": [],
+ "native_references_truncated": false,
+ "native_settlement": "observed",
+ "next_action": "Coordinator lost; delivery not proved (source_unproved): a task for the project lead. Resolve the named conditions, then pod sweep closes it by evidence; continuing the work through a successor claim or an owner handoff stays optional, each with its own recorded decision; never run orca orchestration run-use by hand.",
+ "next_safe_action": "Coordinator lost; delivery not proved (source_unproved): a task for the project lead. Resolve the named conditions, then pod sweep closes it by evidence; continuing the work through a successor claim or an owner handoff stays optional, each with its own recorded decision; never run orca orchestration run-use by hand.",
+ "objective": "lead-task",
+ "obligation_lines": [
+  "Objective  rev 1 \u00b7 seq 1 \u00b7 open",
+  "Map        1 obligations: 1 active \u00b7 0 proposal(s)",
+  "  O1   active           coordinator",
+  "Assurance  none none_recorded"
+ ],
+ "obligations": {
+  "closure": null,
+  "coordinator_slot": "O1",
+  "counts": {
+   "active": 1,
+   "blocked_external": 0,
+   "satisfied": 0,
+   "unassigned": 0,
+   "waiting": 0,
+   "withdrawn": 0
+  },
+  "delivery": null,
+  "label": {
+   "assurance_unbound": [
+    {
+     "gap": "none_recorded",
+     "obligation": null
+    }
+   ],
+   "label": "WITHHELD",
+   "required": false,
+   "withdrawn": []
+  },
+  "obligations": [
+   {
+    "id": "O1",
+    "referent": "coordinator",
+    "state": "active"
+   }
+  ],
+  "observations": {
+   "ceiling": 2,
+   "churn": [],
+   "delegation": "available",
+   "governance_current": "140d8600e85707525385738a98dbf62f0bab9ef3",
+   "governance_stale": false,
+   "inputs": "007bd2635eccc7f5fcebfd7f133d151fcf02caa3b9e32a5e2bdee86ce5875160",
+   "outstanding": [],
+   "policy_gone": [],
+   "serialization": []
+  },
+  "quiescence": null,
+  "revision": 1,
+  "seq": 1
+ },
+ "owner_handoff": {
+  "condition": "fresh",
+  "definitive": false,
+  "facts": {
+   "ambiguity": [],
+   "current_runtime": "runtime-new",
+   "from_owner": "lead",
+   "objective": "lead-task",
+   "recorded_generation": 2,
+   "recorded_runtime": "runtime-new",
+   "run": "run-3",
+   "to_owner": "next"
+  },
+  "message": "Caller is not the recorded owner; an Owner-authorized handoff is available.",
+  "next_action": "Ask the Owner: May Pod make this terminal the coordinator of objective lead-task? Orca reports the previous coordinator's handle stale or gone; the objective's owner will change and its work will be preserved. Only their exact user_direct confirmation permits internal owner-handoff using these fresh facts; do not run orca orchestration run-use by hand.",
+  "question": "May Pod make this terminal the coordinator of objective lead-task? Orca reports the previous coordinator's handle stale or gone; the objective's owner will change and its work will be preserved.",
+  "status": "handoff_available",
+  "verified": {
+   "absent": [],
+   "admissions": [],
+   "caller_runtime": "runtime-new",
+   "coordinator": "lead",
+   "generation": 2,
+   "owner_code": "terminal_handle_stale",
+   "run": "run-3"
+  }
+ },
+ "pending_admissions": 0,
+ "pod_ticks": {
+  "lines": [],
+  "status": "not_applicable"
+ },
+ "preferences": {
+  "eligible": [
+   "claude/claude-opus-5-5/low",
+   "claude/claude-opus-5-5/medium",
+   "claude/claude-opus-5-5/high",
+   "claude/claude-opus-5-5/xhigh",
+   "claude/claude-opus-5-5/max",
+   "claude/claude-fable-5-1/low",
+   "claude/claude-fable-5-1/medium",
+   "claude/claude-fable-5-1/high",
+   "claude/claude-fable-5-1/xhigh",
+   "claude/claude-fable-5-1/max",
+   "claude/claude-sonnet-5-5/low",
+   "claude/claude-sonnet-5-5/medium",
+   "claude/claude-sonnet-5-5/high",
+   "claude/claude-sonnet-5-5/xhigh",
+   "claude/claude-sonnet-5-5/max",
+   "claude/claude-haiku-5-5/low",
+   "claude/claude-haiku-5-5/medium",
+   "claude/claude-haiku-5-5/high",
+   "claude/claude-haiku-5-5/xhigh",
+   "claude/claude-haiku-5-5/max",
+   "codex/gpt-6-astra/low",
+   "codex/gpt-6-astra/medium",
+   "codex/gpt-6-astra/high",
+   "codex/gpt-6-astra/xhigh",
+   "codex/gpt-6-astra/max",
+   "codex/gpt-6.1-sol/low",
+   "codex/gpt-6.1-sol/medium",
+   "codex/gpt-6.1-sol/high",
+   "codex/gpt-6.1-sol/xhigh",
+   "codex/gpt-6.1-sol/max",
+   "codex/gpt-6-luna/low",
+   "codex/gpt-6-luna/medium",
+   "codex/gpt-6-luna/high",
+   "codex/gpt-6-luna/xhigh",
+   "codex/gpt-6-luna/max"
+  ],
+  "errors": [],
+  "max_active": 2,
+  "path": "/w/config/pod/config.yaml",
+  "pinned": null,
+  "preferred": null,
+  "refresh": "automatic",
+  "revision": "aae6c3e0f38da9e2a289e295a8848d8f6e4a6cc336ff664faaa56283d5e78ae3",
+  "schema": "pod/v2",
+  "setup": null,
+  "status": "valid"
+ },
+ "progress": [
+  "coordinator: O1 (PoD#1 passes)"
+ ],
+ "readiness": {
+  "acts_next": "lead",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": "terminal_handle_stale",
+   "generation": 2,
+   "handle": "lead",
+   "liveness": "lost",
+   "run": "run-3",
+   "runs": [
+    "run-3"
+   ],
+   "runtime": "runtime-new"
+  },
+  "coordinator_needed": true,
+  "finalization": {
+   "finished": false,
+   "next_action": "Not finished: record closure in that order before saying the objective is finished or the coordinator safe to retire. Next: write a checkpoint with close: true",
+   "records": {
+    "closure": []
+   },
+   "remaining": [
+    "closure"
+   ],
+   "schema": "pod-finalization/v1"
+  },
+  "recovery": {
+   "route": "successor_claim",
+   "routes": [
+    {
+     "condition": "source_unproved",
+     "conditions": [
+      {
+       "code": "source_unproved",
+       "message": "A direct objective needs every criterion satisfied or withdrawn, at least one satisfied, and a verified delivery record.",
+       "status": "not_proved"
+      },
+      {
+       "code": "delivery_unrecorded",
+       "message": "No delivery pull request is recorded for this objective or its chain.",
+       "status": "not_proved"
+      }
+     ],
+     "message": "A direct objective needs every criterion satisfied or withdrawn, at least one satisfied, and a verified delivery record.",
+     "route": "evidence_closure",
+     "status": "blocked"
+    },
+    {
+     "condition": "owner_not_live",
+     "message": "Orca reports the recorded coordinator's terminal stale or gone; a conversation resumed in another terminal does not hold its Run",
+     "route": "same_run_resume",
+     "status": "blocked"
+    },
+    {
+     "condition": "lineage_unproven",
+     "message": "the Run was rebound outside a pending handoff",
+     "route": "owner_handoff",
+     "status": "blocked"
+    },
+    {
+     "condition": "claimable",
+     "message": "a new objective, recorded and not yet started, may claim it with the owner's direct instruction",
+     "route": "successor_claim",
+     "status": "available"
+    }
+   ]
+  },
+  "state": "coordinator_lost",
+  "summary": "Coordinator lost; delivery not proved (source_unproved): a task for the project lead."
+ },
+ "record_capacity": {
+  "compaction_bytes": 327680,
+  "largest_sections": [
+   {
+    "bytes": 2059,
+    "section": "checkpoint"
+   },
+   {
+    "bytes": 17,
+    "section": "schema"
+   },
+   {
+    "bytes": 7,
+    "section": "owner"
+   },
+   {
+    "bytes": 3,
+    "section": "admissions"
+   },
+   {
+    "bytes": 3,
+    "section": "constraints"
+   },
+   {
+    "bytes": 3,
+    "section": "interventions"
+   },
+   {
+    "bytes": 3,
+    "section": "source_rejections"
+   },
+   {
+    "bytes": 2,
+    "section": "revision"
+   }
+  ],
+  "limit_bytes": 524288,
+  "logical_bytes": 2203,
+  "maintenance": [],
+  "next_action": "Continue through the existing objective operations; settled history compacts once the record reaches 327680 bytes.",
+  "physical_bytes": 2203,
+  "warning": false,
+  "warning_bytes": 262144
+ },
+ "recorded_next_action": "continue",
+ "recorded_questions": {
+  "checkpoint": {
+   "revision": 1,
+   "seq": 1
+  },
+  "items": [],
+  "missing": [],
+  "reason": null,
+  "schema": "pod-recorded-questions/v1",
+  "status": "complete",
+  "total": 0,
+  "truncated": false
+ },
+ "remaining_gates": [],
+ "report": {
+  "blockers": [],
+  "boundary_exceeded": [],
+  "decision_channels": 1,
+  "interim_report": "incomplete \u2014 1 obligation(s) unfinished",
+  "label": {
+   "assurance_unbound": [
+    {
+     "gap": "none_recorded",
+     "obligation": null
+    }
+   ],
+   "label": "WITHHELD",
+   "required": false,
+   "withdrawn": []
+  },
+  "proposals_out_of_scope": [],
+  "result_over_limit": [],
+  "satisfied": [],
+  "standing_authorization": {
+   "decision": null,
+   "effects": {
+    "items": [],
+    "total": 0,
+    "truncated": false
+   },
+   "history": {
+    "items": [],
+    "total": 0
+   },
+   "mode": "normal",
+   "reason": null,
+   "responder_decisions": {
+    "items": [],
+    "total": 0,
+    "truncated": false
+   },
+   "schema": "pod-standing-authorization-status/v1",
+   "scope_digest": "e7717672930bba2918451618de3f50e5f1d82a9cc994d18405860b5d384bed6d",
+   "scope_digest_reason": null,
+   "scope_digest_source": "criteria",
+   "state": "none"
+  },
+  "status": "open",
+  "triage_downgrades": [],
+  "unfinished": [
+   "O1"
+  ],
+  "withdrawn": []
+ },
+ "retained_terminals": [],
+ "route_decisions": [],
+ "route_failures": [],
+ "route_mismatch": false,
+ "routes": {
+  "disabled": 0,
+  "enabled": 35,
+  "not_set": 0,
+  "pinned": null,
+  "preferred": null,
+  "routes": 35,
+  "unmapped": 0
+ },
+ "run": "run-3",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "branch": "main",
+  "path": "/w/x",
+  "repo_key": "254b0be9d0e35257164e7bf1a19a3e1ed5bd2256c0e191042337befc8ea15ec2",
+  "repository": "acme/example"
+ },
+ "source": "direct_objective",
+ "standing_authorization": {
+  "decision": null,
+  "effects": {
+   "items": [],
+   "total": 0,
+   "truncated": false
+  },
+  "history": {
+   "items": [],
+   "total": 0
+  },
+  "mode": "normal",
+  "reason": null,
+  "responder_decisions": {
+   "items": [],
+   "total": 0,
+   "truncated": false
+  },
+  "schema": "pod-standing-authorization-status/v1",
+  "scope_digest": "e7717672930bba2918451618de3f50e5f1d82a9cc994d18405860b5d384bed6d",
+  "scope_digest_reason": null,
+  "scope_digest_source": "criteria",
+  "state": "none"
+ },
+ "status": "observed",
+ "successor_claim": {
+  "condition": "claimable",
+  "facts": {
+   "ambiguity": [],
+   "carried": [],
+   "predecessor": "lead-task",
+   "predecessor_owner": "lead",
+   "runs": [
+    "run-3"
+   ]
+  },
+  "message": "The coordinator is gone and its work settled.",
+  "next_action": "A successor objective, recorded and not yet started, may claim it through internal succession with the owner's direct instruction.",
+  "status": "claim_available",
+  "unfinished": [
+   "O1"
+  ],
+  "unreported": []
+ },
+ "usage": "unknown",
+ "verification_gaps": [],
+ "worker_tabs": []
+}

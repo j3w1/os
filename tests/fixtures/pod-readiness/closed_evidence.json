@@ -1,0 +1,296 @@
+{
+ "active_constraints": [],
+ "assignments": {
+  "active": [],
+  "preserved": [
+   {
+    "action": "workflow_dispatch",
+    "candidate": "c4a146b5b75baca0fc147b7bf53d740dc6f5b274316cd7b111dc1a19f1f0bfed",
+    "evidence": null,
+    "id": "595562e6340b327372b35997862786942060be0bba9cb6913be03a585e7fa4e9",
+    "kind": "governor",
+    "outcome": "UNKNOWN",
+    "reason": "no push or pull_request or pull_request_target run created at or after 2026-10-19T06:38:04.100148+00:00 is among the listed runs of ci.yml on commit 140d8600e85707525385738a98dbf62f0bab9ef3, filtered by GitHub (0 listed, limit 20); GitHub lists only the runs it still retains; a deleted or expired run is not listed; the row stays pending",
+    "reconciled": false,
+    "recorded": "pending"
+   },
+   {
+    "dispatch": "dispatch-1",
+    "id": "7a53f192a380df7b9997ce44307772ecc1542c193dab5fb78e8e09d6a739192b",
+    "kind": "admission",
+    "outcome": "unreported",
+    "role": "implement",
+    "state": "bound"
+   }
+  ],
+  "settled": [
+   {
+    "admission": "7a53f192a380df7b9997ce44307772ecc1542c193dab5fb78e8e09d6a739192b",
+    "closed_at": "2026-10-19T06:38:04.168060+00:00",
+    "dispatch": "dispatch-1",
+    "role": "implement",
+    "settlement": "evidence",
+    "state": "bound"
+   }
+  ],
+  "unverified": []
+ },
+ "blocker": "objective_closed",
+ "bundle_identity": {
+  "checkpoint": null,
+  "drift": null,
+  "running": {
+   "bundle_digest": "cde1cdca60f0fdbc89f387754fd07bf5115676ba3a47d31eedb3258b0e98acde",
+   "version": "0.21.0"
+  }
+ },
+ "checkpoint_join": {
+  "assignments": [],
+  "candidate": "140d8600e85707525385738a98dbf62f0bab9ef3",
+  "native_refs": [
+   {
+    "runId": "run",
+    "runtime": "runtime"
+   }
+  ],
+  "plan_revision": "plan"
+ },
+ "closure_basis": "evidence",
+ "constraints": [],
+ "cost": "unknown",
+ "effective_unknown": false,
+ "evidence_closure": {
+  "at": "2026-10-19T06:38:04.168060+00:00",
+  "basis": "evidence",
+  "caller": "sweep",
+  "chain": [
+   {
+    "objective": "objective",
+    "phase": "open",
+    "relation": "objective"
+   }
+  ],
+  "coordinator": {
+   "cause": "terminal_handle_stale",
+   "handle": "owner",
+   "liveness": "lost"
+  },
+  "counts": {
+   "failed": 0,
+   "reconciled": 0,
+   "unknown": 1,
+   "unreported": 1
+  },
+  "delivery": [
+   {
+    "merge_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "merged_at": "2026-10-19T00:00:00Z",
+    "pr": 7,
+    "recorded_by": "objective",
+    "url": "https://github.com/acme/example/pull/7"
+   }
+  ],
+  "dispatches_settled": 1,
+  "locations_complete": false,
+  "objective": "objective",
+  "pod": {
+   "bundle_digest": "cde1cdca60f0fdbc89f387754fd07bf5115676ba3a47d31eedb3258b0e98acde",
+   "version": "0.21.0"
+  },
+  "preserved": [
+   {
+    "action": "workflow_dispatch",
+    "candidate": "c4a146b5b75baca0fc147b7bf53d740dc6f5b274316cd7b111dc1a19f1f0bfed",
+    "evidence": null,
+    "id": "595562e6340b327372b35997862786942060be0bba9cb6913be03a585e7fa4e9",
+    "kind": "governor",
+    "outcome": "UNKNOWN",
+    "reason": "no push or pull_request or pull_request_target run created at or after 2026-10-19T06:38:04.100148+00:00 is among the listed runs of ci.yml on commit 140d8600e85707525385738a98dbf62f0bab9ef3, filtered by GitHub (0 listed, limit 20); GitHub lists only the runs it still retains; a deleted or expired run is not listed; the row stays pending",
+    "reconciled": false,
+    "recorded": "pending"
+   },
+   {
+    "dispatch": "dispatch-1",
+    "id": "7a53f192a380df7b9997ce44307772ecc1542c193dab5fb78e8e09d6a739192b",
+    "kind": "admission",
+    "outcome": "unreported",
+    "role": "implement",
+    "state": "bound"
+   }
+  ],
+  "record": {
+   "class": "current",
+   "context_sha256": "700931427d4cea8d56622a665d19985700549903c645a5942370fc36d7ada871",
+   "governor_sha256": "7bba5f9d1348189f4670b3a85ba7ed9ed3c7a65298069c2ab6331289fccb4364"
+  },
+  "relation": "tail",
+  "repository": "254b0be9d0e35257164e7bf1a19a3e1ed5bd2256c0e191042337befc8ea15ec2",
+  "runs": [
+   {
+    "generation": 1,
+    "holder": "owner",
+    "run": "run"
+   }
+  ],
+  "schema": "pod-evidence-closure/v1",
+  "source": {
+   "body_sha256": "75fb3d8a7b6f26089cdddd30a7182cdfd12d8b228bb605c37ab2dfdaecf074d7",
+   "bound_by": "objective",
+   "locator": "https://github.com/acme/example/issues/82",
+   "number": 82,
+   "pod_lines": {
+    "ticked": 1,
+    "total": 1
+   },
+   "proof": "pod_ticks",
+   "repository": "acme/example",
+   "state": "OPEN",
+   "state_reason": null
+  },
+  "sources": [
+   {
+    "body_sha256": "75fb3d8a7b6f26089cdddd30a7182cdfd12d8b228bb605c37ab2dfdaecf074d7",
+    "bound_by": "objective",
+    "locator": "https://github.com/acme/example/issues/82",
+    "number": 82,
+    "pod_lines": {
+     "ticked": 1,
+     "total": 1
+    },
+    "proof": "pod_ticks",
+    "repository": "acme/example",
+    "state": "OPEN",
+    "state_reason": null
+   }
+  ],
+  "statement": "closed by evidence, coordinator gone",
+  "status": "recorded",
+  "tail": {
+   "at": "2026-10-19T06:38:04.168060+00:00",
+   "objective": "objective"
+  },
+  "unfinished": [
+   "O1",
+   "S1",
+   "S2"
+  ],
+  "worktrees": [
+   "/w/x"
+  ]
+ },
+ "installed_version_drift": false,
+ "native": null,
+ "next_action": "objective closed by evidence, coordinator gone; nothing remains to record",
+ "next_safe_action": "objective closed by evidence, coordinator gone; its record accepts no writes",
+ "objective": "objective",
+ "phase": "closed",
+ "preferences": {
+  "eligible": [
+   "claude/claude-opus-5-5/low",
+   "claude/claude-opus-5-5/medium",
+   "claude/claude-opus-5-5/high",
+   "claude/claude-opus-5-5/xhigh",
+   "claude/claude-opus-5-5/max",
+   "claude/claude-fable-5-1/low",
+   "claude/claude-fable-5-1/medium",
+   "claude/claude-fable-5-1/high",
+   "claude/claude-fable-5-1/xhigh",
+   "claude/claude-fable-5-1/max",
+   "claude/claude-sonnet-5-5/low",
+   "claude/claude-sonnet-5-5/medium",
+   "claude/claude-sonnet-5-5/high",
+   "claude/claude-sonnet-5-5/xhigh",
+   "claude/claude-sonnet-5-5/max",
+   "claude/claude-haiku-5-5/low",
+   "claude/claude-haiku-5-5/medium",
+   "claude/claude-haiku-5-5/high",
+   "claude/claude-haiku-5-5/xhigh",
+   "claude/claude-haiku-5-5/max",
+   "codex/gpt-6-astra/low",
+   "codex/gpt-6-astra/medium",
+   "codex/gpt-6-astra/high",
+   "codex/gpt-6-astra/xhigh",
+   "codex/gpt-6-astra/max",
+   "codex/gpt-6.1-sol/low",
+   "codex/gpt-6.1-sol/medium",
+   "codex/gpt-6.1-sol/high",
+   "codex/gpt-6.1-sol/xhigh",
+   "codex/gpt-6.1-sol/max",
+   "codex/gpt-6-luna/low",
+   "codex/gpt-6-luna/medium",
+   "codex/gpt-6-luna/high",
+   "codex/gpt-6-luna/xhigh",
+   "codex/gpt-6-luna/max"
+  ],
+  "errors": [],
+  "max_active": 2,
+  "path": "/w/config/pod/config.yaml",
+  "pinned": null,
+  "preferred": null,
+  "refresh": "automatic",
+  "revision": "aae6c3e0f38da9e2a289e295a8848d8f6e4a6cc336ff664faaa56283d5e78ae3",
+  "schema": "pod/v2",
+  "setup": null,
+  "status": "valid"
+ },
+ "readiness": {
+  "acts_next": "none",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "owner",
+   "liveness": "not_read",
+   "run": "run",
+   "runs": [
+    "run"
+   ],
+   "runtime": null
+  },
+  "coordinator_needed": false,
+  "finalization": {
+   "finished": true,
+   "next_action": "Finished: closed by evidence, coordinator gone; Pod needs nothing more.",
+   "records": {},
+   "remaining": [],
+   "schema": "pod-finalization/v1"
+  },
+  "reason": {
+   "basis": "evidence",
+   "closed_at": "2026-10-19T06:38:04.168060+00:00"
+  },
+  "state": "closed",
+  "summary": "Closed by evidence, coordinator gone: delivered by every PoD ticked and 1 merged pull request(s); Pod needs nothing more; 2 unknown, failed or unreported result(s) stay as recorded."
+ },
+ "retained_terminals": [],
+ "route_decisions": [],
+ "route_mismatch": false,
+ "routes": {
+  "disabled": 0,
+  "enabled": 35,
+  "not_set": 0,
+  "pinned": null,
+  "preferred": null,
+  "routes": 35,
+  "unmapped": 0
+ },
+ "run": null,
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "branch": "main",
+  "path": "/w/x",
+  "repo_key": "254b0be9d0e35257164e7bf1a19a3e1ed5bd2256c0e191042337befc8ea15ec2",
+  "repository": "acme/example"
+ },
+ "source": {
+  "amendments": [],
+  "body_sha256": "894b29ca03e0835f7299be12ba7f69c9a2ee2f99e8786c451369d26e20b11eb8",
+  "locator": "https://github.com/acme/example/issues/82",
+  "number": 82,
+  "repository": "acme/example",
+  "schema": "pod-issue-source/v1"
+ },
+ "status": "observed",
+ "usage": "unknown",
+ "worker_tabs": []
+}

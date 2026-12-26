@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# CE Codex terminal clipboard v1
+"""Orca terminal clipboard adapter; always resolves the owner's current Codex."""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from ce_codex_clipboard import main
+
+raise SystemExit(main())

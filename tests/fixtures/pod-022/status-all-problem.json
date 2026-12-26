@@ -1,0 +1,38 @@
+{
+  "schema": "pod-objectives/v1",
+  "objectives": [
+    {
+      "objective": "issue-396",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-396",
+      "branch": "orca/issue-396",
+      "run": "run_b1bb7b685f9f",
+      "pr": null,
+      "target": "integration",
+      "opened": "2026-11-12T07:49:50Z",
+      "unaccepted": [
+        {
+          "assignment": "a1",
+          "task": "task_f446bfacae8b",
+          "dispatch": "ctx_48b789febff6"
+        }
+      ]
+    },
+    {
+      "objective": "broken-log",
+      "repository": "j3w1--demo.example.com",
+      "problem": "log_damaged"
+    },
+    {
+      "objective": "issue-154",
+      "repository": "j3w1/demo.example.com",
+      "worktree": "/home/j3w1/worktrees/demo.example.com/example-154",
+      "branch": "orca/example-154",
+      "run": "run_834cc3a9dd55",
+      "pr": 157,
+      "target": "main",
+      "opened": "2026-11-12T07:37:31Z",
+      "unaccepted": []
+    }
+  ]
+}

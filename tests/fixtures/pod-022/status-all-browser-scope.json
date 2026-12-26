@@ -1,0 +1,29 @@
+{
+  "schema": "pod-objectives/v1",
+  "objectives": [
+    {
+      "objective": "issue-123",
+      "repository": "example/fixture",
+      "worktree": "/home/fixture/worktrees/fixture/example",
+      "branch": "agent/example",
+      "run": "run_fixture",
+      "pr": null,
+      "target": "train",
+      "opened": "2026-11-28T12:00:00Z",
+      "unaccepted": [
+        {
+          "assignment": "a1",
+          "task": "task_fixture",
+          "dispatch": "ctx_fixture",
+          "browser_scope": "none"
+        },
+        {
+          "assignment": "a2",
+          "task": null,
+          "dispatch": null,
+          "browser_scope": "none"
+        }
+      ]
+    }
+  ]
+}

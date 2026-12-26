@@ -1,0 +1,106 @@
+{
+  "simple login with hints": {
+    "fields": [{"type": "text", "name": "username", "autocomplete": "username"}, {"type": "password", "name": "password", "autocomplete": "current-password"}, {"type": "submit"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "email and password without hints": {
+    "fields": [{"type": "email", "name": "email"}, {"type": "password", "name": "pass"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "unnamed text field before the password": {
+    "fields": [{"type": "text", "name": "f1"}, {"type": "password", "name": "f2"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "remember-me and buttons around a login": {
+    "fields": [{"type": "hidden", "name": "csrf"}, {"type": "text", "name": "user_login"}, {"type": "password", "name": "user_pass"}, {"type": "checkbox", "name": "remember"}, {"type": "submit", "name": "go"}],
+    "expect": {"kind": "login", "username": 1, "password": 2, "hiddenUsername": null}
+  },
+  "a hinted username wins over an unhinted text field": {
+    "fields": [{"type": "text", "name": "login", "autocomplete": "username"}, {"type": "text", "name": "account"}, {"type": "password"}],
+    "expect": {"kind": "login", "username": 0, "password": 2, "hiddenUsername": null}
+  },
+  "phone number as the username": {
+    "fields": [{"type": "tel", "name": "phone", "autocomplete": "username"}, {"type": "password"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "label text in another language": {
+    "fields": [{"type": "text", "id": "f-a", "label": "Benutzername"}, {"type": "password", "id": "f-b", "label": "Passwort"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "show-password toggle turned the password into text": {
+    "fields": [{"type": "email", "autocomplete": "username"}, {"type": "text", "name": "pw", "autocomplete": "current-password"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "username-first step with a hinted email": {
+    "fields": [{"type": "email", "name": "identifier", "autocomplete": "username webauthn"}, {"type": "submit"}],
+    "expect": {"kind": "username-first", "username": 0, "password": null, "hiddenUsername": null}
+  },
+  "username-first step by name alone": {
+    "fields": [{"type": "text", "name": "loginName"}, {"type": "button", "value": "Next"}],
+    "expect": {"kind": "username-first", "username": 0, "password": null, "hiddenUsername": null}
+  },
+  "username-first page that pre-renders a hidden password": {
+    "fields": [{"type": "email", "autocomplete": "username"}, {"type": "password", "visible": false}],
+    "expect": {"kind": "username-first", "username": 0, "password": null, "hiddenUsername": null}
+  },
+  "password step with a hidden username for password managers": {
+    "fields": [{"type": "text", "name": "username", "autocomplete": "username", "visible": false}, {"type": "password", "autocomplete": "current-password"}],
+    "expect": {"kind": "password-step", "username": null, "password": 1, "hiddenUsername": 0}
+  },
+  "password step showing the username read-only": {
+    "fields": [{"type": "email", "autocomplete": "username", "readOnly": true}, {"type": "password"}],
+    "expect": {"kind": "password-step", "username": null, "password": 1, "hiddenUsername": 0}
+  },
+  "password step alone": {
+    "fields": [{"type": "password", "name": "Passwd"}],
+    "expect": {"kind": "password-step", "username": null, "password": 0, "hiddenUsername": null}
+  },
+  "sign-up form with hints": {
+    "fields": [{"type": "text", "autocomplete": "username"}, {"type": "password", "autocomplete": "new-password"}, {"type": "password", "autocomplete": "new-password"}],
+    "expect": {"kind": "signup", "username": null, "password": null, "hiddenUsername": null}
+  },
+  "sign-up form without hints": {
+    "fields": [{"type": "email", "name": "email"}, {"type": "password", "name": "password"}, {"type": "password", "name": "password2"}],
+    "expect": {"kind": "signup", "username": null, "password": null, "hiddenUsername": null}
+  },
+  "change-password form": {
+    "fields": [{"type": "password", "autocomplete": "current-password"}, {"type": "password", "autocomplete": "new-password"}, {"type": "password", "autocomplete": "new-password"}],
+    "expect": {"kind": "change-password", "username": null, "password": null, "hiddenUsername": null}
+  },
+  "one hinted current password beside another password": {
+    "fields": [{"type": "email", "autocomplete": "username"}, {"type": "password", "autocomplete": "current-password"}, {"type": "password", "name": "password2"}],
+    "expect": {"kind": "login", "username": 0, "password": 1, "hiddenUsername": null}
+  },
+  "a disabled password does not count": {
+    "fields": [{"type": "text", "name": "username"}, {"type": "password", "disabled": true}],
+    "expect": {"kind": "username-first", "username": 0, "password": null, "hiddenUsername": null}
+  },
+  "one-time code step": {
+    "fields": [{"type": "text", "name": "code", "autocomplete": "one-time-code"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "one-time code by name": {
+    "fields": [{"type": "text", "name": "otp"}, {"type": "submit"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "search box": {
+    "fields": [{"type": "search", "name": "q"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "search in a text field": {
+    "fields": [{"type": "text", "name": "q", "placeholder": "Search"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "newsletter sign-up": {
+    "fields": [{"type": "email", "name": "newsletter_email"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "contact form with an email field": {
+    "fields": [{"type": "text", "name": "first_name"}, {"type": "text", "name": "last_name"}, {"type": "email", "name": "email"}, {"type": "text", "name": "subject"}],
+    "expect": {"kind": null, "username": null, "password": null, "hiddenUsername": null}
+  },
+  "a search field before the password is not the username": {
+    "fields": [{"type": "text", "name": "query", "placeholder": "Search the site"}, {"type": "password"}],
+    "expect": {"kind": "password-step", "username": null, "password": 1, "hiddenUsername": null}
+  }
+}

@@ -1,0 +1,306 @@
+{
+  "source_tag": "v1.4.263",
+  "recorded": "Isolated Orca 1.4.263 on Nov 19, with a private user-data directory, Unix socket, Xvfb display and loopback-only network namespace. Codex 0.170.0 used the CE role footer arguments and an offline fixture provider. Claude 2.1.328 used an offline fixture key and showed an unlabelled empty bordered composer. Neither used real provider credentials. No live role, account state or Claude suggestion placeholder was tested. The bottom rows and their aligned metadata were kept, handles and the Codex session ID were replaced, and returnedLineCount was adjusted. Drafts were never submitted.",
+  "session": "11111111-2222-7333-8444-555555555555",
+  "cases": {
+    "codex_empty": {
+      "agent": "codex",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "› Ask Codex to do anything",
+          "  GPT-6.1-Sol high · 11111111-2222-7333-8444-555555555555",
+          "  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "1",
+        "latestCursor": "1",
+        "returnedLineCount": 3,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen"
+      }
+    },
+    "claude_empty": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "❯",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "   fixture-repo·fixture-pane Opus 5.5 high ctx ━━━━━━ ⏱ 2m",
+          "  ⏸ manual mode on"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "30",
+        "latestCursor": "30",
+        "returnedLineCount": 5,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 2
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen"
+      }
+    },
+    "codex_draft": {
+      "agent": "codex",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "›",
+          "  GPT-6.1-Sol high · 11111111-2222-7333-8444-555555555555",
+          "                                                                                               ⚠ 1 warning · f2 to view"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "1",
+        "latestCursor": "1",
+        "returnedLineCount": 3,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen",
+        "draft": "fixture unsent draft"
+      }
+    },
+    "claude_draft": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "❯",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "   fixture-repo·fixture-pane Opus 5.5 high ctx ━━━━━━ ⏱ 1m",
+          "  ⏸ manual mode on"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "30",
+        "latestCursor": "30",
+        "returnedLineCount": 5,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen",
+        "draft": "fixture unsent draft"
+      }
+    },
+    "codex_multiline": {
+      "agent": "codex",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "›",
+          "  GPT-6.1-Sol high · 11111111-2222-7333-8444-555555555555",
+          "                                                                                               ⚠ 1 warning · f2 to view"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "1",
+        "latestCursor": "1",
+        "returnedLineCount": 3,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen",
+        "draft": "fixture unsent draft\nsecond fixture line"
+      }
+    },
+    "claude_multiline": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "❯",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "   fixture-repo·fixture-pane Opus 5.5 high ctx ━━━━━━ ⏱ 2m",
+          "  ⏸ manual mode on"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "30",
+        "latestCursor": "30",
+        "returnedLineCount": 5,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen",
+        "draft": "fixture unsent draft\nsecond fixture line"
+      }
+    },
+    "claude_limited": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "   fixture-repo·fixture-pane Opus 5.5 high ctx ━━━━━━ ⏱ 1m",
+          "  ⏸ manual mode on"
+        ],
+        "truncated": false,
+        "limited": true,
+        "oldestCursor": "0",
+        "nextCursor": "30",
+        "latestCursor": "30",
+        "returnedLineCount": 3,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen",
+        "draft": "fixture unsent draft"
+      }
+    },
+    "shell_wrapped": {
+      "agent": "shell",
+      "frame": {
+        "handle": "term_isolated_263_fixture",
+        "status": "running",
+        "tail": [
+          "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "0000000001"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "2",
+        "latestCursor": "2",
+        "returnedLineCount": 3,
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": true,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": true,
+            "trailingSpaces": 0
+          }
+        ],
+        "source": "screen"
+      }
+    }
+  }
+}

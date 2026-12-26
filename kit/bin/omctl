@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""OS: the control surface for this development box.
+
+    omctl                 open the console
+    omctl net status --json   fleet status, machine-readable
+    omctl help            what else there is
+"""
+import pathlib, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+
+from ce_dev.cli import run
+
+if __name__ == '__main__':
+    try:
+        sys.exit(run())
+    except KeyboardInterrupt:
+        from ce_dev.cli import interrupted
+        print(interrupted(sys.stderr), file=sys.stderr)
+        sys.exit(130)

@@ -1,0 +1,346 @@
+{
+  "schema": "ce-orca-contract-fixtures/v1",
+  "source_commit": "965978bc78bf03a6a43187c1ed28fcffe0e01bb5",
+  "source_tag": "v1.4.248",
+  "handle": "term_contract-fixture",
+  "session": "a2c3e3d0-4ff1-4a30-9782-3a3c7e4af958",
+  "cases": {
+    "codex_empty": {
+      "agent": "codex",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "History.",
+          "› Ask Codex to do anything",
+          "  GPT-6.1-Sol high · a2c3e3d0-4ff1-4a30-9782-3a3c7e4af958",
+          "  ? for shortcuts"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 4,
+        "source": "screen",
+        "limited": false,
+        "truncated": true
+      },
+      "empty": true,
+      "source": [
+        "src/main/runtime/orca-runtime-terminal-projection.ts:11-41,69-88",
+        "src/shared/terminal-composer-draft.ts:79-105",
+        "src/main/runtime/__fixtures__/codex-fullscreen-custom-footer.txt:1"
+      ],
+      "derivation": "Nonblank right-trimmed screen rows; CE-requested route/session item supplied as synthetic provider data, not an upstream UUID capture."
+    },
+    "claude_hidden_empty": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "──────────────────────────────",
+          "❯",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true
+      },
+      "empty": true,
+      "source": [
+        "src/shared/terminal-composer-draft.ts:136-148,181-195",
+        "src/shared/terminal-composer-draft.test.ts:425-436"
+      ],
+      "derivation": "Hidden native caret with a complete plain border. Inverse caret space right-trims away; it supplies no draft."
+    },
+    "claude_labelled_empty": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────── Contract ─",
+          "❯",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true
+      },
+      "empty": true,
+      "source": [
+        "src/shared/terminal-composer-draft.ts:186-195",
+        "src/main/runtime/terminal-projection.test.ts:14-84"
+      ],
+      "derivation": "Complete labelled top border and bare prompt; hidden caret/focus state is not exported in the public frame. This is also the CE-managed suggestion-suppressed frame under per-invocation promptSuggestionEnabled:false."
+    },
+    "claude_placeholder_empty": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────── Contract ─",
+          "❯ Try “fix the failing test”",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true
+      },
+      "empty": false,
+      "source": [
+        "src/shared/terminal-composer-draft.test.ts:112-128",
+        "src/shared/terminal-composer-draft.ts:125-134,175-179,284-293"
+      ],
+      "derivation": "Unwrapped form of the stock Try suggestion example; detectTerminalComposerDraft returns null, so projection retains the visible placeholder and omits draft.",
+      "decision": "Lead decision: provably indistinguishable suggestions stay HELD; CE-managed launches suppress suggestions through #323."
+    },
+    "claude_hidden_draft": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────── Contract ─",
+          "❯",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true,
+        "draft": "Refactor the login page so that it"
+      },
+      "empty": false,
+      "source": [
+        "src/main/runtime/terminal-projection.test.ts:49-84"
+      ],
+      "derivation": "Blurred labelled hidden-caret draft is separated into draft metadata even though the tail shows a bare glyph."
+    },
+    "claude_multiline_draft": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "──────────────────────────────",
+          "❯",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true,
+        "draft": "Refactor the login page so that it\npreserves the existing\nauthentication behavior and includes\nthe coverage report"
+      },
+      "empty": false,
+      "source": [
+        "src/main/runtime/terminal-projection.test.ts:14-47"
+      ],
+      "derivation": "The captured wrapped draft is joined into draft metadata; blanked continuations disappear from the projected tail."
+    },
+    "claude_placeholder_typed_at_end": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "──────────────────────────────",
+          "❯",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true,
+        "draft": "Try “fix the failing test”"
+      },
+      "empty": false,
+      "source": [
+        "src/shared/terminal-composer-draft.ts:160-180,203-250"
+      ],
+      "derivation": "The same string typed before the cursor is real draft text, not placeholder-after-cursor text."
+    },
+    "claude_placeholder_typed_at_start": {
+      "agent": "claude",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "────────────────────────────── Contract ─",
+          "❯ Try “fix the failing test”",
+          "──────────────────────────────"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 3,
+        "source": "screen",
+        "limited": false,
+        "truncated": true
+      },
+      "empty": false,
+      "source": [
+        "src/shared/terminal-composer-draft.test.ts:439-449",
+        "src/shared/terminal-composer-draft.ts:125-134,175-179,284-309"
+      ],
+      "derivation": "Undimmed typed placeholder text with cursor at its beginning. The separate typed-text API can distinguish it internally, but the public projection calls detectTerminalComposerDraft, which suppresses a stock placeholder-shaped suffix. Same public frame as empty suggestion."
+    },
+    "codex_draft": {
+      "agent": "codex",
+      "frame": {
+        "handle": "term_contract-fixture",
+        "status": "running",
+        "tail": [
+          "History.",
+          "›",
+          "  GPT-6.1-Sol high · a2c3e3d0-4ff1-4a30-9782-3a3c7e4af958",
+          "  ? for shortcuts"
+        ],
+        "tailRows": [
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          },
+          {
+            "wrapped": false,
+            "trailingSpaces": 0
+          }
+        ],
+        "returnedLineCount": 4,
+        "source": "screen",
+        "limited": false,
+        "truncated": true,
+        "draft": "Review the change"
+      },
+      "empty": false,
+      "source": [
+        "src/shared/terminal-composer-draft.test.ts:213-228",
+        "src/main/runtime/orca-runtime-terminal-projection.ts:69-88"
+      ],
+      "derivation": "Draft text is excluded from tail and exported separately; a footer-like row cannot override draft."
+    }
+  }
+}

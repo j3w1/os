@@ -1,0 +1,41 @@
+/* Site-only layout rule for the Usage renovation page (BUILD-FIDELITY §1.1):
+   ensure the page root fills the viewport height when content is shorter than the screen. */
+.vp { min-height: 100vh; }
+
+/* Partial-coverage daily chart bar: dashed edge shows some hours were unread. */
+.fbar-one[data-partial="1"] .fbar-seg {
+  min-height: 2px;
+  outline: 1px dashed var(--heading);
+  outline-offset: -1px;
+}
+.usage-part-sw {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  outline: 1px dashed var(--heading);
+  outline-offset: -1px;
+}
+
+.uch-axis span:first-child { white-space: nowrap; }
+.uch-chart:has([data-cache-provider="agy"]) { --g: 132px; }
+.uch-chart:has([data-cache-provider="agy"]) :is(.fchart-plot, .uch-axis, .uch-c-row) { --g: inherit; }
+
+@container (max-width: 520px) {
+  .uch-chart:not([data-usage-active="pct"]) .fbar-val { display: none; }
+  /* Keep one label per crowded quota group. The column tooltip and numbers table include every pool. */
+  .uch-chart[data-usage-active="pct"] .fbar-group:has(.fbar-one:nth-child(4)) {
+    .fbar-val { display: none; }
+    .fbar-one:first-child .fbar-val {
+      display: block;
+      position: absolute;
+      inset: 0 0 auto;
+      text-align: center;
+    }
+  }
+  .uch-chart:has([data-cache-provider="agy"]) :is(.fchart-plot, .uch-axis, .uch-c-row) { --g: var(--gut-n); }
+}
+
+@container vp (max-width: 599px) {
+  .api-m-row.is-unpriced { grid-template-columns: minmax(0, 1fr) fit-content(40%) max-content; }
+  .pj-row { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(max-content, 1fr); }
+}

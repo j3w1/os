@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily safe user-owned disk hygiene timer
+[Timer]
+OnCalendar=*-*-* 04:15:00
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target

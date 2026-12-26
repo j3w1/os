@@ -1,0 +1,85 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ controller: leases, agents' MCP and the automation engine (managed by omctl)
+Requires=@I_PREFIX@-controller.socket
+# Startup must fence old certificate requests even on a browser with no configured Password Manager. Only the
+# kernel-admitted reset needs no vault configuration; ordinary vault operations keep all their existing gates.
+Wants=ce-secrets-broker.socket
+# Ordered after the browser, never pulling it in (no Wants=, Requires= or BindsTo=): the controller is socket-
+# activated, so any connection would otherwise start a browser the owner stopped, and a browser restart must not
+# restart the controller, which reconnects itself. The browser starts at boot from its own [Install] section and
+# with sudo omctl host browser start apply.
+After=@I_PREFIX@-controller.socket @I_PREFIX@-ui.socket @I_PREFIX@-ui-tls.socket @I_PREFIX@.service ce-secrets-broker.socket
+RequiresMountsFor=/home
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=j3w1
+Group=j3w1
+# @I_GROUP@: the CDP socket and the X server in @I_RUNTIME@. ce-browser-auth: the relay's browser socket
+# (/run/ce-telegram/browser.sock), where the controller asks the owner for 2FA codes and approvals.
+SupplementaryGroups=@I_GROUP@ ce-browser-auth
+Slice=@I_SLICE@
+WorkingDirectory=/
+Environment=LANG=C.UTF-8 PATH=/usr/bin HOME=/home/j3w1 DISPLAY=@I_DISPLAY@ XAUTHORITY=@I_RUNTIME@/xauth NODE_OPTIONS=
+# The controller serves @I_API@/control.sock (from @I_PREFIX@-controller.socket) and runs one engine
+# child: /usr/bin/node /usr/local/lib/ce-dev/browser/engine/engine.js --modules
+# /home/j3w1/.npm-global/ce-browser-engine/current/node_modules, with an environment built from nothing.
+# It also serves the owner's private UI on @I_API@/ui.sock (@I_PREFIX@-ui.socket).
+# ui-tls.sock (@I_PREFIX@-ui-tls.socket) takes PROXY v2 from the root TLS terminator. Sockets= names all
+# sockets whose descriptors it receives (told apart by FileDescriptorName=) and pulls them in with Wants= and After=
+# when the service is started directly. The UI is optional: control.sock is served without it. The UI reads
+# @I_UI_SETTINGS@ (read-only /etc is enough), writes uploads into the downloads folder bound below,
+# and logs to the journal through the controller's stderr.
+Sockets=@I_PREFIX@-controller.socket @I_PREFIX@-ui.socket @I_PREFIX@-ui-tls.socket
+@I_DOWNLOAD_MOUNT_CHECK@ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-controller@I_ARGV@
+Restart=on-failure
+RestartSec=3
+# 20: started as root; 21: no listening socket from systemd. Restarting cannot fix either.
+RestartPreventExitStatus=20 21
+# SIGTERM reaches the controller alone: it asks the engine to disconnect (the browser keeps running).
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+LimitCORE=0
+# The TLS terminator can hold 1024 UI connections. Leave room for their VNC sockets, the
+# Serve UI, control peers and their pidfds, the engine, listeners and other controller files.
+LimitNOFILE=4096
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+# Every socket it uses is a Unix socket in the file system (the X server listens on no abstract socket).
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Not set on purpose: ProtectProc=invisible (each peer is classified from its /proc/PID/cgroup, also other
+# accounts' peers), MemoryDenyWriteExecute= (the engine runs Node), and RuntimeDirectory=@I_GROUP@ (systemd
+# would delete @I_RUNTIME@, with the other units' sockets, when the controller stops).
+ReadWritePaths=@I_RUNTIME@ -/run/ce-admin/om-refresh
+BindPaths=@I_RUNTIME@/X11:/tmp/.X11-unix
+# The home is an empty read-only tmpfs: the controller's state and the downloads are writable (staged uploads
+# go there, where the browser can read them); the projects, worktrees and the engine's dependencies are readable,
+# and so are the evidence, archive and task scratch folders agents may upload from. ~/.ssh is not there.
+BindPaths=-@I_STATE@ @I_DOWNLOADS_BIND@
+BindReadOnlyPaths=-/home/j3w1/dev -/home/j3w1/worktrees -/home/j3w1/.npm-global/ce-browser-engine
+BindReadOnlyPaths=-/home/j3w1/evidence -/home/j3w1/archive -/home/j3w1/.cache/ce-dev/tasks
+BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/reports
+InaccessiblePaths=-/run/dbus -/run/user
+
+[Install]
+WantedBy=multi-user.target

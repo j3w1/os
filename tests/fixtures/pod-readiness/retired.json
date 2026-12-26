@@ -1,0 +1,100 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "objective_retired",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Read only: the owner retired pod objective __OBJECTIVE__.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 1,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "executor": "coordinator",
+    "id": "implement",
+    "state": "active"
+   }
+  ],
+  "revision": 2,
+  "seq": 4
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "phase": "retired",
+ "readiness": {
+  "acts_next": "none",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "__HANDLE__",
+   "liveness": "not_read",
+   "run": "__RUN__",
+   "runs": [
+    "__RUN__"
+   ],
+   "runtime": "rt-1"
+  },
+  "coordinator_needed": false,
+  "finalization": null,
+  "reason": {
+   "reason": "delivered history",
+   "retired_at": "2026-10-12T10:00:00+00:00"
+  },
+  "state": "retired",
+  "summary": "Ended by the owner's historical retirement: not completed or closed, and its record accepts no writes."
+ },
+ "retained_terminals": [],
+ "retirement": {
+  "completed": false,
+  "counts": {
+   "failed": 0,
+   "pending": 0,
+   "unknown": 0,
+   "unreported": 0
+  },
+  "reason": "delivered history",
+  "released": [
+   "__WORKTREE__"
+  ],
+  "retired_at": "2026-10-12T10:00:00+00:00"
+ },
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed",
+ "successor_claim": {
+  "condition": "predecessor_retired",
+  "facts": {
+   "ambiguity": [],
+   "predecessor": "__OBJECTIVE__",
+   "predecessor_owner": "__HANDLE__",
+   "runs": [
+    "__RUN__"
+   ]
+  },
+  "message": "The owner's historical retirement covers this objective; it is not continued.",
+  "next_action": "Resolve the named condition before a successor claims it.",
+  "status": "claim_unavailable"
+ }
+}

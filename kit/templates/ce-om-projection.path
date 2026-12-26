@@ -1,0 +1,13 @@
+[Unit]
+Description=OS OM projection wake trigger (durable pending latch and explicit refresh)
+Requisite=ce-monitor.timer
+After=ce-monitor.timer
+PartOf=ce-monitor.timer
+
+[Path]
+PathExists=/run/ce-admin/om/wake.pending
+PathExists=/run/ce-admin/om-refresh/refresh.req
+Unit=ce-om-projection.service
+
+[Install]
+WantedBy=timers.target

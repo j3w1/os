@@ -1,0 +1,99 @@
+{
+  "schema": "pod-objectives/v1",
+  "objectives": [
+    {
+      "objective": "continue-the-owner-laptop-2-windows-w-59123d",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/continue-the-owner-laptop-2-windows-w-59123d",
+      "branch": "orca/continue-the-owner-laptop-2-windows-w-59123d",
+      "run": "run_23a7ec1a9949",
+      "pr": null,
+      "target": "integration",
+      "opened": "2026-11-12T07:40:32Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "issue-183",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-183",
+      "branch": "orca/issue-183",
+      "run": "run_cbb9869c02b1",
+      "pr": null,
+      "target": "main",
+      "opened": "2026-11-12T07:35:20Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "issue-205",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-205",
+      "branch": "orca/issue-205",
+      "run": "run_588c412db456",
+      "pr": null,
+      "target": "main",
+      "opened": "2026-11-12T07:35:24Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "issue-217",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-217",
+      "branch": "orca/issue-217",
+      "run": "run_e6d55da6a6d3",
+      "pr": null,
+      "target": "main",
+      "opened": "2026-11-12T07:35:09Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "issue-260",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-260",
+      "branch": "orca/issue-260",
+      "run": "run_e93341496d21",
+      "pr": null,
+      "target": "main",
+      "opened": "2026-11-12T07:36:24Z",
+      "unaccepted": [
+        {
+          "assignment": "a1",
+          "task": "task_e7f66a473f0e",
+          "dispatch": "ctx_8c89f02d7aaf"
+        }
+      ]
+    },
+    {
+      "objective": "issue-396",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/issue-396",
+      "branch": "orca/issue-396",
+      "run": null,
+      "pr": null,
+      "target": "integration",
+      "opened": "2026-11-12T07:49:50Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "pes-386-d1",
+      "repository": "j3w1/os",
+      "worktree": "/home/j3w1/worktrees/os/pes-386-d1",
+      "branch": "orca/pes-386-d1",
+      "run": "run_0a0a4f545cea",
+      "pr": null,
+      "target": "main",
+      "opened": "2026-11-12T07:36:36Z",
+      "unaccepted": []
+    },
+    {
+      "objective": "issue-154",
+      "repository": "j3w1/demo.example.com",
+      "worktree": "/home/j3w1/worktrees/demo.example.com/example-154",
+      "branch": "orca/example-154",
+      "run": "run_834cc3a9dd55",
+      "pr": 157,
+      "target": "main",
+      "opened": "2026-11-12T07:37:31Z",
+      "unaccepted": []
+    }
+  ]
+}

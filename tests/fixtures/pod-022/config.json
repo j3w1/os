@@ -1,0 +1,25 @@
+{
+  "path": "/home/j3w1/.config/pod/config.yaml",
+  "status": "ok",
+  "enabled": [
+    "codex/gpt-6.1-terra/low",
+    "codex/gpt-6.1-terra/medium",
+    "codex/gpt-6.1-terra/high",
+    "claude/claude-haiku-5-5/medium",
+    "claude/claude-haiku-5-5/low",
+    "claude/claude-sonnet-5-5/high",
+    "codex/gpt-6.1-sol/low",
+    "codex/gpt-6.1-sol/medium",
+    "codex/gpt-6.1-sol/high",
+    "codex/gpt-6.1-sol/xhigh",
+    "codex/gpt-6.1-sol/max",
+    "claude/claude-opus-5-5/high",
+    "claude/claude-opus-5-5/xhigh",
+    "claude/claude-opus-5-5/max",
+    "codex/gpt-6-luna/low"
+  ],
+  "preferred": null,
+  "pinned": null,
+  "merge_authorization": "person",
+  "authorization_verifier": "configured"
+}

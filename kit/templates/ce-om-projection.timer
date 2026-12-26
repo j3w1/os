@@ -1,0 +1,10 @@
+[Unit]
+Description=OS OM and Workboard projection timer
+Requisite=ce-monitor.timer
+After=ce-monitor.timer
+PartOf=ce-monitor.timer
+
+[Timer]
+OnActiveSec=1s
+OnCalendar=*-*-* *:00/2:00
+AccuracySec=1s

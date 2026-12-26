@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" width="800" height="450" viewBox="0 0 800 450" role="img" aria-label="Wireframe: OM Browser desktop with the bar hidden">
+  <rect x="1" y="1" width="798" height="448" fill="#fff" stroke="#555"/>
+  <rect x="370" y="1" width="60" height="24" fill="#fff" stroke="#555"/>
+  <text x="387" y="18" font-size="16">⌄</text>
+  <rect x="42" y="84" width="716" height="292" fill="#fff" stroke="#aaa"/>
+  <text x="260" y="218" font-size="20">Synthetic remote desktop</text>
+  <text x="245" y="246" font-size="16">An unpinned bar overlays it when revealed</text>
+  <line x1="42" y1="110" x2="758" y2="110" stroke="#aaa"/>
+  <text x="16" y="401" font-size="14">Wireframe · hidden bar · synthetic labels only</text>
+</svg>

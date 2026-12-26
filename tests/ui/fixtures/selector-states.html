@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OS UI v3.2.8 Selector Reachability Fixture</title>
+<link rel="stylesheet" href="/static/ce-font.css">
+<link rel="stylesheet" href="/static/ce-ui.css">
+</head>
+<body data-fit="fit">
+<div id="icons-host"></div>
+
+<!--
+  Self-contained synthetic reachability fixture based on the approved frames.
+  Dynamic helper calls, Agent Map instances, and all R5 kept-selector states are
+  mounted by tests/ui/selector-states.mjs into #helper-gallery and #kept-states.
+-->
+<div id="approved-frames">
+  <!-- Deck chrome and frame stage -->
+  <header class="doc-nav">
+    <div class="doc-brand"><b>OS</b><span>v3.2.8 reachability fixture</span></div>
+    <nav class="doc-links"><a href="#kit">Kit</a></nav>
+    <div class="doc-ctl">
+      <div class="doc-seg">
+        <button type="button" aria-pressed="true">1440</button>
+        <button type="button" aria-pressed="false">411</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="doc-wrap">
+    <section class="doc-hero">
+      <h1>Design v3.2.8</h1>
+      <p><b>Synthetic reachability fixture</b> based on approved frames.</p>
+      <span class="sample-tag">synthetic</span>
+      <blockquote>Quoted specification excerpt</blockquote>
+      <code>omctl status</code>
+      <kbd>Esc</kbd>
+      <span class="redact">redacted</span>
+    </section>
+
+    <section class="sec" id="kit">
+      <div class="sec-head">
+        <span class="sec-num">0</span>
+        <h2>Component kit and approved frame structures</h2>
+        <p>Compact synthetic markup matching approved frames.</p>
+      </div>
+      <div class="sec-note"><b>Note</b> synthetic fixture</div>
+
+      <div class="frame-row">
+        <figure class="frame-box" data-frame="SYN.REST" data-rest>
+          <figcaption class="frame-cap">
+            <span class="fid">SYN.REST</span>
+            <span class="furl">/</span>
+            <span class="fmeta">1440x900</span>
+          </figcaption>
+          <div class="frame-stage">
+            <div class="vp-outer">
+              <div class="vp" data-w="1440">
+                <div class="page">
+                  <!-- Kit primitives and specimens -->
+                  <div class="kit">
+                    <div class="kit-cell">
+                      <h4>Buttons and tokens <small>kit</small></h4>
+                      <p class="kit-note">Synthetic kit cell</p>
+                      <div class="kit-row top">
+                        <span class="t-h">Heading</span>
+                        <span class="t-m">Muted</span>
+                        <span class="t-s">Subtle</span>
+                        <span class="t-b">Bright</span>
+                        <span class="badge count">4</span>
+                        <span class="prov-title" data-identity="github">GitHub</span>
+                        <button type="button" class="btn" disabled>Disabled</button>
+                        <button type="button" class="sw" role="switch" aria-checked="false" disabled>
+                          <span class="t-sw-track" aria-hidden="true"><span class="t-sw-thumb"></span></span>
+                          <span>Auto</span><span class="t-sw-st">Off</span>
+                        </button>
+                        <a class="btn" href="#a">Link button</a>
+                        <a class="wait-act" href="#w">Wait link</a>
+                        <button type="button" class="wait-act">Wait button</button>
+                        <button type="button" class="brand-btn" data-identity="telegram">Telegram</button>
+                        <button type="button" class="brand-btn" data-identity="github">GitHub</button>
+                        <button type="button" class="chip" aria-pressed="true"><i class="ck">✓</i><span>On</span></button>
+                        <span class="chip">Plain chip</span>
+                        <label class="cbx"><input type="checkbox" checked><span>Checked</span></label>
+                        <label class="cbx"><input type="radio" name="r1" checked><span>Radio</span></label>
+                        <div class="rng"><input type="range" min="0" max="10" value="5"><output>5</output></div>
+                        <input class="inp code6" value="123456" aria-label="Code">
+                      </div>
+                      <div class="kit-pop-room">
+                        <div class="menu" role="menu">
+                          <a class="menu-item" role="menuitem" aria-current="true" href="#cur">Current</a>
+                        </div>
+                        <div class="tip static"><b>Tooltip</b> static</div>
+                        <div class="tip" hidden>Hidden tip</div>
+                        <div class="tip-hold-demo">Hold preview</div>
+                      </div>
+                      <div class="dlg"><p>Dialog message</p><div class="dlg-acts"><button type="button" class="btn">OK</button></div></div>
+                      <div class="toast">Saved</div>
+                      <div class="alert"><b>Notice</b> plain alert</div>
+                      <div class="alert warn"><b>Warn</b> warning alert</div>
+                      <details class="disc" open><summary><span>Disclosure</span><span class="sum-r">right</span></summary><div>Body</div></details>
+                      <details class="quiet-fold"><summary>Quiet</summary><div class="quiet-fold-body">Details</div></details>
+                      <div class="empty"><span class="eg"><svg class="ic" viewBox="0 0 16 16"><use href="#ic-inbox"/></svg></span><b>Empty</b><button type="button" class="btn">Action</button></div>
+                      <div class="empty inline"><span class="eg"><svg class="ic" viewBox="0 0 16 16"><use href="#ic-inbox"/></svg></span><button type="button" class="btn">Action</button></div>
+                      <div class="fold-line"><span>Below fold</span></div>
+                      <span class="fold-arrow">↓</span>
+                      <div class="surf-row"><span>Canvas</span></div>
+                      <div class="tri-row"><div>A</div><div>B</div><div>C</div></div>
+                      <div class="state-blk"><header class="utb"></header></div>
+                      <div class="ic-set new"><div class="ic-cell"><small>inbox</small></div></div>
+                      <div class="rm-set"><span class="kr"><i class="rm m-star"></i></span><span class="rm-big">★</span></div>
+                      <div class="kit-st"><small>Hover</small></div>
+                      <div class="kit-box">Box</div>
+                    </div>
+
+                    <div class="kit-cell w2 one">
+                      <h4>Wide cell <small>v3.2</small></h4>
+                      <p class="kit-note">Reading measure and rules</p>
+                      <div class="measure">
+                        <div class="thread-2">
+                          <aside>List</aside>
+                          <main>
+                            <div class="thread-msg"><b>Sender</b><small>16:18</small></div>
+                            <div class="thread-rule">Rule</div>
+                          </main>
+                        </div>
+                        <div class="msr"><div class="msr-row"><div class="msr-bar"><i></i></div></div></div>
+                      </div>
+                      <div class="money-pair"><span>Out</span><span>¥10.00</span></div>
+                      <div class="tok-r">
+                        <span class="tok-m in tint">in</span>
+                        <span class="tok-m out tint">out</span>
+                        <span class="tok-bar"></span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Work Dashboard (1.N, 2.Q, 2.S, 2.SR) -->
+                  <div class="dash narrow">
+                    <div class="since">
+                      <span class="since-l">Since last looked</span>
+                      <button type="button" class="since-i"><b>3</b> shipped</button>
+                    </div>
+                    <div class="board">
+                      <div class="b-ops">
+                        <section class="panel wait-panel">
+                          <div class="panel-hd flush">
+                            <span class="hd-l">Waiting <span class="hd-n">2</span></span>
+                            <span class="hd-r">
+                              <span class="tl-key"><span class="tl-seg k-working"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-delivered"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-failed"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-review"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-queued"></span></span>
+                            </span>
+                          </div>
+                          <div class="wait-scroll">
+                            <div class="wait-band-h">
+                              <div class="wait-card">
+                                <div class="wait-card-top"><span>os</span><span>16:18</span></div>
+                                <div class="wait-card-title">Approve</div>
+                                <div class="wait-card-meta">Meta</div>
+                                <button type="button" class="wait-act">Open</button>
+                                <button type="button" class="brand-btn" data-identity="telegram">Telegram</button>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="panel-body">
+                            <details class="recent-ans" open><summary>Recent</summary>
+                              <div class="ans-list"><div class="ans-row"><span class="at">16:10</span><span class="ans-a">Yes</span></div></div>
+                            </details>
+                            <details class="fold-box"><summary>Folded</summary></details>
+                          </div>
+                          <div class="panel-foot flush"><span>Footer</span></div>
+                        </section>
+
+                        <div class="kpi-strip">
+                          <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Active</span></div><div class="kpi-val">8<small>agents</small></div><div class="kpi-sub">now</div><div class="spark"><i></i><i class="dim"></i></div></div>
+                          <div class="kpi-card"><div class="kpi-val">2</div></div>
+                          <div class="kpi-card"><div class="kpi-val">7</div></div>
+                          <div class="kpi-card"><div class="kpi-val">41%</div></div>
+                        </div>
+
+                        <div class="flow-grid">
+                          <div>
+                            <div class="funnel-stages">
+                              <div class="f-stage">
+                                <span class="fn">4</span>
+                                <span class="fl">Review</span>
+                                <div class="mem-bar-track"><div class="mem-bar-fill"></div></div>
+                                <div class="fm is-slow"><span>24m</span></div>
+                              </div>
+                            </div>
+                            <div class="fm-note">Median stage time</div>
+                          </div>
+                          <div>
+                            <div class="look-grid">
+                              <button type="button" class="look-cell has-issue qh-ctl" aria-expanded="true">
+                                <span class="qh-tri"></span>
+                                <span class="ln">1</span>
+                                <span class="ll">Issue</span>
+                                <span class="fl">Flow</span>
+                              </button>
+                              <div class="look-cell has-pause"><span class="ln">2</span><span class="ll">Paused</span></div>
+                            </div>
+                            <div class="look-note"><span>Note</span></div>
+                          </div>
+                        </div>
+
+                        <div class="qh-list">
+                          <div class="qh-row qh-head">
+                            <span class="qh-grp"><b>Group</b><span>desc</span></span>
+                            <span class="qh-n">1</span>
+                            <span class="qh-w">Wait</span>
+                            <span class="qh-h">Hold</span>
+                            <span class="qh-y"><a href="#y">Why</a></span>
+                            <span class="qh-s">State</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="b-del">
+                        <div class="work-split-25">
+                          <div class="tl-list">
+                            <a class="tl-row" href="#t1">
+                              <span class="tl-id-col">#794</span>
+                              <span class="tl-name">Carry v3.2.1</span>
+                              <span class="tl-lane">os</span>
+                              <span class="tl-track"><span class="tl-seg k-working"></span><span class="tl-now"></span></span>
+                              <span class="tl-note">active</span>
+                              <span class="tl-dur">14m</span>
+                              <span class="tl-st">working</span>
+                            </a>
+                            <div class="tl-axis"><span>09:00</span><span class="ticks">12:00</span><span class="now">16:18</span></div>
+                          </div>
+                          <div class="data-list capped-scroll">
+                            <div class="data-row">
+                              <span class="wt-left"><span class="wt-branch">train</span><span class="wt-when">2m</span></span>
+                              <span class="ver">5.0.179</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <section class="panel stuck">
+                          <div class="panel-hd">
+                            <span class="hd-l">Where work gets stuck</span>
+                            <span class="hd-r">
+                              <span class="tl-key"><span class="tl-seg k-working"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-review"></span></span>
+                              <span class="tl-key"><span class="tl-seg k-failed"></span></span>
+                            </span>
+                          </div>
+                          <div class="sk-list">
+                            <div class="sk-row sk-head">
+                              <span class="sk-t"><a href="#sk">Task</a></span>
+                              <span class="sk-r">repo</span>
+                              <span class="sk-s"><b>review</b></span>
+                              <span class="sk-n num">3</span>
+                              <span class="sk-b"><span class="sk-bar"></span></span>
+                              <span class="sk-lbl">label</span>
+                              <span class="sk-h">2h</span>
+                            </div>
+                          </div>
+                          <div class="panel-foot"><span>Median</span></div>
+                        </section>
+                      </div>
+                    </div>
+
+                    <div class="pair-row wide-left"><div>L</div><div>R</div></div>
+                  </div>
+
+                  <!-- Agents / Agent Map v11 + legend + drawers + logs -->
+                  <div class="am-split">
+                    <div class="am-main">
+                      <div class="lab-ctl"><b>Playback</b></div>
+                      <div class="am-v11">
+                        <div class="am-bar"><span class="am-t">Map</span><span class="am-n"><span class="w">2</span><span class="y">1</span><span class="f">1</span><span>total</span></span></div>
+                        <div class="tree cz">
+                          <div class="root">
+                            <div class="top">
+                              <div class="wing" data-w="analysts">
+                                <div class="br grp" data-g="analysts">
+                                  <div class="gh"><span class="gn"><span class="lg">△</span><span class="cnt">1</span></span></div>
+                                  <div class="kids fan">
+                                    <div class="br col">
+                                      <div class="hd dash s-working"></div>
+                                      <div class="nd r-analyst s-working cmp"><div class="c1"><span class="g">△</span><span class="ct">Analyst</span><span class="iss">#794</span></div><span class="ns"></span><span class="sc s-working"></span><span class="dot hollow s-working"></span></div>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                              <div class="dcol">
+                                <div class="nd hub r-director s-working">
+                                  <span class="em">★</span><span class="ht"><span class="hn">Director</span></span><span class="mp k-dir">dir</span>
+                                </div>
+                              </div>
+                              <div class="wing" data-w="scouts">
+                                <div class="br grp" data-g="scouts">
+                                  <div class="nd r-scout s-queued"><div class="c1"><span class="ct">Scout</span></div></div>
+                                </div>
+                              </div>
+                            </div>
+                            <div class="kids solo">
+                              <div class="br grp" data-g="leads">
+                                <div class="hd s-you"></div>
+                                <div class="lnb">
+                                  <div class="kids fan">
+                                    <div class="br col">
+                                      <div class="nd lane r-lead ln0 s-working"><div class="c1"><span class="ct">Lead</span></div></div>
+                                      <div class="kids stack">
+                                        <div class="br">
+                                          <div class="nd lane r-coord ln1 s-finished"><div class="c1"><span class="ct">Coord</span></div></div>
+                                          <div class="kids leaf">
+                                            <div class="br col">
+                                              <div class="nd lane r-worker ln2 s-idle"><div class="c1"><span class="ct">Worker</span></div></div>
+                                              <div class="nd r-designer ln3 s-failed"><div class="c1"><span class="ct">Designer</span></div></div>
+                                            </div>
+                                          </div>
+                                          <div class="kids fan"></div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          <svg class="sig"><g class="k-dir"><path class="halo"/><path class="head"/><path class="glint"/></g></svg>
+                          <span class="mp k-PASS">PASS</span>
+                        </div>
+                      </div>
+
+                      <div class="am-below">
+                        <details class="am-legend" open>
+                          <summary>Legend</summary>
+                          <dl class="am-legend-body">
+                            <dt>States</dt>
+                            <dd>
+                              <span class="kr kr-note t-info"><span class="g">◐</span><span class="swl"></span><span class="sw2"></span><span class="pk solid"></span><span class="pk"></span></span>
+                              <span class="kr"><i class="sg t-neutral g-unknown" aria-hidden="true"></i>state not reported</span>
+                            </dd>
+                          </dl>
+                        </details>
+                        <section class="panel am-session-log">
+                          <div class="am-log-row"><span class="lk k-PASS">PASS</span></div>
+                          <div class="am-log-row"><span class="lk k-FAIL">FAIL</span></div>
+                          <div class="am-log-row"><span class="lk k-status">status</span></div>
+                        </section>
+                      </div>
+                      <div class="am-sheet">
+                        <div class="am-crumbs"><span class="g">★</span></div>
+                      </div>
+                    </div>
+
+                    <aside class="drw sheet flat">
+                      <div class="drw-hd">
+                        <h3>Agent <span class="kr">working</span></h3>
+                        <span class="sub">Subtitle</span>
+                      </div>
+                      <div class="drw-body">
+                        <div class="drw-sec">
+                          <span class="eyebrow">Output</span>
+                          <div class="oh-out">log line</div>
+                          <dl class="kv-grid"><dt>Route</dt><dd class="hb-dd"><span class="prov-title">Claude</span></dd><dd class="fb-dd"><span class="fb-ask">Asked Opus</span></dd></dl>
+                        </div>
+                      </div>
+                    </aside>
+                  </div>
+
+                  <!-- Releases (3.*) -->
+                  <div class="pipe-row"><span class="pipe-step on">Gate</span></div>
+                  <div class="rel-train">
+                    <div class="rel-stop"><span class="rs-n">dev</span><span class="rs-v">5.0.179</span><span class="st p-ok">ok</span></div>
+                    <div class="rel-link"><i class="sg g-ok"></i><i></i></div>
+                  </div>
+
+                  <!-- Steps / Step / Task (7.*, T.*) -->
+                  <section class="panel" data-task-brief data-arrived="hold">
+                    <div class="panel-hd"><span class="hd-l"><span class="step-title">Step title</span></span><span class="hd-r"><a href="#task">Task page</a></span></div>
+                    <div class="panel-body">
+                      <div class="sk-brief"><b>Brief</b></div>
+                      <div class="sk-rounds">2 rounds</div>
+                      <div class="sk-key">Key</div>
+                      <table class="tbl sk-tbl">
+                        <thead><tr><th>Stage</th><th class="num">Time</th></tr></thead>
+                        <tbody>
+                          <tr class="is-slow"><th>Review</th><td class="hi"><b>12m</b></td></tr>
+                        </tbody>
+                        <tfoot><tr><th>Total</th><td>24m</td></tr></tfoot>
+                      </table>
+                      <div class="part-list">
+                        <div class="part-eyebrow">Instruction</div>
+                        <div class="part-inst"><ol><li>Do step</li></ol></div>
+                        <div class="part-cmd">
+                          <div class="part-cmd-hd"><span class="part-cmd-where"><b>dev</b></span></div>
+                          <div class="part-cmd-box"><code class="part-cmd-code">omctl status</code></div>
+                        </div>
+                        <div class="typed-word-callout"><span class="typed-w">DRAINED</span></div>
+                        <div class="part-prompt">
+                          <div class="part-prompt-hd"><span class="part-prompt-to">Lead</span></div>
+                          <div class="part-prompt-prose">Prompt text</div>
+                        </div>
+                      </div>
+                      <div class="tg">
+                        <div class="tg-hd"><b>Telegram</b></div>
+                        <div class="tg-msg"><b>Card</b><div class="tg-open"><a href="#open">Open</a></div></div>
+                        <div class="tg-time">16:18</div>
+                        <div class="tg-keys"><span class="tg-key">Approve</span></div>
+                        <div class="tg-note">Note</div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- Usage / Machine / System (8.*, 14.*, 15.*) -->
+                  <div class="tbl-wrap"><table class="tbl"><tbody><tr><th>Row</th><td>Val</td></tr></tbody></table></div>
+                  <div class="gauge-grid">
+                    <div class="gauge-card">
+                      <div class="g-top"><span>Quota</span></div>
+                      <div class="kpi-val">41%</div>
+                      <div class="gauge-bar lg">
+                        <div class="gauge-fill cache warn-ttl" data-identity="claude"></div>
+                        <div class="gauge-stop"></div>
+                        <div class="gauge-mark80"></div>
+                        <div class="gauge-mark95"></div>
+                      </div>
+                      <div class="gauge-fc is-out"></div>
+                      <div class="g-fc"><span class="st"><b>4h</b></span></div>
+                      <div class="fc-note">Forecast</div>
+                      <div class="g-sub"><b>Sub</b></div>
+                    </div>
+                    <div class="gauge-card"><span>Second</span></div>
+                  </div>
+                  <div class="psi-strip">
+                    <div class="psi-card"><span class="p-name">CPU</span><span class="p-val">1%<small>some</small></span><span class="p-rule">calm</span><div class="psi-bar"><i class="psi-th"></i></div></div>
+                    <div class="psi-card"><span class="p-name">IO</span></div>
+                  </div>
+                  <div class="mem-row"><span class="mn">RAM</span><span class="mv">12G</span><div class="mem-bar-track"><div class="mem-bar-fill"></div></div></div>
+                  <div class="disk-grid">
+                    <div class="disk-row"><div class="disk-top"><b>/home</b><span class="dv">61%</span></div><div class="disk-fc">30d</div></div>
+                    <div class="disk-row"><div class="disk-top"><b>/</b><span class="dv">40%</span></div></div>
+                  </div>
+                  <div class="tmap"><div class="tmap-col"><button type="button" class="tmap-blk hot"><span><b>hot</b><small>sub</small></span><span class="tz">210 GiB</span></button></div></div>
+                  <div class="sys-split">
+                    <div class="topo-wrap">
+                      <svg class="topo-svg"><rect class="z"/><text class="zl">z</text><rect class="n hub"/><text class="nt">t</text><text class="ns">s</text><text class="nm">m</text><path class="lk"/></svg>
+                      <button type="button" class="lat-chip-btn" aria-expanded="true">Link</button>
+                    </div>
+                  </div>
+                  <div class="lat-strip-row"></div>
+                  <div class="lat-sheet over"><div class="lat-sheet-h">Latency</div></div>
+                  <div class="lat-sheet" hidden></div>
+                  <div class="lk-states"><div class="lk-state"><div class="ph-side"></div><div class="lk-strip"></div></div></div>
+
+                  <!-- Previews (11.*) -->
+                  <div class="prev-split">
+                    <div class="prev-grid">
+                      <div class="prev-card is-sel">
+                        <div class="prev-top"><span class="prev-host">p.dev</span></div>
+                        <div class="prev-meta"><b>branch</b></div>
+                        <div class="prev-ttl"><span class="tt"><b>2h</b></span></div>
+                        <button type="button" class="card-open-btn">Open</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Phone, Browser, Files, Passwords -->
+                  <div class="ph-split">
+                    <div class="ph-side"></div>
+                    <div class="ph-stage">
+                      <div class="ph-canvas-wrap"><div class="ph-screen inner"></div></div>
+                      <div class="ph-dock"><button type="button"><span class="lbl">Home</span></button></div>
+                      <div class="ph-ctl-row"><div class="ph-row c"><div class="ph-mid">mid</div></div></div>
+                      <div class="kbd-mock"><div class="kbd-row"><span>Q</span></div></div>
+                    </div>
+                  </div>
+                  <div class="br-canvas"><div class="br-agent">Scout</div><div class="br-page"><i></i></div><div class="br-drawer sheet"></div><div class="dlg"></div></div>
+                  <div class="drop-zone"><b>Drop files</b></div>
+                  <div class="file-tree">
+                    <a class="ft-row l1" aria-current="true" href="#f1"><span class="ft-n">dir</span><span class="ft-m">2</span></a>
+                    <a class="ft-row l2" href="#f2"><span class="ft-n">file</span><span class="ft-m">1K</span></a>
+                  </div>
+                  <nav class="crumbs"><a href="#r">root</a><b>leaf</b></nav>
+                  <pre class="code-view"><span class="l"><span class="ok">ok</span><span class="h">hi</span></span></pre>
+                  <div class="gate"><div class="code-row"><input class="inp" value="123456"><button type="button" class="btn pri">Submit</button></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </figure>
+      </div>
+
+      <div class="vp" data-w="1440">
+        <div class="tl-axis">
+          <span class="tk tk-0">09:00</span><span class="tk now">Now</span>
+        </div>
+        <p class="pw-note">Sign-in details</p>
+        <p class="pw-sum">Saved accounts</p>
+        <aside class="drw br-drawer" data-quick-panel aria-label="Passwords">
+          <div class="qf-head">
+            <div class="qf-search" role="search">
+              <input type="search" class="inp" aria-label="Find accounts">
+            </div>
+          </div>
+          <p class="qf-ctx">Example site</p>
+          <div class="qf-list">
+            <div class="qf-sec">Logins</div>
+            <ul class="qf-logins">
+              <li class="qf-row" aria-current="true">
+                <div class="qf-who"><b>Example account</b><span class="qf-sub">example.com</span></div>
+                <div class="qf-acts">
+                  <button type="button" class="qf-totp">Code<span class="qf-track"><i></i></span></button>
+                </div>
+              </li>
+            </ul>
+            <button type="button" class="qf-more">More</button>
+            <div class="qf-needs"><a class="qf-count" href="#pending">Needs you <span class="qf-go">Open</span></a></div>
+          </div>
+          <div class="qf-foot">Credentials</div>
+        </aside>
+        <section class="br-takeover">
+          <label class="cbx"><input type="checkbox">Open Passwords</label>
+          <p class="kit-note">Continue in the browser</p>
+        </section>
+        <div class="wait-acts"><a href="#browser">Open the tab</a></div>
+        <input class="inp rel-q" type="search" aria-label="Search releases">
+        <section class="api-pair" aria-label="The same work at API prices">
+          <div class="api-row"><span class="prov-title">Provider</span><span class="api-amt"><b>$1</b></span></div>
+          <div class="api-row"><span class="api-amt is-none">Unavailable</span></div>
+          <p class="api-sub">List prices</p>
+          <div class="api-wt"><span class="api-wt-i">Example worktree <b>$1</b></span></div>
+        </section>
+        <section class="pj-list" aria-label="By project">
+          <div class="pj-row pj-h">Project</div>
+          <div class="pj-row">
+            <span class="pj-n">Example</span><span class="pj-usd">$1</span>
+            <span class="pj-b"><span class="pj-t"><i></i></span><span class="pj-p">10%</span></span>
+          </div>
+          <p class="pj-idle">No activity</p>
+          <div class="pj-sep">Seats</div>
+          <div class="pj-row is-seat"><span class="pj-n">Analysts <span class="pj-tag">seat</span></span></div>
+          <div class="pj-row is-unattributed">
+            <span class="pj-n">Unattributed</span><span class="pj-usd">$1 estimate</span>
+            <span class="pj-b"><span class="pj-t"><i></i></span><span class="pj-p">1%</span></span>
+          </div>
+          <p class="kit-note pj-note">Workers count toward the seat that dispatched them. Seat rows are not counted in projects.</p>
+        </section>
+
+        <!-- v3.2.7 / v3.2.7.1 / v3.2.8 reachability specimens -->
+        <p class="rel-on-train">Awaiting publication: 2 prepared, not shipped yet</p>
+        <div class="fchart ship-chart">
+          <div class="fchart-plot">
+            <div class="fbar-col ship-col is-busiest" tabindex="0"><div class="fbar-stack"><span class="fbar-val">8</span><div class="fbar-seg s1"></div></div></div>
+            <div class="fbar-col ship-col is-nodata" tabindex="0"><div class="ship-nodata"></div></div>
+          </div>
+          <div class="fchart-axis ship-axis"><span></span><span class="is-today">03</span></div>
+          <details class="disc ship-nums" open><summary><span>Show numbers</span></summary><table class="chart-tbl aligned"><thead><tr><th><abbr title="Thu 3 Dec">03</abbr></th></tr></thead><tbody><tr><td>7</td></tr></tbody></table></details>
+        </div>
+        <div class="seg wrap is-balanced" role="group" aria-label="Balanced choices">
+          <button type="button">Short</button><button type="button">Long choice</button>
+        </div>
+        <div class="seg wrap is-balanced is-tight" role="group" aria-label="Tight balanced choices">
+          <button type="button">On</button><button type="button">Off</button>
+        </div>
+        <div class="fchart uch-chart">
+          <div class="uch-bar"></div>
+          <div class="uch-body">
+            <div class="fchart-plot">
+              <div class="fbar-col uch-col" tabindex="0"><div class="fbar-group"><div class="fbar-one"><div class="fbar-cap"></div><div class="fbar-seg"></div></div></div></div>
+            </div>
+            <div class="uch-axis"><span>pp</span><span class="is-today">Wed</span></div>
+            <p class="uch-note">Today’s cap is projected from its pace.</p>
+            <div class="uch-cache">
+              <div class="uch-c-row">
+                <span class="uch-c-lbl"><i class="prov-ic"></i><span>Claude cache</span></span>
+                <div class="uch-c-cell" data-cache-shade="1" tabindex="0"></div>
+                <div class="uch-c-cell" data-cache-shade="2" tabindex="0"></div>
+                <div class="uch-c-cell" data-cache-shade="3" tabindex="0"></div>
+                <div class="uch-c-cell" data-cache-shade="4" tabindex="0"></div>
+                <div class="uch-c-cell" data-cache-shade="5" tabindex="0"></div>
+                <div class="uch-c-cell is-none" tabindex="0"></div>
+              </div>
+            </div>
+            <details class="disc uch-nums" open><summary><span>Show numbers</span></summary><div class="tbl-wrap"><table class="uch-tbl"><thead><tr><th class="num is-unit">Quota %</th></tr></thead><tbody><tr class="is-today"><th>Wed</th><td class="num is-unit">18</td></tr></tbody><tfoot><tr><th>Total</th><td>18</td></tr></tfoot></table></div></details>
+          </div>
+        </div>
+        <span class="g-now"><b>340</b> tokens/min</span>
+        <details class="disc api-prov" open>
+          <summary><span class="prov-title">Claude</span><span class="api-amt">$549</span></summary>
+          <p class="api-prov-note">Cache writes counted at standard input rates.</p>
+          <div class="api-models">
+            <div class="api-m-row"><span class="api-m-n">opus</span><span class="api-m-b"></span><span class="api-m-usd">$342</span></div>
+            <div class="api-m-row is-unpriced"><span class="api-m-n">fable</span><span class="api-m-usd">no list price</span></div>
+          </div>
+        </details>
+        <div class="wt-cost-list">
+          <a class="wt-cost-row" href="#wt1"><span class="wt-cost-n">#741</span><span class="wt-cost-bar"><i></i></span><span class="wt-cost-usd">$14</span><span class="wt-cost-go">→</span></a>
+          <a class="wt-cost-row" href="#wt2"><span class="wt-cost-n">#742</span><span class="wt-cost-bar"><i></i></span><span class="wt-cost-usd">$10</span><span class="wt-cost-go">→</span></a>
+        </div>
+        <dl class="am-legend-body"><dd class="am-leg-models"><button type="button" class="am-mod-btn" aria-pressed="true"><i class="prov-ic"></i><b>6</b></button></dd></dl>
+        <div class="dash task-dash">
+          <div class="task-split">
+            <div class="task-col">
+              <div class="tc-sec"><div class="tc-list"><div class="tc-row"><span class="tc-lbl"><i class="prov-ic"></i><code>opus</code></span><span class="tc-bar"><i></i></span><span class="tc-usd">$8.60</span></div></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Touch viewport variants for .vp[data-touch] and .vp.w-411 rules -->
+      <div class="vp w-411" data-w="411" data-touch>
+        <div class="page has-sheet">
+          <div class="kit-pop-room"></div>
+          <div class="rng"><input type="range" min="0" max="10" value="5"></div>
+          <details class="disc"><summary>Touch disc</summary></details>
+          <div class="am-v11"></div>
+          <button type="button" class="qh-ctl"><span>Touch QH</span></button>
+          <div class="since"><span class="since-l">Since</span><button type="button" class="since-i">1</button></div>
+          <div class="sk-t"><a href="#skt">Touch task</a></div>
+          <div class="ph-dock"><button type="button"><span class="lbl">Back</span></button></div>
+          <a class="ft-row" href="#tf"><span class="ft-n">Touch file</span></a>
+          <div class="code-row"><input class="inp" value="123456"><button type="button" class="btn pri">Submit</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="helper-gallery"></div>
+<div id="kept-states"></div>
+
+<script src="/static/ce-ui.js"></script>
+<script>window.CEUI.useSink(markup => { const holder = document.createElement('template'); holder.innerHTML = markup; return holder.content; });</script>
+<script src="/static/ce-agent-map.js"></script>
+<script type="module">
+import { mountHelperGallery, mountKeptStates } from '/ui/selector-states.mjs';
+
+window.__ceSelectorFixtureMount = async () => {
+  const gallery = document.getElementById('helper-gallery');
+  const kept = document.getElementById('kept-states');
+  mountHelperGallery(gallery);
+  const keptMeta = await mountKeptStates(kept);
+  document.documentElement.dataset.selectorFixtureReady = '1';
+  return keptMeta;
+};
+</script>
+</body>
+</html>

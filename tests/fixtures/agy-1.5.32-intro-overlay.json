@@ -1,0 +1,74 @@
+{
+  "source_version": "antigravity-cli 1.5.32",
+  "recorded": "Captured from a live Antigravity CLI 1.5.32 coordinator pane on forge (issue #1253). Preserved from live capture: composer borders, '> Auto mode' / '>' prompt lines, spinner line, 'esc to cancel' busy footer, and 'auto · ce-coordinator-... (Gemini Neon · medium) /agents' status footer. Normalized/constructed for offline fixture use: terminal handle, coordinator hex suffix, cursor numbers, and the 'Introducing Gemini Helium ... esc to dismiss' overlay lines reported on #1253.",
+  "cases": {
+    "intro_overlay": {
+      "agent": "antigravity",
+      "frame": {
+        "handle": "term_agy_1532_fixture",
+        "status": "running",
+        "tail": [
+          "  Antigravity CLI 1.5.32",
+          "  ╭──────────────────────────────────────────────────────────────────────────╮",
+          "  │ Introducing Gemini Helium                                               │",
+          "  │ Faster reasoning and coding in Antigravity CLI.                         │",
+          "  │ esc to dismiss                                                          │",
+          "  ╰──────────────────────────────────────────────────────────────────────────╯",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "> Auto mode",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "                                                  auto · ce-coordinator-0123456789abcdef (Gemini Neon · medium)  /agents"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "10",
+        "latestCursor": "10",
+        "returnedLineCount": 10,
+        "source": "screen"
+      }
+    },
+    "dismissed_idle": {
+      "agent": "antigravity",
+      "frame": {
+        "handle": "term_agy_1532_fixture",
+        "status": "running",
+        "tail": [
+          "  Antigravity CLI 1.5.32",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "> Auto mode",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "                                                  auto · ce-coordinator-0123456789abcdef (Gemini Neon · medium)  /agents"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "5",
+        "latestCursor": "5",
+        "returnedLineCount": 5,
+        "source": "screen"
+      }
+    },
+    "busy_turn": {
+      "agent": "antigravity",
+      "frame": {
+        "handle": "term_agy_1532_fixture",
+        "status": "running",
+        "tail": [
+          "⣷  Running command...",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          ">",
+          "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+          "esc to cancel                                     auto · ce-coordinator-0123456789abcdef (Gemini Neon · medium)  /agents"
+        ],
+        "truncated": false,
+        "limited": false,
+        "oldestCursor": "0",
+        "nextCursor": "5",
+        "latestCursor": "5",
+        "returnedLineCount": 5,
+        "source": "screen"
+      }
+    }
+  }
+}

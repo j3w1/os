@@ -1,0 +1,891 @@
+{
+ "schema": "ce-orca-recorded/v1",
+ "note": "Recorded 2026-11-06 from the live Orca 1.4.251 on forge (read-only --json commands) and from the Orca 1.4.230 CLI bundle offline (its parse-time refusal of --full, before any runtime contact). Identifiers are replaced by consistent synthetic ones and free text by synthetic-* values; field names, types, enum values and timestamps are as recorded. #358.",
+ "orca_1_4_251": {
+  "version": "1.4.251",
+  "commit": "a162e08b29b2883b02d8a0dfcc99e26c80b2cfe7",
+  "answers": {
+   "run-show": {
+    "argv": [
+     "orchestration",
+     "run-show",
+     "--id",
+     "run_fa0e3d6db4a1",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "runId": "run_fa0e3d6db4a1",
+      "objective": "synthetic-22ca518a",
+      "removedWork": {
+       "coverage": "partial",
+       "recordedSince": "2026-11-06T06:36:30Z",
+       "tasks": 0,
+       "dispatches": 0,
+       "workers": 0,
+       "terminals": 0,
+       "activeWorkersAtRemoval": 0,
+       "lastRemovedAt": null
+      }
+     }
+    }
+   },
+   "run-show-full": {
+    "argv": [
+     "orchestration",
+     "run-show",
+     "--id",
+     "run_fa0e3d6db4a1",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "d516a5c7-da1d-e07b-cc47-09654ee05bd8",
+     "ok": true,
+     "result": {
+      "run": {
+       "id": "run_fa0e3d6db4a1",
+       "objective": "synthetic-22ca518a",
+       "coordinator_handle": "term_f355d157-0a9d-0a07-29bb-f310afbf27d7",
+       "consumer_generation": 3,
+       "legacy": 0,
+       "created_at": "2026-10-22T07:27:56Z",
+       "updated_at": "2026-11-01T13:56:30Z"
+      },
+      "removedWork": {
+       "coverage": "partial",
+       "recordedSince": "2026-11-06T06:36:30Z",
+       "tasks": 0,
+       "dispatches": 0,
+       "workers": 0,
+       "terminals": 0,
+       "activeWorkersAtRemoval": 0,
+       "lastRemovedAt": null
+      }
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "run-show-missing": {
+    "argv": [
+     "orchestration",
+     "run-show",
+     "--id",
+     "run_000000000000",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "ok": false,
+     "error": {
+      "code": "run_not_found",
+      "message": "synthetic-4f409239"
+     }
+    }
+   },
+   "run-show-missing-full": {
+    "argv": [
+     "orchestration",
+     "run-show",
+     "--id",
+     "run_000000000000",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "ce7098b0-004b-2138-1f42-44cd3f249264",
+     "ok": false,
+     "error": {
+      "code": "run_not_found",
+      "message": "synthetic-4f409239"
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "run-list": {
+    "argv": [
+     "orchestration",
+     "run-list",
+     "--limit",
+     "2",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "runs": [
+       {
+        "id": "run_be25813d7b8d",
+        "objective": "synthetic-903217c6"
+       },
+       {
+        "id": "run_92a2cec78559",
+        "objective": "synthetic-60dc5be2"
+       }
+      ],
+      "nextCursor": "synthetic-fe8ed9a9"
+     }
+    }
+   },
+   "run-list-full": {
+    "argv": [
+     "orchestration",
+     "run-list",
+     "--limit",
+     "2",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "79394614-7d1c-db23-f3fa-0e96a6dfdc93",
+     "ok": true,
+     "result": {
+      "runs": [
+       {
+        "id": "run_be25813d7b8d",
+        "objective": "synthetic-903217c6",
+        "coordinator_handle": "term_f696c427-0aad-7ce5-9a6f-cf17e484b913",
+        "consumer_generation": 1,
+        "legacy": 0,
+        "created_at": "2026-11-05T21:16:00Z",
+        "updated_at": "2026-11-05T21:16:00Z"
+       },
+       {
+        "id": "run_92a2cec78559",
+        "objective": "synthetic-60dc5be2",
+        "coordinator_handle": "term_c7789269-aa37-0b38-69d8-35a696ad1ef0",
+        "consumer_generation": 1,
+        "legacy": 0,
+        "created_at": "2026-11-05T20:52:27Z",
+        "updated_at": "2026-11-05T20:52:27Z"
+       }
+      ],
+      "nextCursor": "synthetic-fe8ed9a9"
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "inbox": {
+    "argv": [
+     "orchestration",
+     "inbox",
+     "--terminal",
+     "run:run_fa0e3d6db4a1",
+     "--limit",
+     "2",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "messages": [
+       {
+        "id": "msg_41f6cf6d1516",
+        "type": "status",
+        "from": "term_624bb085-831c-6d9a-c976-f1ee85073d8d",
+        "to": "run:run_fa0e3d6db4a1",
+        "subject": "synthetic-a2c48685",
+        "handled": true,
+        "body": "synthetic-a2a8c969"
+       },
+       {
+        "id": "msg_c8d02c17f524",
+        "type": "status",
+        "from": "term_624bb085-831c-6d9a-c976-f1ee85073d8d",
+        "to": "run:run_fa0e3d6db4a1",
+        "subject": "synthetic-448ece30",
+        "handled": true,
+        "body": "synthetic-292b3c8f"
+       }
+      ]
+     }
+    }
+   },
+   "inbox-full": {
+    "argv": [
+     "orchestration",
+     "inbox",
+     "--terminal",
+     "run:run_fa0e3d6db4a1",
+     "--limit",
+     "2",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "9afe70dd-2cc6-84a4-88ef-c293240de22e",
+     "ok": true,
+     "result": {
+      "messages": [
+       {
+        "id": "msg_41f6cf6d1516",
+        "run_id": "run_fa0e3d6db4a1",
+        "delivery_contract": "current_delivery",
+        "from_handle": "term_624bb085-831c-6d9a-c976-f1ee85073d8d",
+        "to_handle": "run:run_fa0e3d6db4a1",
+        "subject": "synthetic-a2c48685",
+        "body": "synthetic-7d80497a",
+        "type": "status",
+        "priority": "normal",
+        "thread_id": null,
+        "payload": null,
+        "read": 1,
+        "sequence": 41455,
+        "created_at": "2026-11-06T07:20:17Z",
+        "delivered_at": "2026-11-06T07:20:17Z",
+        "sender_pane_key": "52c8e520-20f3-7986-9de7-9c8fa8b147e6:0d57871a-3bbb-98c8-58b6-e03eceb33bf9",
+        "pointer_enter_pending": 0,
+        "pointer_pty_id": null,
+        "pointer_process_incarnation": null
+       },
+       {
+        "id": "msg_c8d02c17f524",
+        "run_id": "run_fa0e3d6db4a1",
+        "delivery_contract": "current_delivery",
+        "from_handle": "term_624bb085-831c-6d9a-c976-f1ee85073d8d",
+        "to_handle": "run:run_fa0e3d6db4a1",
+        "subject": "synthetic-448ece30",
+        "body": "synthetic-9938d67e",
+        "type": "status",
+        "priority": "normal",
+        "thread_id": null,
+        "payload": null,
+        "read": 1,
+        "sequence": 41454,
+        "created_at": "2026-11-06T07:20:07Z",
+        "delivered_at": "2026-11-06T07:20:09Z",
+        "sender_pane_key": "52c8e520-20f3-7986-9de7-9c8fa8b147e6:0d57871a-3bbb-98c8-58b6-e03eceb33bf9",
+        "pointer_enter_pending": 0,
+        "pointer_pty_id": null,
+        "pointer_process_incarnation": null
+       }
+      ],
+      "count": 2
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "worker-list": {
+    "argv": [
+     "orchestration",
+     "worker-list",
+     "--limit",
+     "1",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "workers": [
+       {
+        "dispatchId": "ctx_6f33520f3002",
+        "taskId": "task_743f41745247",
+        "state": "succeeded",
+        "liveness": "unverifiable",
+        "terminal": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+        "terminalState": "reclaimable",
+        "workspace": "synthetic-497d047d",
+        "host": "local",
+        "attention": [
+         "unverifiable"
+        ],
+        "next": "synthetic-ad69b0a7"
+       }
+      ],
+      "scope": {
+       "source": "all"
+      },
+      "nextCursor": "synthetic-a6b2d846",
+      "warnings": [
+       "synthetic-92e80483"
+      ]
+     }
+    }
+   },
+   "worker-list-full": {
+    "argv": [
+     "orchestration",
+     "worker-list",
+     "--limit",
+     "1",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "7da4fdbb-5765-29f5-4a05-0d0bdd259511",
+     "ok": true,
+     "result": {
+      "workers": [
+       {
+        "dispatchId": "ctx_6f33520f3002",
+        "taskId": "task_743f41745247",
+        "runId": "run_be25813d7b8d",
+        "workerState": "succeeded",
+        "dispatchStatus": "completed",
+        "agentTerminalHandle": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+        "terminalState": "reclaimable",
+        "resource": {
+         "id": "wtr_1927e2714c44",
+         "ownershipState": "owned",
+         "releaseState": "not_requested",
+         "retainedReason": null,
+         "terminalHandle": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+         "worktreeId": "synthetic-497d047d",
+         "endpointId": "5b17afca-5529-4e3e-2c8a-21962ce4441e",
+         "endpointIncarnation": "synthetic-eb74341b",
+         "originDispatchId": "ctx_cc015bcd8753",
+         "ownerDispatchId": "ctx_6f33520f3002",
+         "releaseRequestedAt": null,
+         "releaseCompletedAt": null,
+         "releaseError": null,
+         "recoveryAttemptCount": 0,
+         "lastRecoveryAt": null,
+         "autoReleaseAt": null,
+         "archive": {
+          "source": null,
+          "status": null
+         }
+        },
+        "projection": {
+         "id": "ctx_6f33520f3002",
+         "dispatchId": "ctx_6f33520f3002",
+         "taskId": "task_743f41745247",
+         "runId": "run_be25813d7b8d",
+         "role": "worker",
+         "parent": {
+          "taskId": "task_074ba33f7716"
+         },
+         "provider": null,
+         "host": {
+          "kind": "local",
+          "id": "local"
+         },
+         "workspace": {
+          "id": "synthetic-497d047d",
+          "kind": "folder_or_worktree"
+         },
+         "stage": {
+          "worker": "succeeded",
+          "dispatch": "completed",
+          "detail": "synthetic-7f18e179",
+          "activity": "unknown"
+         },
+         "outcome": "succeeded",
+         "liveness": {
+          "verdict": "unverifiable",
+          "reason": "synthetic-414a810e"
+         },
+         "evidence": {
+          "durable": true,
+          "liveStatus": "unavailable",
+          "lastObservedAt": null
+         },
+         "resource": {
+          "state": "owned"
+         },
+         "nextAction": {
+          "kind": "release",
+          "argv": [
+           "synthetic-52632253",
+           "synthetic-1c593174",
+           "synthetic-dd43e1c1",
+           "synthetic-6f33520f"
+          ]
+         },
+         "attention": {
+          "categories": [
+           "unverifiable"
+          ],
+          "requiresAction": true
+         }
+        }
+       }
+      ],
+      "counts": {
+       "reclaimable": 16,
+       "retained": 1031,
+       "release_unknown": 2,
+       "released": 2078
+      },
+      "page": {
+       "limit": 1,
+       "total": 3127,
+       "hasMore": true,
+       "nextCursor": "synthetic-a6b2d846"
+      },
+      "warnings": [
+       "synthetic-92e80483"
+      ],
+      "scope": {
+       "source": "all"
+      }
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "request-show": {
+    "argv": [
+     "orchestration",
+     "request-show",
+     "--request",
+     "req_nonexistent_000",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "requestId": "req_nonexistent_000",
+      "state": "absent",
+      "interpretation": "synthetic-b6493a90"
+     }
+    }
+   },
+   "request-show-full": {
+    "argv": [
+     "orchestration",
+     "request-show",
+     "--request",
+     "req_nonexistent_000",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "b2b3757e-46a2-24a4-513f-83ebf4f9c40a",
+     "ok": true,
+     "result": {
+      "requestId": "req_nonexistent_000",
+      "state": "absent",
+      "interpretation": "synthetic-b6493a90"
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   },
+   "worker-show": {
+    "argv": [
+     "orchestration",
+     "worker-show",
+     "--dispatch",
+     "ctx_6f33520f3002",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "ok": true,
+     "result": {
+      "dispatchId": "ctx_6f33520f3002",
+      "taskId": "task_743f41745247",
+      "runId": "run_be25813d7b8d",
+      "state": "succeeded",
+      "stage": "settled",
+      "liveness": "unverifiable",
+      "terminal": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+      "terminalState": "reclaimable",
+      "workspace": "synthetic-497d047d",
+      "attention": [
+       "unverifiable"
+      ],
+      "waitingOnHuman": "unknown",
+      "next": "synthetic-ad69b0a7"
+     }
+    }
+   },
+   "worker-show-full": {
+    "argv": [
+     "orchestration",
+     "worker-show",
+     "--dispatch",
+     "ctx_6f33520f3002",
+     "--full",
+     "--json"
+    ],
+    "rc": 0,
+    "stdout": {
+     "id": "2044689b-aaab-a3c4-f5da-2b1ae971dd9c",
+     "ok": true,
+     "result": {
+      "dispatch": {
+       "id": "ctx_6f33520f3002",
+       "runId": "run_be25813d7b8d",
+       "taskId": "task_743f41745247",
+       "task_id": "task_743f41745247",
+       "contractVersion": 1,
+       "assigneeHandle": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+       "assigneePaneKey": "24b530a1-27e9-57ba-daf8-56a72c507a4e:737667bf-1824-5b68-56b9-2a9380cfed11",
+       "processIncarnation": "synthetic-eb74341b",
+       "capabilityRevokedAt": "2026-11-06T00:19:18.696Z",
+       "retryOfDispatchId": null,
+       "creatorDispatchId": null,
+       "followUpOf": null,
+       "hostScope": {
+        "kind": "local",
+        "hostId": "local"
+       },
+       "status": "completed",
+       "failureCount": 0,
+       "lastFailure": null,
+       "terminationReason": null,
+       "depth": 1,
+       "dispatchedAt": "synthetic-e80f5ef1",
+       "completedAt": "2026-11-06T00:19:18.696Z",
+       "createdAt": "synthetic-e80f5ef1",
+       "lastHeartbeatAt": "2026-11-06T00:18:56Z"
+      },
+      "worker": {
+       "dispatchId": "ctx_6f33520f3002",
+       "runtimeEpoch": "5b17afca-5529-4e3e-2c8a-21962ce4441e",
+       "state": "succeeded",
+       "stage": "settled",
+       "worktreeId": "synthetic-497d047d",
+       "agentTerminalHandle": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+       "setupState": "not_applicable",
+       "effects": [
+        {
+         "kind": "worktree",
+         "action": "reused",
+         "id": "synthetic-497d047d"
+        },
+        {
+         "kind": "setup",
+         "action": "not_applicable",
+         "state": "not_applicable"
+        },
+        {
+         "kind": "terminal",
+         "role": "agent",
+         "action": "reused",
+         "id": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc"
+        },
+        {
+         "kind": "dispatch_input",
+         "role": "agent",
+         "id": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+         "state": "accepted"
+        }
+       ],
+       "residualResources": [],
+       "startOptions": {
+        "worktree": "synthetic-fdd8e25e",
+        "mode": {
+         "mode": "terminal",
+         "preferred": "terminal",
+         "reason": "synthetic-42c1af87",
+         "detail": "synthetic-49321840"
+        },
+        "resolvedWorktreeId": "synthetic-497d047d",
+        "name": null,
+        "repo": null,
+        "baseBranch": null,
+        "terminal": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+        "agent": null,
+        "launch": {
+         "requested": {
+          "agent": null,
+          "model": null,
+          "effort": null
+         },
+         "effective": {
+          "agent": null,
+          "model": null,
+          "effort": null
+         }
+        },
+        "timeoutMs": 60000,
+        "setup": "not_applicable",
+        "setupSource": "existing_worktree"
+       },
+       "lastError": null,
+       "createdAt": "synthetic-e80f5ef1",
+       "updatedAt": "2026-11-06T00:19:18.696Z"
+      },
+      "projection": {
+       "id": "ctx_6f33520f3002",
+       "dispatchId": "ctx_6f33520f3002",
+       "taskId": "task_743f41745247",
+       "runId": "run_be25813d7b8d",
+       "role": "worker",
+       "parent": {
+        "taskId": "task_074ba33f7716"
+       },
+       "provider": null,
+       "host": {
+        "kind": "local",
+        "id": "local"
+       },
+       "workspace": {
+        "id": "synthetic-497d047d",
+        "kind": "folder_or_worktree"
+       },
+       "stage": {
+        "worker": "succeeded",
+        "dispatch": "completed",
+        "detail": "synthetic-7f18e179",
+        "activity": "unknown"
+       },
+       "outcome": "succeeded",
+       "liveness": {
+        "verdict": "unverifiable",
+        "reason": "synthetic-414a810e"
+       },
+       "evidence": {
+        "durable": true,
+        "liveStatus": "unavailable",
+        "lastObservedAt": null
+       },
+       "resource": {
+        "state": "owned",
+        "id": "wtr_1927e2714c44",
+        "ownerDispatchId": "ctx_6f33520f3002",
+        "releaseState": "not_requested",
+        "terminalState": "reclaimable"
+       },
+       "nextAction": {
+        "kind": "release",
+        "argv": [
+         "synthetic-52632253",
+         "synthetic-1c593174",
+         "synthetic-dd43e1c1",
+         "synthetic-6f33520f"
+        ]
+       },
+       "attention": {
+        "categories": [
+         "unverifiable"
+        ],
+        "requiresAction": true
+       }
+      },
+      "terminal": null,
+      "observation": {
+       "status": "missing",
+       "exactWorker": false
+      },
+      "terminalResource": {
+       "id": "wtr_1927e2714c44",
+       "ownershipState": "owned",
+       "releaseState": "not_requested",
+       "retainedReason": null,
+       "terminalHandle": "term_5ad9149a-cb1d-6e55-305a-6baecfe9f3fc",
+       "worktreeId": "synthetic-497d047d",
+       "endpointId": "5b17afca-5529-4e3e-2c8a-21962ce4441e",
+       "endpointIncarnation": "synthetic-eb74341b",
+       "originDispatchId": "ctx_cc015bcd8753",
+       "ownerDispatchId": "ctx_6f33520f3002",
+       "releaseRequestedAt": null,
+       "releaseCompletedAt": null,
+       "releaseError": null,
+       "recoveryAttemptCount": 0,
+       "lastRecoveryAt": null,
+       "autoReleaseAt": null,
+       "archive": {
+        "source": null,
+        "status": null
+       }
+      },
+      "autoReleaseAt": null
+     },
+     "_meta": {
+      "runtimeId": "20ef3ea4-7965-e74e-9e2c-b7a40adff9a0"
+     }
+    }
+   }
+  }
+ },
+ "orca_1_4_230_full_refusal": {
+  "version": "1.4.230",
+  "commit": "b2879bd5aaac5d27c101ccf4171faa25d9f0bb1e",
+  "answers": {
+   "run-show": {
+    "argv": [
+     "orchestration",
+     "run-show",
+     "--id",
+     "run_000000000000",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration run-show",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   },
+   "run-list": {
+    "argv": [
+     "orchestration",
+     "run-list",
+     "--limit",
+     "1",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration run-list",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   },
+   "worker-show": {
+    "argv": [
+     "orchestration",
+     "worker-show",
+     "--dispatch",
+     "d_0",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration worker-show",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   },
+   "request-show": {
+    "argv": [
+     "orchestration",
+     "request-show",
+     "--request",
+     "r_0",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration request-show",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   },
+   "send": {
+    "argv": [
+     "orchestration",
+     "send",
+     "--to",
+     "run:run_000000000000",
+     "--type",
+     "status",
+     "--subject",
+     "x",
+     "--body",
+     "y",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration send",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   },
+   "run-create": {
+    "argv": [
+     "orchestration",
+     "run-create",
+     "--objective",
+     "x",
+     "--full",
+     "--json"
+    ],
+    "rc": 1,
+    "stdout": {
+     "id": "local",
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "Unknown flag --full for command: orchestration run-create",
+      "data": {
+       "suggestions": [
+        "help"
+       ]
+      }
+     },
+     "_meta": {
+      "runtimeId": null
+     }
+    }
+   }
+  }
+ }
+}

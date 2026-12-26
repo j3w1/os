@@ -1,0 +1,61 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "handoff_unavailable",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 1,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "executor": "coordinator",
+    "id": "implement",
+    "state": "active"
+   }
+  ],
+  "revision": 2,
+  "seq": 4
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "readiness": {
+  "acts_next": "unknown",
+  "contract": "pod-readiness/v1",
+  "coordinator": null,
+  "coordinator_needed": null,
+  "finalization": null,
+  "reason": {
+   "code": "governor_unreadable",
+   "message": "the Governor journal cannot be read"
+  },
+  "state": "unavailable",
+  "summary": "Unavailable: the Governor journal cannot be read (state_unreadable); a pending effect cannot be ruled out."
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed"
+}

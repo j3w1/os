@@ -1,0 +1,365 @@
+{
+ "schema": "ce-orca-contract-fixtures/v1",
+ "source_tag": "v1.4.261",
+ "recorded": "live Orca 1.4.261 on forge, 2026-11-16; read-only terminal read --screen, bottom rows only (tailRows sliced with tail, returnedLineCount adjusted), no conversation text, handles replaced. Claude empty frame is from an idle demo-client lead. No Codex lead was live: the four leads were stranded pending this contract release. An idle release-train coordinator was initially authorized as a substitute, but its plain Codex launch uses the owner default footer without session-id; that frame is not used here. The lead then authorized a throwaway Codex tab in this coordinator's own worktree with the exact per-process footer from installed ce_roles.footer_config_args(include_usage=True), as OS launches its leads. codex_empty and the Codex drafts are from that tab (Codex CLI 0.169.0, gpt-6.1-sol high). Claude placeholder/drafts/limited and shell wrapped rows are from other throwaway tabs in this coordinator's own worktree; all drafts were typed by this coordinator without submitting them. All throwaway tabs were closed after capture. This repeats the 1.4.258 method; the reader is unchanged. Mocked fixtures do not prove native installation or owner consent.",
+ "handle": "term_contract-fixture",
+ "session": "01a1e633-f597-7542-abe5-5b1158e35fa7",
+ "cases": {
+  "codex_empty": {
+   "agent": "codex",
+   "empty": true,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "› Ask Codex to do anything",
+     "  GPT-6.1-Sol high · 01a1e633-f597-7542-abe5-5b1158e35fa7 · weekly 18% left",
+     "  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 3,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen"
+   }
+  },
+  "claude_empty": {
+   "agent": "claude",
+   "empty": true,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "───────────────────────────────────────────────────────────────────────────────────────────────────────────────── Lead ─",
+     "❯",
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "   Lead | claude-opus-5-5 xhigh | default Claude claude-opus-5-5 xhigh",
+     "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 5,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 1
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen"
+   }
+  },
+  "claude_placeholder_empty": {
+   "agent": "claude",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "❯ Try \"edit SHA256SUMS to...\"",
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "   forge·orca-261-contract Opus 5.5 high ctx ━━━━━━ 7d ━━━━━━ 10% 1d22h ⏱ 0m",
+     "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 5,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen"
+   }
+  },
+  "claude_draft": {
+   "agent": "claude",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "❯",
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "   forge·orca-261-contract Opus 5.5 high ctx ━━━━━━ 7d ━━━━━━ 10% 1d22h ⏱ 0m",
+     "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 5,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen",
+    "draft": "contract fixture draft"
+   }
+  },
+  "claude_long_draft": {
+   "agent": "claude",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "❯",
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "   forge·orca-261-contract Opus 5.5 high ctx ━━━━━━ 7d ━━━━━━ 10% 1d22h ⏱ 0m",
+     "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 5,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen",
+    "draft": "contract fixture draft and a much longer continuation of the same draft so that the composer has to wrap across more\nthan one row of the terminal window at its current width, which is what the wrapped-row case of the screen contract\nneeds to see recorded"
+   }
+  },
+  "claude_limited": {
+   "agent": "claude",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+     "   forge·orca-261-contract Opus 5.5 high ctx ━━━━━━ 7d ━━━━━━ 10% 1d22h ⏱ 0m",
+     "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "truncated": false,
+    "limited": true,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 3,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen",
+    "draft": "contract fixture draft and a much longer continuation of the same draft so that the composer has to wrap across more\nthan one row of the terminal window at its current width, which is what the wrapped-row case of the screen contract\nneeds to see recorded"
+   }
+  },
+  "codex_draft": {
+   "agent": "codex",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "›",
+     "  GPT-6.1-Sol high · 01a1e633-f597-7542-abe5-5b1158e35fa7 · weekly 18% left",
+     "                                                                                               ⚠ 1 warning · f2 to view"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 3,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen",
+    "draft": "contract fixture codex draft"
+   }
+  },
+  "codex_multiline_draft": {
+   "agent": "codex",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "›",
+     "  GPT-6.1-Sol high · 01a1e633-f597-7542-abe5-5b1158e35fa7 · weekly 18% left",
+     "                                                                                               ⚠ 1 warning · f2 to view"
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "1",
+    "latestCursor": "1",
+    "returnedLineCount": 3,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     }
+    ],
+    "source": "screen",
+    "draft": "contract fixture codex draft\nsecond line of the codex draft"
+   }
+  },
+  "shell_wrapped_row": {
+   "agent": "shell",
+   "empty": false,
+   "frame": {
+    "handle": "term_contract-fixture",
+    "status": "running",
+    "tail": [
+     "2)'",
+     "wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-",
+     "wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-wrapped-row-fixture-",
+     " ~/worktrees/os/orca-261-contract   orca/orca-261-contract ✚ "
+    ],
+    "truncated": false,
+    "limited": false,
+    "oldestCursor": "0",
+    "nextCursor": "2",
+    "latestCursor": "2",
+    "returnedLineCount": 4,
+    "tailRows": [
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": true,
+      "trailingSpaces": 0
+     },
+     {
+      "wrapped": false,
+      "trailingSpaces": 1
+     }
+    ],
+    "source": "screen"
+   }
+  }
+ }
+}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Hourly root-owned disk hygiene (paccache, /tmp and ended Claude sessions' scratch)
+[Service]
+Type=oneshot
+User=root
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/lib/ce_retention.py --root-hygiene

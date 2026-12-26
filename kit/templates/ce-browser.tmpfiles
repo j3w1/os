@@ -1,0 +1,19 @@
+# @I_TEMPLATE_TITLE@ folders. Managed by omctl.
+# The private runtime folder: the CDP, RFB, X and session-bus sockets and the X cookie. setgid, so what
+# the units create there belongs to the group; nobody else (owner logins, Orca, Hermes) can look inside.
+d @I_RUNTIME@ 2770 root @I_GROUP@ -
+# The X server's socket folder, bound onto /tmp/.X11-unix in each @I_TEMPLATE_TITLE@ unit.
+d @I_RUNTIME@/X11 1770 root @I_GROUP@ -
+# XDG_RUNTIME_DIR of the @I_TEMPLATE_TITLE@ session: the keyring's control socket.
+d @I_RUNTIME@/runtime 0700 j3w1 j3w1 -
+# The controller's public API folder; its own units create the sockets in it.
+d @I_API@ 0755 root root -
+# Root-only: the encrypted key store credential.
+d @I_CREDENTIAL_DIR@ 0700 root root -
+# systemd-tmpfiles-clean empties each unit's private /tmp after 10 days (systemd's own tmp.conf), and an
+# empty folder there that a bind is mounted on goes too: with /tmp/.X11-unix gone, no new X client of that
+# unit (xclip, xdotool) reaches the display (#335). Excluded for every OM Browser unit that binds it; %b is the
+# boot ID in the private folder's name.
+x /tmp/systemd-private-%b-@I_PREFIX@.service-*/tmp/.X11-unix
+x /tmp/systemd-private-%b-@I_PREFIX@-display.service-*/tmp/.X11-unix
+x /tmp/systemd-private-%b-@I_PREFIX@-controller.service-*/tmp/.X11-unix

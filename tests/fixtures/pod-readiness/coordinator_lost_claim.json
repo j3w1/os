@@ -1,0 +1,114 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "handoff_unavailable",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 1,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "executor": "coordinator",
+    "id": "implement",
+    "state": "active"
+   }
+  ],
+  "revision": 2,
+  "seq": 4
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "readiness": {
+  "acts_next": "owner",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "__HANDLE__",
+   "liveness": "exited",
+   "run": "__RUN__",
+   "runs": [
+    "__RUN__"
+   ],
+   "runtime": "rt-1"
+  },
+  "coordinator_needed": true,
+  "finalization": {
+   "finished": false,
+   "next_action": "Not finished: record closure in that order before saying the objective is finished or the coordinator safe to retire. Next: write a checkpoint with close: true",
+   "records": {},
+   "remaining": [
+    "closure"
+   ],
+   "schema": "pod-finalization/v1"
+  },
+  "recovery": {
+   "route": "successor_claim",
+   "routes": [
+    {
+     "condition": "owner_not_live",
+     "message": "Orca reports the recorded coordinator's terminal closed; a conversation resumed in another terminal does not hold its Run",
+     "route": "same_run_resume",
+     "status": "blocked"
+    },
+    {
+     "condition": "owner_not_lost",
+     "message": "Orca shows the coordinator's terminal closed; a handoff needs a stale or gone handle",
+     "route": "owner_handoff",
+     "status": "blocked"
+    },
+    {
+     "condition": "claimable",
+     "message": "a new objective, recorded and not yet started, may claim it with the owner's direct instruction",
+     "route": "successor_claim",
+     "status": "available"
+    }
+   ]
+  },
+  "state": "coordinator_lost",
+  "summary": "Coordinator lost: Orca reports its terminal closed; recoverable through successor claim."
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed",
+ "successor_claim": {
+  "condition": "claimable",
+  "facts": {
+   "ambiguity": [],
+   "predecessor": "__OBJECTIVE__",
+   "predecessor_owner": "__HANDLE__",
+   "runs": [
+    "__RUN__"
+   ]
+  },
+  "message": "The coordinator is gone and its work settled.",
+  "next_action": "A successor objective, recorded and not yet started, may claim it through internal succession with the owner's direct instruction.",
+  "status": "claim_available",
+  "unfinished": [],
+  "unreported": []
+ }
+}

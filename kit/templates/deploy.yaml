@@ -1,0 +1,13 @@
+schema_version: 1
+project: ce-preview-smoke
+deployment:
+  id: ce-preview-smoke
+  type: ephemeral
+  target: forge
+  hostname: ce-preview-smoke.dev.example.com
+  port: 20001
+  ttl_minutes: 1440
+  health_path: /
+  working_directory: .
+  command: ["python", "-m", "http.server", "20001", "--bind", "192.0.2.66", "--directory", "public"]
+  access: public

@@ -1,0 +1,129 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "handoff_unavailable",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": null,
+  "counts": {
+   "active": 0,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": null,
+  "obligations": [
+   {
+    "id": "implement",
+    "state": "satisfied"
+   },
+   {
+    "id": "review",
+    "state": "satisfied"
+   },
+   {
+    "id": "deliver",
+    "state": "satisfied"
+   }
+  ],
+  "revision": 3,
+  "seq": 8
+ },
+ "owner_handoff": {
+  "condition": "caller_not_live",
+  "message": "The recorded coordinator is live; continue from its pane.",
+  "next_action": "Continue from the original pane.",
+  "status": "handoff_unavailable"
+ },
+ "readiness": {
+  "acts_next": "owner",
+  "contract": "pod-readiness/v1",
+  "coordinator": {
+   "code": null,
+   "generation": null,
+   "handle": "__HANDLE__",
+   "liveness": "exited",
+   "run": "__RUN__",
+   "runs": [
+    "__RUN__"
+   ],
+   "runtime": "rt-1"
+  },
+  "coordinator_needed": true,
+  "finalization": {
+   "finished": false,
+   "next_action": "Not finished: record validation_readback, closure in that order.",
+   "records": {
+    "validation_readback": [
+     {
+      "derived_from": "pub-1",
+      "kind": "workflow_dispatch",
+      "record": "gov-a1b2c3d4e5f6",
+      "state": "pending"
+     }
+    ]
+   },
+   "remaining": [
+    "validation_readback",
+    "closure"
+   ],
+   "schema": "pod-finalization/v1"
+  },
+  "recovery": {
+   "route": null,
+   "routes": [
+    {
+     "condition": "owner_not_live",
+     "message": "closed",
+     "route": "same_run_resume",
+     "status": "blocked"
+    },
+    {
+     "condition": "owner_not_lost",
+     "message": "closed",
+     "route": "owner_handoff",
+     "status": "blocked"
+    },
+    {
+     "condition": "predecessor_effect_pending",
+     "message": "the validation readback of publication pub-1 is pending",
+     "route": "successor_claim",
+     "status": "blocked"
+    }
+   ]
+  },
+  "state": "coordinator_lost",
+  "summary": "Coordinator lost: Orca reports its terminal closed; recovery blocked: successor claim refused (predecessor_effect_pending: the validation readback of publication pub-1 is pending); Pod still needs the validation readback of publication pub-1 (gov-a1b2c3d4) and closure."
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v5",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed",
+ "successor_claim": {
+  "condition": "predecessor_effect_pending",
+  "facts": {
+   "ambiguity": [],
+   "predecessor": "__OBJECTIVE__",
+   "predecessor_owner": "__HANDLE__",
+   "runs": [
+    "__RUN__"
+   ]
+  },
+  "message": "the validation readback of publication pub-1 is pending",
+  "next_action": "Resolve the named condition before a successor claims it.",
+  "status": "claim_unavailable"
+ }
+}

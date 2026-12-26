@@ -1,0 +1,7 @@
+{
+  "name": "com.example.ce_browser",
+  "description": "OM Browser: the OS Password Manager extension's way to the OM Browser controller",
+  "path": "/usr/local/lib/ce-dev/bin/ce-browser-native",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://mknacpmbegbabgjfeficomijcpacbidb/"]
+}

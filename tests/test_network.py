@@ -1,0 +1,238 @@
+"""DNS, firewall and tailnet checks."""
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+import support
+from support import ROOT
+import ce_core as c
+import ce_firewall as fw
+import ce_network as n
+import ce_tailnet as tailnet
+
+
+class NetworkTests(unittest.TestCase):
+    def test_refused_is_not_successful_dns(self):
+        text=';; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 3\n;; ANSWER SECTION:\n'
+        with patch.object(n,'run',return_value=subprocess.CompletedProcess([],0,text)):r=n.query();self.assertFalse(r['healthy']);self.assertEqual(r['status'],'REFUSED')
+    def test_nxdomain_retained(self):self.assertEqual(n.parse_dig(';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 4')['status'],'NXDOMAIN')
+    def test_noerror_ns_answer(self):
+        text=';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; ANSWER SECTION:\nexample.com. 120 IN NS dns1.registrar-servers.com.\n\n'
+        with patch.object(n,'run',return_value=subprocess.CompletedProcess([],0,text)):self.assertTrue(n.query()['healthy'])
+    def test_noerror_no_ns_answer_is_unproven(self):
+        with patch.object(n,'run',return_value=subprocess.CompletedProcess([],0,';; ->>HEADER<<- status: NOERROR, id: 1')):self.assertFalse(n.query()['healthy'])
+    def test_idle_txt_absence_not_failed_api_auth(self):
+        with patch.object(n,'run',return_value=subprocess.CompletedProcess([],0,';; ->>HEADER<<- status: NOERROR, id: 1')):self.assertTrue(n.query(name='x',rtype='TXT')['healthy'])
+
+
+class DNSProbeOutcomeTests(unittest.TestCase):
+    def test_outer_timeout_keeps_elapsed_and_has_no_child_exit_code(self):
+        with patch.object(n, 'run', side_effect=subprocess.TimeoutExpired(['dig'], 15)), \
+             patch('time.monotonic', side_effect=[100.0, 115.25]):
+            row = n.query()
+        self.assertEqual(row['status'], 'TIMEOUT')
+        self.assertEqual(row['elapsed_s'], 15.25)
+        self.assertIsNone(row['exit_code'])
+        self.assertIn('TimeoutExpired', row['error'])
+        self.assertFalse(row['healthy'])
+        self.assertEqual((row['answer'], row['authority']), ([], []))
+
+    def test_spawn_errors_keep_the_cause_and_have_no_child_exit_code(self):
+        for error in (FileNotFoundError(2, 'No such file or directory', 'dig'),
+                      PermissionError(13, 'Permission denied', 'dig')):
+            with self.subTest(error=type(error).__name__), \
+                 patch.object(n, 'run', side_effect=error), \
+                 patch('time.monotonic', side_effect=[100.0, 100.125]):
+                row = n.query('1.1.1.1')
+            self.assertEqual(row['status'], 'SPAWN_ERROR')
+            self.assertEqual(row['elapsed_s'], 0.125)
+            self.assertIsNone(row['exit_code'])
+            self.assertIn(type(error).__name__, row['error'])
+            self.assertIn(str(error), row['error'])
+            self.assertFalse(row['healthy'])
+            self.assertEqual(row['server'], '1.1.1.1')
+
+    def test_success_uses_run_capture_and_leaves_spawn_margin(self):
+        text = (';; ->>HEADER<<- status: NOERROR, id: 1\n;; ANSWER SECTION:\n'
+                'example.com. 120 IN NS dns1.registrar-servers.com.\n')
+        with patch.object(n, 'run', return_value=subprocess.CompletedProcess([], 0, text)) as runner, \
+             patch('time.monotonic', side_effect=[100.0, 100.25]):
+            row = n.query('1.1.1.1')
+        self.assertTrue(row['healthy'])
+        self.assertEqual(row['status'], 'NOERROR')
+        self.assertEqual(row['exit_code'], 0)
+        self.assertEqual(row['elapsed_s'], 0.25)
+        self.assertNotIn('error', row)
+        argv = runner.call_args.args[0]
+        self.assertEqual(argv, ['dig', '+time=3', '+tries=1', 'example.com', 'NS', '@1.1.1.1'])
+        self.assertEqual(runner.call_args.kwargs['timeout'], 15)
+        self.assertFalse(runner.call_args.kwargs['check'])
+        self.assertEqual(runner.call_args.kwargs['stdout'], subprocess.PIPE)
+        self.assertEqual(runner.call_args.kwargs['stderr'], subprocess.STDOUT)
+
+    def test_dig_own_timeout_keeps_its_real_exit(self):
+        text = ';; communications error to 127.0.0.53#53: timed out\n;; no servers could be reached'
+        with patch.object(n, 'run', return_value=subprocess.CompletedProcess([], 9, text)):
+            row = n.query()
+        self.assertEqual(row['status'], 'TIMEOUT')
+        self.assertEqual(row['exit_code'], 9)
+        self.assertIn('timed out', row['error'])
+        self.assertFalse(row['healthy'])
+
+    def test_refused_connection_is_not_mislabelled_as_timeout(self):
+        text = ';; communications error to 127.0.0.53#53: connection refused\n;; no servers could be reached'
+        with patch.object(n, 'run', return_value=subprocess.CompletedProcess([], 9, text)):
+            row = n.query()
+        self.assertEqual(row['status'], 'NO_RESPONSE')
+        self.assertEqual(row['exit_code'], 9)
+        self.assertFalse(row['healthy'])
+
+    def test_nonzero_exit_without_a_dns_status_keeps_the_diagnostic_output(self):
+        diagnostic = ';; communications error to 127.0.0.53#53: connection refused\n;; no servers could be reached'
+        with patch.object(n, 'run', return_value=subprocess.CompletedProcess([], 9, diagnostic)):
+            row = n.query()
+        self.assertEqual((row['status'], row['exit_code'], row['error']), ('NO_RESPONSE', 9, diagnostic))
+
+
+class DefaultDeviceTests(unittest.TestCase):
+    """2.25.0: fix-dns assumed ens34; a fresh VMXNET3 card can be named otherwise."""
+    def test_the_one_default_route_names_the_device(self):
+        with patch.object(n,'capture',return_value=(0,'[{"dst":"default","gateway":"192.0.2.57","dev":"ens192"}]')):
+            self.assertEqual(n.default_device(),'ens192')
+    def test_none_or_several_routes_ask_for_the_device(self):
+        for out in ('[]','[{"dev":"ens192"},{"dev":"wlan0"}]','not json'):
+            with patch.object(n,'capture',return_value=(0,out)),self.assertRaisesRegex(ValueError,'--device'):
+                n.default_device()
+
+
+class FirewallTests(unittest.TestCase):
+    def make(self,role):
+        table=fw.TABLES[role];d={'nftables':[]}
+        for x,y in [('input','drop'),('forward','drop'),('output','accept')]:d['nftables'].append({'chain':{'name':x,'family':'inet','table':table,'type':'filter','hook':x,'prio':10,'policy':y}})
+        for r in fw.expectations(role)[0]:d['nftables'].append({'rule':{'table':table,'chain':'input','expr':json.loads(r)}})
+        return d
+    def test_dev_expected_pass(self):self.assertEqual(fw.violations(self.make('dev'),'dev'),[])
+    def test_unconditional_accept_refused(self):
+        d=self.make('dev');d['nftables'].append({'rule':{'table':'ce_dev','chain':'input','expr':[{'accept':None}]}});self.assertTrue(fw.violations(d,'dev'))
+    def test_bad_forward_policy(self):
+        d=self.make('dev');d['nftables'][1]['chain']['policy']='accept';self.assertTrue(fw.violations(d,'dev'))
+    def test_missing_orca_tailscale_rule(self):
+        d=self.make('dev');d['nftables']=[x for x in d['nftables'] if '6768' not in json.dumps(x)];self.assertTrue(fw.violations(d,'dev'))
+
+
+class TailnetTests(unittest.TestCase):
+    def test_explicit_probe_covers_every_registered_online_workstation_only(self):
+        peers = {
+            name: {'HostName': name, 'Online': True, 'Active': True, 'TailscaleIPs': [address]}
+            for name, address in (('laptop-1', '198.51.100.10'), ('laptop-2', '198.51.100.16'),
+                                  ('DESK2', '198.51.100.22'), ('unregistered', '198.51.100.32'))
+        }
+        raw = json.dumps({'BackendState': 'Running', 'Peer': peers})
+        calls = []
+
+        def capture(args, **kwargs):
+            calls.append(args)
+            if args[1] == 'status':
+                return 0, raw
+            if args[1] == 'netcheck':
+                return 0, '{"UDP":true}'
+            return 0, 'pong in 7 ms'
+
+        with patch.object(tailnet, 'capture', side_effect=capture), \
+             patch.object(tailnet, 'WORKSTATIONS', ('laptop-1', 'laptop-2', 'DESK2')), \
+             patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+             patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            observed = tailnet.status(probe=True)
+        self.assertEqual([args[-1] for args in calls if args[1] == 'ping'],
+                         ['198.51.100.10', '198.51.100.16', '198.51.100.22'])
+        self.assertEqual(set(observed['workstation_pings']), {'laptop-1', 'laptop-2', 'DESK2'})
+        self.assertTrue(all(p['status'] == 'PASS' for p in observed['workstation_pings'].values()))
+        self.assertIs(observed['workstation_ping'], observed['workstation_pings']['laptop-1'])
+
+    def test_offline_registered_workstations_are_not_probed_or_reported_passed(self):
+        raw = json.dumps({'BackendState': 'Running', 'Peer': {
+            'a': {'HostName': 'laptop-1', 'Online': False, 'TailscaleIPs': ['198.51.100.10']}}})
+        with patch.object(tailnet, 'capture', side_effect=lambda args, **kw:
+                          (0, '{"UDP":true}' if args[1] == 'netcheck' else raw)) as capture, \
+             patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+             patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            observed = tailnet.status(probe=True)
+        self.assertFalse(any(call.args[0][1] == 'ping' for call in capture.call_args_list))
+        self.assertNotIn('workstation_ping', observed)
+        for workstation in tailnet.WORKSTATIONS:
+            self.assertEqual(observed['workstation_pings'][workstation]['status'], 'NOT_TESTED')
+
+    def test_paths(self):
+        cases = [
+            ({'Online': True, 'Active': True, 'CurAddr': '1.2.3.4:41641'}, 'direct'),
+            ({'Online': True, 'Active': True, 'Relay': 'mia'}, 'relay'),
+            ({'Online': True, 'Active': True, 'PeerRelay': '100.1.2.3'}, 'peer-relay'),
+            ({'Online': True, 'Active': False, 'Relay': 'mia'}, 'idle'),
+            ({'Online': False, 'Active': True, 'Relay': 'mia'}, 'offline'),
+            ({'Online': True, 'Active': True}, 'unknown'),
+        ]
+        for peer, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(tailnet.peer_path(peer)['path'], expected)
+
+    def test_status_json_requires_peer_map(self):
+        with self.assertRaises(ValueError):
+            tailnet.parse_status('{}')
+        with self.assertRaises(ValueError):
+            tailnet.parse_status('{bad json')
+        parsed = tailnet.parse_status(json.dumps({'BackendState': 'Running', 'Peer': {
+            'id': {'HostName': 'laptop-1.example', 'Online': True, 'Active': True,
+                   'CurAddr': '1.2.3.4:41641'}}}))
+        self.assertEqual(parsed['peers']['laptop-1']['path'], 'direct')
+
+    def test_listener_not_inspectable_is_not_pass(self):
+        with patch.object(tailnet, 'restricted_context', return_value=False), \
+             patch.object(tailnet, 'capture', return_value=(3, 'permission denied')):
+            self.assertEqual(tailnet.listener()['status'], 'NOT_TESTED')
+        with patch.object(tailnet, 'restricted_context', return_value=False), \
+             patch.object(tailnet, 'capture', return_value=(0, 'udp UNCONN 0 0 0.0.0.0:41641 users:(("tailscaled",pid=3))')):
+            self.assertEqual(tailnet.listener()['status'], 'PASS')
+
+    def test_warning_prefixed_status_preserves_version_mismatch_and_real_health(self):
+        raw = ('Warning: client version "1.96.0" != tailscaled server version "1.94.0"\n'
+               '{"BackendState":"Running","Peer":{},"Health":["daemon health warning"]}')
+        parsed = tailnet.parse_status(raw)
+        self.assertEqual(parsed['backend_state'], 'Running')
+        self.assertTrue(parsed['version_mismatch'])
+        self.assertEqual(parsed['health'], ['daemon health warning'])
+        self.assertEqual(len(parsed['diagnostics']), 1)
+        for malformed in ('Warning: client mismatch\n{bad', '{}\n{}',
+                          'unrecognised output\n{"BackendState":"Running"}'):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                tailnet.parse_status(malformed)
+
+    def test_udm_is_never_certified_by_guest(self):
+        raw = json.dumps({'BackendState': 'Running', 'Peer': {}})
+        with patch.object(tailnet, 'capture', return_value=(0, raw)), \
+             patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+             patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            self.assertEqual(tailnet.status()['udm_configuration'], 'NOT_TESTED')
+
+    def test_netcheck_accepts_warning_before_json(self):
+        result = tailnet.parse_netcheck('# Warning: JSON format may change\n'
+                                        '2026/09/19 portmap: monitor changed\n'
+                                        '{"UDP":true,"IPv4":true,"GlobalV4":"198.51.100.53:42521",'
+                                        '"MappingVariesByDestIP":false,"PreferredDERP":16}')
+        self.assertEqual(result['status'], 'PASS')
+        self.assertTrue(result['udp'])
+        self.assertEqual(result['global_v4'], '198.51.100.53:42521')
+        with self.assertRaises(ValueError):
+            tailnet.parse_netcheck('warning only')
+
+
+if __name__ == '__main__':
+    unittest.main()

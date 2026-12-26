@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "OS Password Manager",
+  "short_name": "OS PM",
+  "version": "1.0.0",
+  "description": "Offers logins you type in OM Browser to the Example Co Password Manager, to save in the private viewer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsGoWJ8ekD8edvzisW4afYFD3UjipxIoJHZ4zud/6sbLT4vDSywfbEl5J/73ihH+j5mphSUVD+bsZsnUqD1+IiWtiz/I8/RGTkZWlbEn2JzREWZVRnnpvu/b+BHc4iFpjaTOFllm+OT0rFEYuqH8tERq4ql2QcS9QnM0R1rtCjNJSqxgDPZ8GZ/ZVgGKP9boekabqo7vOIi1EeTe0LK8qNhKSG6ijwjJnp1R+wdbbd0a1WKrPIuwmQsKoIZoOaLiu3zlZ0oBHD1n8mIiS+x5UQAB+/LEFuRmN54CSh109y+XX8oZLKZ+DEFCgIIMC9c0f+sUm+eodJxJF+aCqij4GkQIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["nativeMessaging", "storage", "webNavigation"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": ["lib/common.js", "lib/fields.js", "content.js"]
+    }
+  ],
+  "action": {
+    "default_title": "OS Password Manager"
+  }
+}

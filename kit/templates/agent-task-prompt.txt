@@ -1,0 +1,12 @@
+Work on <TASK> in /home/j3w1/dev/<REPO> or a canonical worktree created by
+`omctl tasks add <PROJECT> <TASK-SLUG> [BASE] [--branch <BRANCH>] [apply]`.
+The task slug always names the directory; omit `--branch` for `agent/<TASK-SLUG>`.
+Read /etc/ce-dev/AGENTS.md and the repository instructions before changes.
+Run omctl projects check only to diagnose a refusal. Preserve existing Project Log and
+repository evidence requirements. Outside the repository, put durable evidence under
+~/evidence/<REPO>/<TASK-SLUG>, inactive material such as session exports under
+~/archive/<REPO>/, and disposable scratch under ~/.cache/ce-dev/tasks/<REPO>/<TASK-SLUG>.
+Never put task output under ~/.local/state/ce-dev.
+If a preview is required, prepare .ce/deploy.yaml and run omctl preview plan.
+Apply a preview only when the owner authorized it, from trusted-owner Orca or an owner administration session.
+Do not invent paths, publish production on this host, or weaken an explicitly selected worker sandbox.

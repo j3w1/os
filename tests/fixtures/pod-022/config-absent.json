@@ -1,0 +1,9 @@
+{
+  "path": "/home/j3w1/.cache/ce-devbox/tasks/os/pod-routes-reader/absent/pod/config.yaml",
+  "status": "absent",
+  "enabled": [],
+  "preferred": null,
+  "pinned": null,
+  "merge_authorization": "person",
+  "authorization_verifier": null
+}

@@ -1,0 +1,341 @@
+{
+  "schemaVersion": 1,
+  "theme": "j3w1-theme",
+  "version": "4.0.0",
+  "ref": "cd721dafa43f6de05abd8b81803216022eb70bea",
+  "revision": "cd721dafa43f6de05abd8b81803216022eb70bea",
+  "profile": "default",
+  "integration": {
+    "id": "ce-dev",
+    "version": "3",
+    "kind": "other"
+  },
+  "resolvedAt": "2026-12-04T01:11:18Z",
+  "exports": {
+    "exports/components/alert.json": "sha256-2dljK8Pc337atNz1PEf+vO6D+ME7ZgobMbi6mpyW8eI=",
+    "exports/components/badge.json": "sha256-dGY95Zzfxp20JDwFINkdll3gXkqIjpuAPGsiAI8Zqrk=",
+    "exports/components/button.json": "sha256-Jx8ErBM/0dcI8J+wClJT2ywjcNubypUCTj2mCQDBlv8=",
+    "exports/components/card.json": "sha256-Ntx6GhJUcWzCEkwrtBqYn+FPB+bEKe8nhT0Ci7PO6tw=",
+    "exports/components/chart.json": "sha256-xBvn8t0XCKFUS0jf4KGes8Fg+WZhWhZIHT/SmxxGgec=",
+    "exports/components/checkbox.json": "sha256-c4v1iJK/PDiymPLK571U6EhVeoFpAf4CZNU/7JfK3Z4=",
+    "exports/components/command-palette.json": "sha256-AuwJnTdIRIngXqD0UYds0qYONX5OgpWlprrKwCqIIEk=",
+    "exports/components/dialog.json": "sha256-iJDy1Ucz7b6kpqHI/YQiHPg7V8T4S6ePLuOJkSPaCec=",
+    "exports/components/empty-state.json": "sha256-X0SgcApy2JEM0nNTdoM6/Wr0FhJKJIQcqKqfBgtqFUI=",
+    "exports/components/file-input.json": "sha256-fY+/lrnA5uOM1py/iRei3rkBFJdr6PyZ/zGPGHBEqSk=",
+    "exports/components/icon-button.json": "sha256-4GiQrxng7+lN8isJZl7/RdlUcen+9HpxqkSRbke7jHs=",
+    "exports/components/link.json": "sha256-yUR5au7p7zyze24dO6HO2xezMKWgyyJK+p0P9GxCDXI=",
+    "exports/components/list.json": "sha256-1kaR47Tra+g/NFtGpri/T8NmTf81zoHeI/uoFblmo6M=",
+    "exports/components/loading-indicator.json": "sha256-X9bBS+QtxCrj6Pw50ph8AyjX5XP5t7YxEWUYO2Ka8nY=",
+    "exports/components/progress.json": "sha256-nx4l4jb8WGecp5ZQ3MYMS5nM08Qwc6PScb2soDfpEb4=",
+    "exports/components/radio-group.json": "sha256-oVE6usiFBqxgvDFrmKusPCkWY8+o4l7kDQQ9RNjruJY=",
+    "exports/components/scrollbar.json": "sha256-ulIP2D75EyIltPk5WeId/yChvFBzVfTpBxOUJVoF3lE=",
+    "exports/components/search-field.json": "sha256-rTvoLeoNio3sGxDautvDUsiUk9bozZSXQN5rBLiQ70U=",
+    "exports/components/select.json": "sha256-OVTerIwaTYesxgXBvS3hG0X23mTyELm8x1VbJWx6vkQ=",
+    "exports/components/sidebar-nav.json": "sha256-GoFmXAimUdF//fOs/Z2nf/Q0XpKVNiRHUoJM8IKiAeI=",
+    "exports/components/switch.json": "sha256-XkejP5vaDOpb3hk7wnuipe5wTFGIclKH+ljnUEYY1fs=",
+    "exports/components/table.json": "sha256-dEYpeExSPJ7rLGNtm37C4uI+1hex0RId2TxzFYRsrjs=",
+    "exports/components/tabs.json": "sha256-aNpUDDMqzuzjkB/RaKFMv9ZBK3yI9vb93ouke67xCfs=",
+    "exports/components/text-field.json": "sha256-o+wpkUkrXdUrhzi89UacPfXAqtNGNpmrfrMAHzjzLtI=",
+    "exports/components/textarea.json": "sha256-evh0ybf/f1vY3IfkFVy8wczcuuOW/iN+qbu9rzREPN8=",
+    "exports/components/toast.json": "sha256-DxCdgU2D3wbF6yvDAzITSxQhwFLd79z5MzCNdAw5Nys=",
+    "exports/components/toolbar.json": "sha256-GhA/ERdlInFD+OXY5n4d35c9M+y/w1ed4LjYxazSuhQ=",
+    "exports/digests.json": "sha256-Ka3ezbuMEnN+W5Y7sg26DPwOZeg9nnCWFcHL2SXDUlg=",
+    "exports/theme.compact.md": "sha256-E5WLW8rqJUp0AM2mZ8DjxNLkimW1BmAND6tCtjwWDzM=",
+    "exports/tokens.css": "sha256-6qOsetNirOOhyIrs2Tp2a78cGYr4lnaO21GPYSJAjOs="
+  },
+  "components": [
+    "alert",
+    "badge",
+    "button",
+    "card",
+    "chart",
+    "checkbox",
+    "command-palette",
+    "dialog",
+    "empty-state",
+    "file-input",
+    "icon-button",
+    "link",
+    "list",
+    "loading-indicator",
+    "progress",
+    "radio-group",
+    "scrollbar",
+    "search-field",
+    "select",
+    "sidebar-nav",
+    "switch",
+    "table",
+    "tabs",
+    "text-field",
+    "textarea",
+    "toast",
+    "toolbar"
+  ],
+  "deviations": [
+    {
+      "component": "console",
+      "target": "color.terminal.ansi-*",
+      "kind": "unsupported",
+      "specValue": "the 16 terminal ANSI roles",
+      "applied": null,
+      "reason": "The console draws 24-bit colour through Textual, bypassing the ANSI slots; the shell palette (kit/templates/ce-theme.sh) consumes them instead."
+    },
+    {
+      "component": "console",
+      "target": "spacing and typography",
+      "kind": "unsupported",
+      "specValue": "space.* and font.size.* in px",
+      "applied": "terminal cells",
+      "reason": "A terminal UI lays out in cells; the px scale cannot be expressed."
+    },
+    {
+      "component": "console",
+      "target": "font.family.mono",
+      "kind": "unsupported",
+      "specValue": "\"SauceCodePro NFM\", \"Source Code Pro\", ... monospace",
+      "applied": null,
+      "reason": "The font is the hosting terminal emulator's; a TUI cannot set it."
+    },
+    {
+      "component": "console",
+      "target": "focus.offset / focus.offset-container",
+      "kind": "unsupported",
+      "specValue": "-2px / -3px outline offsets",
+      "applied": "1-cell Textual border",
+      "reason": "Ring offsets are not representable in cells; the ring is the widget border on :focus."
+    },
+    {
+      "component": "console",
+      "target": "shadow.floating and motion.*",
+      "kind": "unsupported",
+      "specValue": "floating shadow; 80/120/150ms motion",
+      "applied": null,
+      "reason": "Not representable in a terminal. Elevation is the 1px border ladder only, and nothing animates."
+    },
+    {
+      "component": "console",
+      "target": "Textual design variables",
+      "kind": "substituted",
+      "specValue": "Textual's computed lighten/darken ladders",
+      "applied": "a role of the same group, repeated where the theme defines fewer steps",
+      "reason": "Every Textual 8 design variable is set explicitly from a role (TEXTUAL_VARIABLES in kit/lib/ce_tui/theme.py); no shade is computed."
+    },
+    {
+      "component": "toolbar",
+      "target": "button focus-visible",
+      "kind": "substituted",
+      "specValue": "1px dashed color.interaction.focus.ring outline",
+      "applied": "bold underlined color.interaction.focus.ring text on color.interaction.hover.bg",
+      "reason": "A one-row toolbar button has no row to spend on a ring. Boxed controls keep the dashed ring."
+    },
+    {
+      "component": "sidebar-nav",
+      "target": "current/selected indicator",
+      "kind": "substituted",
+      "specValue": "2px color.border.selected-indicator bar",
+      "applied": "one-cell outer left edge",
+      "reason": "Cells cannot express 2px."
+    },
+    {
+      "component": "tabs",
+      "target": "selected indicator",
+      "kind": "substituted",
+      "specValue": "2px color.border.selected-indicator bar",
+      "applied": "Textual's Tabs underline bar",
+      "reason": "Cells cannot express 2px; a boxed focus ring would collapse the two-row tab bar, so focus recolours the active tab."
+    },
+    {
+      "component": "text-field",
+      "target": "invalid+focus-visible",
+      "kind": "substituted",
+      "specValue": "2px danger border plus the container ring at -4px",
+      "applied": "heavy border recoloured to color.interaction.focus.ring-container",
+      "reason": "No double boundary in cells."
+    },
+    {
+      "component": "button",
+      "target": "hover",
+      "kind": "unsupported",
+      "specValue": "hover fills on hover-capable pointers",
+      "applied": "only where the terminal reports the pointer",
+      "reason": "Keyboard-only terminals never report hover; the spec limits hover to hover-capable pointers."
+    },
+    {
+      "component": "chart",
+      "target": "series and data table",
+      "kind": "substituted",
+      "specValue": "SVG series with an always-visible data table",
+      "applied": "text bars with the value printed beside each bar; pattern fills █ ▓ ▒ ░ per status",
+      "reason": "Terminal charts are text; the printed numbers are the data table and the pattern is the non-colour channel."
+    },
+    {
+      "component": "progress",
+      "target": "busy / indeterminate",
+      "kind": "substituted",
+      "specValue": "static 45° stripes",
+      "applied": "the static ⋯ glyph with a label",
+      "reason": "Stripes are not drawable in cells. A running command shows its named stages as waiting; no progress is invented."
+    },
+    {
+      "component": "command-palette",
+      "target": "search icon",
+      "kind": "host-rule",
+      "specValue": "no leading icon specified",
+      "applied": "Textual's own magnifier glyph",
+      "reason": "Textual's CommandPalette draws its icon; it is decorative and ambiguous-width."
+    },
+    {
+      "component": "console",
+      "target": "glyph width",
+      "kind": "host-rule",
+      "specValue": "single-cell glyphs",
+      "applied": "section marks ◈ ▣ ▤ ↳ ◎ ◐ ⇄ ⊡ ▧",
+      "reason": "East Asian ambiguous-width: a CJK-width terminal may draw them two cells wide. Every status still prints its word."
+    },
+    {
+      "component": "cli",
+      "target": "16-colour fallback",
+      "kind": "substituted",
+      "specValue": "24-bit semantic role values",
+      "applied": "nearest of the 16 ANSI colours (success green, warning yellow, danger red, info cyan, muted dim)",
+      "reason": "kit/lib/ce_dev/style.py: without COLORTERM=truecolor|24bit the command line cannot print 24-bit colour."
+    },
+    {
+      "component": "cli",
+      "target": "status glyphs",
+      "kind": "host-rule",
+      "specValue": "the glyph set ✕ ! ✓ i ·",
+      "applied": "npm-style emoji (📦 command, 🔒 sudo, 🧰 options, 💡 examples, 🤖 JSON, ✅ ok, 🟡 warn, ❌ error, ⛔ refused, 🧭 next step)",
+      "reason": "Each one wide code point, never a variation-selector sequence; single ASCII stand-ins without a UTF-8 locale or on the Linux console. Status words are always printed, so colour and glyph never carry meaning alone."
+    },
+    {
+      "component": "shell-palette",
+      "target": "font and prompt",
+      "kind": "host-rule",
+      "specValue": "the theme monospace family",
+      "applied": "the client terminal's font (Windows Terminal, Orca)",
+      "reason": "kit/templates/ce-theme.sh sets OSC 4/10/11/12/17/19 from color.terminal.*; agnoster's Powerline glyphs need a Powerline-capable font, and the Linux console keeps robbyrussell. The palette is not reset on logout, so a nested ssh does not strip it from the shell still open."
+    },
+    {
+      "component": "hermes-skin",
+      "target": "font.family.mono",
+      "kind": "unsupported",
+      "specValue": "\"SauceCodePro NFM\", \"Source Code Pro\", ... monospace",
+      "applied": null,
+      "reason": "OM Hermes draws in the owner's terminal; a Hermes skin sets colours only, never the font."
+    },
+    {
+      "component": "hermes-skin",
+      "target": "light polarity",
+      "kind": "substituted",
+      "specValue": "the default profile is dark only",
+      "applied": "light_colors repeats the dark colours",
+      "reason": "Hermes switches to a skin's light overlay on a light terminal; repeating the dark roles keeps the default goldenrod from replacing them."
+    },
+    {
+      "component": "hermes-skin",
+      "target": "code.syntax.* and branding",
+      "kind": "omitted",
+      "specValue": "code syntax roles; product names and glyphs",
+      "applied": "Hermes defaults",
+      "reason": "The code group is not a consumed role group here, and Hermes's branding, spinner and emoji are its own."
+    },
+    {
+      "component": "browser-ui",
+      "target": "select: the listbox popup",
+      "kind": "substituted",
+      "specValue": "a theme-owned select-only combobox with its listbox popup (select.json, web portability)",
+      "applied": "the native select inside the .select box; option, option:checked and optgroup take option.bg, option.text, option.bg-selected, option.text-selected and group.text where the host draws the list itself",
+      "reason": "Native submission, validation and the phone's own picker are kept without a script framework; Android draws its picker sheet itself."
+    },
+    {
+      "component": "browser-ui",
+      "target": "link: the standalone arrow",
+      "kind": "substituted",
+      "specValue": "a trailing arrow icon in color.icon.default",
+      "applied": "the → glyph in color.icon.default, drawn by the stylesheet",
+      "reason": "No icon set is consumed and the stylesheet loads nothing (no url()); a glyph needs neither."
+    },
+    {
+      "component": "browser-ui",
+      "target": "forced colours",
+      "kind": "host-rule",
+      "specValue": "forced-colors mode: the focus ring uses Highlight",
+      "applied": "the ring and every selection fill take Highlight (with HighlightText); the switch thumb, the radio dot, the empty badge and the toolbar separator take CanvasText; the progress value takes Highlight",
+      "reason": "Forced colours paint author fills with the canvas, which would hide a selected row, a switch's position and a dot; R18 keeps every state visible and reachable."
+    },
+    {
+      "component": "browser-ui",
+      "target": "text-field: the number variant",
+      "kind": "omitted",
+      "specValue": "the number variant's stepper buttons",
+      "applied": null,
+      "reason": "The private UI has no number field."
+    },
+    {
+      "component": "browser-ui",
+      "target": "toolbar: the overflow menu",
+      "kind": "omitted",
+      "specValue": "the More button's menu (menu.json)",
+      "applied": "the More button and its chevron only",
+      "reason": "menu is not a consumed component; a page lists the controls it hides itself."
+    },
+    {
+      "component": "browser-ui",
+      "target": "badge: a long label at a phone's width",
+      "kind": "substituted",
+      "specValue": "a badge never wraps; the surrounding line wraps around it",
+      "applied": "white-space: normal and overflow-wrap: anywhere, within the line's width",
+      "reason": "Account rows carry badges whose labels come from the data (a sync result, a site); on a 360 px phone a one-line badge would force horizontal scroll, which R18 forbids."
+    },
+    {
+      "component": "browser-ui",
+      "target": "button: long labels in offers and account rows",
+      "kind": "substituted",
+      "specValue": "width follows the label on one line; groups wrap at 320px",
+      "applied": "the label wraps (white-space: normal, text-align: start) within the row's width",
+      "reason": "Offer and row actions name an account or a site, which can be wider than a phone; wrapping keeps every action visible without horizontal scroll (R18)."
+    },
+    {
+      "component": "browser-ui",
+      "target": "sidebar-nav: below 900px",
+      "kind": "substituted",
+      "specValue": "below 900px the rail becomes a drawer",
+      "applied": "the three section links wrap as a horizontal strip above the page; from 900px the vertical rail",
+      "reason": "The shell has three sections; a strip keeps each one tap away with no drawer script or focus trap, and it wraps rather than scrolls."
+    },
+    {
+      "component": "browser-ui",
+      "target": "compact buttons in the shared bar",
+      "kind": "substituted",
+      "specValue": "comfortable density: a button at least density.control-height tall, its width a layout decision outside the theme",
+      "applied": "The shared bar keeps the 40 px switch, control toggle and Stop that version 13.1 draws",
+      "reason": "j3w1's D82 (#566, version 13.1 approved as D84): full-width red buttons looked unnecessarily big, and only a screen's main action stays filled red."
+    },
+    {
+      "component": "browser-ui",
+      "target": "input hover background",
+      "kind": "substituted",
+      "specValue": "color.interaction.hover-bg (#1c0a09) on a hovered text-field, textarea, search-field and select",
+      "applied": "#141111",
+      "reason": "j3w1's D83 (2a, #566): no red tint under the pointer on a text field, text area, search field or select; version 13's neutral input hover, 16.38:1 with the heading text. Links, choices, switches, cards and every focus ring keep the theme's colours."
+    },
+    {
+      "component": "browser-ui",
+      "target": "card: selected focus-visible ring geometry",
+      "kind": "substituted",
+      "specValue": "1px dashed color.interaction.focus.ring at -2px (card.json selected+focus-visible, the control form)",
+      "applied": "2px solid at -3px, the card's own container ring geometry; only the colour is the theme's: selected.ring, color.interaction.focus.ring (#e53935)",
+      "reason": "Token-only sync: the lead ordered the shipped selected-card ring geometry kept and only its colour to follow the 4.0.0 pin. Moving it to the control form is a visual change left to the later renovation."
+    },
+    {
+      "component": "browser-ui",
+      "target": "pending sign-in card and badge chrome",
+      "kind": "substituted",
+      "specValue": "color.status.warning.border (#e5c07b) on the pending sign-in card's border, and color.status.warning.fill and .border on its Code or Approval badge",
+      "applied": "#c9973f",
+      "reason": "Lead decision (sign-in de-coupling): the exact 5.0.148 chrome of the Passwords pending sign-in card (article.alert.warning.pm-wait-card): its border, and its badge's border and fill. Not a new warning palette: one value, referenced only by .alert.warning.pm-wait-card and its nested .badge.warning. The card fill (#1f1a0c) is unchanged by the pin; warning text, every other alert and badge, and every label and error colour follow the 4.0.0 warning role."
+    }
+  ]
+}

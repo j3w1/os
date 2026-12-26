@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" width="800" height="450" viewBox="0 0 800 450" role="img" aria-label="Wireframe: OM Browser takeover confirmation below the measured bar">
+  <rect x="1" y="1" width="798" height="448" fill="#fff" stroke="#555"/>
+  <rect x="1" y="1" width="798" height="76" fill="#fff" stroke="#555"/>
+  <text x="16" y="25" font-size="16">Agents have control                 Stop agents             Pin bar   ⋯</text>
+  <text x="16" y="57" font-size="16">Agent working: Fixer · Fixture task · checking a synthetic page</text>
+  <rect x="140" y="112" width="520" height="252" fill="#fff" stroke="#555"/>
+  <text x="164" y="148" font-size="22">An agent is working</text>
+  <text x="164" y="183" font-size="16">Fixer · Fixture task is using the browser:</text>
+  <text x="164" y="208" font-size="16">checking a synthetic page (since just now)</text>
+  <rect x="164" y="228" width="122" height="36" fill="#fff" stroke="#555"/>
+  <rect x="300" y="228" width="122" height="36" fill="#fff" stroke="#555"/>
+  <rect x="436" y="228" width="106" height="36" fill="#fff" stroke="#555"/>
+  <text x="180" y="251" font-size="16">Take over</text>
+  <text x="312" y="251" font-size="16">Watch only</text>
+  <text x="457" y="251" font-size="16">Cancel</text>
+  <rect x="164" y="287" width="16" height="16" fill="#fff" stroke="#555"/>
+  <text x="190" y="301" font-size="16">Don't ask again for 10 minutes</text>
+  <text x="164" y="338" font-size="14">Enter takes over · Esc cancels · opening gesture dropped</text>
+  <text x="16" y="414" font-size="14">Wireframe · takeover overlay · synthetic labels only</text>
+</svg>

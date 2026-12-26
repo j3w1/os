@@ -1,0 +1,71 @@
+{
+ "assignments": {
+  "active": [],
+  "settled": [],
+  "unverified": []
+ },
+ "blocker": "handoff_unavailable",
+ "gates": {
+  "authority_waits": [],
+  "blocked_external": [],
+  "remaining": []
+ },
+ "next_action": "Continue from the original pane.",
+ "next_safe_action": "Continue from the original pane.",
+ "objective": "__OBJECTIVE__",
+ "obligations": {
+  "closure": {
+   "report": {
+    "blockers": [],
+    "hosted_checks": "RECORDED_PASS_UNVERIFIED",
+    "status": "closed",
+    "unfinished": []
+   },
+   "revision": 3,
+   "seq": 9
+  },
+  "counts": {
+   "active": 0,
+   "blocked_external": 0,
+   "unassigned": 0,
+   "waiting": 0
+  },
+  "delivery": {
+   "record": "gov-7f3a9c21d0e4b5a6"
+  },
+  "obligations": [
+   {
+    "id": "implement",
+    "state": "satisfied"
+   },
+   {
+    "id": "review",
+    "state": "satisfied"
+   },
+   {
+    "id": "deliver",
+    "state": "satisfied"
+   }
+  ],
+  "revision": 3,
+  "seq": 9
+ },
+ "owner_handoff": {
+  "condition": "objective_closed",
+  "message": "The objective is closed.",
+  "next_action": "Nothing.",
+  "status": "handoff_unavailable"
+ },
+ "report": {
+  "blockers": [],
+  "status": "closed",
+  "unfinished": []
+ },
+ "retained_terminals": [],
+ "run": "__RUN__",
+ "schema": "pod-cli/v4",
+ "selected_worktree": {
+  "path": "__WORKTREE__"
+ },
+ "status": "observed"
+}

@@ -1,0 +1,480 @@
+/* OM Browser private UI: layout only. Every colour, border colour, focus ring, type face and state comes from the
+   generated theme.css (j3w1/theme, dark only: PES #149 R17); this file places things. It holds no colour value, no
+   var() of a colour role, no font, no @import and no @font-face (tests/test_browser_ui_layout.py pins that).
+   Phone first: one column, nothing wider than the screen. The viewer's pinned bar and key row never cover the desktop:
+   the screen section sits between them (#526). */
+
+[hidden] { display: none !important; }
+[data-site-view] { display: contents; }
+html, body { margin: 0; padding: 0; }
+body { min-height: 100vh; padding-bottom: env(safe-area-inset-bottom); overflow-x: hidden; }
+img, svg, video, canvas { max-width: 100%; }
+p { margin: var(--space-4) 0; }
+h1, h2, h3 { margin: 0 0 var(--space-8); }
+code, .secret { overflow-wrap: anywhere; }
+/* Long names and states wrap instead of widening the page: the theme's badges and buttons never wrap by themselves. */
+.badge { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.select { min-width: 0; max-width: 100%; }
+.select-input { max-width: 100%; }
+
+/* ---- the app shell: navigation, status, one banner, the page */
+.app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "bar" "banner" "main";
+    align-content: start;
+}
+.skip-link { position: absolute; left: var(--space-8); top: -100px; z-index: var(--z-skip-link); padding: var(--space-8); }
+.skip-link:focus { top: var(--space-8); }
+.shell-bar {
+    grid-area: bar;
+    position: sticky; top: 0; z-index: var(--z-popover);
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-12);
+    padding: var(--space-4) max(var(--space-12), env(safe-area-inset-left));
+}
+.shell-banner { grid-area: banner; margin: var(--space-8) var(--space-12) 0; }
+.shell-main { grid-area: main; min-width: 0; padding: var(--space-8) var(--space-12) var(--space-24); }
+.page { max-width: var(--layout-app-max); margin: 0 auto; }
+
+/* The legacy shells use compact theme tokens. */
+.shell-bar[data-density="compact"] {
+    gap: var(--space-4) var(--space-12);
+    padding-block-start: calc(var(--space-4) + env(safe-area-inset-top));
+    padding-inline: max(var(--space-12), env(safe-area-inset-left)) max(var(--space-12), env(safe-area-inset-right));
+}
+.shell-back { min-height: var(--density-compact-row-height); }
+.shell-identity { display: inline-flex; align-items: baseline; gap: var(--space-8); min-width: 0; }
+.shell-title { margin: 0; font-size: var(--font-size-h2); line-height: var(--font-line-height-h2); }
+.shell-bar .shell-back { min-height: 40px; }
+.shell-bar .shell-identity { order: 1; }
+.shell-bar .shell-back { order: 3; min-width: 44px; justify-content: center; margin-inline-start: auto; border-width: 0; }
+.shell-bar .shell-title { font-size: var(--font-size-ui-lg); line-height: var(--font-line-height-ui-lg); white-space: nowrap; }
+.shell-bar .shell-back-word { display: none; }
+@media (max-width: 960px) and (orientation: portrait) {
+    .shell-bar .shell-back { order: 1; margin-inline-start: 0; border-width: var(--border-width-default); }
+    .shell-bar .shell-title { font-size: var(--font-size-ui-md); line-height: var(--font-line-height-ui-md); }
+    .shell-bar .shell-back-word { display: inline; }
+    .shell-bar .shell-identity { order: 2; }
+}
+/* ---- shared pieces */
+.row { display: flex; flex-wrap: wrap; gap: var(--space-8); align-items: center; }
+.row > .text-field, .row > .search-field, .row > .select { flex: 1 1 12rem; }
+.stack { display: grid; gap: var(--space-8); }
+.section { margin: var(--space-12) 0; }
+.card + .card { margin-top: var(--space-8); }
+.field { display: grid; gap: var(--space-4); margin: var(--space-8) 0; }
+.field .text-field, .field .select, .field .textarea { width: 100%; }
+.textarea { width: 100%; min-height: 4.5rem; resize: vertical; }
+.small { font-size: var(--font-size-ui-sm); line-height: var(--font-line-height-ui-sm); }
+.toolbar { flex-wrap: wrap; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-12); margin: var(--space-8) 0; }
+.facts dt { white-space: nowrap; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.alert { margin: var(--space-8) 0; }
+.alert-text { overflow-wrap: anywhere; }
+.loading-indicator.block, .empty-state { margin: var(--space-8) 0; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.table td { overflow-wrap: break-word; }
+details > summary { cursor: pointer; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; margin: var(--space-8) 0; }
+footer { padding: var(--space-8) var(--space-12) var(--space-16); }
+
+/* ---- the viewer: a fixed desktop with controls, prompts, toasts and drawers over it */
+.page-viewer { display: block; height: 100dvh; min-height: 0; padding: 0; overflow: hidden; }
+.viewer-main { min-width: 0; }
+#screen-wrap { position: fixed; inset: 0 0 var(--viewer-bottom-inset, 0px); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); touch-action: none; }
+#screen { position: absolute;
+    inset: calc(env(safe-area-inset-top) + var(--border-width-emphasis)) calc(env(safe-area-inset-right) + var(--border-width-emphasis)) calc(env(safe-area-inset-bottom) + var(--border-width-emphasis)) calc(env(safe-area-inset-left) + var(--border-width-emphasis)); }
+/* The mode frame (#526) in the 2px gutter around the screen: neutral while viewing, warning while you control. */
+.viewer-frame { position: absolute; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: 0; min-width: 0; max-width: none; border-width: var(--border-width-emphasis); pointer-events: none; }
+#viewer-frame::before { content: none; }
+/* A pinned bar, and on phones every bar, shrinks the screen section instead of covering it. */
+.page-viewer:has(#bar-pin[aria-pressed="true"]) #screen-wrap { top: max(env(safe-area-inset-top), var(--viewer-bar-bottom, 0px)); padding-top: 0; }
+.page-viewer:has(#bar-pin[aria-pressed="true"]) #screen { top: var(--border-width-emphasis); }
+.page-viewer:has(#bar-pin[aria-pressed="true"]) .viewer-frame { top: 0; }
+/* The key row takes the bottom edge, safe area included: the screen section ends above it. */
+.page-viewer:has(#kbd-bar:not([hidden])) #screen-wrap { padding-bottom: 0; }
+.page-viewer:has(#kbd-bar:not([hidden])) #screen { bottom: var(--border-width-emphasis); }
+.page-viewer:has(#kbd-bar:not([hidden])) .viewer-frame { bottom: 0; }
+.screen-msg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: var(--space-8) var(--space-12); pointer-events: none; max-width: 90%; }
+.viewer-bar { position: fixed; z-index: calc(var(--z-drawer) + 2); top: env(safe-area-inset-top); left: env(safe-area-inset-left); right: env(safe-area-inset-right); padding: var(--space-4) var(--space-8); }
+.viewer-bar[data-confirming="true"] { z-index: calc(var(--z-dialog) + 1); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); }
+.viewer-identity { display: flex; align-items: center; min-width: 0; }
+.viewer-identity-name { display: inline-flex; align-items: center; gap: var(--space-4); white-space: nowrap; font-weight: var(--font-weight-bold); }
+#control-state { max-width: min(100%, 24rem); }
+#control-state::before { content: none; }
+#control-state-short, #kbd-button { display: none; }
+#control-state-count:not(:empty)::before { content: " · "; }
+.bar-tools { display: inline-flex; align-items: center; gap: var(--space-4); }
+#passwords-open .badge { min-width: 18px; height: 18px; padding: 0 3px; font-size: var(--font-size-ui-sm); line-height: 18px;
+    font-weight: var(--font-weight-bold); justify-content: center; font-variant-numeric: tabular-nums; }
+#passwords-open .badge::before { content: none; }
+.activity-line { display: flex; flex: 1 1 0; align-items: baseline; flex-wrap: nowrap; min-width: 0; overflow: hidden; white-space: nowrap; gap: var(--space-4) var(--space-12); }
+.controls > .activity-line > * { overflow: hidden; text-overflow: ellipsis; }
+.controls > .activity-line > .waiting-list { display: flex; flex-wrap: nowrap; gap: var(--space-12); }
+.controls > .activity-line .waiting-list li { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-line > *, .waiting-list li { min-width: 0; overflow-wrap: anywhere; }
+.waiting-list { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-16); list-style: none; padding: 0; margin: 0; max-height: min(18dvh, 5rem); overflow-y: auto; overscroll-behavior: contain; }
+.control-actions, .view-actions { display: inline-flex; gap: var(--space-4); }
+.control-actions { flex-wrap: wrap; }
+.view-actions { margin-inline-start: auto; }
+.view-actions .icon-button { position: relative; min-width: 28px; touch-action: manipulation; user-select: none; -webkit-touch-callout: none; }
+.view-label { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: 1; padding: var(--space-4) var(--space-8); pointer-events: none; display: none; white-space: nowrap; }
+.view-actions .icon-button:focus-visible .view-label, .view-actions [data-label-visible] .view-label { display: block; }
+/* An icon button's name follows the pointer (#526 cross-UI rule): 12px off, flipped at the edges by viewer.js. */
+.bar-tip { position: fixed; inset: auto; left: var(--viewer-tip-x, 0px); top: var(--viewer-tip-y, 0px); z-index: calc(var(--z-dialog) + 2); display: block; visibility: visible; }
+/* An ID shown is inline code: one click or Enter copies it; the copy glyph starts it, smaller and quieter than the text
+   (#568). On a touch screen it is a box at least 44 px wide with room reserved above and below it (its margins), and an
+   invisible overlay as wide as it fills that room, so its target is 44 px each way and covers nothing else. */
+.copy-id { cursor: pointer; overflow-wrap: anywhere; }
+.copy-id > .copy-glyph { margin-inline-end: 3px; transform: scale(0.8); opacity: 0.6; }
+.copy-id > .copy-glyph.badge { opacity: 1; }
+@media (pointer: coarse) {
+    .copy-id { position: relative; display: inline-block; min-width: 44px; max-width: 100%; margin-block: 14px; }
+    .copy-id::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: max(100%, 44px); transform: translateY(-50%); }
+}
+/* ---- copy (#568): one control and one glyph on every page (common.js copyButton and copyShown). The glyph is drawn
+   here in the text's own colour: two squares, the back one an L. A copy the clipboard took turns it into the theme's
+   success badge mark (a check in the success text colour), a refused one into its danger mark (a cross), for COPY_MS.
+   A copy control shows only the glyph; on a touch screen it is at least 44 px each way. */
+.copy-glyph { position: relative; display: inline-block; flex: none; box-sizing: border-box; width: 14px; height: 14px; vertical-align: -2px; }
+.copy-glyph::before, .copy-glyph::after { content: ""; position: absolute; box-sizing: border-box; border-style: solid; }
+.copy-glyph::before { left: 4px; top: 4px; width: 9px; height: 9px; border-width: 1.5px; }
+.copy-glyph::after { left: 1px; top: 1px; width: 8px; height: 8px; border-width: 1.5px 0 0 1.5px; }
+.copy-glyph.badge { display: inline-flex; align-items: center; justify-content: center; gap: 0; width: 14px; height: 14px; min-width: 0; max-width: none; margin-block: 0; padding: 0; border-width: 0; font-size: 16px; line-height: 14px; font-weight: var(--font-weight-bold); white-space: nowrap; }
+.copy-glyph.badge::before { position: static; width: auto; height: auto; border-width: 0; }
+.copy-glyph.badge::after { content: none; }
+.copy-button { min-width: var(--density-control-height); padding: 0; }
+@media (pointer: coarse) { .copy-button { min-width: 44px; min-height: 44px; } .panel-row .button.copy-button { min-height: 44px; } }
+/* The bar (#526, #716): the control holder and Stop stay together. In portrait the tools and zoom
+   control dock at the bottom. Desktop also shows the activity line, Pin, Fit and Full screen. */
+.bar-dock { display: contents; }
+.bar-caption { display: none; }
+.viewer-bar { padding: var(--space-4) max(var(--space-8), env(safe-area-inset-right)) var(--space-4) max(var(--space-8), env(safe-area-inset-left)); }
+.controls { flex-wrap: nowrap; gap: var(--space-8); }
+.controls > :not(.activity-line) { flex: none; }
+.controls > .activity-line { margin-inline-start: var(--space-8); }
+.viewer-bar :is(.button, .icon-button) { min-height: 40px; }
+/* The state lives in the toggle; the pill stays for the status announcement only. */
+#control-state, #hold { display: none; }
+.control-actions, .bar-tools, .view-actions { display: flex; align-items: center; gap: var(--space-4); margin: 0; flex-wrap: nowrap; }
+.control-actions { gap: var(--space-8); position: relative; }
+.control-toggle { display: inline-flex; align-items: stretch; }
+.toggle-go, .toggle-more { padding: 0; border-width: 0; }
+.toggle-face { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding-inline: 10px; font-size: var(--font-size-ui-md); font-weight: var(--font-weight-bold); white-space: nowrap; }
+.toggle-word { white-space: nowrap; }
+#viewer-bar .toggle-word, #toggle-time { white-space: nowrap; font-weight: var(--font-weight-bold); }
+.viewer-bar:not([data-primary="resume"]) :is(#resume-word, #toggle-time), .viewer-bar[data-primary="resume"] #take-word, #toggle-time:empty { display: none; }
+#viewer-bar .control-toggle > button { position: relative; width: 44px; min-width: 44px; height: 44px; padding: 0; }
+#viewer-bar .control-toggle > .toggle-more { width: 24px; min-width: 24px; }
+#viewer-bar .control-toggle .toggle-face { width: 100%; height: 100%; min-height: 0; padding: 0; margin: 0; justify-content: center; }
+#viewer-bar .activity-count { position: absolute; bottom: 1px; min-width: 13px; height: 13px; padding: 0 1px; justify-content: center; font-size: 9px; line-height: 13px; }
+#viewer-bar .activity-count::before, #connection-chip::before { content: none; }
+@media (prefers-reduced-motion: no-preference) {
+    #connection-chip[data-state="connecting"] svg { animation: desktop-connecting 1s linear infinite; }
+}
+@keyframes desktop-connecting { to { transform: rotate(1turn); } }
+#active-count { left: 1px; }
+#waiting-count { right: 1px; }
+#control-pop .activity-line { display: grid; white-space: normal; overflow-wrap: anywhere; padding: var(--space-8); }
+#control-pop { width: min(20rem, calc(100vw - 16px)); max-height: 55dvh; overflow: auto; }
+.toggle-face .button-icon { width: var(--icon-size-md); height: var(--icon-size-md); }
+.toggle-more .toggle-face { padding-inline: 8px; margin-inline-start: calc(-1 * var(--border-width-default)); }
+#control-more-face { border-inline-start-width: 0; }
+#viewer-bar .toggle-face::before { content: none; }
+.stop-square { width: 40px; min-width: 40px; padding: 0; justify-content: center; }
+.control-pop { position: absolute; z-index: 2; top: calc(100% + var(--space-4)); left: 0; min-width: 12rem; padding: var(--space-4) 0; }
+.control-pop .button { display: flex; width: 100%; justify-content: flex-start; min-height: 40px; padding-inline: 14px; }
+.view-actions .icon-button, .bar-tools .icon-button, .bar-tools .button { min-width: 44px; }
+.bar-tools .button { padding-inline: var(--space-4); position: relative; }
+.bar-tools .bar-word { display: none; }
+/* The Passwords count rides the key's top right corner at every width, as the design draws it. */
+#passwords-open .badge { position: absolute; inset-block-start: 1px; inset-inline-end: 1px; }
+/* One of the toggle's two faces: Take control while you watch, Resume agents while you control or agents are stopped. */
+.viewer-bar:not([data-primary="resume"]) #resume, .viewer-bar[data-primary="resume"] #takeover { display: none; }
+.more-menu h2 { margin: var(--space-8) 14px var(--space-4); font-size: 11px; line-height: 13px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: var(--font-weight-regular); }
+.more-menu .button { min-height: 40px; padding-inline: 14px; gap: 12px; }
+/* More shows only what works now (installed review, 4.6.255): a disabled item is left out. */
+.more-menu .button:disabled { display: none; }
+.more-site-sep { height: 0; border-top-width: var(--border-width-default); border-top-style: solid; margin: var(--space-4) 0; opacity: 0.25; }
+.more-site-links { display: flex; flex-direction: column; }
+.more-site-item { display: flex; align-items: center; justify-content: space-between; width: 100%; text-decoration: none; }
+.kbd-bar { flex-wrap: nowrap; }
+.kbd-bar .button { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 0; }
+@media (min-width: 961px) {
+    .page-viewer .viewer-bar #control-state { display: inline-flex; flex: 0 1 auto; min-width: 0; }
+    #control-state-label { display: none; }
+    #control-state-short { display: inline; white-space: nowrap; }
+    .page-viewer :is(.bar-tools .bar-word, #more-toggle .bar-caption, #kbd-button .bar-caption) { display: inline; }
+    .page-viewer #passwords-open .badge { position: static; }
+    /* The design's desktop row: switch, toggle and Stop, the activity line, then Passwords, More, Pin, Fit, Full screen. */
+    .controls > .activity-line { order: 1; }
+    .controls > .bar-dock > .bar-tools, .controls > .bar-dock > .view-actions { order: 2; }
+    .view-actions #more-toggle { order: -1; }
+}
+@media (max-width: 960px) {
+    .controls > * { flex: none; }
+    #bar-pin, #scale-button, #full-button { display: none; }
+    .controls > .bar-dock { display: flex; align-items: center; gap: var(--space-4); flex: 1 1 auto; min-width: 0; }
+    .bar-tools { margin-inline-start: auto; }
+    #more-toggle .view-label { display: none; }
+    .page-viewer:has(#kbd-toggle:not([hidden])) .viewer-bar[data-control="owner"] #kbd-button { display: flex; }
+    .more-menu > .activity-line { display: grid; gap: var(--space-2); padding: var(--space-4) 14px var(--space-8); white-space: normal; overflow: visible; }
+    /* Only More shows it here, also before viewer.js moves it there (4.6.265 installed review, A1). */
+    .controls > .activity-line { display: none; }
+}
+/* The desktop bar has its own Fit and Full screen: More does not repeat them (v13, nothing shown twice; A2). Touch
+   screens and narrow windows keep them in More. */
+@media (min-width: 961px) and (hover: hover) {
+    .more-menu #scale-toggle, .more-menu #full-toggle { display: none; }
+}
+@media (max-width: 960px) and (orientation: portrait) {
+    #viewer-bar { padding-block: 2px; }
+    #viewer-bar .controls, #viewer-bar .control-actions { gap: 4px; }
+    #viewer-bar .viewer-identity { margin-inline-end: auto; }
+    .bar-dock { position: fixed; z-index: calc(var(--z-drawer) + 2); left: 0; right: 0; bottom: 0; margin: 0;
+        padding: 2px max(6px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
+    .bar-tools :is(.button, .icon-button), #more-toggle, #stop, #connection-chip { width: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+    #connection-chip > span, #viewer-bar .control-actions .toggle-word { display: none; }
+    .control-pop { position: fixed; top: auto; bottom: calc(var(--viewer-dock-height, 0px) + var(--space-4)); left: max(var(--space-8), env(safe-area-inset-left)); }
+    #control-pop { position: absolute; top: calc(100% + var(--space-4)); bottom: auto; left: auto; right: 0; }
+    #viewer-bar .bar-dock > .zoom-chip { min-height: 44px; }
+    #more-menu { position: fixed; top: auto; bottom: calc(var(--viewer-dock-height, 0px) + var(--space-12)); right: max(var(--space-8), env(safe-area-inset-right));
+        width: 20rem; max-height: calc(100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px) - var(--space-8)); }
+}
+@media (max-width: 960px) and (orientation: landscape) {
+    .viewer-bar { padding-block: 6px; }
+}
+.more-menu { position: absolute; right: var(--space-8); top: 100%; padding: var(--space-4) 0; width: 20rem; max-width: calc(100% - var(--space-16)); max-height: calc(100dvh - var(--viewer-bar-bottom, 0px) - var(--space-8) - env(safe-area-inset-bottom)); overflow-y: auto; }
+.more-menu .button { display: flex; width: 100%; justify-content: flex-start; text-align: start; }
+@media (max-width: 960px) and (orientation: landscape) {
+    #more-menu { left: max(var(--space-8), env(safe-area-inset-left)); right: max(var(--space-8), env(safe-area-inset-right)); top: calc(100% + var(--space-4)); width: auto; max-width: none;
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+    .more-menu > .activity-line { grid-column: 1 / -1; }
+}
+.bar-handle { position: fixed; z-index: calc(var(--z-drawer) + 2); top: max(env(safe-area-inset-top), var(--viewer-bar-bottom, 0px)); left: 50%; transform: translateX(-50%); padding: 0 var(--space-16); min-height: 20px; }
+.bar-handle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.bar-handle[aria-expanded="true"] { left: max(var(--space-4), env(safe-area-inset-left)); transform: none; }
+.viewer-main:has(.viewer-bar[data-confirming="true"]) .bar-handle { z-index: calc(var(--z-dialog) + 1); }
+/* #526 slice 4, the design of record: a pinch zoom's chip in the top row. Layout only; viewer.js decides what shows. */
+#viewer-bar .zoom-chip { min-height: 28px; height: 28px; padding: 0 8px; gap: 6px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+.controls > .zoom-chip { margin-inline-start: auto; }
+@media (min-width: 961px) {
+    .controls > .zoom-chip { order: 2; }
+}
+.control-requests { position: fixed; z-index: calc(var(--z-drawer) + 1); top: calc(max(var(--viewer-bar-bottom, 0px), env(safe-area-inset-top)) + var(--space-8)); right: max(var(--space-8), env(safe-area-inset-right)); width: min(28rem, calc(100vw - var(--space-16))); max-height: min(45dvh, calc(100dvh - var(--viewer-bar-bottom, 0px) - var(--space-16) - env(safe-area-inset-bottom))); overflow-y: auto; }
+.control-requests .card { margin: 0 0 var(--space-4); }
+.viewer-toasts { bottom: calc(var(--viewer-bottom-inset, 0px) + max(var(--space-8), env(safe-area-inset-bottom))); right: max(var(--space-8), env(safe-area-inset-right)); pointer-events: none; }
+.viewer-toasts > * { pointer-events: auto; }
+.takeover-layer { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; justify-content: center; align-items: center; padding: calc(max(var(--viewer-bar-bottom, 0px), env(safe-area-inset-top)) + var(--space-16)) max(var(--space-16), env(safe-area-inset-right)) max(var(--space-16), env(safe-area-inset-bottom)) max(var(--space-16), env(safe-area-inset-left)); }
+.takeover-card { margin: 0; max-height: 100%; overflow-y: auto; }
+#viewer-bar:not([hidden]) ~ #takeover-overlay #takeover-stop { display: none; }
+.takeover-card .checkbox { display: flex; gap: var(--space-8); align-items: center; }
+.drawer-layer { position: fixed; inset: 0 0 var(--viewer-dock-height, 0px); z-index: var(--z-drawer); display: flex; align-items: flex-end; }
+.viewer-drawer { width: 100%; max-height: min(80dvh, calc(100dvh - var(--viewer-top-bottom, var(--viewer-bar-bottom, 0px)) - var(--viewer-dock-height, 0px) - var(--space-8))); overflow-y: auto; overscroll-behavior: contain; padding: 0 max(var(--space-12), env(safe-area-inset-right)) max(var(--space-16), env(safe-area-inset-bottom)) max(var(--space-12), env(safe-area-inset-left)); }
+.drawer-header { position: sticky; top: 0; z-index: var(--z-raised); display: flex; align-items: center; justify-content: space-between; padding: var(--space-8) 0; gap: var(--space-8); }
+.drawer-header h2 { margin: 0; }
+.viewer-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); margin-top: var(--space-12); }
+@media (min-width: 1200px) { .viewer-side { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
+.kbd-bar { position: fixed; z-index: var(--z-popover); left: 0; right: 0; bottom: var(--viewer-dock-height, 0px); padding: var(--space-4) max(var(--space-4), env(safe-area-inset-right)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), env(safe-area-inset-left)); display: flex; flex-wrap: wrap; gap: var(--space-4); margin: 0; }
+
+.kbd-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border-width: 0; padding: 0; min-height: 0; resize: none; overflow: hidden; }
+@media (max-width: 420px) { .facts { grid-template-columns: minmax(0, 1fr); } .facts dd { margin-bottom: var(--space-4); } }
+
+/* #530 panels */
+/* Passwords and Files open as panels that take their own room: on a desktop (and a phone in landscape) a side panel on
+   the right, and the screen section ends where it starts; on a phone in portrait a sheet between the screen section
+   and the dock, and the screen section ends above it. Nothing floats over the desktop. The sheet's share of the room
+   between the bar and the dock follows the design of record (frozen 20 Nov): 62% below 400px, 58% (Files 60%) on a
+   closed Fold, 50% from 600px. Colours come from theme classes only: the accent edge and the search frame are an
+   outline danger badge, the grab handle a neutral badge, dividers the theme's tab strip and toolbar separator, the
+   countdown and upload bars a warning badge in a separator track. */
+.quick-panel { position: fixed; display: flex; flex-direction: column; min-height: 0; max-height: none; overflow: hidden; padding: 0; }
+@media (min-width: 961px) {
+    .quick-panel { top: max(env(safe-area-inset-top), var(--viewer-bar-bottom, 0px)); right: 0; bottom: 0; left: auto; width: 400px; padding-inline-start: 1px; }
+    .page-viewer:has(.quick-panel:not([hidden])) #screen-wrap { right: 400px; }
+    /* A request card stays beside an open side panel, never over its header. */
+    .page-viewer:has(.quick-panel:not([hidden])) .control-requests { right: calc(400px + var(--space-8)); width: min(28rem, calc(100vw - 400px - var(--space-16))); }
+}
+@media (max-width: 960px) and (orientation: landscape) {
+    .quick-panel { top: max(env(safe-area-inset-top), var(--viewer-bar-bottom, 0px)); right: 0; bottom: 0; left: auto; width: 360px; padding-inline-start: 1px; }
+    .page-viewer:has(.quick-panel:not([hidden])) #screen-wrap { right: 360px; }
+    .page-viewer:has(.quick-panel:not([hidden])) .control-requests { right: calc(360px + var(--space-8)); width: min(28rem, calc(100vw - 360px - var(--space-16))); }
+}
+@media (max-width: 960px) and (orientation: portrait) {
+    .quick-panel { left: 0; right: 0; width: auto; padding-block-start: 1px; bottom: var(--viewer-dock-height, 0px);
+        height: calc((100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.58); }
+    #files-drawer.quick-panel { height: calc((100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.6); }
+    .page-viewer:has(#passwords-drawer:not([hidden])) #screen-wrap {
+        bottom: calc(var(--viewer-dock-height, 0px) + (100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.58); }
+    .page-viewer:has(#files-drawer:not([hidden])) #screen-wrap {
+        bottom: calc(var(--viewer-dock-height, 0px) + (100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.6); }
+}
+@media (max-width: 399px) and (orientation: portrait) {
+    .quick-panel, #files-drawer.quick-panel { height: calc((100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.62); }
+    .page-viewer:is(:has(#passwords-drawer:not([hidden])), :has(#files-drawer:not([hidden]))) #screen-wrap {
+        bottom: calc(var(--viewer-dock-height, 0px) + (100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.62); }
+}
+@media (min-width: 600px) and (max-width: 960px) and (orientation: portrait) {
+    .quick-panel, #files-drawer.quick-panel { height: calc((100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.5); }
+    .page-viewer:is(:has(#passwords-drawer:not([hidden])), :has(#files-drawer:not([hidden]))) #screen-wrap {
+        bottom: calc(var(--viewer-dock-height, 0px) + (100dvh - var(--viewer-bar-bottom, 0px) - var(--viewer-dock-height, 0px)) * 0.5); }
+}
+.panel-edge { position: absolute; z-index: 1; inset: 0 auto 0 0; width: 0; min-width: 0; max-width: none; padding: 0; border-width: 0; border-inline-start-width: 1px; pointer-events: none; }
+@media (max-width: 960px) and (orientation: portrait) {
+    .panel-edge { inset: 0 0 auto 0; width: auto; height: 0; border-width: 0; border-block-start-width: 1px; }
+}
+.badge.panel-edge::before, .badge.panel-grab::before, .badge.panel-search-frame::before, .badge.panel-default::before, .badge.panel-fill::before { content: none; }
+.panel-grab { display: none; flex: none; width: 40px; height: 4px; min-width: 0; margin: 6px auto 0; padding: 0; border-width: 0; opacity: 0.6; }
+@media (max-width: 960px) and (orientation: portrait) { .panel-grab { display: block; } }
+.panel-head { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 10px; }
+.panel-head h2 { margin: 0; font-size: 14px; line-height: 18px; font-weight: var(--font-weight-bold); }
+.panel-close { flex: none; height: 40px; min-height: 40px; padding: 0 12px; margin-inline-start: auto; }
+.panel-search { position: relative; flex: 1 1 auto; align-items: center; gap: 8px; height: 40px; min-height: 40px; padding: 0 10px; }
+.panel-search .search-field-icon { padding: 0; }
+.panel-search .search-field-input { align-self: stretch; padding: 0; }
+.panel-search .search-field-clear { align-self: stretch; padding: 0 0 0 8px; }
+.panel-search-frame { position: absolute; inset: -1px; min-width: 0; max-width: none; padding: 0; pointer-events: none; }
+.panel-ctx { flex: none; margin: 0; padding: var(--space-4) 10px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-status { flex: none; margin: var(--space-4) 10px 0; }
+.panel-status:empty { display: none; }
+.panel-status .alert { margin: 0 0 8px; }
+.panel-quick { display: block; }
+.panel-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.panel-sec { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); padding: 10px 10px 4px; }
+.panel-group { margin: 0; font-size: 11px; line-height: 18px; font-weight: var(--font-weight-regular); letter-spacing: 0.06em; text-transform: uppercase; }
+.panel-logins { list-style: none; margin: 0; padding: 0; }
+.panel-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 52px; padding: 6px 10px; cursor: default; border-bottom-width: var(--border-width-default); border-bottom-style: solid; }
+.panel-row-ic { width: var(--icon-size-md); height: var(--icon-size-md); flex: none; }
+.panel-row::before, .panel-more::before { content: none; }
+.panel-who { flex: 1 1 7.5rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.panel-who > strong { display: block; font-weight: var(--font-weight-bold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-sub { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.panel-user { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.panel-default { flex: none; max-width: none; padding: 0 5px; font-size: 10px; line-height: 15px; white-space: nowrap; }
+.panel-acts { display: inline-flex; flex: none; align-items: center; gap: var(--space-4); margin-inline-start: auto; }
+.panel-row .button { flex: none; height: 36px; min-height: 36px; }
+.panel-icon-button { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; }
+.panel-icon-button .pm-copy-ic { width: 20px; height: 20px; }
+.panel-icon-button > .copy-glyph:not(.badge) { display: none; }
+.panel-icon-button:is([data-copied], [data-copy-failed]) > .pm-copy-ic { display: none; }
+.panel-icon-button:is([data-copied], [data-copy-failed]) > .copy-glyph.badge { display: inline-flex; }
+.panel-fill-button { min-width: 54px; padding: 0 10px; font-weight: var(--font-weight-bold); }
+@media (pointer: coarse) {
+    .panel-icon-button { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+    .panel-row .panel-fill-button { height: 44px; min-height: 44px; }
+}
+.panel-totp { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; min-width: calc(7 * (1ch + 0.04em) + 18px); padding: 0 8px; font-size: 14px; letter-spacing: 0.04em; }
+.panel-code { text-align: center; }
+/* its copy glyph sits small in the corner, so the code keeps the button's width (#568) */
+.panel-totp { position: relative; }
+.panel-totp > .copy-glyph { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; transform: scale(0.72); transform-origin: top right; }
+/* A code that could not be read says so in two short lines, in the size of the icon buttons' captions. */
+.panel-totp[data-problem] .panel-code { font-size: 9px; line-height: 10px; letter-spacing: 0; white-space: normal; }
+.panel-track { position: relative; display: block; align-self: stretch; width: auto; height: 3px; margin: 3px 0 0; overflow: hidden; }
+.panel-fill { position: absolute; inset: 0 auto 0 0; display: block; min-width: 0; max-width: none; padding: 0; border-width: 0; }
+.panel-fill[data-fill="0"] { width: calc(100% * 0 / 30); }
+.panel-fill[data-fill="1"] { width: calc(100% * 1 / 30); }
+.panel-fill[data-fill="2"] { width: calc(100% * 2 / 30); }
+.panel-fill[data-fill="3"] { width: calc(100% * 3 / 30); }
+.panel-fill[data-fill="4"] { width: calc(100% * 4 / 30); }
+.panel-fill[data-fill="5"] { width: calc(100% * 5 / 30); }
+.panel-fill[data-fill="6"] { width: calc(100% * 6 / 30); }
+.panel-fill[data-fill="7"] { width: calc(100% * 7 / 30); }
+.panel-fill[data-fill="8"] { width: calc(100% * 8 / 30); }
+.panel-fill[data-fill="9"] { width: calc(100% * 9 / 30); }
+.panel-fill[data-fill="10"] { width: calc(100% * 10 / 30); }
+.panel-fill[data-fill="11"] { width: calc(100% * 11 / 30); }
+.panel-fill[data-fill="12"] { width: calc(100% * 12 / 30); }
+.panel-fill[data-fill="13"] { width: calc(100% * 13 / 30); }
+.panel-fill[data-fill="14"] { width: calc(100% * 14 / 30); }
+.panel-fill[data-fill="15"] { width: calc(100% * 15 / 30); }
+.panel-fill[data-fill="16"] { width: calc(100% * 16 / 30); }
+.panel-fill[data-fill="17"] { width: calc(100% * 17 / 30); }
+.panel-fill[data-fill="18"] { width: calc(100% * 18 / 30); }
+.panel-fill[data-fill="19"] { width: calc(100% * 19 / 30); }
+.panel-fill[data-fill="20"] { width: calc(100% * 20 / 30); }
+.panel-fill[data-fill="21"] { width: calc(100% * 21 / 30); }
+.panel-fill[data-fill="22"] { width: calc(100% * 22 / 30); }
+.panel-fill[data-fill="23"] { width: calc(100% * 23 / 30); }
+.panel-fill[data-fill="24"] { width: calc(100% * 24 / 30); }
+.panel-fill[data-fill="25"] { width: calc(100% * 25 / 30); }
+.panel-fill[data-fill="26"] { width: calc(100% * 26 / 30); }
+.panel-fill[data-fill="27"] { width: calc(100% * 27 / 30); }
+.panel-fill[data-fill="28"] { width: calc(100% * 28 / 30); }
+.panel-fill[data-fill="29"] { width: calc(100% * 29 / 30); }
+.panel-fill[data-fill="30"] { width: calc(100% * 30 / 30); }
+.panel-more { display: flex; justify-content: flex-start; width: 100%; min-height: 40px; padding: 0 10px; white-space: normal; text-align: start; border-inline-width: 0; border-block-end-width: 0; }
+.panel-spacer { flex: 1 1 auto; min-height: var(--space-8); }
+.panel-needs { display: grid; gap: var(--space-4); padding: var(--space-8) 10px 10px; }
+.panel-needs-label { letter-spacing: 0.06em; text-transform: uppercase; font-size: var(--font-size-caption); line-height: var(--font-line-height-caption); }
+.pm-count-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-8); min-height: 44px; margin: 0; padding: var(--space-4) var(--space-8); text-decoration: none; }
+.pm-count-link::before { content: none; }
+.pm-count-badge { min-width: 28px; justify-content: center; font-variant-numeric: tabular-nums; }
+.pm-count-badge::before { content: none; }
+.pm-count-title { overflow-wrap: anywhere; }
+.pm-count-go { white-space: nowrap; text-decoration: none; }
+.pm-count-sub { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.panel-empty { margin: 0; padding: 10px; }
+.panel-rule { display: none; }
+.panel-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4) var(--space-8); padding: 6px 10px; }
+.panel-hint { display: none; margin: 0; font-size: 11px; line-height: 18px; }
+.pm-all-link { white-space: nowrap; margin-inline-start: auto; }
+@media (min-width: 961px) {
+    .panel-rule { display: block; flex: none; align-self: stretch; width: auto; height: 1px; margin: 0; }
+    .panel-hint { display: block; flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+}
+#files-root.panel-files { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+#files-root.panel-files #files-drop { box-sizing: border-box; max-width: 100%; min-width: 0; justify-content: center; white-space: normal; }
+.panel-file { padding: 6px 10px; }
+.panel-who > strong.panel-name { display: flex; min-width: 0; overflow: visible; font-weight: var(--font-weight-bold); white-space: nowrap; }
+.panel-name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.panel-name-tail { flex: none; }
+.panel-meta { font-size: 12px; line-height: 18px; }
+/* Files roots (#787) in retained Phone drawers: Downloads beside read-only redacted Evidence. */
+.panel-roots { flex: none; gap: var(--space-4); padding-inline: 10px; margin-bottom: 8px; }
+.panel-root-tab { gap: var(--space-8); }
+.panel-root-count::before, .panel-readonly-badge::before, .panel-ev-count::before { content: none; }
+.panel-root-count, .panel-ev-count { font-variant-numeric: tabular-nums; }
+.panel-root-panel { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.panel-root-panel[hidden] { display: none; }
+.panel-evidence-head { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-8); padding: 4px 10px; }
+.panel-readonly-badge { flex: none; }
+.panel-evidence-summary { flex: none; margin: 0 10px 8px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.panel-evidence-layout { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-8); min-height: 0; padding: 0 10px 10px; }
+.panel-evidence-tree { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.panel-evidence-preview { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; min-height: 0; padding: var(--space-8) 10px; }
+.panel-evidence-preview-head { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-8); }
+.panel-evidence-preview-title { margin: 0; overflow-wrap: anywhere; }
+.panel-evidence-preview-meta { flex: none; font-size: 12px; line-height: 18px; }
+.panel-evidence-text { margin: 0; padding: 0; max-height: 60vh; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 18px; }
+.quick-panel .panel-roots { margin-bottom: var(--space-4); }
+.quick-panel .panel-evidence-head { padding: var(--space-2) 10px; }
+.quick-panel .panel-evidence-summary { margin: 0 10px var(--space-4); }
+.quick-panel .panel-evidence-layout { flex: 1 1 0; overflow: hidden; gap: var(--space-4); padding: 0 10px var(--space-8); }
+.quick-panel .panel-evidence-tree { flex: 1 1 0; min-height: 0; }
+.quick-panel .panel-evidence-preview { flex: 1.35 1 0; min-height: 0; overflow: hidden; gap: var(--space-4); padding: var(--space-4) 10px; }
+.quick-panel .panel-evidence-preview-head { max-height: 3.5rem; overflow-y: auto; }
+.quick-panel .panel-evidence-text { flex: 1 1 0; min-height: 0; max-height: none; }
+.panel-ev-folder { margin: 0; }
+.panel-ev-folder-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); min-height: 36px; padding: 4px 6px; cursor: pointer; }
+.panel-ev-folder-name { min-width: 0; overflow-wrap: anywhere; font-weight: var(--font-weight-bold); }
+.panel-ev-items { list-style: none; margin: 0; padding: 0 0 0 var(--space-12); }
+.panel-ev-branch, .panel-ev-item { margin: 0; padding: 0; }
+.panel-ev-file { display: flex; width: 100%; justify-content: space-between; align-items: baseline; gap: var(--space-8); min-height: 36px; padding: 6px 8px; text-align: start; white-space: normal; }
+.panel-ev-file-name { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.panel-ev-file-meta { flex: none; font-size: 12px; line-height: 18px; white-space: nowrap; }
+.panel-ev-more { align-self: flex-start; margin-top: var(--space-4); }
+
+.live-control-hint {
+    position: fixed;
+    left: clamp(7rem, var(--hint-x), calc(100vw - 7rem));
+    top: clamp(1rem, var(--hint-y), calc(100dvh - 1rem));
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+    z-index: var(--z-toast);
+    pointer-events: none;
+}
+.live-control-hint[hidden] { display: none; }

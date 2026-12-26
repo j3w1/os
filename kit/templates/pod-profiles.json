@@ -1,0 +1,60 @@
+{
+  "profiles": {
+    "scout-deep": "investigate+mcp:full antigravity/gemini-helium/high antigravity/claude-opus-5-5/medium codex/gpt-6.3-astra/medium claude/claude-opus-5-6/medium",
+    "scout-fast": "investigate antigravity/claude-sonnet-5-5/high antigravity/gemini-helium/medium codex/gpt-6.3-astra/low claude/claude-sonnet-5-6/low",
+    "scout": "investigate+mcp:full antigravity/claude-sonnet-5-5/high antigravity/gemini-4-neon/low claude/claude-sonnet-5-6/medium",
+    "build-fast": "implement codex/gpt-6.3-astra/medium antigravity/gemini-4-neon/medium claude/claude-opus-5-6/medium",
+    "build-deep": "implement codex/gpt-6.3-astra/high antigravity/gemini-4-neon/high claude/claude-opus-5-6/high",
+    "ui-light": "implement antigravity/claude-opus-5-5/medium claude/claude-sonnet-5-6/medium codex/gpt-6.3-astra/medium antigravity/gemini-helium/high",
+    "ui-design": "implement codex/gpt-6.3-astra/high claude/claude-opus-5-6/high antigravity/claude-opus-5-5/high antigravity/gemini-4-neon/high",
+    "review-fast": "review codex/gpt-6.2-sol/medium antigravity/gemini-4-neon/medium claude/claude-sonnet-5-6/high on-refusal claude/claude-sonnet-5-6/high antigravity/gemini-4-neon/medium",
+    "review-deep": "review codex/gpt-6.3-astra/high antigravity/gemini-4-neon/high claude/claude-opus-5-6/high on-refusal claude/claude-opus-5-6/high antigravity/gemini-4-neon/high",
+    "challenger": "investigate codex/gpt-6.3-astra/high antigravity/gemini-4-neon/high claude/claude-opus-5-6/high"
+  },
+  "defaults": {
+    "investigate": "scout",
+    "implement": "build-fast",
+    "review": "review-fast"
+  },
+  "review_agents": [
+    "codex",
+    "antigravity",
+    "claude"
+  ],
+  "required_routes": [
+    "antigravity/gemini-helium/high",
+    "antigravity/claude-opus-5-5/medium",
+    "codex/gpt-6.3-astra/medium",
+    "claude/claude-opus-5-6/medium",
+    "antigravity/claude-sonnet-5-5/high",
+    "antigravity/gemini-helium/medium",
+    "codex/gpt-6.3-astra/low",
+    "claude/claude-sonnet-5-6/low",
+    "antigravity/gemini-4-neon/low",
+    "claude/claude-sonnet-5-6/medium",
+    "antigravity/gemini-4-neon/medium",
+    "codex/gpt-6.3-astra/high",
+    "antigravity/gemini-4-neon/high",
+    "claude/claude-opus-5-6/high",
+    "antigravity/claude-opus-5-5/high",
+    "codex/gpt-6.2-sol/medium",
+    "claude/claude-sonnet-5-6/high"
+  ],
+  "tab_roles": {
+    "build-fast": "Builder",
+    "build-deep": "Builder (deep)",
+    "ui-light": "Builder (UI)",
+    "ui-design": "Builder (UI)",
+    "review-fast": "Reviewer (fast)",
+    "review-deep": "Reviewer (deep)",
+    "scout": "Scout",
+    "scout-fast": "Scout",
+    "scout-deep": "Scout (deep)",
+    "analyst": "Analyst",
+    "challenger": "Challenger",
+    "coordinator": "Coordinator",
+    "implement": "Builder",
+    "review": "Reviewer",
+    "investigate": "Scout"
+  }
+}

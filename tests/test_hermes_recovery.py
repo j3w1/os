@@ -1,0 +1,969 @@
+"""OM Hermes recovery under the administrator (#62 PoD#23, ledger D4).
+
+A restore proves search and lineage on the decrypted candidate before it replaces anything and
+again on the result, validates the plaintext against the manifest, keeps old schedules and queued
+deliveries as data, moves the administrator's epoch, and imports what the owner decrypted on laptop-1
+through a transport key that never outlives its import. The session databases carry the real
+schema subset of the pinned Hermes (hermes_state_common.py, v2026.9.24), read from its source and
+never imported. age runs for real, with throwaway identities made here: never a real one."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401
+from support import ROOT
+import ce_hermes_paths as hp
+import ce_hermes_preserve as pr
+import ce_hermes_state as st
+from test_hermes_preserve import NoAdmin, PreserveRepoCase
+
+AGE = bool(shutil.which('age') and shutil.which('age-keygen') and shutil.which('zstd'))
+REAL_SEAL = st.seal
+REAL_COPYFILE = shutil.copyfile
+
+#: The real schema subset: sessions with their lineage, messages, the state_meta markers, and the
+#: v23+ external-content FTS5 index read through its stable projection view, with Hermes's insert
+#: trigger (hermes_state_common.SCHEMA_SQL and FTS_SQL).
+SCHEMA = """
+CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT, parent_session_id TEXT,
+    started_at REAL NOT NULL, ended_at REAL, end_reason TEXT, message_count INTEGER DEFAULT 0,
+    FOREIGN KEY (parent_session_id) REFERENCES sessions(id));
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),
+    role TEXT NOT NULL, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, compacted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE state_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);
+CREATE VIEW messages_fts_src AS SELECT id,
+    CASE WHEN role = 'tool' THEN substr(COALESCE(content, ''), 1, 8192) ELSE content END AS content, tool_name, tool_calls
+    FROM messages;
+CREATE VIRTUAL TABLE messages_fts USING fts5(content, tool_name, tool_calls, content='messages_fts_src', content_rowid='id');
+CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages
+WHEN (new.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = 'fts_rebuild_high_water'), -1)
+   OR new.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = 'fts_rebuild_progress'), -1))
+BEGIN
+    INSERT INTO messages_fts(rowid, content, tool_name, tool_calls) VALUES (new.id,
+        CASE WHEN new.role = 'tool' THEN substr(COALESCE(new.content, ''), 1, 8192) ELSE new.content END,
+        new.tool_name, new.tool_calls);
+END;
+"""
+#: The pre-v23 inline layout Hermes keeps searching until `hermes db optimize` (LEGACY_FTS_SQL).
+LEGACY = """
+CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, started_at REAL NOT NULL);
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,
+    content TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL NOT NULL);
+CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, COALESCE(new.content, '') || ' '
+        || COALESCE(new.tool_name, '') || ' ' || COALESCE(new.tool_calls, ''));
+END;
+"""
+#: A compaction chain three deep, a branch, and an unrelated session.
+SESSIONS = (('s-root', 'telegram', None), ('s-compact-1', 'telegram', 's-root'), ('s-compact-2', 'telegram', 's-compact-1'),
+            ('s-branch', 'cli', 's-root'), ('s-other', 'cli', None))
+WORDS = ('Zanzibarian', 'lighthouse', 'preservation', 'spreadsheet', 'migration', 'quarterly', 'dashboard')
+
+
+def messages(n=30):
+    """User, assistant and tool turns spread over the sessions; each user and assistant turn has a
+    distinctive word, sentinel text and some non-ASCII prose."""
+    rows = []
+    for i in range(n):
+        session = SESSIONS[i % len(SESSIONS)][0]
+        role = ('user', 'assistant', 'tool')[i % 3]
+        text = ('Turn ' + str(i) + ': the ' + WORDS[i % len(WORDS)] + str(i) + ' plan, naïve café notes, '
+                'CE-SENTINEL-TRANSCRIPT-' + str(i))
+        rows.append((session, role, text, None, 'terminal' if role == 'tool' else None, float(i)))
+    return rows
+
+
+def session_db(path, schema=SCHEMA, rows=None):
+    con = sqlite3.connect(path)
+    con.executescript(schema)
+    if schema is SCHEMA:
+        con.executemany('INSERT INTO sessions(id, source, parent_session_id, started_at) VALUES (?,?,?,?)',
+                        [(s, src, p, float(n)) for n, (s, src, p) in enumerate(SESSIONS)])
+    else:
+        con.executemany('INSERT INTO sessions VALUES (?,?,?,?)', [(s, src, p, float(n)) for n, (s, src, p) in enumerate(SESSIONS)])
+    con.executemany('INSERT INTO messages(session_id, role, content, tool_calls, tool_name, timestamp) VALUES (?,?,?,?,?,?)',
+                    messages() if rows is None else rows)
+    con.commit()
+    con.close()
+    return path
+
+
+def digest(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+class ProbeTests(unittest.TestCase):
+    """D4: search and lineage, measured on the data with queries read from the data."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.db = session_db(pathlib.Path(self.t.name) / 'state.db')
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def sql(self, *statements):
+        con = sqlite3.connect(self.db)
+        for s in statements:
+            con.execute(*s) if isinstance(s, tuple) else con.execute(s)
+        con.commit()
+        con.close()
+
+    def test_known_rows_come_back_and_the_lineage_holds(self):
+        probe = st.search_probe(self.db)
+        self.assertEqual(len(probe['probed']), st.PROBE_SAMPLES)
+        self.assertEqual(probe['found'], st.PROBE_SAMPLES)
+        self.assertEqual((probe['sessions'], probe['children'], probe['max_depth'], probe['messages'], probe['searchable']),
+                         (5, 3, 3, 30, 20))
+        self.assertEqual(probe['index'], 'stored')
+        self.assertEqual(st.search_probe(self.db), probe, 'deterministic: the same queries, the same answer')
+        text = json.dumps(probe)
+        for word in ('Zanzibarian', 'lighthouse', 'SENTINEL', 'naïve', 's-root'):
+            self.assertNotIn(word, text, 'nothing of a message or a session id leaves the probe')
+
+    def test_the_samples_spread_over_the_whole_history(self):
+        probe = st.search_probe(self.db)
+        con = sqlite3.connect(self.db)
+        ids = [r[0] for r in con.execute("SELECT id FROM messages WHERE role IN ('user', 'assistant') ORDER BY id")]
+        con.close()
+        self.assertEqual((probe['probed'][0], probe['probed'][-1]), (ids[0], ids[-1]), 'the oldest and the newest')
+
+    def test_a_message_the_index_lost_is_named(self):
+        lost = st.search_probe(self.db)['probed'][2]
+        self.sql(("INSERT INTO messages_fts(messages_fts, rowid, content, tool_name, tool_calls) "
+                  "SELECT 'delete', id, content, tool_name, tool_calls FROM messages_fts_src WHERE id = ?", (lost,)))
+        with self.assertRaisesRegex(ValueError, r'search did not return 1 of 5 known messages .*ids ' + str(lost)):
+            st.search_probe(self.db)
+
+    def test_a_broken_lineage_is_refused(self):
+        for name, statements, reason in (
+                ('a missing parent', ["UPDATE sessions SET parent_session_id = 'gone' WHERE id = 's-branch'"],
+                 'name a parent session that does not exist'),
+                ('a loop', ["UPDATE sessions SET parent_session_id = 's-compact-2' WHERE id = 's-root'"], 'loops'),
+                ('a message without its session', ["INSERT INTO messages(session_id, role, content, timestamp) "
+                                                    "VALUES ('nowhere', 'user', 'orphan text', 99)"], 'belong to no session')):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.sql(*statements)
+                with self.assertRaisesRegex(ValueError, reason):
+                    st.search_probe(self.db)
+
+    def unindexed_newest(self):
+        """Hermes's fail-open: triggers dropped, rows written after it are not in the index."""
+        self.sql('DROP TRIGGER messages_fts_insert',
+                 "INSERT INTO messages(session_id, role, content, timestamp) VALUES ('s-other', 'user', "
+                 "'written while the index was detached: Quixotically', 100)")
+
+    def test_an_index_with_a_gap_fails_unless_hermes_marked_it_for_rebuild(self):
+        self.unindexed_newest()
+        with self.assertRaisesRegex(ValueError, 'search did not return'):
+            st.search_probe(self.db)
+        self.sql("INSERT INTO state_meta VALUES ('fts_stale', '1')")
+        before = digest(self.db)
+        probe = st.search_probe(self.db)
+        self.assertEqual((probe['index'], probe['found']), ('rebuilt', st.PROBE_SAMPLES))
+        self.assertEqual(digest(self.db), before, 'the rebuild happens in a scratch copy, never in the candidate')
+
+    def test_a_rebuild_in_progress_is_finished_in_a_scratch_copy(self):
+        self.tearDown()
+        self.t = tempfile.TemporaryDirectory()
+        self.db = pathlib.Path(self.t.name) / 'state.db'
+        con = sqlite3.connect(self.db)
+        con.executescript(SCHEMA)
+        con.executemany('INSERT INTO state_meta VALUES (?, ?)', [('fts_rebuild_high_water', '20'), ('fts_rebuild_progress', '8')])
+        con.commit()
+        con.close()
+        session_db_rows(self.db)
+        probe = st.search_probe(self.db)
+        self.assertEqual((probe['index'], probe['found']), ('rebuilt', st.PROBE_SAMPLES))
+
+    def test_the_legacy_inline_index_is_searched_too(self):
+        self.tearDown()
+        self.t = tempfile.TemporaryDirectory()
+        self.db = session_db(pathlib.Path(self.t.name) / 'state.db', schema=LEGACY)
+        probe = st.search_probe(self.db)
+        self.assertEqual((probe['found'], probe['max_depth']), (st.PROBE_SAMPLES, 3))
+
+    def test_a_database_hermes_could_not_search_is_refused(self):
+        self.sql('DROP TABLE messages_fts')
+        with self.assertRaisesRegex(ValueError, 'has no messages_fts'):
+            st.search_probe(self.db)
+
+    def test_an_empty_history_proves_its_lineage_and_searches_nothing(self):
+        self.tearDown()
+        self.t = tempfile.TemporaryDirectory()
+        self.db = session_db(pathlib.Path(self.t.name) / 'state.db', rows=[])
+        probe = st.search_probe(self.db)
+        self.assertEqual((probe['messages'], probe['searchable'], probe['probed'], probe['found']), (0, 0, [], 0))
+
+    def test_the_query_word_is_cut_where_unicode61_cuts(self):
+        cases = {'a naïve approach': 'approach', 'snake_case_identifier': 'identifier', 'ab cd': None,
+                 '日本語のテキスト and words': 'words', 'x' * (st.PROBE_TEXT + 5): None, 'tie1 tie2': 'tie1',
+                 'résumé résumés': None, 'path/to/somewhere.txt': 'somewhere', None: None}
+        con = sqlite3.connect(':memory:')
+        self.addCleanup(con.close)
+        con.execute('CREATE VIRTUAL TABLE t USING fts5(content)')
+        for text, want in cases.items():
+            with self.subTest(text=str(text)[:30]):
+                word = st.probe_word(text)
+                self.assertEqual(word, want)
+                if word:
+                    con.execute('DELETE FROM t')
+                    con.execute('INSERT INTO t VALUES (?)', (text,))
+                    self.assertTrue(con.execute('SELECT 1 FROM t WHERE t MATCH ?', ('"' + word + '"',)).fetchone(),
+                                    'SQLite itself finds the row for the word')
+
+
+def session_db_rows(path):
+    con = sqlite3.connect(path)
+    con.executemany('INSERT INTO sessions(id, source, parent_session_id, started_at) VALUES (?,?,?,?)',
+                    [(s, src, p, float(n)) for n, (s, src, p) in enumerate(SESSIONS)])
+    con.executemany('INSERT INTO messages(session_id, role, content, tool_calls, tool_name, timestamp) VALUES (?,?,?,?,?,?)',
+                    messages())
+    con.commit()
+    con.close()
+
+
+def keypair(folder, name):
+    """A throwaway age identity made for this test, and its recipient."""
+    path = pathlib.Path(folder) / name
+    subprocess.run([*hp.classic_age_keygen(), '-o', str(path)], capture_output=True, check=True)
+    recipient = subprocess.run(['age-keygen', '-y', str(path)], capture_output=True, text=True, check=True).stdout.strip()
+    identity = next(line for line in path.read_text().splitlines() if line.startswith('AGE-SECRET-KEY-'))
+    return identity, recipient
+
+
+JOBS = {'jobs': [{'id': 'daily-brief', 'schedule': {'kind': 'cron', 'expr': '0 7 * * *'}},
+                 {'id': 'weekly', 'schedule': {'kind': 'interval', 'seconds': 604800}}]}
+
+
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the real decryption tests')
+class RecoveryRepoCase(PreserveRepoCase):
+    """The preservation repository fixture with real age to a throwaway owner identity, and a Hermes
+    home whose state.db carries the real schema subset, old cron jobs and a queued delivery."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._published = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        # Build the identical, real encrypted publication once. Each test gets independent bytes,
+        # including the Git/LFS objects, home and throwaway key; none writes to this template.
+        seed = RecoveryRepoCase()
+        seed._bare_template = cls._bare_template
+        seed.setUp()
+        try:
+            seed.assertEqual(seed.preserve(), 0)
+            cls._revision = seed.remote('rev-parse', 'main').strip()
+            fetched = seed.fetched(cls._revision)
+            # Client and receiving Git maintenance ran in the foreground before copying.
+            for repo in (seed.bare, pr.REPO_DIR, fetched):
+                seed.assertEqual(list(repo.rglob('*.lock')), [])
+            for name, source in (('remote.git', seed.bare), ('hermes', seed.home), ('fetched', fetched)):
+                shutil.copytree(source, cls._published / name)
+            shutil.copyfile(seed.base / 'owner.key', cls._published / 'owner.key')
+            cls._owner, cls._settings = seed.owner, dict(seed.settings)
+        finally:
+            seed.tearDown()
+
+    def make_home(self):
+        super().make_home()
+        (self.home / 'state.db').unlink()
+        session_db(self.home / 'state.db')
+        (self.home / 'cron').mkdir()
+        (self.home / 'cron/jobs.json').write_text(json.dumps(JOBS))
+        con = sqlite3.connect(self.home / 'cron/deliveries.db')
+        con.execute('CREATE TABLE deliveries (id TEXT, state TEXT, payload TEXT)')
+        con.execute("INSERT INTO deliveries VALUES ('d1', 'queued', 'old brief')")
+        con.commit()
+        con.close()
+
+    def setUp(self):
+        super().setUp()
+        e = self.stack.enter_context
+        lfs_config = pr.lfs_config
+        e(patch.object(pr, 'lfs_config', side_effect=lambda repo: [*lfs_config(repo),
+            '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false']))
+        e(patch.object(st, 'seal', side_effect=REAL_SEAL))
+        e(patch.object(st, 'RESTORE_TMP', self.base / 'unit-tmp/ce-hermes-restore'))
+        (self.base / 'unit-tmp').mkdir()
+        if hasattr(type(self), '_published'):
+            for name, target in (('remote.git', self.bare), ('hermes', self.home)):
+                shutil.rmtree(target)
+                shutil.copytree(self._published / name, target)
+            shutil.copyfile(self._published / 'owner.key', self.base / 'owner.key')
+            self.owner, self.settings = self._owner, dict(self._settings)
+        else:                                   # the class fixture's one real capture/publication
+            for name in ('maintenance.autoDetach', 'gc.autoDetach'):
+                subprocess.run(['git', '--git-dir', str(self.bare), 'config', name, 'false'],
+                               env=pr.git_env(), check=True, capture_output=True)
+            self.owner, recipient = keypair(self.base, 'owner.key')
+            self.settings = dict(self.settings, age_recipient=recipient)
+
+    def published(self):
+        return self._revision
+
+    def fetched(self, revision):
+        """An independent copy of the class fixture's real fetch, with every LFS object."""
+        if hasattr(type(self), '_published'):
+            self.assertEqual(revision, self._revision)
+            clone = self.base / ('fetched-' + os.urandom(4).hex())
+            # Faults injected into restore's copyfile must reach restore, after a valid candidate exists.
+            return pathlib.Path(shutil.copytree(self._published / 'fetched', clone, copy_function=REAL_COPYFILE))
+        return pr.fetch_revision('j3w1/private-state', revision)
+
+    def encrypt(self, plain, recipient=None):
+        z = subprocess.run(['zstd', '-q', '-c'], input=plain, capture_output=True, check=True).stdout
+        return subprocess.run(['age', '-r', recipient or self.settings['age_recipient']], input=z, capture_output=True,
+                              check=True).stdout
+
+    def forge(self, clone, name, members, files=None):
+        """Replace one component by other plaintext, with a manifest that matches it, as someone
+        holding the deploy key and the public recipient could."""
+        paths = []
+        for rel, data in members.items():
+            path = self.base / 'forge' / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            paths.append((rel, path))
+        plain = st.tar_bytes(paths)
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        entry = manifest['components'][name]
+        entry['digest'] = 'tar:' + hashlib.sha256(plain).hexdigest()
+        entry['files'] = len(members) if files is None else files
+        (clone / 'manifest.json').write_text(json.dumps(manifest))
+        (clone / entry['file']).write_bytes(self.encrypt(plain))
+
+
+class PlainTests(RecoveryRepoCase):
+    """validate_plain and validate_readable: the decrypted state is exactly what the manifest recorded."""
+
+    def test_a_real_preservation_decrypts_validates_and_answers_the_probe(self):
+        clone = self.fetched(self.published())
+        check = st.restore_check(clone, self.owner)
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        self.assertEqual(check['validated']['components'], len(manifest['components']))
+        self.assertEqual(check['validated']['readable'], len(manifest['readable']))
+        self.assertEqual(check['probe'], st.search_probe(self.home / 'state.db'), 'the candidate answers as the home did')
+        self.assertEqual(check['probe']['found'], st.PROBE_SAMPLES)
+
+    def test_another_identity_is_named(self):
+        clone = self.fetched(self.published())
+        other, _ = keypair(self.base, 'other.key')
+        with self.assertRaisesRegex(ValueError, 'does not decrypt with this identity'):
+            st.restore_check(clone, other)
+
+    def test_other_plaintext_under_a_component_is_refused(self):
+        clone = self.fetched(self.published())
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        entry = manifest['components']['sessions']
+        forged = st.tar_bytes([('sessions/saved/a.json', self.home / 'SOUL.md')])
+        (clone / entry['file']).write_bytes(self.encrypt(forged))
+        with self.assertRaisesRegex(ValueError, 'Component sessions does not hold what the manifest recorded'):
+            st.restore_check(clone, self.owner)
+
+    def test_a_credential_in_an_archive_is_refused_even_with_a_matching_manifest(self):
+        clone = self.fetched(self.published())
+        self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', '.env': b'OPENAI_API_KEY=planted\n'})
+        with self.assertRaisesRegex(ValueError, r'holds \.env, a credential path a restore never writes'):
+            st.restore_check(clone, self.owner)
+
+    def test_a_count_that_differs_from_the_manifest_is_refused(self):
+        clone = self.fetched(self.published())
+        self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', 'sessions/saved/b.json': b'{}'}, files=1)
+        with self.assertRaisesRegex(ValueError, 'holds 2 files; the manifest recorded 1'):
+            st.restore_check(clone, self.owner)
+
+    def test_a_path_held_twice_is_refused(self):
+        clone = self.fetched(self.published())
+        self.forge(clone, 'sessions', {'SOUL.md': b'You are someone else.\n'})
+        with self.assertRaisesRegex(ValueError, 'repeats a path'):
+            st.restore_check(clone, self.owner)
+
+    def test_the_readable_tree_is_exactly_the_manifest(self):
+        for name, edit, reason in (
+                ('an extra file', lambda c: (c / 'readable/memories/extra.md').write_text('x\n'), 'not what the manifest'),
+                ('a changed file', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
+                ('a missing file', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
+            with self.subTest(name):
+                clone = self.fetched(self.remote('rev-parse', 'main').strip() if name != 'an extra file' else self.published())
+                edit(clone)
+                with self.assertRaisesRegex(ValueError, reason):
+                    st.restore_check(clone, self.owner)
+
+
+class RestoredHomeTests(RecoveryRepoCase):
+    """restore_apply on a fresh home: the result reads back as preserved, answers the probe as the
+    candidate did, keeps old schedules and the queued delivery as data, and leaves every mount point
+    env protection needs."""
+
+    def restore_into(self, home, **patches):
+        clone = self.fetched(self.published())
+        with patch.object(st, 'HERMES_HOME', home), contextlib.ExitStack() as stack:
+            for name, value in patches.items():
+                stack.enter_context(patch.object(st, name, value))
+            return st.restore_apply(clone, self.owner, self.base / ('rollback-' + os.urandom(3).hex()))
+
+    def test_the_result_is_proven_and_old_jobs_are_data(self):
+        fresh = self.base / 'fresh'
+        result = self.restore_into(fresh)
+        self.assertEqual(result['inert'], {'moved': ['cron/jobs.json', 'cron/deliveries.db'], 'jobs': 2,
+                                           'folder': 'cron/restored-inert/1'})
+        self.assertEqual((fresh / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
+        self.assertEqual(json.loads((fresh / 'cron/restored-inert/1/jobs.json').read_text()), JOBS, 'kept as data')
+        self.assertFalse((fresh / 'cron/deliveries.db').exists(), 'no queued delivery is sent again')
+        con = sqlite3.connect(fresh / 'cron/restored-inert/1/deliveries.db')
+        self.assertEqual(con.execute('SELECT state FROM deliveries').fetchall(), [('queued',)])
+        con.close()
+        self.assertEqual(result['verified']['probe'], st.search_probe(self.home / 'state.db'))
+        self.assertGreater(result['verified']['readable'], 2)
+        for rel in ('.env', '.op.env', 'profiles'):
+            self.assertTrue((fresh / rel).exists(), rel + ': env protection can bind it without root creating it')
+        self.assertEqual(stat.S_IMODE((fresh / 'SOUL.md').stat().st_mode), 0o600)
+        self.assertNotIn('SENTINEL', json.dumps(result))
+
+    def test_a_result_that_does_not_answer_as_the_candidate_did_fails(self):
+        real = st.search_probe
+        calls = []
+
+        def probe(db):
+            calls.append(db)
+            answer = real(db)
+            return dict(answer, found=answer['found'] - 1) if len(calls) == 2 else answer
+        with self.assertRaisesRegex(ValueError, 'does not answer the search and lineage probe as the candidate did'):
+            self.restore_into(self.base / 'fresh', search_probe=probe)
+        self.assertEqual(len(calls), 2, 'once on the candidate before the replacement, once on the result')
+
+    def test_a_short_copy_of_a_readable_file_fails(self):
+        real = shutil.copyfile
+
+        def short(src, dst, *a, **kw):
+            out = real(src, dst, *a, **kw)
+            if str(dst).endswith('memories/MEMORY.md'):
+                pathlib.Path(dst).write_text('cut')
+            return out
+        with patch.object(shutil, 'copyfile', side_effect=short), \
+             self.assertRaisesRegex(ValueError, 'memories/MEMORY.md does not hold the preserved bytes'):
+            self.restore_into(self.base / 'fresh')
+
+
+class InertTests(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.home = pathlib.Path(self.t.name) / 'home'
+        (self.home / 'cron').mkdir(parents=True)
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_each_restore_keeps_its_own_folder(self):
+        (self.home / 'cron/restored-inert/1').mkdir(parents=True)
+        (self.home / 'cron/jobs.json').write_text(json.dumps([{'id': 'legacy-list'}]))
+        self.assertEqual(st.make_inert(self.home), {'moved': ['cron/jobs.json'], 'jobs': 1, 'folder': 'cron/restored-inert/2'})
+        self.assertEqual(st.make_inert(self.home), {'moved': [], 'jobs': 0, 'folder': None}, 'the empty store stays')
+
+    def test_a_link_or_unreadable_store_is_moved_and_replaced(self):
+        (self.home / 'cron/jobs.json').symlink_to('/etc/hostname')
+        out = st.make_inert(self.home)
+        self.assertTrue((self.home / out['folder'] / 'jobs.json').is_symlink(), 'moved as the link it was')
+        self.assertFalse((self.home / 'cron/jobs.json').is_symlink())
+        self.assertEqual((self.home / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
+        (self.home / 'cron/jobs.json').write_text('{not json')
+        self.assertIsNone(st.make_inert(self.home)['jobs'], 'counted as unreadable, still kept')
+
+
+class Store:
+    """The administrator's store, recording what restore asks of it."""
+
+    def __init__(self, activation=True, fail=False):
+        self.activation, self.fail, self.calls = activation, fail, []
+
+    def state(self):
+        return {'activation': {'release': '3.0.0'} if self.activation else None, 'epoch': 4}
+
+    def bump_epoch(self, *, by, reason):
+        import ce_admin_store
+        self.calls.append(('bump', by, reason))
+        if self.fail:
+            raise ce_admin_store.StoreError('store lock unavailable')
+        return {'epoch': 5}
+
+
+class EpochTests(unittest.TestCase):
+    """§0.2: a restore must void every approval and grant issued against the state it replaces."""
+
+    def restore(self, store, effect=0):
+        import ce_hermes_update as upd
+        order, calls = [], []
+        with patch.object(upd, 'management', return_value=contextlib.nullcontext()), \
+             patch.object(upd, 'chats', return_value=[]), patch.object(upd, 'running', return_value={'state': 'active'}), \
+             patch.object(pr, 'admin_store', return_value=store), \
+             patch.object(pr, '_restore_apply', side_effect=lambda *a: order.append(list(store.calls)) or effect), \
+             patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)), \
+             patch.object(pr, 'record') as recorded, contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [], 'e' * 40)
+            except pr.Refused as e:
+                code = e
+        return code, order, calls, [c[0][0] for c in recorded.call_args_list]
+
+    def test_an_activated_administrator_moves_its_epoch_before_anything_is_replaced(self):
+        store = Store()
+        code, order, _, rows = self.restore(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(order, [[('bump', 'omctl host hermes restore', 'restore of eeeeeeeeeeee')]],
+                         'moved before the replacement started')
+        self.assertEqual(rows[-1], {'kind': 'restore', 'result': 'restored', 'commit': 'e' * 40, 'epoch': 5})
+
+    def test_without_an_administrator_nothing_moves(self):
+        code, order, _, rows = self.restore(Store(activation=False))
+        self.assertEqual((code, order), (0, [[]]))
+        self.assertNotIn('epoch', rows[-1])
+
+    def test_an_epoch_that_cannot_move_stops_the_restore_before_it_starts(self):
+        code, order, calls, rows = self.restore(Store(fail=True))
+        self.assertIsInstance(code, pr.Refused)
+        self.assertIn('epoch could not be moved', str(code))
+        self.assertEqual((order, calls, rows), ([], [], []), 'nothing replaced, stopped or disabled')
+
+
+class AgeKeygenTests(unittest.TestCase):
+    def test_classic_command_for_current_and_older_help(self):
+        executable = '/usr/bin/age-keygen'
+        env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+        for option, flags in ((b'    -pq=false   Generate a classic key\n', ['-pq=false']),
+                              (b'    -pq         Generate a post-quantum key\n', ['-pq=false']),
+                              (b'    -o OUTPUT   Write to a file\n', [])):
+            with self.subTest(option=option):
+                with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [executable, '--help'], 0, stdout=b'Options:\n' + option)) as run:
+                    self.assertEqual(hp.classic_age_keygen(executable, env=env), [executable, *flags])
+                self.assertEqual(run.call_args.args[0], [executable, '--help'])
+                self.assertEqual(run.call_args.kwargs['env'], env)
+
+
+@unittest.skipUnless(shutil.which('age-keygen'), 'age-keygen is needed for the transport key')
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.state = pathlib.Path(self.t.name) / 'state'
+        self.state.mkdir(mode=0o700)
+        self.stack = contextlib.ExitStack()
+        self.stack.enter_context(patch.object(hp, 'STATE', self.state))
+
+    def tearDown(self):
+        self.stack.close()
+        self.t.cleanup()
+
+    def prepare(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pr.import_prepare('f' * 40), 0)
+        return out.getvalue()
+
+    def test_only_the_recipient_is_shown_and_the_key_is_root_only(self):
+        out = self.prepare()
+        key = pr.transport()
+        self.assertRegex(key['recipient'], hp.AGE_RECIPIENT)
+        self.assertIn(key['recipient'], out)
+        self.assertIn('-Revision ' + 'f' * 40, out)
+        self.assertNotIn('AGE-SECRET-KEY', out)
+        self.assertTrue(key['identity'].startswith('AGE-SECRET-KEY-'))
+        folder = pr.transport_dir()
+        for path, mode in ((folder, 0o700), (folder / 'transport.key', 0o600), (folder / 'transport.json', 0o600)):
+            info = os.lstat(path)
+            self.assertEqual((stat.S_IMODE(info.st_mode), info.st_uid), (mode, os.geteuid()), path)
+
+    def test_a_new_key_replaces_the_old_one(self):
+        self.prepare()
+        first = pr.transport()
+        out = self.prepare()
+        self.assertIn('Destroyed the earlier transport key', out)
+        self.assertNotEqual(pr.transport()['recipient'], first['recipient'])
+
+    def test_an_expired_or_malformed_key_is_destroyed_never_used(self):
+        for name, edit in (('expired', lambda meta: dict(meta, created=meta['created'] - pr.TRANSPORT_TTL - 60)),
+                           ('from the future', lambda meta: dict(meta, created=meta['created'] + 3600)),
+                           ('malformed', lambda meta: dict(meta, recipient='age1nope'))):
+            with self.subTest(name):
+                self.prepare()
+                record = pr.transport_dir() / 'transport.json'
+                record.write_text(json.dumps(edit(json.loads(record.read_text()))))
+                with self.assertRaisesRegex(pr.Refused, 'is destroyed'):
+                    pr.transport()
+                self.assertEqual(sorted(os.listdir(pr.transport_dir())), [])
+
+    def test_nothing_prepared_says_what_to_run(self):
+        with self.assertRaisesRegex(pr.Refused, 'restore --import-prepare'):
+            pr.transport()
+
+    def test_a_linked_folder_is_refused(self):
+        elsewhere = pathlib.Path(self.t.name) / 'elsewhere'
+        elsewhere.mkdir()
+        pr.transport_dir().symlink_to(elsewhere)
+        with self.assertRaisesRegex(pr.Refused, 'not a folder owned by this account'):
+            self.prepare()
+        self.assertEqual(os.listdir(elsewhere), [])
+
+
+def export_doc(files, recipient='age1' + 'q' * 58, revision='a' * 40, manifest_sha256='b' * 64):
+    return {'kind': pr.EXPORT_KIND, 'schema': 1, 'repo': 'j3w1/private-state', 'revision': revision,
+            'recipient': recipient, 'manifest_sha256': manifest_sha256, 'files': files,
+            'exported_at': '2026-10-03T10:00:00.0000000Z'}
+
+
+class ExportFolderTests(unittest.TestCase):
+    """What root reads from the owner's export folder, and how."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        base = pathlib.Path(self.t.name)
+        self.folder, self.clone = base / 'export', base / 'clone'
+        (self.folder / 'payload').mkdir(parents=True)
+        (self.clone / 'payload').mkdir(parents=True)
+        self.data = {'payload/db-state.db.tar.zst.age': b'ciphertext one', 'payload/sessions.tar.zst.age': b'ciphertext two'}
+        for rel, data in self.data.items():
+            (self.folder / rel).write_bytes(data)
+            (self.clone / rel).write_text('version https://git-lfs.github.com/spec/v1\n')
+        self.manifest = {'components': {'db-state.db': {'file': 'payload/db-state.db.tar.zst.age'},
+                                        'sessions': {'file': 'payload/sessions.tar.zst.age'}}}
+        self.files = {rel: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for rel, d in self.data.items()}
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def write(self, doc):
+        text = json.dumps(doc, indent=2).replace('\n', '\r\n')       # PowerShell writes CRLF
+        (self.folder / pr.EXPORT).write_text(text)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_a_good_export_is_read_with_the_digest_the_owner_compares(self):
+        want = self.write(export_doc(self.files))
+        doc, got = pr.read_export(self.folder)
+        self.assertEqual((got, doc['revision']), (want, 'a' * 40))
+
+    def test_anything_else_is_refused(self):
+        for name, doc in (('another kind', dict(export_doc(self.files), kind='x')),
+                          ('a short revision', export_doc(self.files, revision='abc')),
+                          ('a bad recipient', export_doc(self.files, recipient='age1x')),
+                          ('another repository', dict(export_doc(self.files), repo='someone/else')),
+                          ('a path outside payload', export_doc({'../x.tar.zst.age': self.files['payload/sessions.tar.zst.age']})),
+                          ('no files', export_doc({})),
+                          ('a size as text', export_doc({'payload/sessions.tar.zst.age': {'sha256': 'c' * 64, 'bytes': '14'}}))):
+            with self.subTest(name):
+                self.write(doc)
+                with self.assertRaisesRegex(pr.Refused, 'not an export'):
+                    pr.read_export(self.folder)
+
+    def test_links_are_never_followed(self):
+        target = pathlib.Path(self.t.name) / 'real.json'
+        target.write_text(json.dumps(export_doc(self.files)))
+        (self.folder / pr.EXPORT).symlink_to(target)
+        with self.assertRaisesRegex(pr.Refused, 'a link is never followed'):
+            pr.read_export(self.folder)
+        linked = pathlib.Path(self.t.name) / 'linked'
+        linked.symlink_to(self.folder)
+        with self.assertRaisesRegex(pr.Refused, 'is not a folder'):
+            pr.read_export(linked)
+
+    def test_each_component_is_copied_at_its_recorded_digest(self):
+        pr.stage_import(self.folder, export_doc(self.files), self.clone, self.manifest)
+        for rel, data in self.data.items():
+            self.assertEqual((self.clone / rel).read_bytes(), data)
+            self.assertEqual(stat.S_IMODE((self.clone / rel).stat().st_mode), 0o644, 'readable by the ce-hermes unit')
+
+    def test_a_component_that_differs_is_refused_and_nothing_half_copied_stays(self):
+        for name, edit in (('other bytes', lambda: (self.folder / 'payload/sessions.tar.zst.age').write_bytes(b'ciphertext 2wo')),
+                           ('more bytes', lambda: (self.folder / 'payload/sessions.tar.zst.age').write_bytes(b'ciphertext two!')),
+                           ('a link', lambda: ((self.folder / 'payload/sessions.tar.zst.age').unlink(),
+                                               (self.folder / 'payload/sessions.tar.zst.age').symlink_to(
+                                                   self.folder / 'payload/db-state.db.tar.zst.age')))):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                edit()
+                with self.assertRaises(pr.Refused):
+                    pr.stage_import(self.folder, export_doc(self.files), self.clone, self.manifest)
+                self.assertEqual([p.name for p in (self.clone / 'payload').iterdir() if p.name.startswith('.')], [])
+
+    def test_the_components_must_be_exactly_the_revisions(self):
+        extra = dict(self.files, **{'payload/extra.tar.zst.age': self.files['payload/sessions.tar.zst.age']})
+        missing = {k: v for k, v in self.files.items() if 'sessions' not in k}
+        for files in (extra, missing):
+            with self.subTest(len(files)), self.assertRaisesRegex(pr.Refused, 'exactly the components'):
+                pr.stage_import(self.folder, export_doc(files), self.clone, self.manifest)
+
+
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the import tests')
+class ImportTests(RecoveryRepoCase):
+    """The whole §0.7 path on fixtures: preserve to the owner's recipient, the owner's export
+    re-encrypted to the transport key (what Export-HermesRestore.ps1 does on laptop-1), and the import
+    into an isolated scratch home. The ce-hermes units run in-process; the live home is never
+    touched."""
+
+    def setUp(self):
+        super().setUp()
+        import ce_hermes_update as upd
+        e = self.stack.enter_context
+        e(patch.object(hp, 'STATE', self.base / 'state'))
+        e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))          # any file: the fixture uses file://
+        e(patch.object(hp, 'read_settings', side_effect=lambda: self.settings))
+        e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
+        e(patch.object(upd, 'as_hermes', side_effect=self.unit))
+        e(patch.object(pr, 'admin_store', return_value=NoAdmin()))
+        self.units = []
+        self.revision = self.published()
+        self.live = self.tree(self.home)
+
+    def tree(self, root):
+        return {rel: digest(p) for p, rel in st.walk(root) if p.is_file() and not p.is_symlink()}
+
+    def unit(self, argv, *, env=None, props=None, stdin=None, **kw):
+        """A ce-hermes unit, in-process: the state program sees the home the unit's environment names."""
+        self.units.append({'argv': [str(a) for a in argv], 'env': env, 'props': props})
+        if str(argv[0]) == '/usr/bin/du':
+            return 1, '', ''
+        home = pathlib.Path(env['CE_HERMES_SOURCE']) if env and 'CE_HERMES_SOURCE' in env else self.base / 'no-home-here'
+        out = io.StringIO()
+        with patch.object(st, 'HERMES_HOME', home), patch('sys.stdin', io.StringIO(stdin or '')), \
+             contextlib.redirect_stdout(out):
+            rc = st.main([str(a) for a in argv[3:]])
+        return rc, out.getvalue(), ''
+
+    def prepare(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            pr.import_prepare(self.revision)
+        return pr.transport()['recipient']
+
+    def workstation_probe(self, recipient, folder=None, tamper=None):
+        """What Export-HermesRestore.ps1 writes: every component decrypted with the owner's identity
+        and re-encrypted to the transport recipient, plus EXPORT.json."""
+        folder = folder or self.base / ('export-' + os.urandom(3).hex())
+        manifest_bytes = subprocess.run(['git', '--git-dir', str(self.bare), 'show', self.revision + ':manifest.json'],
+                                        capture_output=True, check=True).stdout
+        manifest = json.loads(manifest_bytes)
+        files = {}
+        for name, c in sorted(manifest['components'].items()):
+            pointer = self.remote('show', self.revision + ':' + c['file'])
+            oid = pointer.split('sha256:')[1].split()[0]
+            blob = (self.bare / 'lfs/objects' / oid[:2] / oid[2:4] / oid).read_bytes()
+            plain = subprocess.run(['age', '-d', '-i', str(self.base / 'owner.key')], input=blob, capture_output=True,
+                                   check=True).stdout
+            if tamper and name == tamper:
+                plain = subprocess.run(['zstd', '-q', '-c'], input=st.tar_bytes([('sessions/saved/a.json', self.home / 'SOUL.md')]),
+                                       capture_output=True, check=True).stdout
+            out = folder / c['file']
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(subprocess.run(['age', '-r', recipient], input=plain, capture_output=True, check=True).stdout)
+            files[c['file']] = {'sha256': digest(out), 'bytes': out.stat().st_size}
+        doc = export_doc(files, recipient=recipient, revision=self.revision,
+                         manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest())
+        (folder / pr.EXPORT).write_text(json.dumps(doc, indent=2))
+        return folder
+
+    def run_import(self, folder, target='scratch', apply=True, **kw):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = pr.restore_import(folder, target, apply, **kw)
+        return code, out.getvalue()
+
+    def scratch_home(self):
+        homes = list(pr.scratch_root().glob('*/home'))
+        self.assertEqual(len(homes), 1)
+        return homes[0]
+
+    def test_the_preview_proves_everything_and_changes_nothing(self):
+        folder = self.workstation_probe(self.prepare())
+        code, out = self.run_import(folder, apply=False)
+        self.assertEqual(code, 0)
+        self.assertIn('Export SHA-256       ' + digest(folder / pr.EXPORT), out)
+        self.assertIn('Search and lineage   5 of 5 sampled messages found by search', out)
+        self.assertIn('lineage intact (depth 3)', out)
+        self.assertNotIn('AGE-SECRET-KEY', out)
+        self.assertTrue(pr.transport(), 'a preview keeps the transport key')
+        self.assertFalse(pr.scratch_root().exists())
+        self.assertEqual(self.tree(self.home), self.live)
+
+    def test_an_import_into_scratch_is_proven_there_and_touches_nothing_live(self):
+        folder = self.workstation_probe(self.prepare())
+        code, out = self.run_import(folder)
+        self.assertEqual(code, 0)
+        scratch = self.scratch_home()
+        self.assertEqual((scratch / 'SOUL.md').read_text(), (self.home / 'SOUL.md').read_text())
+        self.assertEqual((scratch / 'memories/MEMORY.md').read_text(), (self.home / 'memories/MEMORY.md').read_text())
+        self.assertEqual(st.search_probe(scratch / 'state.db'), st.search_probe(self.home / 'state.db'),
+                         'old sessions, their lineage and search came back')
+        self.assertEqual((scratch / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
+        self.assertEqual(json.loads((scratch / 'cron/restored-inert/1/jobs.json').read_text()), JOBS)
+        self.assertIn('Kept as data only    2 cron job(s) and the cron delivery queue', out)
+        self.assertIn('The live home and Hermes were not touched', out)
+        self.assertEqual(self.tree(self.home), self.live, 'the live home is untouched')
+        with self.assertRaisesRegex(pr.Refused, 'No transport key'):
+            pr.transport()
+        self.assertNotIn('AGE-SECRET-KEY', out)
+        row = self.records()[-1]
+        self.assertEqual((row['kind'], row['target'], row['result'], row['commit']), ('import', 'scratch', 'imported',
+                                                                                       self.revision))
+        for unit in self.units:
+            self.assertIn('PrivateNetwork=yes', unit['props'])
+            self.assertNotIn('BindPaths=' + str(hp.HOME), unit['props'], 'no unit sees the live home')
+            self.assertFalse([p for p in unit['props'] if str(hp.HERMES_HOME) in p])
+
+    def test_a_second_scratch_import_replaces_the_first_and_says_so(self):
+        self.run_import(self.workstation_probe(self.prepare()))
+        first = self.scratch_home()
+        code, out = self.run_import(self.workstation_probe(self.prepare()))
+        self.assertEqual(code, 0)
+        self.assertIn('Removed the earlier scratch import ' + str(first.parent), out)
+        self.assertNotEqual(self.scratch_home(), first)
+
+    def test_an_export_for_another_key_is_refused_before_anything_decrypts(self):
+        folder = self.workstation_probe(keypair(self.base, 'stranger.key')[1])
+        self.prepare()
+        with self.assertRaisesRegex(pr.Refused, 'another transport recipient'):
+            self.run_import(folder)
+        self.assertEqual(self.units, [])
+        self.assertTrue(pr.transport(), 'an unused key is kept')
+
+    def test_a_tampered_component_fails_validation_and_the_used_key_is_destroyed(self):
+        folder = self.workstation_probe(self.prepare(), tamper='sessions')
+        with self.assertRaisesRegex(pr.Refused, 'did not decrypt and validate: .*Component sessions does not hold'):
+            self.run_import(folder)
+        with self.assertRaisesRegex(pr.Refused, 'No transport key'):
+            pr.transport()
+        self.assertFalse(pr.scratch_root().exists())
+
+    def test_an_export_of_another_manifest_or_revision_is_refused(self):
+        folder = self.workstation_probe(self.prepare())
+        doc = json.loads((folder / pr.EXPORT).read_text())
+        with self.assertRaisesRegex(pr.Refused, 'not ' + 'c' * 12):
+            self.run_import(folder, revision='c' * 40)
+        (folder / pr.EXPORT).write_text(json.dumps(dict(doc, manifest_sha256='d' * 64)))
+        with self.assertRaisesRegex(pr.Refused, 'another manifest'):
+            self.run_import(folder)
+
+    def test_the_live_target_is_the_ordinary_restore_apply(self):
+        folder = self.workstation_probe(self.prepare())
+        identity = pr.transport()['identity']
+        seen = []
+        import ce_manage
+        with patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
+             patch.object(pr, 'restore_apply', side_effect=lambda clone, ident, props, rev: seen.append(
+                 (ident == identity, (clone / 'manifest.json').is_file(), props, rev)) or 0):
+            code, _ = self.run_import(folder, target='live')
+        self.assertEqual(code, 0)
+        self.assertEqual(seen[0], 'RESTORE-HERMES')
+        self.assertEqual(seen[1][0:2], (True, True))
+        self.assertIn('PrivateNetwork=yes', seen[1][2])
+        self.assertEqual(seen[1][3], self.revision)
+        with self.assertRaisesRegex(pr.Refused, 'No transport key'):
+            pr.transport()
+
+    def test_restore_without_an_import_never_asks_for_the_identity_or_fetches_lfs(self):
+        seen = []
+        real = pr.git
+
+        def git(repo, cwd, *args, **kw):
+            seen.append(args[:2])
+            return real(repo, cwd, *args, **kw)
+        with patch.object(pr, 'git', side_effect=git), patch('getpass.getpass', side_effect=AssertionError('prompted')), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pr.restore_main(self.revision, False), 0)
+            with self.assertRaisesRegex(pr.Refused, 'needs the owner-side export'):
+                pr.restore_main(self.revision, True)
+        self.assertNotIn(('lfs', 'fetch'), seen)
+        self.assertIn('Export-HermesRestore.ps1 -Revision ' + self.revision, out.getvalue())
+        self.assertEqual(list((hp.PRESERVE / 'restore').iterdir()), [], 'the fetched clone is removed')
+
+
+class ParserTests(unittest.TestCase):
+    """The restore options, against ce_hermes's own parser with the requested two-line hookup."""
+
+    def parse(self, *words):
+        import argparse
+        import ce_hermes
+        from ce_core import take_apply
+        argv, do_apply = take_apply(list(words))
+        ap = ce_hermes.parser()
+        with contextlib.suppress(argparse.ArgumentError):
+            pr.restore_options(ap)          # until ce_hermes.parser() makes this call itself
+        return ap.parse_args(argv), do_apply
+
+    def dispatch(self, *words):
+        a, do_apply = self.parse(*words)
+        calls = []
+        with patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
+             patch.object(pr, 'restore_import', side_effect=lambda *x: calls.append(('import',) + x) or 0), \
+             patch.object(pr, 'restore_main', side_effect=lambda *x: calls.append(('main',) + x) or 0):
+            pr.restore_dispatch(a, do_apply)
+        return calls
+
+    def test_each_form_reaches_its_step(self):
+        self.assertEqual(self.dispatch('restore', '--import-prepare'), ['prepare'])
+        self.assertEqual(self.dispatch('restore', '--import', '/home/j3w1/hermes-export', '--target', 'scratch', 'apply'),
+                         [('import', '/home/j3w1/hermes-export', 'scratch', True, None)])
+        self.assertEqual(self.dispatch('restore', 'a' * 40, '--import', '/x', '--target', 'live'),
+                         [('import', '/x', 'live', False, 'a' * 40)])
+        self.assertEqual(self.dispatch('restore', 'a' * 40), [('main', 'a' * 40, False)])
+
+    def test_mixed_or_missing_options_are_refused_by_name(self):
+        for words, reason in ((('restore', '--import', '/x'), '--import needs --target'),
+                              (('restore', '--target', 'scratch'), '--target belongs to --import'),
+                              (('restore', '--import-prepare', 'a' * 40), '--import-prepare takes no REVISION'),
+                              (('restore', '--import-prepare', '--import', '/x'), '--import-prepare takes no'),
+                              (('restore',), 'needs the REVISION')):
+            with self.subTest(words), self.assertRaisesRegex(pr.Refused, reason):
+                self.dispatch(*words)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse('restore', '--import', '/x', '--target', 'elsewhere')
+
+
+class ExportScriptTests(unittest.TestCase):
+    """machines/windows/Export-HermesRestore.ps1 cannot run here (no pwsh); its contract with dev is checked
+    from the text: what it writes is what read_export accepts, and the plaintext never reaches disk."""
+
+    script = (ROOT / 'machines/windows/Export-HermesRestore.ps1').read_text()
+
+    def test_it_writes_what_dev_reads(self):
+        for field in ("kind='" + pr.EXPORT_KIND + "'", 'schema=1', 'repo=$Repository', 'revision=$Revision',
+                      'recipient=$Recipient', 'manifest_sha256=$ManifestSha', 'files=$Files', 'sha256=', 'bytes='):
+            self.assertIn(field, self.script)
+        self.assertIn("'^payload/[A-Za-z0-9._-]+\\.tar\\.zst\\.age$'", self.script)
+        self.assertEqual(pr.COMPONENT_FILE.pattern, r'payload/[A-Za-z0-9._-]+\.tar\.zst\.age\Z')
+        self.assertIn("'^" + hp.AGE_RECIPIENT.pattern.replace('\\Z', '$') + "'", self.script, 'the same recipient rule')
+
+    def test_plan_by_default_and_the_plaintext_stays_in_a_pipe(self):
+        self.assertIn('#requires -Version 7.2', self.script)
+        self.assertLess(self.script.index("if (-not $Apply) {Write-Host 'No changes made."), self.script.index('Invoke-Git @('))
+        self.assertIn('$D.StandardOutput.BaseStream.CopyTo($E.StandardInput.BaseStream)', self.script)
+        for forbidden in ('Out-File', 'Set-Content', '--decrypt --output', 'Get-Content -LiteralPath $Identity',
+                          'Get-Content $Identity'):
+            self.assertNotIn(forbidden, self.script)
+
+    def test_it_exports_only_the_published_objects_from_a_fresh_clone(self):
+        self.assertIn("'clone','-q','--no-checkout','--config','core.autocrlf=false'", self.script)
+        self.assertIn("if ($Fetched -cne $Oid) {throw", self.script)
+        self.assertIn("if ($Head -cne $Revision)", self.script)
+        self.assertIn('EXPORT SHA-256: $Digest', self.script)
+        self.assertIn('Remove-Item -LiteralPath $Work -Recurse -Force', self.script)
+        self.assertIn('throw "Refusing reparse point: $Path"', self.script)
+
+    def test_every_native_call_checks_its_exit_status(self):
+        self.assertIn('if ($LASTEXITCODE -ne 0) {throw "git $($Arguments[0]) failed', self.script)
+        self.assertIn('if ($D.ExitCode -ne 0)', self.script)
+        self.assertIn('if ($E.ExitCode -ne 0)', self.script)
+
+
+if __name__ == '__main__':
+    unittest.main()

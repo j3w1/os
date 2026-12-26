@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "command": "auth check",
+  "kit_version": "2.30.0",
+  "host": "forge",
+  "generated_at": "2026-10-03T09:30:00-0500",
+  "status": "warn",
+  "exit_code": 1,
+  "data": {
+    "schema": "ce-auth-check/v1",
+    "providers": [
+      {
+        "id": "github",
+        "title": "GitHub",
+        "applicability": "required",
+        "applicable": true,
+        "required": true,
+        "state": "AUTHENTICATED",
+        "healthy": true,
+        "verifiable": true,
+        "identity": "j3w1",
+        "expected_identity": "j3w1",
+        "method": "device OAuth",
+        "source": "~/.config/gh/hosts.yml",
+        "detail": "Logged in to github.com; Git credential helper configured.",
+        "next": "",
+        "repair": {
+          "kind": "device_oauth",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": true,
+          "note": "Enter the one-time code at github.com/login/device on laptop-1."
+        },
+        "billing_note": ""
+      },
+      {
+        "id": "codex",
+        "title": "Codex",
+        "applicability": "required",
+        "applicable": true,
+        "required": true,
+        "state": "AUTHENTICATED",
+        "healthy": true,
+        "verifiable": true,
+        "identity": "",
+        "expected_identity": "",
+        "method": "device OAuth",
+        "source": "~/.local/state/codex/auth.json",
+        "detail": "Logged in using ChatGPT.",
+        "next": "",
+        "repair": {
+          "kind": "device_oauth",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": true,
+          "note": "Approve the device code on laptop-1. No API-key fallback."
+        },
+        "billing_note": "ChatGPT subscription login; an API key would change billing."
+      },
+      {
+        "id": "vercel",
+        "title": "Vercel",
+        "applicability": "required",
+        "applicable": true,
+        "required": true,
+        "state": "REAUTH_REQUIRED",
+        "healthy": false,
+        "verifiable": true,
+        "identity": "",
+        "expected_identity": "",
+        "method": "device OAuth",
+        "source": "",
+        "detail": "The Vercel session has expired.",
+        "next": "omctl auth heal apply",
+        "repair": {
+          "kind": "device_oauth",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": true,
+          "note": "Approve the device code on laptop-1. Never a token on the command line."
+        },
+        "billing_note": ""
+      },
+      {
+        "id": "doctl",
+        "title": "DigitalOcean",
+        "applicability": "required",
+        "applicable": true,
+        "required": true,
+        "state": "AUTHENTICATED",
+        "healthy": true,
+        "verifiable": true,
+        "identity": "example",
+        "expected_identity": "example",
+        "method": "API token",
+        "source": "context example",
+        "detail": "Account active.",
+        "next": "",
+        "repair": {
+          "kind": "token_prompt",
+          "needs_tty": true,
+          "needs_secret": true,
+          "device_flow": false,
+          "note": "Paste the DigitalOcean token at doctl's hidden prompt."
+        },
+        "billing_note": ""
+      },
+      {
+        "id": "neon-account",
+        "title": "Neon account",
+        "applicability": "required",
+        "applicable": true,
+        "required": true,
+        "state": "AUTHENTICATED",
+        "healthy": true,
+        "verifiable": true,
+        "identity": "",
+        "expected_identity": "",
+        "method": "API key",
+        "source": "~/.config/neon/account.env",
+        "detail": "Account key accepted.",
+        "next": "",
+        "repair": {
+          "kind": "api_key_prompt",
+          "needs_tty": true,
+          "needs_secret": true,
+          "device_flow": false,
+          "note": "Account-wide key from the Neon Console; never `neon auth`."
+        },
+        "billing_note": ""
+      },
+      {
+        "id": "neon-org",
+        "title": "Neon org",
+        "applicability": "optional",
+        "applicable": true,
+        "required": false,
+        "state": "UNREACHABLE",
+        "healthy": false,
+        "verifiable": true,
+        "identity": "",
+        "expected_identity": "",
+        "method": "API key",
+        "source": "~/.config/neon/org-main.env",
+        "detail": "console.neon.tech did not answer within 20 s.",
+        "next": "",
+        "repair": {
+          "kind": "api_key_prompt",
+          "needs_tty": true,
+          "needs_secret": true,
+          "device_flow": false,
+          "note": "Organization key; tested with an org-scoped read, never `me`."
+        },
+        "billing_note": ""
+      },
+      {
+        "id": "claude",
+        "title": "Claude",
+        "applicability": "optional",
+        "applicable": true,
+        "required": false,
+        "state": "AUTHENTICATED",
+        "healthy": true,
+        "verifiable": true,
+        "identity": "",
+        "expected_identity": "",
+        "method": "account OAuth",
+        "source": "~/.local/state/claude/.credentials.json",
+        "detail": "Subscription login.",
+        "next": "",
+        "repair": {
+          "kind": "oob_oauth",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": true,
+          "note": "Open the printed URL on laptop-1 and paste the code back. Never ANTHROPIC_API_KEY."
+        },
+        "billing_note": "Subscription login; an API key would switch to usage billing."
+      },
+      {
+        "id": "junie",
+        "title": "Junie",
+        "applicability": "optional",
+        "applicable": true,
+        "required": false,
+        "state": "BLOCKED",
+        "healthy": false,
+        "verifiable": false,
+        "identity": "",
+        "expected_identity": "",
+        "method": "selected mode",
+        "source": "account mode",
+        "detail": "No headless JetBrains account login; token mode not selected.",
+        "next": "See docs/agents/PROVIDERS.md#junie",
+        "repair": {
+          "kind": "owner_procedure",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": false,
+          "note": "JetBrains account login has no headless flow; a token mode must be selected explicitly."
+        },
+        "billing_note": "JUNIE_API_KEY or BYOK is usage-billed; never substituted silently."
+      },
+      {
+        "id": "agy",
+        "title": "Antigravity",
+        "applicability": "optional",
+        "applicable": true,
+        "required": false,
+        "state": "NOT_TESTED",
+        "healthy": false,
+        "verifiable": false,
+        "identity": "",
+        "expected_identity": "",
+        "method": "Google account",
+        "source": "",
+        "detail": "Antigravity CLI has no status command without a model session; sign in interactively by running agy in an owner SSH or Orca terminal.",
+        "next": "Not verifiable without a model session; nothing to do unless the tool itself reports an authentication error.",
+        "repair": {
+          "kind": "owner_procedure",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": false,
+          "note": "Sign in interactively by running agy in an owner SSH or Orca terminal."
+        },
+        "billing_note": "Google account login; GEMINI_API_KEY is usage-billed and never substituted silently."
+      },
+      {
+        "id": "hermes-codex",
+        "title": "Hermes Codex",
+        "applicability": "conditional",
+        "applicable": true,
+        "required": false,
+        "state": "NOT_TESTED",
+        "healthy": false,
+        "verifiable": false,
+        "identity": "",
+        "expected_identity": "",
+        "method": "device OAuth",
+        "source": "",
+        "detail": "Credential present; a live check would pause the Hermes gateway.",
+        "next": "",
+        "repair": {
+          "kind": "device_oauth",
+          "needs_tty": true,
+          "needs_secret": false,
+          "device_flow": true,
+          "note": "OM Hermes's own Codex account; pauses the Hermes gateway while it runs."
+        },
+        "billing_note": ""
+      }
+    ],
+    "summary": {
+      "applicable": 10,
+      "healthy": 5,
+      "unhealthy": [
+        "vercel",
+        "neon-org",
+        "junie",
+        "hermes-codex"
+      ],
+      "required_unhealthy": [
+        "vercel"
+      ],
+      "repairable": [
+        "vercel"
+      ]
+    }
+  }
+}

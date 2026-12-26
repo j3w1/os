@@ -1,0 +1,620 @@
+{
+  "version": "v3.2.14",
+  "reportAudit": {
+    "claimedTotal": 73,
+    "claimedByKind": {
+      "helper_arg": 49,
+      "checker_form": 1,
+      "runtime_state": 23
+    },
+    "uniqueTotal": 69,
+    "uniqueByKind": {
+      "helper_arg": 47,
+      "checker_form": 1,
+      "runtime_state": 21
+    },
+    "duplicateCssOccurrences": [
+      {
+        "selector": ".tline-i > .lrow-wrap > .lrow",
+        "kind": "helper_arg",
+        "occurrences": 2,
+        "note": "Base rule plus @container vp (max-width: 599px)"
+      },
+      {
+        "selector": ".tline-i > .lrow-wrap > .lrow-act",
+        "kind": "helper_arg",
+        "occurrences": 2,
+        "note": "Base rule plus @container vp (max-width: 599px)"
+      },
+      {
+        "selector": ".am-log-row.is-new::after",
+        "kind": "runtime_state",
+        "occurrences": 2,
+        "note": "Base rule plus @media (prefers-reduced-motion: reduce)"
+      },
+      {
+        "selector": ".am3-n.is-hit::after",
+        "kind": "runtime_state",
+        "occurrences": 2,
+        "note": "Base rule plus @media (prefers-reduced-motion: reduce)"
+      }
+    ],
+    "extraDomStateSelectors": [
+      {
+        "selector": ".cbx input:disabled",
+        "stateId": "cbx-disabled",
+        "note": "Real :disabled checkbox state not drawn in deck frames; covered directly so :disabled is never stripped"
+      },
+      {
+        "selector": ".cbx input:disabled + span",
+        "stateId": "cbx-disabled",
+        "note": "Real :disabled checkbox label state not drawn in deck frames; covered directly so :disabled is never stripped"
+      }
+    ],
+    "universalPseudoSelectors": [
+      "::before",
+      "::after",
+      ":focus-visible"
+    ]
+  },
+  "expectedCssCounts": {
+    "styleRules": 1751,
+    "selectorInstances": 1932,
+    "uniqueSelectors": 1691
+  },
+  "cssCountNote": "Static count of exported ce-ui.css, excluding keyframes and Firefox-only selectors. Removed .msg-grp.me .msg-sub and .msg-grp.them.k-trouble .msg once each.",
+  "kept": [
+    {
+      "selector": ".am-log-row .lk.k-escalation",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-log-escalation",
+      "mechanism": "helper_call",
+      "source": "Session log row formatted for an escalation event with CEUI.esc/CEUI.plat"
+    },
+    {
+      "selector": ".am3-n .r3 .rk",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-route-marks",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(..., { detail: 3 }) with a fallback worker node (fb + req)"
+    },
+    {
+      "selector": ".am3-n.hub .hs .rk",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-route-marks",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(...) with silent/fallback metadata on data.director"
+    },
+    {
+      "selector": ".am3-pill.k-FAIL",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-fail",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'FAIL', text: 'FAIL' })"
+    },
+    {
+      "selector": ".am3-pill.k-escalation",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-escalation",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'escalation', text: 'escalation' })"
+    },
+    {
+      "selector": ".am3-pill.k-mail",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-mail-done",
+      "mechanism": "engine_call",
+      "source": "am.pill(to, 'mail', 'mail', 0, from)"
+    },
+    {
+      "selector": ".am3-pill.k-question",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-question",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'question', text: 'question' })"
+    },
+    {
+      "selector": ".am3-pill.k-worker_done",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-mail-done",
+      "mechanism": "engine_call",
+      "source": "am.pill(to, 'worker_done', 'worker_done', 0, from)"
+    },
+    {
+      "selector": ".am3-rl .f",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-zone-counts",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(...) with a failed agent in an unheaded zone (analysts)"
+    },
+    {
+      "selector": ".am3-rl .r",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-zone-counts",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(...) with a review agent in an unheaded zone (analysts)"
+    },
+    {
+      "selector": ".am3-sig .k-FAIL",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-fail",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'FAIL', text: 'FAIL' })"
+    },
+    {
+      "selector": ".am3-sig .k-escalation",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-escalation",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'escalation', text: 'escalation' })"
+    },
+    {
+      "selector": ".am3-sig .k-question",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "am-signals-question",
+      "mechanism": "engine_call",
+      "source": "am.freeze({ from, to, kind: 'question', text: 'question' })"
+    },
+    {
+      "selector": ".badge.p-info",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "badge-tones",
+      "mechanism": "helper_call",
+      "source": "CEUI.badge('info', 'not merged')"
+    },
+    {
+      "selector": ".badge.p-working",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "badge-tones",
+      "mechanism": "helper_call",
+      "source": "CEUI.badge('working', 'working')"
+    },
+    {
+      "selector": ".ch-sw.k-neutral",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 'other', n: 1 }] })"
+    },
+    {
+      "selector": ".ch-sw.s3",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "barchart-s3-s4",
+      "mechanism": "helper_call",
+      "source": "CEUI.barChart({ series: [..., { name: 'S3', cls: 's3' }] })"
+    },
+    {
+      "selector": ".ch-sw.s4",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "barchart-s3-s4",
+      "mechanism": "helper_call",
+      "source": "CEUI.barChart({ series: [..., { name: 'S4', cls: 's4' }] })"
+    },
+    {
+      "selector": ".cnt-updated",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "wbtabs-hi-steps",
+      "mechanism": "helper_call",
+      "source": "CEUI.wbTabs('work', { steps: 3, hiSteps: true })"
+    },
+    {
+      "selector": ".doc-ed.is-near .doc-cnt",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "doc-editor-near",
+      "mechanism": "helper_call",
+      "source": "CEUI.docEditor({ id: 'kept-doc-near', label: 'Near', value: '123456789', max: 10 })"
+    },
+    {
+      "selector": ".fbar-seg.s3",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "barchart-s3-s4",
+      "mechanism": "helper_call",
+      "source": "CEUI.barChart({ series: [..., { name: 'S3', cls: 's3' }] })"
+    },
+    {
+      "selector": ".fbar-seg.s4",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "barchart-s3-s4",
+      "mechanism": "helper_call",
+      "source": "CEUI.barChart({ series: [..., { name: 'S4', cls: 's4' }] })"
+    },
+    {
+      "selector": ".lrow[aria-disabled=\"true\"]",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "lrow-disabled-money",
+      "mechanism": "helper_call",
+      "source": "CEUI.listRow({ href: '/steps/1', title: 'Archived', disabled: true, end: CEUI.raw(CEUI.money(120)) })"
+    },
+    {
+      "selector": ".lrow[aria-disabled=\"true\"] *",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "lrow-disabled-money",
+      "mechanism": "helper_call",
+      "source": "CEUI.listRow({ href: '/steps/1', title: 'Archived', disabled: true, end: CEUI.raw(CEUI.money(120)) })"
+    },
+    {
+      "selector": ".lrow[aria-disabled=\"true\"] .money",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "lrow-disabled-money",
+      "mechanism": "helper_call",
+      "source": "CEUI.listRow({ href: '/steps/1', title: 'Archived', disabled: true, end: CEUI.raw(CEUI.money(120)) })"
+    },
+    {
+      "selector": ".lrow[aria-disabled=\"true\"] .money .money-n",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "lrow-disabled-money",
+      "mechanism": "helper_call",
+      "source": "CEUI.listRow({ href: '/steps/1', title: 'Archived', disabled: true, end: CEUI.raw(CEUI.money(120)) })"
+    },
+    {
+      "selector": ".sbar-seg.k-danger",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 'failed', n: 1, tone: 'danger' }, ...] })"
+    },
+    {
+      "selector": ".sbar-seg.k-info",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 'info', n: 1, tone: 'info' }, ...] })"
+    },
+    {
+      "selector": ".sbar-seg.k-warn",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 'warn', n: 1, tone: 'warn' }, ...] })"
+    },
+    {
+      "selector": ".sbar-seg.s3",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 's3', n: 1, series: 's3' }, ...] })"
+    },
+    {
+      "selector": ".sbar-seg.s4",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "stackbar-tones-series",
+      "mechanism": "helper_call",
+      "source": "CEUI.stackBar({ parts: [{ name: 's4', n: 1, series: 's4' }, ...] })"
+    },
+    {
+      "selector": ".thumb.is-active",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "thumb-variants",
+      "mechanism": "helper_call",
+      "source": "CEUI.thumb({ src, alt, state: 'active' })"
+    },
+    {
+      "selector": ".thumb.is-active .thumb-z",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "thumb-variants",
+      "mechanism": "helper_call",
+      "source": "CEUI.thumb({ src, alt, state: 'active' })"
+    },
+    {
+      "selector": ".thumb.is-missing",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "thumb-variants",
+      "mechanism": "helper_call",
+      "source": "CEUI.thumb({ src, alt, state: 'missing' })"
+    },
+    {
+      "selector": ".thumb.r-16x9",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "thumb-variants",
+      "mechanism": "helper_call",
+      "source": "CEUI.thumb({ src, alt, ratio: '16x9' })"
+    },
+    {
+      "selector": ".thumb.r-3x4",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "thumb-variants",
+      "mechanism": "helper_call",
+      "source": "CEUI.thumb({ src, alt, ratio: '3x4' })"
+    },
+    {
+      "selector": ".tline-i + .tline-i > .lrow-wrap > .lrow",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ ..., action }, { ..., action }])"
+    },
+    {
+      "selector": ".tline-i > .lrow-wrap",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ ..., action }])"
+    },
+    {
+      "selector": ".tline-i > .lrow-wrap > .lrow",
+      "kind": "helper_arg",
+      "cssInstances": 2,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ ..., action }])"
+    },
+    {
+      "selector": ".tline-i > .lrow-wrap > .lrow-act",
+      "kind": "helper_arg",
+      "cssInstances": 2,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ ..., action }])"
+    },
+    {
+      "selector": ".tline-n.t-danger",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ tone: 'danger', ... }])"
+    },
+    {
+      "selector": ".tline-n.t-info",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ tone: 'info', ... }])"
+    },
+    {
+      "selector": ".tline-n.t-warn",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "timeline-tones-actions",
+      "mechanism": "helper_call",
+      "source": "CEUI.timeline('Kept', [{ tone: 'warn', ... }])"
+    },
+    {
+      "selector": ".utb-ctl-main.st-you",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "topbar-fill-you",
+      "mechanism": "helper_call",
+      "source": "CEUI.topBar({ fill: 'you', short: '2 need you', long: '2 waiting on j3w1' })"
+    },
+    {
+      "selector": ".utb-ctl-main.st-you + .utb-ctl-dd",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "topbar-fill-you",
+      "mechanism": "helper_call",
+      "source": "CEUI.topBar({ fill: 'you', short: '2 need you', long: '2 waiting on j3w1' })"
+    },
+    {
+      "selector": "[data-lane=\"4\"]",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "repo-lanes-4-5",
+      "mechanism": "helper_call",
+      "source": "CEUI.repo('demo-client')"
+    },
+    {
+      "selector": "[data-lane=\"5\"]",
+      "kind": "helper_arg",
+      "cssInstances": 1,
+      "stateId": "repo-lanes-4-5",
+      "mechanism": "helper_call",
+      "source": "CEUI.repo('theme')"
+    },
+    {
+      "selector": ".empty > .ic",
+      "kind": "checker_form",
+      "cssInstances": 1,
+      "stateId": "checker-empty-direct-icon",
+      "mechanism": "checker_form",
+      "source": "Direct icon child in .empty per BUILD-FIDELITY 2.4 and rule C29 using CEUI.ic('inbox')"
+    },
+    {
+      "selector": ".am-log-row.is-new",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-log-new",
+      "mechanism": "runtime_dom",
+      "source": "Live Orca log row arrival adds .is-new highlight class"
+    },
+    {
+      "selector": ".am-log-row.is-new::after",
+      "kind": "runtime_state",
+      "cssInstances": 2,
+      "stateId": "am-log-new",
+      "mechanism": "runtime_dom",
+      "source": "Live Orca log row arrival overlay on .am-log-row.is-new"
+    },
+    {
+      "selector": ".am3-n.hub.is-sel",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-hub-selected",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(..., { sel: 'director' })"
+    },
+    {
+      "selector": ".am3-n.is-hit::after",
+      "kind": "runtime_state",
+      "cssInstances": 2,
+      "stateId": "am-signal-hit",
+      "mechanism": "engine_call",
+      "source": "am.signal({ from, to, kind: 'dispatch', text: 'dispatch' }) landing pulse"
+    },
+    {
+      "selector": ".am3-n.is-new",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-node-added",
+      "mechanism": "engine_call",
+      "source": "am.addAgent(parentId, newNode) entrance animation class"
+    },
+    {
+      "selector": ".am3-pill.is-out",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-pill-out",
+      "mechanism": "engine_call",
+      "source": "am.pill(to, 'dispatch', 'dispatch', stay, from) fade-out state"
+    },
+    {
+      "selector": ".am3.has-focus .am3-n:not(.is-rel) .em",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-hub-unfocused",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(..., { sel: 'ext-peer' }) dims non-related hub emblem"
+    },
+    {
+      "selector": ".am3.has-focus .am3-n:not(.is-rel) .hn",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-hub-unfocused",
+      "mechanism": "engine_call",
+      "source": "new CEAM.AgentMap(..., { sel: 'ext-peer' }) dims non-related hub title"
+    },
+    {
+      "selector": ".rng2-track input.is-top",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "range2-active-handle",
+      "mechanism": "helper_call",
+      "source": "CEUI.range2(...) + CEUI.range2Sync(root, lo)"
+    },
+    {
+      "selector": ".tmap.zoomed .tmap-blk.is-zoom",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "tmap-zoomed",
+      "mechanism": "runtime_dom",
+      "source": "Machine storage treemap click zoom toggling .zoomed and .is-zoom"
+    },
+    {
+      "selector": "::view-transition-group(*)",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "view-transition-api",
+      "mechanism": "view_transition",
+      "source": "document.startViewTransition() under prefers-reduced-motion: reduce"
+    },
+    {
+      "selector": "::view-transition-new(*)",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "view-transition-api",
+      "mechanism": "view_transition",
+      "source": "document.startViewTransition() under prefers-reduced-motion: reduce"
+    },
+    {
+      "selector": "::view-transition-new(root)",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "view-transition-api",
+      "mechanism": "view_transition",
+      "source": "document.startViewTransition() root cross-fade duration"
+    },
+    {
+      "selector": "::view-transition-old(*)",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "view-transition-api",
+      "mechanism": "view_transition",
+      "source": "document.startViewTransition() under prefers-reduced-motion: reduce"
+    },
+    {
+      "selector": "::view-transition-old(root)",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "view-transition-api",
+      "mechanism": "view_transition",
+      "source": "document.startViewTransition() root cross-fade duration"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view .am3-n.s-working .sm",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-chip",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view + new CEAM.AgentMap(..., { detail: 0, touch: false })"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view .am3-n.s-working .stw > i",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-line",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view + new CEAM.AgentMap(..., { detail: 2, touch: false })"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view .am3-n.s-working::before",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-line",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view + new CEAM.AgentMap(..., { detail: 2, touch: false })"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view.has-focus .am3-n.s-working:not(.is-rel) .sm",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-focus-chip",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view.has-focus + new CEAM.AgentMap(..., { detail: 0, sel: 'lead-a' })"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view.has-focus .am3-n.s-working:not(.is-rel) .stw > i",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-focus-line",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view.has-focus + new CEAM.AgentMap(..., { detail: 2, sel: 'lead-a' })"
+    },
+    {
+      "selector": ":root[data-am-play=\"on\"] .am3.in-view.has-focus .am3-n.s-working:not(.is-rel)::before",
+      "kind": "runtime_state",
+      "cssInstances": 1,
+      "stateId": "am-live-play-focus-line",
+      "mechanism": "engine_call",
+      "source": "data-am-play=\"on\" + .am3.in-view.has-focus + new CEAM.AgentMap(..., { detail: 2, sel: 'lead-a' })"
+    }
+  ]
+}

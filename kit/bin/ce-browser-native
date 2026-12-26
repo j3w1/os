@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+"""OM Browser's native-messaging host, com.example.ce_browser. Chromium starts it for the CE Password
+Manager extension; see kit/lib/ce_browser_native.py and kit/browser/extension/PROTOCOL.md."""
+import pathlib
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+import ce_browser_native
+try:
+    sys.exit(ce_browser_native.main())
+except KeyboardInterrupt:
+    sys.exit(130)

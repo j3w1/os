@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "CE Engine Fixture",
+  "version": "1.0.0",
+  "description": "Fixture for the OM Browser engine live tests. The key is a public key; it only pins the extension id.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwZAcrlnyoaPmtqYyVNRJYVx1FVOxCZVKBA8XeIYmQWeISO7YhwnhzG9AOhKIAfwpDvA1XCpP+/pZvZ1oMS5UhwVVrxdrYB2yOgVvHpXdDiGaV0wVnRNTRyi5fIMYAHmYMHODnxSsjkStf0UNAMbRIBGuh/TTVDY8OnovdSu7t7QtWalcoRaLxpxEDE3uXsEBB3qkHEYZA/BWLB6/Z8DAyOcmTsTahMtd0aCrzhctTzv0zV3wsCb7N/p7CTKgKW/F87Uum1ybIlpo2DoCUNuGYMwOgGyEaG1LBDBG85TYNEDXpV7IwHt3qz6utNm41Ps67nZMY+zTx6nguk+/0N2STQIDAQAB",
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_popup": "popup.html", "default_title": "CE engine fixture" },
+  "options_page": "options.html",
+  "permissions": ["storage"]
+}
