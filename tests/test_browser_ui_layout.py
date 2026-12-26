@@ -2094,7 +2094,7 @@ async function overflowAudit526s4(browser) {
     const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
     const name = (el) => (el.id ? '#' + el.id : el.tagName.toLowerCase() + '.' + [...el.classList].join('.')) + ' "' + el.textContent.trim().slice(0, 24) + '"';
     const overflow = [], overlap = [], outside = [];
-      const itemSel = '#viewer-bar const itemSel =is(button, a, .badge)';
+    const itemSel = '#viewer-bar :is(button, a, .badge)';
     for (const el of document.querySelectorAll(itemSel)) {
       if (!shown(el) || getComputedStyle(el).display === 'inline') { continue; }
       const cs = getComputedStyle(el);
@@ -2119,7 +2119,7 @@ async function overflowAudit526s4(browser) {
       }
       if (r.right > innerWidth + 1 || r.left < -1) { outside.push(name(el)); }
     }
-      const rowSel = '#viewer-bar const rowSel =is(.controls, .control-actions, .bar-tools, .view-actions, #instance-switcher, .bar-dock, #phone-controls)';
+    const rowSel = '#viewer-bar :is(.controls, .control-actions, .bar-tools, .view-actions, #instance-switcher, .bar-dock, #phone-controls)';
     for (const row of document.querySelectorAll(rowSel)) {
       if (!shown(row)) { continue; }
       const kids = [...row.children].filter(shown).map(el => [el, el.getBoundingClientRect()]);
@@ -4233,7 +4233,13 @@ class ChromiumLayoutTests(unittest.TestCase):
         for key in ('phone/browser', 'phone-landscape/browser', 'desktop/browser', 'desktop-wide/browser'):
             view = self.report[key]['viewer']
             with self.subTest(viewport=key):
-                self.assertGreaterEqual(view['before']['screenShare'], 0.95)
+                if key.startswith('phone'):
+                    # Phones keep the bar (#526): the screen sits below the bar and fills to the viewport bottom.
+                    before = view['before']
+                    self.assertGreaterEqual(before['screen']['y'], before['barBottom'])
+                    self.assertLessEqual(before['screen']['y'] + before['screen']['height'], before['dockTop'] + 1)
+                else:
+                    self.assertGreaterEqual(view['before']['screenShare'], 0.95)
                 self.assertGreater(view['before']['canvasShare'], 0)
                 self.assertAlmostEqual(view['before']['canvasAspect'], self.framebuffer[0] / self.framebuffer[1], delta=0.01)
                 # #530 (design of record, "Passwords and Files · #530"): an open panel shrinks the screen instead of

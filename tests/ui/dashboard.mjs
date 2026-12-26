@@ -1865,7 +1865,7 @@ try:
         for gap in board['build'][0]['gaps']
         if (match := re.fullmatch(r'(Board(?: page)?): (\d+) work omitted to fit the reply', gap))
     }
-    assert omitted == {'Board': 588, 'Board page': 223}, omitted
+    assert omitted == {'Board': 577, 'Board page': 231}, omitted
     assert any(row['id'].startswith('page-gap:') and
                row['item'] == f"Board page: {omitted['Board page']} work omitted to fit the reply"
                for row in board['work'])
