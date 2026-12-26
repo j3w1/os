@@ -389,7 +389,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `host update accept plan`: `sudo omctl host update accept plan`, `sudo omctl host update accept plan --json`
 - `host update accept`: `sudo omctl host update accept apply`
 - `host update plan`: `omctl host update plan`, `omctl host update plan --system`, `omctl host update plan --orca --json`, `omctl host update plan --all`
-- `host update apply`: `sudo omctl host update apply`, `omctl host update apply --check-only --tag v0.6.630`, `sudo omctl host update apply --system`, `sudo omctl host update apply --orca`, `sudo omctl host update apply --all`, `sudo omctl host update apply --no-pull --commit 0123456789abcdef0123456789abcdef01234567 --yes --detach`
+- `host update apply`: `sudo omctl host update apply`, `omctl host update apply --check-only`, `sudo omctl host update apply --system`, `sudo omctl host update apply --orca`, `sudo omctl host update apply --all`, `sudo omctl host update apply --no-pull --commit 0123456789abcdef0123456789abcdef01234567 --yes --detach`
 - `host update status`: `omctl host update status`, `omctl host update status --json`
 - `host update integrity`: `sudo omctl host update integrity`
 - `host update pins`: `omctl host update pins`
@@ -698,7 +698,7 @@ sudo omctl host update apply [OPTIONS]
 
 ```bash
 sudo omctl host update apply
-omctl host update apply --check-only --tag v0.6.630
+omctl host update apply --check-only
 sudo omctl host update apply --system
 sudo omctl host update apply --orca
 sudo omctl host update apply --all
