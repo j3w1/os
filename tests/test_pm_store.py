@@ -538,7 +538,7 @@ class Validation(unittest.TestCase):
             'username': ['', ' user\twith\x01controls ', 'u' * 1024],
             'label': ['étiquette \U0001F600', 'l' * 1024],
             'site': ['', 'android://com.example.app', 'http://public.example.test/login'],
-            'origins': [[], ['http://192.0.2.57'], ['http://[fd00::1]:8080'], ['http://camera.lan'],
+            'origins': [[], ['http://192.168.99.1'], ['http://[fd00::1]:8080'], ['http://camera.lan'],
                         ['http://nas.home.arpa', 'https://example.test'], ['https://[2001:db8::1]']],
             'idp_account': [other],
             'note': ['', 'n' * api.MAX_NOTE, NOTE],
@@ -645,8 +645,8 @@ def requests(principal, ids):
         'pm.sync': {'alias': PROD, 'account': account, 'action': 'off'},
         'pm.purge': {'alias': PROD, 'items': ['r' + '0' * 16]},
         # R12 c (PR B): a revoke of a host the account holds no exception for (not_found), a check, a closed window.
-        'pm.cert': {'alias': PROD, 'account': account, 'action': 'revoke', 'host': '192.0.2.60'},
-        'pm.cert_check': {'host': '192.0.2.60', 'sha256': '0' * 64},
+        'pm.cert': {'alias': PROD, 'account': account, 'action': 'revoke', 'host': '192.168.99.20'},
+        'pm.cert_check': {'host': '192.168.99.20', 'sha256': '0' * 64},
         'pm.cert_window': {'state': 'reset'},
     }
 
@@ -999,12 +999,12 @@ class Values(Fixtures):
                 with self.assertRaises(s.Coded) as caught:
                     fill(field, origin)
                 self.assertEqual(caught.exception.code, 'refused')
-        lan = new_account('/web/router/admin/', username='admin', origins=('http://192.0.2.57',), passwords=(PW3,))
+        lan = new_account('/web/router/admin/', username='admin', origins=('http://192.168.99.1',), passwords=(PW3,))
         sso = new_account('/web/sso/user1/', origins=('https://example.test',), passwords=(), auth='sso')
         with self.store().writing() as tx:
             tx.partition('prod')['accounts'].update({lan['id']: lan, sso['id']: sso})
             tx.commit()
-        self.assertEqual(fill(origin='http://192.0.2.57', account=lan['id'])['value'], PW3)
+        self.assertEqual(fill(origin='http://192.168.99.1', account=lan['id'])['value'], PW3)
         with self.assertRaises(s.Coded):
             fill(account=sso['id'])
         self.assertEqual(self.call('owner_ui', {'operation': 'pm.fill', 'alias': PROD, 'account': EXAMPLE,
@@ -2209,7 +2209,7 @@ class Removed(Fixtures):
 class Views(Fixtures):
     def test_search_covers_notes_without_returning_them(self):
         other = new_account('/work/gitlab/someone/', label='GitLab', username='someone@example.test',
-                            origins=('http://192.0.2.58:8080',), passwords=(PW3,), site='http://192.0.2.58:8080/')
+                            origins=('http://192.168.99.2:8080',), passwords=(PW3,), site='http://192.168.99.2:8080/')
         with self.store().writing() as tx:
             tx.partition('prod')['accounts'][other['id']] = other
             tx.commit()
@@ -2217,7 +2217,7 @@ class Views(Fixtures):
                  'Example': {self.ids['account']: ['label', 'service', 'site', 'origins', 'path'],
                              other['id']: ['username']},
                  'gitlab': {other['id']: ['label', 'service', 'path']},
-                 '192.0.2.58': {other['id']: ['site', 'origins']},
+                 '192.168.99.2': {other['id']: ['site', 'origins']},
                  '@EXAMPLE.TEST': {other['id']: ['username']},
                  '/work/': {other['id']: ['path']},
                  'sntl-pw1': {}}                                         # passwords are never searched
@@ -3163,7 +3163,7 @@ class Adoption(StoreCase):
         record = self.server.account(('web', 'github', 'user1'), password=PW1)
         self.adopt()
         synced = {'schema_version': 2, 'id': record['id'], 'label': 'GitHub', 'service': 'github', 'username': '',
-                  'origins': ['https://github.example.test', 'http://192.0.2.60'], 'login_url': None,
+                  'origins': ['https://github.example.test', 'http://192.168.99.20'], 'login_url': None,
                   'auth': 'password'}
         item = self.server.envs['prod']['secrets'][('/web/github/user1', 'ACCOUNT')]
         item.update(value=pm.encode(pm.canonical(synced)), version=item['version'] + 1)
@@ -3173,7 +3173,7 @@ class Adoption(StoreCase):
         self.assertTrue(found['complete'])
         self.assertEqual(found['accounts'][0]['record'], {
             'schema_version': 2, 'id': record['id'], 'label': 'GitHub', 'service': 'github',
-            'origins': ['https://github.example.test', 'http://192.0.2.60'], 'auth': 'password', 'totp_auto': False})
+            'origins': ['https://github.example.test', 'http://192.168.99.20'], 'auth': 'password', 'totp_auto': False})
         raw = (self.base / 'pm' / 'store.json').read_bytes()
         summary = self.adopt()
         self.assertEqual((summary['partitions']['prod']['state'], summary['partitions']['prod']['adopted_now']),

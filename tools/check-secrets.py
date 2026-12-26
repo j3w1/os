@@ -51,6 +51,7 @@ FIXED_BINARY_DIAGNOSTICS = {
 }
 FORBIDDEN_SUFFIXES = ('.zip', '.bundle', '.gz', '.key', '.pem', '.p12')
 FORBIDDEN_NAMES = ('auth.json', 'hosts.yml', 'config.yaml')
+ALLOWED_CONFIGS = {'.pod/config.yaml'}
 ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
 
 
@@ -243,7 +244,8 @@ def main() -> int:
             continue
         if not path.is_file():
             continue
-        if (path.suffix in FORBIDDEN_SUFFIXES or path.name in FORBIDDEN_NAMES
+        if (path.suffix in FORBIDDEN_SUFFIXES
+                or (path.name in FORBIDDEN_NAMES and rel not in ALLOWED_CONFIGS)
                 or (path.suffix == '.env' and not path.name.endswith('.env.example'))):
             bad.append(rel + ': file type that must never be released')
         if rel in PINNED_BINARIES:

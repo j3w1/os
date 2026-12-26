@@ -103,11 +103,16 @@ class FakeSsh:
         answer = self.answers[request['op']]
         if isinstance(answer, list):
             answer = answer.pop(0)
-        if isinstance(answer, BaseException):
-            raise answer
-        rc, data = answer if isinstance(answer, tuple) else (
-            0, json.dumps({'api_version': 'ce-edge/v1', 'ok': True, 'result': answer}).encode())
         with tempfile.TemporaryFile() as stream:
+            if isinstance(answer, BaseException):
+                proc = Mock(stdout=stream)
+                proc.poll.return_value = None
+                proc.wait.side_effect = answer
+                self.calls[-1]['proc'] = proc
+                yield proc
+                return
+            rc, data = answer if isinstance(answer, tuple) else (
+                0, json.dumps({'api_version': 'ce-edge/v1', 'ok': True, 'result': answer}).encode())
             stream.write(data)
             stream.seek(0)
             proc = Mock(stdout=stream)
@@ -587,6 +592,131 @@ class AdmissionFlowTests(AdminCase):
                 self.ask(cap_id, args)
             self.assertEqual(e.exception.code, 'edge_not_configured')
         self.assertEqual(self.store.list(), [])
+
+    def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
+        import types
+        import ce_monitor as mon
+        from ce_admin_exec import StepError
+        step = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
+        with patch.object(edge.tempfile, 'mkdtemp', side_effect=OSError('no space')):
+            with self.assertRaises(StepError) as local_err:
+                edge.edge_step(step, KEY)
+        self.assertEqual(local_err.exception.code, 'local')
+        created = []
+        real_mkdtemp = edge.tempfile.mkdtemp
+        def track_mkdtemp(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            created.append(pathlib.Path(path))
+            return path
+        with patch.object(edge.tempfile, 'mkdtemp', side_effect=track_mkdtemp), \
+                patch.object(edge, '_write_private', side_effect=OSError('write failed')):
+            with self.assertRaises(StepError) as write_err:
+                edge.edge_step(step, KEY)
+        self.assertEqual(write_err.exception.code, 'local')
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists(), 'local setup failure cleans up private folder')
+        for code, expected_level in (('gateway', 'FAIL'), ('local', 'UNKNOWN')):
+            with self.subTest(code=code):
+                fake_admin = types.SimpleNamespace(
+                    policy={'edge': EDGE},
+                    request=lambda *a, **k: {'op': {}, 'result': {'ok': False, 'code': code, 'error': code + ' error'}},
+                )
+                out = mon.collect_edge(lambda: fake_admin, lambda: MONITOR)
+                self.assertEqual(out['findings'][0]['level'], expected_level)
+
+    def test_post_staging_local_error_vs_post_dispatch_write_error_and_unlink_cleanup(self):
+        from ce_admin_exec import StepError
+        step_health = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
+        # Local failure after key staging (before ssh starts) stays 'local', even if cleanup unlink raises OSError.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \
+                patch.object(c.subprocess, 'Popen', side_effect=OSError('cannot exec ssh')), \
+                patch.object(edge.os, 'unlink', side_effect=OSError('unlink failed')):
+            with self.assertRaises(StepError) as local_err:
+                edge.edge_step(step_health, KEY)
+        self.assertEqual(local_err.exception.code, 'local')
+
+        remove_step = {'capability': 'edge.preview.remove', 'args': {'id': SMOKE},
+                       'facts': edge.facts_for('edge.preview.remove', {'id': SMOKE}, EDGE)}
+
+        # Post-dispatch OSError while reading reply on the actual unchecked close write stays 'gateway' (never 'local').
+        fake_write = FakeSsh({LIST: listing(ROUTE), CLOSE: [CLOSE_PLAN, CLOSED]})
+        real_os_read = os.read
+        fail_read = {'on': False}
+        write_calls = []
+
+        @contextlib.contextmanager
+        def write_popen(argv, *, env, stdin, stdout, stderr):
+            pos = stdin.tell()
+            req = json.load(stdin)
+            stdin.seek(pos)
+            write_calls.append((req['op'], req['check']))
+            if req['op'] == CLOSE and not req['check']:
+                r_fd, w_fd = os.pipe()
+                os.write(w_fd, b'{')
+                os.close(w_fd)
+                fake_stdout = os.fdopen(r_fd, 'rb')
+                fake_proc = Mock(stdout=fake_stdout)
+                fake_proc.poll.return_value = None
+                fail_read['on'] = True
+                try:
+                    yield fake_proc
+                finally:
+                    fail_read['on'] = False
+                    fake_stdout.close()
+                return
+            with fake_write(argv, env=env, stdin=stdin, stdout=stdout, stderr=stderr) as proc:
+                yield proc
+
+        def guarded_read(fd, n):
+            if fail_read['on']:
+                raise OSError('EIO after dispatch')
+            return real_os_read(fd, n)
+
+        intent = {'dispatched': False}
+        tok = ex.DISPATCH.set(intent)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \
+                    patch.object(selectors, 'DefaultSelector', selectors.PollSelector), \
+                    patch.object(c.subprocess, 'Popen', write_popen), \
+                    patch.object(c.os, 'read', side_effect=guarded_read):
+                with self.assertRaises(StepError) as write_err:
+                    edge.edge_step(remove_step, KEY)
+        finally:
+            ex.DISPATCH.reset(tok)
+        self.assertTrue(intent['dispatched'])
+        self.assertEqual(write_calls, [(LIST, False), (CLOSE, True), (CLOSE, False)])
+        self.assertEqual(write_err.exception.code, 'gateway')
+        self.assertNotIn('nothing was sent', str(write_err.exception))
+
+        # Post-close launch OSError (e.g. EAGAIN) on the final readback route.list stays 'gateway', never 'local'.
+        fake_readback = FakeSsh(removal_answers())
+        readback_calls = []
+
+        @contextlib.contextmanager
+        def readback_popen(argv, *, env, stdin, stdout, stderr):
+            pos = stdin.tell()
+            req = json.load(stdin)
+            stdin.seek(pos)
+            readback_calls.append((req['op'], req['check']))
+            if len(readback_calls) == 4:
+                raise OSError('EAGAIN launching readback ssh')
+            with fake_readback(argv, env=env, stdin=stdin, stdout=stdout, stderr=stderr) as proc:
+                yield proc
+
+        intent2 = {'dispatched': False}
+        tok2 = ex.DISPATCH.set(intent2)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \
+                    patch.object(selectors, 'DefaultSelector', selectors.PollSelector), \
+                    patch.object(c.subprocess, 'Popen', readback_popen):
+                with self.assertRaises(StepError) as rb_err:
+                    edge.edge_step(remove_step, KEY)
+        finally:
+            ex.DISPATCH.reset(tok2)
+        self.assertTrue(intent2['dispatched'])
+        self.assertEqual(readback_calls, [(LIST, False), (CLOSE, True), (CLOSE, False), (LIST, False)])
+        self.assertEqual(rb_err.exception.code, 'gateway')
+        self.assertNotIn('nothing was sent', str(rb_err.exception))
 
 
 if __name__ == '__main__':

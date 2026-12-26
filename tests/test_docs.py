@@ -327,7 +327,8 @@ class PolicyHomeTests(unittest.TestCase):
             'Concierge intake and direct routing': ('Hermes runs nothing', 'exact words', 'urgency'),
             'Completion and evidence-led cleanup': ('never an owner cleanup question', 'without backups or archives',
                                                     'Ordinary protections only', 'Role worktrees remain reserved',
-                                                    'closes itself once its criteria', 'remote branches on GitHub'),
+                                                    'It verifies that Pod closed its merged objective and that no other job still holds the folder.',
+                                                    'remote branches on GitHub'),
             'Work board and honest observations': ('provider UUID/locator', 'never operation authority'),
             'Disclosed Orca tokens': ('not a security incident', 'normal restarts'),
             'Consent and yolo': ('Agents can never set, widen or renew the default',
@@ -499,7 +500,7 @@ class PolicyHomeTests(unittest.TestCase):
             '`review_rounds.auto_round_left` as `1`',
             '`pod record --auto-round --why TEXT` once per objective',
             'label the round **Delegated**',
-            '“Auto first round” (card `oq-36eeb729b06931d5af6247e4`, verified Telegram update `250260483`)',
+            '“Auto first round” (standing authorization)',
             'The lead lists the Delegated round in one line of the release notice.',
             'the second cap decision for the same issue, or at the cap when the scope grows or any risk class applies',
             'the review rounds so far, the findings trend, and the options **Ship with a known limit**, '
@@ -536,7 +537,7 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertEqual(re.findall(r'^([1-5])\. ', defaults, re.M), list('12345'))
         for phrase in ('No discretionary backups, archives or bundles',
                        'Evidence and delivery', "Hermes's prune, Orca's #191",
-                       'ended with `pod drop --why "RELEASE"` after that release is installed', 'the theme design workbench',
+                       'A completed objective has landed and closed in Pod.', 'the theme design workbench',
                        'unmerged commits and uncommitted changes',
                        'Live and open work stays protected', 'Confirmation only for new risky acts',
                        'already-authorized model and plan use', 'production deploys',
@@ -911,7 +912,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('challenger: astra/high → neon/high → opus/high\n', card)
         self.assertIn('ui-light: agy-opus/med → sonnet/med → astra/med → helium/high', card)
         self.assertIn('ui-design: astra/high → opus/high → agy-opus/high → neon/high', card)
-        self.assertIn('Director: opus/med |', card)
+        self.assertIn('Director: opus/med\n', card)
         self.assertIn('Leads: opus/med (os, pod) / sonnet/med\n', card)
         self.assertEqual(data['defaults']['implement'], 'build-fast')
         self.assertIn('build-fast: astra/med → neon/med → opus/med', card)
@@ -931,7 +932,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('[Browser](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing)', card)
         self.assertEqual(browser.count('**Which browser**'), 1)
         self.assertNotIn('Builders may check own local previews in Orca', browser)
-        self.assertIn('dark-only [j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX)', card)
+        self.assertIn('dark-only j3w1 Theme', card)
 
     def test_standing_seat_table_and_profiles_match_settled_1101_standard(self):
         """#1101 c3/c4: pin the exact generated standing-seat table and PROFILES.md seat lines so any drift fails."""
@@ -1748,8 +1749,35 @@ class StandingOrdersTests(unittest.TestCase):
                       (ROOT / 'kit/templates/roles/coordinator.md').read_text())
 
     def test_preparation_has_no_workflows_and_public_checks_are_hosted(self):
-        """The preparation tree has no workflow yet. Public checks are hosted."""
-        self.assertFalse((ROOT / '.github/workflows').exists())
+        """Public hosted workflows exist with read-only permissions and pinned actions."""
+        import yaml
+        workflows = sorted((ROOT / '.github/workflows').glob('*.y*ml'))
+        names = [p.name for p in workflows]
+        allowed_release = {'cut-release.yml', 'ship-release.yml'}
+        self.assertTrue({'main.yml', 'pr.yml'} <= set(names), names)
+        self.assertEqual(set(names) - {'main.yml', 'pr.yml'} - allowed_release, set(), names)
+        for path in workflows:
+            with self.subTest(workflow=path.name):
+                data = yaml.safe_load(path.read_text())
+                self.assertEqual(data.get('permissions'), {'contents': 'read'})
+                triggers = data.get('on', data.get(True))
+                manual_only = (
+                    triggers == 'workflow_dispatch'
+                    or triggers == ['workflow_dispatch']
+                    or (isinstance(triggers, dict) and set(triggers) == {'workflow_dispatch'})
+                )
+                for job_name, job in (data.get('jobs') or {}).items():
+                    if 'permissions' in job:
+                        perms = job['permissions']
+                        self.assertIsInstance(perms, dict, f'{path.name}:{job_name}')
+                        writes = {k: v for k, v in perms.items() if v not in ('read', 'none')}
+                        if writes:
+                            self.assertIn(path.name, allowed_release, f'{path.name}:{job_name} write perms {writes}')
+                            self.assertTrue(manual_only, f'{path.name}:{job_name} write perms require workflow_dispatch only')
+                    for step in job.get('steps') or ():
+                        uses = step.get('uses')
+                        if uses:
+                            self.assertRegex(uses, r'^[^@]+@[0-9a-f]{40}$', f'{path.name}: unpinned action {uses}')
         self.assertIn('hosted CI runs every test and check', ' '.join((ROOT / self.CORE).read_text().split()))
         for rel in ('docs/run/MAINTAIN.md', 'AGENTS.md', self.CORE):
             with self.subTest(guide=rel):
@@ -1775,6 +1803,9 @@ class StandingOrdersTests(unittest.TestCase):
 
 
 class StorageGuidanceTests(unittest.TestCase):
+    PROSE = ('kit/templates/AGENTS.md', 'kit/templates/agent-task-prompt.txt', 'kit/templates/admin-deploy-prompt.txt')
+    DESTINATIONS = ('/evidence/<', '/archive/<', '/.cache/ce-dev/tasks/<')
+
     def test_installed_prose_never_sends_output_to_the_retired_folder(self):
         for rel in self.PROSE:
             self.assertNotIn('.local/state/ce-dev/tasks', (ROOT / rel).read_text(), rel)
@@ -1981,12 +2012,13 @@ class DisplayNameTests(unittest.TestCase):
 
     def test_the_guard_catches_bare_names_and_spares_identifiers(self):
         for line in ('Ask CE first.', "CE's records", 'the CE Devbox release', 'a CE-started objective',
-                     'the OM Hermes service', 'OM Browser', 'CE CLI manages the machine.', 'CE DEVBOX release',
-                     '`CE Devbox` is the product.', 'a host/CE typed operation', 'the OM Hermes gateway',
+                     'the CE Hermes service', 'CE Browser', 'CE CLI manages the machine.', 'CE DEVBOX release',
+                     '`CE Devbox` is the product.', 'a host/CE typed operation', 'the CE Hermes gateway',
                      '```bash\nce-dev host orca status   # CE holds it\n```', '``Ask CE``'):
             with self.subTest(line=line):
                 self.assertTrue(self.BARE.search(self.prose('docs/X.md', line)), line)
-        for line in ('OS records', 'CE Meta manages it', 'the CE ADMIN AGENT unit', '`CE_STATE_DIR`',
+        for line in ('the OM Hermes service', 'OM Browser', 'the OM Hermes gateway',
+                     'OS records', 'CE Meta manages it', 'the CE ADMIN AGENT unit', '`CE_STATE_DIR`',
                      '`omctl host update apply`', 'X-CE-CSRF', 'its CE-Browser key', 'CE\nMeta manages it',
                      '```bash\nCE says\n```', 'the CE BROWSER CONTROLLER label', 'docs/agents/CE-EXAMPLE.md', 'CE DEV NETWORK',
                      '```bash\nce-dev host orca status   # OS holds it\n```'):
@@ -2183,11 +2215,9 @@ class AnalystStandardDocTests(unittest.TestCase):
         for label, text in sources.items():
             with self.subTest(source=label):
                 guidance = ' '.join(text.split())
-                self.assertIn(
-                    '[j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX) by default for '
-                    'every artifact or page about forge or OS',
-                    guidance,
-                )
+                theme = ('[j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX)'
+                         if label == 'Designer brief' else 'j3w1 Theme')
+                self.assertIn(theme + ' by default for every artifact or page about os or OS', guidance)
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
                 self.assertIn('Use another theme only when j3w1 names it.', guidance)
         analyst = ' '.join((ROOT / 'kit/templates/roles/analyst.md').read_text().split())
@@ -2206,8 +2236,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             with self.subTest(source=label):
                 guidance = ' '.join(text.split())
                 self.assertIn(
-                    'Default to the [j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX) '
-                    'for every published artifact or page about forge or OS.',
+                    'Default to the j3w1 Theme for every published artifact or page about os or OS.',
                     guidance,
                 )
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
@@ -2535,7 +2564,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             'A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready").',
             'only planning message',
             'send a card only when he says "plan ready" or "finalize", or for a real blocker',
-            '[os#653](https://github.com/j3w1/os/issues/653) (Batch cards)',
+            'os#653 (Batch cards)',
             'Never repeat lines, including inside a text mock.',
             "With 2 or more plans open, a short answer starts with the plan's square and name.",
         ):
@@ -2767,7 +2796,9 @@ class SidebarRuleTests(unittest.TestCase):
         self.assertIn('### Tab names', section)
         table = section.split('|---|---|---|---|\n', 1)[1].split('\n\n', 1)[0]
         self.assertEqual([row.split('|')[1].strip() for row in table.splitlines()],
-                         ['Agents', 'Actions', 'Analysts'])
+                         ['Analysts'])
+        self.assertIn('Lab (each Analyst below it)', table)
+        self.assertIn('~/.local/share/ce-dev-analysts', table)
         self.assertIn('lightbulb', table)
         for rel in ('docs/run/PROJECTS.md', 'docs/agents/ROLES.md', 'docs/agents/MODEL-STRATEGY.md', 'docs/run/ADMIN.md', 'docs/agents/ORCA.md',
                     'kit/templates/roles/director.md', 'kit/templates/roles/coordinator.md',
@@ -2924,7 +2955,6 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             ('Verify relayed owner answers by Telegram `update_id`', ROOT / 'docs/agents/ROLES.md'),
             ('pending #N (name) → anchor; read it before sending X', ROOT / 'docs/agents/ROLES.md'),
             ('No "still waiting on you" recaps.', ROOT / 'docs/agents/HERMES.md'),
-            ('step back by 2 before launching again', ROOT / 'docs/agents/MODEL-STRATEGY.md'),
             ('Analyst output: Telegram only; one line in tab.', ROOT / 'kit/templates/roles/director.md'),
             ('and removes the task worktree (`omctl tasks remove PROJECT TASK apply`)', ROOT / 'docs/agents/ROLES.md'),
             ('with “Shipped in OS X.Y.Z”', ROOT / 'docs/agents/ROLES.md'),

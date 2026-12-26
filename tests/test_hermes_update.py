@@ -1249,7 +1249,7 @@ class StageTests(unittest.TestCase):
                 m.release_running = new
                 changes = ce_release.hermes_changes([])
                 self.assertEqual([change.action for change in changes], ['keep'])
-                self.assertIn('is newer; nothing is staged', changes[0].detail)
+                self.assertIn('is newer. No version is staged.', changes[0].detail)
             build.assert_not_called()
             self.assertFalse([c for c in m.calls if c[0] == 'systemctl'])
 

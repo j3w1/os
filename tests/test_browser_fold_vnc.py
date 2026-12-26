@@ -24,7 +24,7 @@ from ce_browser_ctl.phone_view import PhoneView
 from ce_browser_ctl.tailnet import open_tailnet
 
 
-SPEC = FoldSpec('198.51.100.20', 5900, '11111111-1111-4111-8111-111111111111')
+SPEC = FoldSpec('100.64.0.20', 5900, '11111111-1111-4111-8111-111111111111')
 SESSION = SimpleNamespace(principal=SimpleNamespace(kind='orca_agent'))
 VERSION = b'RFB 003.008\n'
 UPGRADE = b'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: ts-dial\r\n\r\n'
@@ -164,7 +164,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(writer.wait_closed)
         self.addCleanup(writer.close)
         request = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 2)
-        self.assertIn(b'Dial-Host: 198.51.100.20\r\nDial-Port: 5900\r\nDial-Network: tcp\r\n', request)
+        self.assertIn(b'Dial-Host: 100.64.0.20\r\nDial-Port: 5900\r\nDial-Network: tcp\r\n', request)
         return task, reader, writer
 
     async def test_stop_aborts_withheld_greeting(self):

@@ -62,7 +62,7 @@ jobs:
       - name: Prepare shell and browser fixtures
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zsh
+          sudo apt-get install --yes --no-install-recommends zsh age zstd git-lfs
           if [[ ! -x /usr/lib/chromium/chromium ]]; then
             sudo mkdir -p /usr/lib/chromium
             sudo ln -s "$(command -v google-chrome)" /usr/lib/chromium/chromium
@@ -73,6 +73,7 @@ jobs:
           npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
           python3 -m pip install -r .github/requirements-ci.txt
       - name: Run the selected tests, including the engine suite in its assigned shard
+        timeout-minutes: 18
         env:
           PART: ${{ matrix.part }}
           PARTS: ${{ strategy.job-total }}
@@ -100,7 +101,7 @@ jobs:
         with:
           name: timings-${{ matrix.part }}
           path: ${{ runner.temp }}/tests-${{ matrix.part }}.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
   coverage:
@@ -122,18 +123,48 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'reports'
-          modules, units, tests = set(), set(), set()
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'inventory'
+          out.mkdir(parents=True, exist_ok=True)
+          modules, units, times = set(), set(), {}
+          planned_all, started_all, skipped_rows = [], [], []
           for index in range(1, 9):
               row = json.loads((root / f'tests-{index}.json').read_text())
               if not row['ok'] or row['shard'] != f'{index}/8' or row['units'] != row['planned_units']:
                   raise SystemExit(f'Incomplete shard {index}')
-              if units.intersection(row['units']) or tests.intersection(row['tests']):
+              if units.intersection(row['units']) or set(times).intersection(row['tests']):
                   raise SystemExit(f'Duplicate test or unit on shard {index}')
               units.update(row['units'])
-              tests.update(row['tests'])
+              times.update(row['tests'])
               modules.update(row['modules'])
+              planned_all.extend(row.get('planned_tests') or ())
+              started_all.extend(row.get('started_tests') or ())
+              skipped_rows.extend(row.get('skipped_tests') or ())
           expected = {p.stem for p in pathlib.Path('tests').glob('test_*.py')}
           if modules != expected:
               raise SystemExit(f'Test inventory mismatch {sorted(modules ^ expected)}')
-          print(f'{len(modules)} modules, {len(units)} units, {len(tests)} timed tests')
+          skipped_ids = [item['id'] for item in skipped_rows]
+          for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
+              if len(ids) != len(set(ids)):
+                  raise SystemExit(f'Duplicate {label} test IDs in inventory')
+          whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
+          subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
+          started_set = set(started_all)
+          if started_set | whole_skipped != set(planned_all):
+              raise SystemExit('Planned vs started/skipped test inventory mismatch')
+          if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
+              raise SystemExit('Skipped subtest parent missing from started tests')
+          ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
+          (out / 'tests-ran.txt').write_text('\n'.join(ran_ids) + '\n')
+          (out / 'tests-planned.txt').write_text('\n'.join(sorted(planned_all)) + '\n')
+          (out / 'tests-skipped.json').write_text(
+              json.dumps(sorted(skipped_rows, key=lambda r: r['id']), indent=2) + '\n')
+          (out / 'test-times.json').write_text(json.dumps({k: times[k] for k in sorted(times)}, indent=2) + '\n')
+          print(f'{len(modules)} modules, {len(units)} units, {len(planned_all)} planned, {len(ran_ids)} ran, {len(skipped_ids)} skipped')
           PY
+      - name: Save combined test list and timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-inventory
+          path: ${{ runner.temp }}/inventory/
+          if-no-files-found: error
+          retention-days: 90

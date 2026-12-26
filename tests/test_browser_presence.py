@@ -553,7 +553,7 @@ class PresenceSocketTests(U.Harness):
         cookie, _ = await self.session()
         for kwargs in ({'cookie': ''}, {'cookie': cookie, 'origin': 'https://elsewhere.test'},
                        {'cookie': cookie, 'login': 'other@example.com'},
-                       {'cookie': cookie, 'forwarded_for': '198.51.100.10'}):
+                       {'cookie': cookie, 'forwarded_for': '100.64.0.10'}):
             self.assertEqual((await self.websocket('/ws/presence', **kwargs))[0], 403)
         self.assertEqual(self.control.viewers, {})
 

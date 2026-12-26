@@ -29,7 +29,7 @@ EDGE = ('name,url,username,password,note\r\n'
         'Camera,http://camera.lan/,admin,P@ss-3,\r\n')
 CHROME = ('name,url,username,password\n'
           'example.test,https://example.test/,user1,P@ss-4\n'
-          'Router,http://192.0.2.57/,admin,P@ss-5\n')
+          'Router,http://192.168.99.1/,admin,P@ss-5\n')
 
 
 def build(rows, header=True, note=True, newline='\r\n', bom=False, quoting=csv.QUOTE_MINIMAL) -> bytes:
@@ -364,17 +364,17 @@ class Grouping(unittest.TestCase):
         taken = existing(path='/web/example-test/user-1/', origins=('https://other.test',), username='other')
         data = build([row('P@ss-1', username='user.1'), row('P@ss-2', username='user-1'),
                       row('P@ss-3', url='https://www.example.test/', username=''),
-                      row('P@ss-4', url='http://192.0.2.60:8080/', username='admin@example.test')])
+                      row('P@ss-4', url='http://192.168.99.20:8080/', username='admin@example.test')])
         result = plan(c.parse(data), {taken['id']: taken})
         self.assertEqual([a['path'] for a in result['creates']], [
             '/web/example-test/user-1-2/', '/web/example-test/user-1-3/', '/web/example-test/default/',
-            '/web/192-168-1-20-8080/admin-example-test/'])
+            '/web/192-168-99-20-8080/admin-example-test/'])
         expected = []
         paths = {taken['path']}
         for site, username, name in (('https://example.test', 'user.1', 'Example'),
                                      ('https://example.test', 'user-1', 'Example'),
                                      ('https://www.example.test', '', 'Example'),
-                                     ('http://192.0.2.60:8080', 'admin@example.test', 'Example')):
+                                     ('http://192.168.99.20:8080', 'admin@example.test', 'Example')):
             expected.append(api.suggested_path(api.site_of(site), username, paths, name=name))
             paths.add(expected[-1])
         self.assertEqual([a['path'] for a in result['creates']], expected)
@@ -398,13 +398,13 @@ class Sites(unittest.TestCase):
     def test_site_kinds_give_fill_origins_only_for_https_and_private_http(self):
         urls = {
             'https://example.test/login': ('https', ['https://example.test']),
-            'http://192.0.2.57/': ('private_http', ['http://192.0.2.57']),
+            'http://192.168.99.1/': ('private_http', ['http://192.168.99.1']),
             'http://camera.lan/': ('private_http', ['http://camera.lan']),
             'http://nas.home.arpa:5000/': ('private_http', ['http://nas.home.arpa:5000']),
             'http://[fd00::1]/': ('private_http', ['http://[fd00::1]']),
             'http://10.0.0.2/': ('private_http', ['http://10.0.0.2']),
             'http://example.org/': ('public_http', []),
-            'http://198.51.100.10/': ('public_http', []),                  # the tailnet is public (R12)
+            'http://100.64.0.10/': ('public_http', []),                  # the tailnet is public (R12)
             'http://localhost:3000/': ('public_http', []),              # localhost only in dev
             'android://AbCd@com.example.app/': ('non_web', []),
             'ftp://files.example.test/': ('non_web', []),

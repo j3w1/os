@@ -324,16 +324,16 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             'Self': {'HostName': 'forge', 'Online': True, 'LastSeen': '0001-01-01T00:00:00Z'},
             'Peer': {
                 'k1': {'HostName': 'ce-edge', 'DNSName': 'ce-edge.tail.ts.net.', 'Online': True,
-                       'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['198.51.100.16']},
+                       'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['100.64.0.16']},
                 'k2': {'HostName': 'laptop-1', 'DNSName': 'laptop-1.tail.ts.net.', 'Online': True,
-                       'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['198.51.100.22']},
+                       'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['100.64.0.22']},
                 'k3': {'HostName': 'laptop-2', 'DNSName': 'laptop-2.tail.ts.net.', 'Online': False,
-                       'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['198.51.100.32']},
+                       'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['100.64.0.32']},
                 'k4': {'HostName': 'phone', 'DNSName': 'phone.tail.ts.net.', 'Online': True,
-                       'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['198.51.100.35']},
+                       'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['100.64.0.35']},
             },
         }
-        parsed = system_view.parse_tailscale_nodes(doc, fold_address='198.51.100.35')
+        parsed = system_view.parse_tailscale_nodes(doc, fold_address='100.64.0.35')
         self.assertTrue(parsed['checked'])
         self.assertEqual(parsed['nodes']['dev'], {'checked': True, 'online': True, 'last_seen': None})
         self.assertTrue(parsed['nodes']['edge']['online'])
@@ -880,10 +880,10 @@ class SystemAPITests(browser.Harness):
             return {
                 'Self': {'Online': True, 'LastSeen': '0001-01-01T00:00:00Z'},
                 'Peer': {
-                    'e': {'HostName': 'ce-edge', 'Online': True, 'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['198.51.100.16']},
-                    'a': {'HostName': 'laptop-1', 'Online': True, 'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['198.51.100.22']},
-                    'z': {'HostName': 'laptop-2', 'Online': False, 'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['198.51.100.32']},
-                    'f': {'HostName': 'fold', 'Online': True, 'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['198.51.100.35']},
+                    'e': {'HostName': 'ce-edge', 'Online': True, 'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['100.64.0.16']},
+                    'a': {'HostName': 'laptop-1', 'Online': True, 'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['100.64.0.22']},
+                    'z': {'HostName': 'laptop-2', 'Online': False, 'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['100.64.0.32']},
+                    'f': {'HostName': 'fold', 'Online': True, 'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['100.64.0.35']},
                 },
             }
 
@@ -895,7 +895,7 @@ class SystemAPITests(browser.Harness):
             om_path=lambda: server.OM_PROJECTION_PATH,
             findings_path=lambda: self.findings_path,
             proc=proc,
-            fold_address='198.51.100.35',
+            fold_address='100.64.0.35',
             read_tailscale=fake_ts,
             read_memory_fn=fake_mem,
             read_load_fn=lambda: {'checked': True, 'values': [1.2, 1.1, 0.9]},
@@ -1385,11 +1385,11 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
 class ResolveTailscalePeerTargetsTests(unittest.TestCase):
     def test_exact_four_peer_identities_and_tailscale_ip_validation(self):
         doc = {
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['198.51.100.11']},
+            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
                 'k1': {
                     'HostName': 'laptop-1', 'DNSName': 'laptop-1.tailnet.ts.net.', 'Online': True,
-                    'TailscaleIPs': ['192.0.2.69', 'fd7a:115c:a1e0::1', '198.51.100.12'],
+                    'TailscaleIPs': ['192.168.99.29', 'fd7a:115c:a1e0::1', '100.64.0.12'],
                 },
                 'k2': {
                     'HostName': 'laptop-2', 'Online': False, 'LastSeen': '2026-12-06T06:00:00Z',
@@ -1397,35 +1397,35 @@ class ResolveTailscalePeerTargetsTests(unittest.TestCase):
                 },
                 'k3': {
                     'HostName': 'phone', 'Online': True,
-                    'TailscaleIPs': ['198.51.100.11', '198.51.100.17'],
+                    'TailscaleIPs': ['100.64.0.11', '100.64.0.17'],
                 },
                 'k4': {
                     'HostName': 'ce-edge', 'Online': True,
-                    'TailscaleIPs': ['198.51.100.26'],
+                    'TailscaleIPs': ['100.64.0.26'],
                 },
                 'k5': {
                     'HostName': 'rogue-extra-node', 'Online': True,
-                    'TailscaleIPs': ['198.51.100.36'],
+                    'TailscaleIPs': ['100.64.0.36'],
                 },
             },
         }
-        targets = system_view.resolve_tailscale_peer_targets(doc, fold_address='198.51.100.17')
+        targets = system_view.resolve_tailscale_peer_targets(doc, fold_address='100.64.0.17')
         self.assertEqual(tuple(targets.keys()), ('laptop-1', 'laptop-2', 'fold', 'edge'))
         self.assertEqual(targets['laptop-1']['label'], 'laptop-1')
-        self.assertEqual(targets['laptop-1']['ip'], '198.51.100.12')  # prefers IPv4 tailnet over IPv6/LAN
+        self.assertEqual(targets['laptop-1']['ip'], '100.64.0.12')  # prefers IPv4 tailnet over IPv6/LAN
         self.assertEqual(targets['laptop-2']['label'], 'laptop-2')
         self.assertEqual(targets['laptop-2']['ip'], 'fd7a:115c:a1e0::2')  # IPv6 ULA fallback
         self.assertFalse(targets['laptop-2']['online'])
         self.assertEqual(targets['fold']['label'], 'phone')
-        self.assertEqual(targets['fold']['ip'], '198.51.100.17')  # skips Self IP 198.51.100.11
+        self.assertEqual(targets['fold']['ip'], '100.64.0.17')  # skips Self IP 100.64.0.11
         self.assertEqual(targets['edge']['label'], 'ce-edge')
-        self.assertEqual(targets['edge']['ip'], '198.51.100.26')
+        self.assertEqual(targets['edge']['ip'], '100.64.0.26')
 
     def test_rejects_non_tailnet_ips_and_malformed_status(self):
         doc = {
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['198.51.100.11']},
+            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
-                'k1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['127.0.0.1', '10.0.0.5', '198.51.100.11']},
+                'k1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['127.0.0.1', '10.0.0.5', '100.64.0.11']},
             },
         }
         targets = system_view.resolve_tailscale_peer_targets(doc)

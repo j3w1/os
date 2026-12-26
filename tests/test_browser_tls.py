@@ -32,13 +32,13 @@ from ce_browser_ui import settings
 
 TAILNET_HOST = 'forge.tail0000.ts.net'
 VIEWER_HOST = instances.UNIFIED_VIEWER_NAME
-PROXY4 = T.Proxy(socket.AF_INET, '198.51.100.33', '198.51.100.10', 43210, 443)
+PROXY4 = T.Proxy(socket.AF_INET, '100.64.0.33', '100.64.0.10', 43210, 443)
 PROXY6 = T.Proxy(socket.AF_INET6, 'fd7a:115c:a1e0::7', 'fd7a:115c:a1e0::1', 43211, 443)
 
 
 def doc(**changes):
     out = {'schema_version': 1, 'owner_login': 'owner@example.com', 'origin': 'https://' + TAILNET_HOST,
-           'port': 443, 'frame_ancestors': [], 'self_addresses': ['198.51.100.10'],
+           'port': 443, 'frame_ancestors': [], 'self_addresses': ['100.64.0.10'],
            'refused_peers': {'ce-edge': []}, 'names': [VIEWER_HOST]}
     return dict(out, **changes)
 
@@ -195,14 +195,14 @@ class ProxyTests(unittest.TestCase):
                 T.parse_proxy_header(header)
 
     def test_only_tailnet_sources(self):
-        for family, addresses in ((socket.AF_INET, ('127.0.0.1', '192.0.2.59', '8.8.8.8', '100.63.255.255', '100.128.0.0')),
-                                  (socket.AF_INET6, ('::1', '2001:db8::1', 'fd7a:115c:a1df::1', '::ffff:198.51.100.33'))):
+        for family, addresses in ((socket.AF_INET, ('127.0.0.1', '192.168.99.3', '8.8.8.8', '100.63.255.255', '100.128.0.0')),
+                                  (socket.AF_INET6, ('::1', '2001:db8::1', 'fd7a:115c:a1df::1', '::ffff:100.64.0.33'))):
             destination = PROXY4.destination if family == socket.AF_INET else PROXY6.destination
             for source in addresses:
                 with self.subTest(source), self.assertRaisesRegex(T.Refused, 'not a Tailscale address'):
                     T.parse_proxy_header(T.Proxy(family, source, destination, 1000, 443).header())
-        for source in ('100.64.0.0', '198.51.100.8'):
-            self.assertEqual(T.parse_proxy_header(T.Proxy(socket.AF_INET, source, '198.51.100.10', 1, 443).header()).source,
+        for source in ('100.64.0.0', '100.127.255.255'):
+            self.assertEqual(T.parse_proxy_header(T.Proxy(socket.AF_INET, source, '100.64.0.10', 1, 443).header()).source,
                              source)
 
 
@@ -556,7 +556,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(sender, return_exceptions=True)
 
     async def test_main_listener_never_routes_by_proxy_destination(self):
-        reader, writer = await self.connect(VIEWER_HOST, proxy=T.Proxy(socket.AF_INET, '198.51.100.33', '198.51.100.10', 1, 8443))
+        reader, writer = await self.connect(VIEWER_HOST, proxy=T.Proxy(socket.AF_INET, '100.64.0.33', '100.64.0.10', 1, 8443))
         writer.write(b'main'); await writer.drain()
         self.assertEqual(await asyncio.wait_for(reader.readexactly(4), 2), b'MAIN')
         self.assertEqual((await self.seen.get())[1], b'main')
@@ -799,7 +799,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
     async def test_nonowner_idle_or_refused_connections_never_hold_the_owners_slots(self):
         from ce_browser_ui import server as ui
         from test_browser_ui import OWNER_NODE, read_response, request_bytes
-        tagged = '198.51.100.47'
+        tagged = '100.64.0.47'
         self.app = ui.App(Mock(), doc(), transport='proxy', local_addresses=lambda: [],
                           whois=lambda client: dict(OWNER_NODE, login='tagged-devices', tags=['tag:ci'])
                           if client == tagged else dict(OWNER_NODE))
@@ -821,8 +821,8 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.001)
 
         with patch.object(ui, 'PEER_UID', os.getuid()):
-            for source in ('198.51.100.10', tagged):
-                proxy = T.Proxy(socket.AF_INET, source, '198.51.100.10', 43210, 443)
+            for source in ('100.64.0.10', tagged):
+                proxy = T.Proxy(socket.AF_INET, source, '100.64.0.10', 43210, 443)
                 with self.subTest(source=source, mode='idle'):
                     # Held: a deadline that cannot run out while the refusals and the owner are checked (a 100 ms
                     # one could expire mid-probe on a loaded runner and free a slot early).

@@ -15,7 +15,7 @@ import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
 import ce_browser_instances as instances
 from ce_browser_ui.server import Assets
-from test_browser_engine_suite import engine_modules, node_major
+from test_browser_engine_suite import NODE, engine_modules, node_major
 from test_browser_ui_theme import SUPPORTS_BRANCH, SUPPORTS_FALLBACK, Mock, resolve, sheet
 
 STATIC = ROOT / 'kit/browser/ui/static'
@@ -565,7 +565,7 @@ class ScrollbarChromiumTests(unittest.TestCase):
             ):
                 (rendered / out_name).write_bytes(
                     assets.page(tpl, 'CSRF-TOKEN', 'owner@example.test', instance=instances.MAIN, path=route))
-            result = subprocess.run(['node', '-'], input=DRIVER, text=True, capture_output=True, timeout=240,
+            result = subprocess.run([NODE, '-'], input=DRIVER, text=True, capture_output=True, timeout=240,
                                     env={'PATH': '/usr/bin:/bin', 'MODULES': str(modules), 'STATIC': str(STATIC),
                                          'PAGES': str(rendered), 'CHROMIUM': str(CHROMIUM)})
         if result.returncode:
