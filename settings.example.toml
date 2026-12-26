@@ -1,0 +1,107 @@
+# OS settings example.
+# Generated from kit/lib/ce_settings.py. Edit that table, not this file.
+# Copy to /etc/ce-dev/settings.toml (owned by root, mode 0644) and edit your values.
+# No password, token or private key ever goes in this file.
+
+# What agents call you. [name: 1-32 letters, digits, ., _, -]
+owner_name = "alex"
+# Your Linux account on this machine (fixed at install). [name: POSIX account name]
+linux_user = "alex"
+# Your home folder (fixed at install). [path: absolute path]
+home = "/home/alex"
+# Hostname of this machine on the network and Tailscale. [name: DNS label]
+machine_name = "forge"
+# Local IANA time zone for schedules and timestamps. [text: IANA time zone]
+time_zone = "UTC"
+# System language locale. [text: UTF-8 locale]
+locale = "en_US.UTF-8"
+# Console keyboard layout. [name: console keymap]
+keyboard = "us"
+# Base domain name for this deployment. [address: domain name]
+domain = "example.com"
+# The address where you open OS in your browser (Tailscale only; leave empty for the Tailscale address). [address: domain name or empty]
+web_address = "dev.example.com"
+# Your GitHub username for repository ownership and releases. [name: GitHub username]
+github_user = "alex"
+# Repository names managed on this machine. [list: list of repository names]
+projects = []
+# Client computer names for inventory display. [list: list of workstation names]
+workstations = ["laptop-1", "laptop-2"]
+# Virtual CPU count of this machine. [number: integer 1..256]
+dev_vcpu = 24
+# Private LAN IPv4 address of this machine. [address: IPv4 address]
+dev_lan = "192.0.2.66"
+# Optional hypervisor management LAN IPv4 address (empty when unused). [address: IPv4 address or empty]
+esxi_lan = "192.0.2.65"
+# Optional public IPv4 address (empty without a gateway). [address: IPv4 address or empty]
+public_ipv4 = "198.51.100.53"
+
+[tailscale]
+# The only Tailscale login allowed to open the web UI (empty when unset). [text: email login or empty]
+login = "alex@example.com"
+# UDP port used by Tailscale. [number: integer 1..65535]
+udp_port = 41641
+
+[preview]
+# Base domain where public previews appear (empty when disabled). [address: domain name or empty]
+address = "dev.example.com"
+# First loopback port reserved for temporary previews. [number: integer 1024..65535]
+port_min = 20000
+# Last loopback port reserved for temporary previews. [number: integer 1024..65535]
+port_max = 20999
+# Maximum temporary preview lifetime in minutes (whole hours). [number: whole hours 60..43200]
+max_ttl_minutes = 10080
+
+[gateway]
+# Switch the optional ce-edge gateway on or off. [bool: true or false]
+enabled = false
+# Hostname of the optional ce-edge gateway machine. [name: DNS label or empty]
+host = "ce-edge"
+# Private LAN IPv4 address of the ce-edge gateway. [address: IPv4 address or empty]
+lan = "192.0.2.63"
+# SSH login name on the ce-edge gateway. [name: POSIX account name or empty]
+ssh_user = ""
+# Pinned ssh-ed25519 host public key of the ce-edge gateway. [text: ssh-ed25519 public key or empty]
+ssh_host_key = ""
+
+[telegram]
+# Enable Telegram cards and notifications. [bool: true or false]
+enabled = false
+# Numeric Telegram user ID allowed to interact with the bot. [text: positive integer string or empty]
+owner_id = ""
+
+[phone]
+# Enable the socket-activated Android test phone container. [bool: true or false]
+enabled = false
+# IPv4 DNS server used by the test phone container. [address: IPv4 address]
+dns = "1.1.1.1"
+# Idle timeout in seconds before the test phone container stops. [number: integer 60..86400]
+idle_seconds = 1800
+
+[om_browser]
+# Enable the built-in OM Browser service. [bool: true or false]
+enabled = true
+# Tailnet HTTPS port of the private OM Browser viewer. [number: integer 1..65535]
+port = 443
+
+[backups]
+# Enable encrypted state backups. [bool: true or false]
+enabled = false
+# Private GitHub repository (owner/repo) for encrypted backups. [text: owner/repo or empty]
+repo = ""
+# Git branch used for encrypted backups. [name: git branch name]
+branch = "main"
+# Public age recipient (age1...) for encrypting backups. [text: age1 public key or empty]
+age_recipient = ""
+
+[passwords]
+# Enable the password manager broker. [bool: true or false]
+enabled = false
+# Password manager environment. [choice: prod, staging or dev]
+environment = "prod"
+
+[disk]
+# Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate). [path: absolute block device path or empty]
+home_device = ""
+# Whether swap is enabled (fixed at install; OS requires false). [bool: false]
+swap = false
