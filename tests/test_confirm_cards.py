@@ -4099,7 +4099,8 @@ class ReplaceCardTests(CardCase):
         stack.enter_context(patch.object(ce_hermes, 'managed_targets', return_value={}))
         stack.enter_context(patch.object(ce_orca, 'replace_targets', return_value=({}, {})))
         stack.enter_context(patch.object(rel, 'generated_documents', side_effect=lambda role: dict(self.docs)))
-        stack.enter_context(patch.object(rel, 'active_managed_paths', side_effect=lambda role: frozenset(self.docs)))
+        stack.enter_context(patch.object(rel, 'active_managed_paths',
+                                         side_effect=lambda role, *, ledger=(): frozenset(self.docs)))
         stack.enter_context(patch.object(rel, 'transaction_lock', side_effect=lambda role: contextlib.nullcontext()))
         stack.enter_context(patch('ce_kit.installed_release', return_value={'source_commit': 'a' * 40, 'version': '5.0.112'}))
         stack.enter_context(patch('ce_stage_d.assert_no_hold'))
