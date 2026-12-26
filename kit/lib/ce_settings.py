@@ -47,7 +47,6 @@ class Setting:
     choices: tuple[str, ...] = ()
     minimum: int | None = None
     maximum: int | None = None
-    step: int | None = None
     fixed: bool = False
     # Temporary step-1 fallback for fields whose current ce_core.py value differs from the example; step 2 removes it.
     fallback: Any = _UNSET
@@ -76,11 +75,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True),
     S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True),
     S('tailscale', 'login', 'text', 'The only Tailscale login allowed to open the web UI (empty when unset).', 'alex@example.com', 'email login or empty', _P['login'], allow_empty=True),
-    S('tailscale', 'udp_port', 'number', 'UDP port used by Tailscale.', 41641, 'integer 1..65535', minimum=1, maximum=65535),
-    S('preview', 'address', 'address', 'Base domain where public previews appear (empty when disabled).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True),
-    S('preview', 'port_min', 'number', 'First loopback port reserved for temporary previews.', 20000, 'integer 1024..65535', minimum=1024, maximum=65535),
-    S('preview', 'port_max', 'number', 'Last loopback port reserved for temporary previews.', 20999, 'integer 1024..65535', minimum=1024, maximum=65535),
-    S('preview', 'max_ttl_minutes', 'number', 'Maximum temporary preview lifetime in minutes (whole hours).', 10080, 'whole hours 60..10080', minimum=60, maximum=10080, step=60),
+    S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn']),
     S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
     S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True),
     S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True),
@@ -89,10 +84,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('telegram', 'enabled', 'bool', 'Enable Telegram cards and notifications.', False, 'true or false'),
     S('telegram', 'owner_id', 'text', 'Numeric Telegram user ID allowed to interact with the bot.', '', 'positive integer string or empty', _P['tg'], allow_empty=True),
     S('phone', 'enabled', 'bool', 'Enable the socket-activated Android test phone container.', False, 'true or false'),
-    S('phone', 'dns', 'address', 'IPv4 DNS server used by the test phone container.', '1.1.1.1', 'IPv4 address'),
-    S('phone', 'idle_seconds', 'number', 'Idle timeout in seconds before the test phone container stops.', 1800, 'integer 60..86400', minimum=60, maximum=86400),
     S('om_browser', 'enabled', 'bool', 'Enable the built-in OM Browser service.', True, 'true or false'),
-    S('om_browser', 'port', 'number', 'Tailnet HTTPS port of the private OM Browser viewer.', 443, 'integer 1..65535', minimum=1, maximum=65535),
     S('backups', 'enabled', 'bool', 'Enable encrypted state backups.', False, 'true or false'),
     S('backups', 'repo', 'text', 'Private GitHub repository (owner/repo) for encrypted backups.', '', 'owner/repo or empty', _P['backup_repo'], allow_empty=True),
     S('backups', 'branch', 'name', 'Git branch used for encrypted backups.', 'main', 'git branch name', _P['branch']),
@@ -143,8 +135,6 @@ def _check_value(spec: Setting, value: Any) -> str | None:
             return f'{key}: must be >= {spec.minimum}'
         if spec.maximum is not None and value > spec.maximum:
             return f'{key}: must be <= {spec.maximum}'
-        if spec.step is not None and value % spec.step != 0:
-            return f'{key}: must be a multiple of {spec.step}'
         return None
     if spec.kind == 'list':
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
@@ -271,8 +261,6 @@ def validate(
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
     if not errors:
-        if out['preview']['port_min'] > out['preview']['port_max']:
-            errors.append('preview.port_min: must be <= preview.port_max')
         for sec, reqs in (('gateway', ('host', 'lan')), ('telegram', ('owner_id',)), ('backups', ('repo', 'age_recipient'))):
             if out[sec]['enabled']:
                 errors.extend(f'{sec}.{r}: required when {sec}.enabled is true' for r in reqs if not out[sec][r])

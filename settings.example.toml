@@ -39,18 +39,10 @@ public_ipv4 = "198.51.100.53"
 [tailscale]
 # The only Tailscale login allowed to open the web UI (empty when unset). [text: email login or empty]
 login = "alex@example.com"
-# UDP port used by Tailscale. [number: integer 1..65535]
-udp_port = 41641
 
 [preview]
-# Base domain where public previews appear (empty when disabled). [address: domain name or empty]
+# Base domain where public previews appear. [address: domain name]
 address = "dev.example.com"
-# First loopback port reserved for temporary previews. [number: integer 1024..65535]
-port_min = 20000
-# Last loopback port reserved for temporary previews. [number: integer 1024..65535]
-port_max = 20999
-# Maximum temporary preview lifetime in minutes (whole hours). [number: whole hours 60..10080]
-max_ttl_minutes = 10080
 
 [gateway]
 # Switch the optional ce-edge gateway on or off. [bool: true or false]
@@ -73,16 +65,10 @@ owner_id = ""
 [phone]
 # Enable the socket-activated Android test phone container. [bool: true or false]
 enabled = false
-# IPv4 DNS server used by the test phone container. [address: IPv4 address]
-dns = "1.1.1.1"
-# Idle timeout in seconds before the test phone container stops. [number: integer 60..86400]
-idle_seconds = 1800
 
 [om_browser]
 # Enable the built-in OM Browser service. [bool: true or false]
 enabled = true
-# Tailnet HTTPS port of the private OM Browser viewer. [number: integer 1..65535]
-port = 443
 
 [backups]
 # Enable encrypted state backups. [bool: true or false]

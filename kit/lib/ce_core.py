@@ -29,12 +29,12 @@ VIEWER_NAMES = (VIEWER_NAME,)
 RETIRED_VIEWER_LABELS = ('browser',)
 DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']
 PUBLIC_IPV4 = _DEPLOY['public_ipv4']
-TAILSCALE_UDP = _DEPLOY['tailscale']['udp_port']
+TAILSCALE_UDP = 41641
 ORCA_PORT = 6768
 #: The CE Telegram relay's Bot API facade for the Hermes gateway: loopback only (#62).
 RELAY_PORT = 6790
-PREVIEW_PORTS = (_DEPLOY['preview']['port_min'], _DEPLOY['preview']['port_max'])
-PREVIEW_MAX_TTL = _DEPLOY['preview']['max_ttl_minutes']        # minutes: seven days
+PREVIEW_PORTS = (20000, 20999)
+PREVIEW_MAX_TTL = 10080        # minutes: seven days
 DEV_VCPU = _DEPLOY['dev_vcpu']
 #: The VM each role is built as (docs/build/ESXI-ARCH.md): vCPUs and memory in GiB.
 ROLE_SPEC = {'dev': {'vcpu': DEV_VCPU, 'ram_gib': 64}, 'edge': {'vcpu': 2, 'ram_gib': 4}}
@@ -91,10 +91,7 @@ GLYPHS_BY_LEVEL = {'PASS': '✓', 'INFO': 'i', 'WARN': '!', 'DRIFT': '≠', 'FAI
 
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
-_PREVIEW_DOMAIN = _DEPLOY['preview']['address']
-HOST = (re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_PREVIEW_DOMAIN) + r'\Z')
-        if _PREVIEW_DOMAIN else None)
-_CLOSE_HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(_DEPLOY['preview']['address']) + r'\Z')
 
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
@@ -461,7 +458,7 @@ def edge_route(row):
         ipaddress.IPv4Address(address)
         if not re.fullmatch('[1-9][0-9]{0,4}', port) or int(port) > 65535:
             raise ValueError('Invalid route port.')
-        if kind == 'preview' and (not 1024 <= int(port) <= 65535 or type(expiry) is not int or expiry <= 0):
+        if kind == 'preview' and (not 20000 <= int(port) <= 20999 or type(expiry) is not int or expiry <= 0):
             raise ValueError('Invalid preview.')
     return {key: row[key] for key in ('id', 'hostname', 'target', 'owner', 'health_path', 'kind',
                                       'visibility', 'expires_at', 'certificate')}
@@ -703,19 +700,8 @@ def name(s: Any, regex=SLUG) -> str:
     return s
 
 def preview_hostname(h: Any) -> str:
-    """A preview's hostname: one label under the configured preview domain (or a structurally valid FQDN when previews
-    are disabled for new admission), never the private viewer's own name."""
-    if h in VIEWER_NAMES:
-        raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
-                         'no preview may claim it. Choose another hostname.')
-    if HOST is None:
-        if not isinstance(h, str) or len(h) > 253 or not _CLOSE_HOST.fullmatch(h):
-            raise ValueError(f'Invalid name: {h!r}')
-        if h.partition('.')[0] in RETIRED_VIEWER_LABELS:
-            raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
-                             'no preview may claim it. Choose another hostname.')
-        return h
-    if isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS:
+    """A preview's hostname: one label under the configured preview domain, never the private viewer's own name (PES #147)."""
+    if h in VIEWER_NAMES or (isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS):
         raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
                          'no preview may claim it. Choose another hostname.')
     return name(h,HOST)
@@ -772,10 +758,9 @@ def validate_manifest(raw: dict, root: pathlib.Path, known: list[str]) -> dict:
     ident=name(d['id'])
     if d['type'] not in ('ephemeral','canary'): raise ValueError(f'Only ephemeral/canary previews run on {DEV_HOST}. There is no production host.')
     if d['target']!=DEV_HOST: raise ValueError(f'Previews target {DEV_HOST} only. There is no production host.')
-    if HOST is None: raise ValueError('Previews are disabled (preview.address is empty in settings).')
     preview_hostname(d['hostname'])
-    if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError(f'port must be {PREVIEW_PORTS[0]}..{PREVIEW_PORTS[1]}.')
-    if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError(f'TTL must be a whole number of hours (60..{PREVIEW_MAX_TTL} minutes).')
+    if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError('port must be 20000..20999.')
+    if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError('TTL must be a whole number of hours (60..10080 minutes).')
     if d['access']!='public': raise ValueError('Development previews must use access: public.')
     gateway_health_path(d['health_path'])
     command=d['command']
