@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Pre-release tag to ship (e.g. v0.6.630; leave blank for the sole open pre-release)
+        description: Pre-release tag to ship (e.g. v0.6.630; leave blank for the sole open pre-release newer than Latest)
         required: false
         type: string
         default: ''
@@ -40,6 +40,9 @@ jobs:
       tag: ${{ steps.select.outputs.tag }}
       version: ${{ steps.select.outputs.version }}
       asset: ${{ steps.select.outputs.asset }}
+      release_id: ${{ steps.select.outputs.release_id }}
+      asset_id: ${{ steps.select.outputs.asset_id }}
+      asset_sha256: ${{ steps.verify.outputs.asset_sha256 }}
       commit: ${{ steps.select.outputs.commit }}
       prev_tag: ${{ steps.select.outputs.prev_tag }}
       notes_sha256: ${{ steps.notes.outputs.notes_sha256 }}
@@ -55,7 +58,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
@@ -76,22 +79,22 @@ jobs:
             --tag "$INPUT_TAG" \
             --require-main-ref \
             --github-output "$GITHUB_OUTPUT"
-      - name: Verify pre-release archive and GitHub build provenance
+      - name: Download exact asset ID, verify GitHub build provenance and archive
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          TAG: ${{ steps.select.outputs.tag }}
+          ASSET_ID: ${{ steps.select.outputs.asset_id }}
           VERSION: ${{ steps.select.outputs.version }}
           ASSET: ${{ steps.select.outputs.asset }}
           COMMIT: ${{ steps.select.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/check"
-          gh release download "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$ASSET" \
-            --dir "$RUNNER_TEMP/check"
           tarball="$RUNNER_TEMP/check/${ASSET}"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" > "$tarball"
+          asset_sha256=$(sha256sum "$tarball" | awk '{print $1}')
           gh attestation verify "$tarball" \
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cut-release.yml" \
@@ -101,6 +104,7 @@ jobs:
             --archive "$tarball" \
             --expected-version "$VERSION" \
             --expected-commit "$COMMIT"
+          echo "asset_sha256=${asset_sha256}" >> "$GITHUB_OUTPUT"
       - name: Render release notes in the agreed order
         id: notes
         env:
@@ -129,7 +133,7 @@ jobs:
           retention-days: 1
 
   ship:
-    name: Promote pre-release to Latest and publish notes
+    name: Re-verify pre-release, promote to Latest by ID, and verify readback
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -145,32 +149,39 @@ jobs:
             echo "::error::Ship promotion requires refs/heads/main (got ${CURRENT_REF})."
             exit 1
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
           path: ${{ runner.temp }}/notes
-      - name: Promote pre-release to Latest with verified notes
+      - name: Re-verify exact pre-release and promote to Latest
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          ASSET_ID: ${{ needs.prepare.outputs.asset_id }}
+          ASSET_SHA256: ${{ needs.prepare.outputs.asset_sha256 }}
           TAG: ${{ needs.prepare.outputs.tag }}
           ASSET: ${{ needs.prepare.outputs.asset }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
           EXPECTED_NOTES_SHA256: ${{ needs.prepare.outputs.notes_sha256 }}
         run: |
           set -euo pipefail
-          notes="$RUNNER_TEMP/notes/release-notes.md"
-          actual=$(sha256sum "$notes" | awk '{print $1}')
-          if [ "$actual" != "$EXPECTED_NOTES_SHA256" ]; then
-            echo "::error::Release notes digest mismatch: expected ${EXPECTED_NOTES_SHA256}, got ${actual}."
-            exit 1
-          fi
-          gh release edit "$TAG" \
+          python3 tools/build-release.py promote-ship \
             --repo "$GITHUB_REPOSITORY" \
-            --prerelease=false \
-            --latest \
-            --notes-file "$notes"
-          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,isLatest,assets --jq '[.isDraft, .isPrerelease, .isLatest, ([.assets[].name] | join(","))] | join("|")')
-          if [ "$state" != "false|false|true|${ASSET}" ]; then
-            echo "::error::Unexpected release state after Ship for ${TAG}: ${state}"
-            exit 1
-          fi
+            --release-id "$RELEASE_ID" \
+            --asset-id "$ASSET_ID" \
+            --tag "$TAG" \
+            --asset "$ASSET" \
+            --asset-sha256 "$ASSET_SHA256" \
+            --commit "$COMMIT" \
+            --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
+            --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
+            --require-main-ref
