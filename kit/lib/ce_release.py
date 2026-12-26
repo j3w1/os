@@ -115,8 +115,9 @@ _DISPLAY, _SESSION, _BROWSER, _API_SOCKET, _UI_SOCKET, _UI_TLS_SOCKET, _CONTROLL
 #: release can restart a quiet controller, which only reconnects its engine. Restarting Chromium closes the owner's
 #: pages and requires separate activation. Left out on purpose: what the units import only lazily or indirectly
 #: (ce_dev and the like, which nearly every release changes), the agents'
-#: MCP adapter (Hermes: ce_install.HERMES_AFFECTING), and the Chromium policy (through the browser unit's bind) and
-#: native-messaging manifest, which Chromium reads again by itself.
+#: MCP adapter (Hermes: ce_install.HERMES_AFFECTING), and the native-messaging manifest.
+#: Chromium reloads policy itself. Its rendered viewer address also tracks the name loaded
+#: by the controller and TLS terminator, even when no kit source changed.
 #: The terminator follows the same rule: restarting it disconnects every viewer. Certificate changes
 #: reload themselves; a source/unit change names a try-restart for the owner's next convenient moment.
 #: The terminator imports ce_core's fixed listener address and the validated UI settings directly.
@@ -138,8 +139,9 @@ BROWSER_LOADED = (
     ('templates/ce-browser-tls.socket', (_TLS_SOCKET, _TLS)),
     ('templates/ce-browser-tls.service', (_TLS,)), ('bin/ce-browser-tls', (_TLS,)),
     ('lib/ce_browser_tls.py', (_TLS,)), ('lib/ce_browser_certs.py', (_TLS,)),
-    ('lib/ce_core.py', (_CONTROLLER, _TLS)),
-    ('lib/ce_settings.py', (_CONTROLLER, _TLS)),
+    ('lib/ce_core.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
+    ('lib/ce_settings.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
+    (str(inst.BROWSER_POLICY), (_CONTROLLER, _TLS)),
     ('lib/ce_tailnet.py', (_CONTROLLER,)),
     ('lib/ce_admin_store.py', (_CONTROLLER,)),
     ('templates/ce-browser-tls-renew.service', (_RENEW,)), ('templates/ce-browser-tls-renew.timer', (_TIMER,)),
@@ -1025,11 +1027,14 @@ def browser_controller_restarts() -> dict:
 
 
 def browser_changes(changes, previous=None) -> list:
-    """The source paths a release changes, with those of the failed run it resumes: that run may already have
-    promoted them, so this one no longer sees them as changes."""
-    paths = [c.subject for c in changes if c.cls in (SOURCE, RUNTIME_POLICY)]
+    """Include rendered viewer policy and inputs already promoted by a failed run."""
+    paths = [c.subject for c in changes if c.cls in (SOURCE, RUNTIME_POLICY)
+             or (c.cls == GENERATED_CONFIG and c.subject == str(inst.BROWSER_POLICY))]
+    prior = (previous.changes if previous else None) or {}
     for cls in (SOURCE, RUNTIME_POLICY):
-        paths += list(((previous.changes if previous else None) or {}).get(cls) or [])
+        paths.extend(prior.get(cls) or [])
+    if str(inst.BROWSER_POLICY) in (prior.get(GENERATED_CONFIG) or []):
+        paths.append(str(inst.BROWSER_POLICY))
     return paths
 
 
@@ -3055,8 +3060,10 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
         if resumed:
             # Source may already be promoted. A retry that fails before activation must
             # still leave the next retry enough information to reconcile those units.
-            for cls in (SOURCE, RUNTIME_POLICY):
+            for cls in (SOURCE, RUNTIME_POLICY, GENERATED_CONFIG):
                 prior_paths = resumed.changes.get(cls, ())
+                if cls == GENERATED_CONFIG:
+                    prior_paths = [path for path in prior_paths if path == str(inst.BROWSER_POLICY)]
                 if prior_paths:
                     tx.changes[cls] = sorted(set(prior_paths).union(tx.changes.get(cls, ())))
         if p.resume_of:

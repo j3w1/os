@@ -4,7 +4,7 @@ Pure logic plus probe calls, shared with status rendering.
 """
 import threading, time
 
-from ce_core import DEV_HOST, EDGE_HOST, WORKSTATIONS, local_time
+from ce_core import DEV_HOST, EDGE_HOST, WORKSTATIONS, _DEPLOY, local_time
 from . import net_probes as probes
 
 UP, DEGRADED, DOWN, RECONNECTING, NOT_TESTED = 'UP', 'DEGRADED', 'DOWN', 'RECONNECTING', 'NOT_TESTED'
@@ -86,12 +86,14 @@ class Machine:
 
 
 def fleet():
-    return {
+    machines = {
         DEV_HOST: Machine(DEV_HOST, 'local', 'agents, builds, canaries, previews'),
-        EDGE_HOST: Machine(EDGE_HOST, 'ssh', 'nginx / TLS / ingress'),
-        **{name.lower(): Machine(name.lower(), 'client', 'registered owner workstation over the tailnet')
-           for name in WORKSTATIONS},
     }
+    if EDGE_HOST and _DEPLOY['gateway']['enabled']:
+        machines[EDGE_HOST] = Machine(EDGE_HOST, 'ssh', 'nginx / TLS / ingress')
+    for name in WORKSTATIONS:
+        machines[name.lower()] = Machine(name.lower(), 'client', 'registered owner workstation over the tailnet')
+    return machines
 
 
 def snapshot(machines, owner_context, deep=False, sudo=None):
@@ -120,8 +122,8 @@ def snapshot(machines, owner_context, deep=False, sudo=None):
     if dev.link.record(True):
         events.append((DEV_HOST, dev.link.state, ''))
 
-    edge = machines[EDGE_HOST]
-    if edge.link.due():
+    edge = machines.get(EDGE_HOST)
+    if edge and edge.link.due():
         p = probes.edge_checks()
         edge.probes['edge'] = p
         link_up = p.level != probes.FAIL or (p.data or {}).get('link') == 'up'
@@ -179,7 +181,7 @@ def conditions(machines):
                         break
                 except (KeyError, ValueError):
                     pass
-    edge = machines[EDGE_HOST].probes.get('edge')
+    edge = machines[EDGE_HOST].probes.get('edge') if EDGE_HOST in machines else None
     if edge is not None and edge.data and edge.data.get('link') == 'up':
         checks = edge.data.get('checks', {})
         for timer, cid in (('tls-renewal', 'edge-timer-tls'), ('expiry', 'gateway-timer-expiry')):

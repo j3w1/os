@@ -63,18 +63,22 @@ CODEX_POLICY_END='<!-- END CE DEV STANDING ORDERS -->'
 
 
 def with_owner_rules(text):
-    """Append local policy only from a regular file, never through a link."""
+    """Append only root-controlled local policy, never through a link."""
     path = ETC / 'owner-rules.md'
     try:
-        if not stat.S_ISREG(path.lstat().st_mode):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP):
             return text
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return text
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             return text
-        rules = stream.read().decode('utf-8')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            rules = stream.read().decode('utf-8')
+    finally:
+        os.close(fd)
     return text.rstrip() + '\n\n' + rules if rules else text
 
 
@@ -1791,9 +1795,10 @@ def browser_documents(templates, visible_gib=None):
     from ce_core import VIEWER_NAME
     docs=ce_browser.documents(templates, visible_gib)
     docs[str(NATIVE_MESSAGING_MANIFEST)]=(templates/'chromium-native-messaging-host.json').read_text()
-    docs[str(BROWSER_POLICY)]=ce_browser.instances.browser_policy(
-        (templates/'chromium-policy-ce-browser.json').read_text().replace('@WEB_ADDRESS@', VIEWER_NAME),
-        ce_browser.instances.MAIN)
+    policy=json.loads((templates/'chromium-policy-ce-browser.json').read_text())
+    policy['URLBlocklist']=[entry.replace('@WEB_ADDRESS@', VIEWER_NAME)
+                            for entry in policy['URLBlocklist'] if VIEWER_NAME or entry != '.@WEB_ADDRESS@']
+    docs[str(BROWSER_POLICY)]=ce_browser.instances.browser_policy(json.dumps(policy), ce_browser.instances.MAIN)
     for unit in ('ce-dev-phone.service', 'ce-dev-phone.socket'):
         docs['/etc/systemd/system/'+unit]=(templates/unit).read_text()
     docs['/etc/tmpfiles.d/ce-dev-phone.conf']=(templates/'ce-dev-phone.tmpfiles').read_text()

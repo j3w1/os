@@ -283,6 +283,13 @@ def validate(
             if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
+    if not errors:
+        taken = {'dev', 'edge', 'fold', 'phone', 'machine',
+                 out['machine_name'].casefold(), out['gateway']['host'].casefold()}
+        for name in out['workstations']:
+            if name.casefold() in taken:
+                errors.append(f'workstations: duplicate or reserved name {name!r}')
+            taken.add(name.casefold())
     # Restore Telegram and backup requirements when those settings take effect.
     if not errors and out['gateway']['enabled']:
         errors.extend(f'gateway.{key}: required when gateway.enabled is true'

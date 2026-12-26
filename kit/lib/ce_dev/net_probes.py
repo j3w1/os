@@ -1,11 +1,9 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
 import json, os, pathlib, socket, subprocess
-from ipaddress import IPv4Network
 
 from ce_core import WORKSTATIONS, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
 
-TEST_NET_2 = IPv4Network((bytes((198, 51, 100, 0)), 24))  # RFC 5737
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
 
 
@@ -437,7 +435,10 @@ def workstation_probe(peers=None):
         return Probe('workstation', NA, 'no registered workstation', [], {})
     name = WORKSTATIONS[0].lower()
     info = (peers or {}).get(name, {})
-    ip = (info.get('ips') or [str(TEST_NET_2[5])])[0]
+    ip = (info.get('ips') or [None])[0]
+    if not ip:
+        return Probe(name, NA, 'no observed peer address, ssh untested', [],
+                     {'ip': None, 'online': info.get('online'), 'ssh': 'untested', 'hostname': ''})
     rows = [('tailnet', 'online' if info.get('online') else 'offline/unknown', ip)]
     ssh_state = 'closed'
     if info.get('online'):

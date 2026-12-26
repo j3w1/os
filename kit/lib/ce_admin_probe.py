@@ -23,12 +23,10 @@ import os
 import secrets
 import subprocess
 import time
-from ipaddress import IPv4Network
 
 from ce_core import DEV_LAN, EDGE_LAN
 import ce_admin as adm
 
-TEST_NET_2 = IPv4Network((bytes((198, 51, 100, 0)), 24))  # RFC 5737
 
 UDP_SCRIPT = r'''
 import errno, json, socket
@@ -108,7 +106,7 @@ def target_props(sentinel_env, cap_id='github.identity'):
 
 #: One address of each network an executor must not reach: loopback services (Orca, the relay), the
 #: home LAN, the tailnet, link-local and IPv6 loopback.
-UNREACHABLE = ('127.0.0.1', EDGE_LAN or DEV_LAN, str(TEST_NET_2[2]), '169.254.169.254', '::1')
+UNREACHABLE = ('127.0.0.1', EDGE_LAN or DEV_LAN, '100.64.0.2', '169.254.169.254', '::1')
 NETWORK_CHECKS = ('target cannot send to loopback, the LAN, the tailnet or link-local',
                   'target still reaches the resolver (the filter is selective)')
 FILTER_CONTROL_PROPS = ['IPAddressDeny=any', 'IPAddressAllow=']

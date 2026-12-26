@@ -392,8 +392,8 @@ def checked_placement_path(kind, path):
         raise Refusal('Unsafe native placement path component.')
     lowered = [p.lower() for p in parts]
     # Retiring a workstation must not make its legacy owner key paths eligible.
-    legacy = fallback_values()['workstations'][0]
-    protected_workstations = {legacy.lower()} | {name.lower() for name in WORKSTATIONS}
+    legacy = fallback_values()['workstations']
+    protected_workstations = {name.lower() for name in (*legacy, *WORKSTATIONS)}
     if any(name in part for name in protected_workstations for part in lowered):
         raise Refusal('Workstation key material (' + ', '.join(WORKSTATIONS) + ') is owner-recovery material, never a native placement.')
     # `*.age`, anything in an age folder (such as age/keys.txt) and named age identities.

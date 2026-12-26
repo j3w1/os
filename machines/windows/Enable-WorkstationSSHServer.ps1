@@ -86,7 +86,7 @@ function Assert-ServerPublicKey([string]$Keygen,[string]$PublicKey) {
     $Output=$PublicKey | & $Keygen -lf - -E sha256 2>&1
     if ($LASTEXITCODE -ne 0 -or @($Output).Count -ne 1) {throw 'Invalid incoming Ed25519 public key.'}
 }
-function Get-ServerCandidate([string]$Original,[string]$Ip) {
+function Get-ServerCandidate([string]$Original,[string]$Ip,[string]$WorkstationName) {
     $N=if ($Original.Contains("`r`n")) {"`r`n"} else {"`n"}
     $Desired=[ordered]@{Port='22';AddressFamily='inet';ListenAddress=$Ip;AuthenticationMethods='publickey';
         PubkeyAuthentication='yes';PasswordAuthentication='no';KbdInteractiveAuthentication='no';
@@ -102,7 +102,7 @@ function Get-ServerCandidate([string]$Original,[string]$Ip) {
     $Legacy='# Managed by Enable-WorkstationSSHServer; edit deliberately, directives above this block win.'
     if ($Rest.Contains($Legacy)) {
         $Old=$Legacy+$N+"ListenAddress $Ip"+$N+'PasswordAuthentication no'+$N+'PubkeyAuthentication yes'+$N+'KbdInteractiveAuthentication no'
-        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw 'Edited legacy workstation block; resolve it manually.'}
+        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw "Edited legacy block for $WorkstationName; resolve it manually."}
         $Rest=$Rest.Replace($Old,'')
     }
     $Have=@{};$InMatch=$false
@@ -437,7 +437,7 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
     # Reject a service wrapper, alternate -f config or injected arguments.
     if ($Service.PathName.Trim('"') -ine $Sshd -or $Service.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM')) {throw 'sshd must use the standard executable/default config as LocalSystem.'}
     $Original=Read-ServerText $Spec.SshdConfigPath
-    $Proposed=Get-ServerCandidate $Original $Spec.VerifiedTailnetIp
+    $Proposed=Get-ServerCandidate $Original $Spec.VerifiedTailnetIp $Spec.WorkstationName
     $HadKeys=Test-Path -LiteralPath $Spec.AuthorizedKeysPath
     $Keys=if ($HadKeys) {Read-ServerText $Spec.AuthorizedKeysPath} else {''}
     $Identity=($Spec.PublicKey -split ' ')[1]

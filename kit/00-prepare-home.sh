@@ -4,11 +4,15 @@ set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 expected_host=${2:-}
 if [[ -z $expected_host ]]; then
-  expected_host=$(python3 - <<'PYTHON'
-import tomllib
+  expected_host=$(/usr/bin/python3 -IB - <<'PYTHON'
+import os, stat, tomllib
 
 try:
-    with open('/etc/ce-dev/settings.toml', 'rb') as source:
+    fd = os.open('/etc/ce-dev/settings.toml', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit('Unsafe /etc/ce-dev/settings.toml ownership, mode or file type.')
         name = tomllib.load(source).get('machine_name')
 except FileNotFoundError:
     name = None
