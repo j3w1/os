@@ -4319,19 +4319,32 @@ class Relay:
         if source != 'upstream' or command not in COMMANDS:
             return 'refused'
         uid = update['update_id']
+        mark_error = None
         with self._lock:
             if uid in self._handled:
                 return 'already handled'
-        try:
-            self._mark_handled(uid)
-        except OSError as e:
-            with self._lock:
-                self._handled.pop(uid, None)
-                if command != 'ce_stop' and self._max_seen == uid:
-                    self._max_seen = uid - 1 if uid > 0 else None
+            previous = dict(self._handled)
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self._handled = previous
+                try:
+                    on_disk = self.store.load('handled.json', {})
+                except (OSError, ValueError):
+                    on_disk = None
+                if isinstance(on_disk, dict) and str(uid) in on_disk:
+                    try:
+                        self.store.save('handled.json', {str(k): v for k, v in self._handled.items()})
+                    except OSError:
+                        pass
+                if command != 'ce_stop':
+                    self._owner_unconfirmed.setdefault(uid, (None, 0, self._clock()))
+                mark_error = type(e).__name__
+        if mark_error is not None:
             if command != 'ce_stop':
-                raise
-            self.log('handled.json was not saved before ce_stop: ' + type(e).__name__)
+                self.log('handled.json was not saved before ' + command + ': ' + mark_error)
+                return 'unconfirmed'
+            self.log('handled.json was not saved before ce_stop: ' + mark_error)
         msg = update['message']
         if command == 'ce_needs_you':
             self._show_needs_you(msg.get('message_id'))
@@ -4377,7 +4390,11 @@ class Relay:
                 self._send_ce_parts(parts, reply_to=msg.get('message_id'))
             else:
                 self._send_ce(html.escape(COMMAND_DOWN if reply is None else COMMAND_REFUSED, quote=False))
-        except (ApiError, Unreachable, PartialSend, OSError) as e:
+        except (ApiError, Unreachable, PartialSend) as e:
+            self.log('a command reply was not sent: ' + type(e).__name__)
+        except OSError as e:
+            if command != 'ce_stop':
+                raise
             self.log('a command reply was not sent: ' + type(e).__name__)
         return 'reported' if reply else 'admission unreachable'
 
