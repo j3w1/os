@@ -283,10 +283,10 @@ def validate(
             if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
-    if not errors:
-        for sec, reqs in (('gateway', ('host', 'lan')), ('telegram', ('owner_id',)), ('backups', ('repo', 'age_recipient'))):
-            if out[sec]['enabled']:
-                errors.extend(f'{sec}.{r}: required when {sec}.enabled is true' for r in reqs if not out[sec][r])
+    # Restore Telegram and backup requirements when those settings take effect.
+    if not errors and out['gateway']['enabled']:
+        errors.extend(f'gateway.{key}: required when gateway.enabled is true'
+                      for key in ('host', 'lan') if not out['gateway'][key])
     if not errors and (check_machine or check_account):
         probe = _default_machine() if machine is None else machine
         errors.extend(_check_machine(out, probe) if check_machine else _check_account(out, probe))

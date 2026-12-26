@@ -295,15 +295,18 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SettingsError, 'gateway.host: required'):
             s.validate(data)
 
+    def test_inactive_settings_allow_empty_values_but_validate_supplied_formats(self):
         data = _example_data()
-        data['telegram']['enabled'] = True
-        with self.assertRaisesRegex(s.SettingsError, 'telegram.owner_id: required'):
-            s.validate(data)
-
-        data = _example_data()
-        data['backups']['enabled'] = True
-        with self.assertRaisesRegex(s.SettingsError, 'backups.repo: required'):
-            s.validate(data)
+        data['telegram'].update(enabled=True, owner_id='')
+        data['backups'].update(enabled=True, repo='', age_recipient='')
+        validated = s.validate(data)
+        for section, key, bad in (('telegram', 'owner_id', '0123'), ('backups', 'repo', 'just-a-repo'),
+                                  ('backups', 'age_recipient', 'age1short')):
+            with self.subTest(section=section, key=key):
+                self.assertEqual(validated[section][key], '')
+                with patch.dict(data[section], {key: bad}):
+                    with self.assertRaisesRegex(s.SettingsError, f'{section}.{key}: invalid form'):
+                        s.validate(data)
 
     def test_multiple_errors_reported_together(self):
         data = _example_data()
