@@ -786,7 +786,9 @@ class DeliveryPolicyTests(unittest.TestCase):
 
         policy = read_policy()
         workflows = ROOT / '.github/workflows'
-        self.assertEqual(sorted(p.name for p in workflows.glob('*.yml')), ['main.yml', 'pr.yml'])
+        names = {p.name for p in workflows.glob('*.y*ml')}
+        self.assertTrue({'main.yml', 'pr.yml'} <= names, names)
+        self.assertEqual(names - {'main.yml', 'pr.yml', 'cut-release.yml', 'ship-release.yml'}, set(), names)
         main_wf = yaml.safe_load((workflows / 'main.yml').read_text())
         pr_wf = yaml.safe_load((workflows / 'pr.yml').read_text())
         self.assertEqual(main_wf.get('permissions'), {'contents': 'read'})

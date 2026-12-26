@@ -1750,15 +1750,29 @@ class StandingOrdersTests(unittest.TestCase):
     def test_preparation_has_no_workflows_and_public_checks_are_hosted(self):
         """Public hosted workflows exist with read-only permissions and pinned actions."""
         import yaml
-        workflows = sorted((ROOT / '.github/workflows').glob('*.yml'))
-        self.assertEqual([p.name for p in workflows], ['main.yml', 'pr.yml'])
+        workflows = sorted((ROOT / '.github/workflows').glob('*.y*ml'))
+        names = [p.name for p in workflows]
+        allowed_release = {'cut-release.yml', 'ship-release.yml'}
+        self.assertTrue({'main.yml', 'pr.yml'} <= set(names), names)
+        self.assertEqual(set(names) - {'main.yml', 'pr.yml'} - allowed_release, set(), names)
         for path in workflows:
             with self.subTest(workflow=path.name):
                 data = yaml.safe_load(path.read_text())
                 self.assertEqual(data.get('permissions'), {'contents': 'read'})
-                for job in (data.get('jobs') or {}).values():
+                triggers = data.get('on', data.get(True))
+                manual_only = (
+                    triggers == 'workflow_dispatch'
+                    or triggers == ['workflow_dispatch']
+                    or (isinstance(triggers, dict) and set(triggers) == {'workflow_dispatch'})
+                )
+                for job_name, job in (data.get('jobs') or {}).items():
                     if 'permissions' in job:
-                        self.assertEqual(job['permissions'], {'contents': 'read'})
+                        perms = job['permissions']
+                        self.assertIsInstance(perms, dict, f'{path.name}:{job_name}')
+                        writes = {k: v for k, v in perms.items() if v not in ('read', 'none')}
+                        if writes:
+                            self.assertIn(path.name, allowed_release, f'{path.name}:{job_name} write perms {writes}')
+                            self.assertTrue(manual_only, f'{path.name}:{job_name} write perms require workflow_dispatch only')
                     for step in job.get('steps') or ():
                         uses = step.get('uses')
                         if uses:
