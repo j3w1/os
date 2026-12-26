@@ -183,7 +183,7 @@ class Machine:
         self.events = []
         self.spawned = []
         self.recipient = None
-        self.settings = {'state_repo': hermes_tests.STATE_REPO}
+        self.settings = {}
         (r / 'proc').mkdir()
         (r / 'proc/self').symlink_to('/proc/self')   # the observer's own procfs: a complete view
 
@@ -631,7 +631,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((folder / 'transport.key').stat().st_mode), 0o600)
         self.assertIn(recipient, out)
         self.assertNotIn('AGE-SECRET-KEY', out)
-        self.assertIn('Export-BrowserRestore.ps1 -Repository <owner/repo> -Recipient ' + recipient, out)
+        self.assertIn('Export-BrowserRestore.ps1 -Recipient ' + recipient, out)
         self.assertIn('-Backup FILE', out)
         again, _ = self.prepare()
         self.assertNotEqual(again, recipient, 'a new key replaces the earlier one')
@@ -989,7 +989,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
         self.m.browser()
-        self.m.settings['lfs_cap_bytes'] = 1024 ** 3
+        self.m.settings = {'lfs_cap_bytes': 1024 ** 3}
         deploy = self.base / 'deploy_key'
         deploy.write_text('a key file\n')
         e = self.stack.enter_context
@@ -1026,7 +1026,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
     def test_the_plan_names_the_branch_and_the_cost_and_changes_nothing(self):
         code, out = run_main('backup')
         self.assertEqual(code, 0)
-        for words in (f'to {hermes_tests.STATE_REPO}, branch ce-browser', 'a new branch', '(private)',
+        for words in ('to j3w1/private-state, branch ce-browser', 'a new branch', '(private)',
                       'main, OM Hermes\'s branch, is never touched', 'GitHub meters LFS storage and bandwidth',
                       'unknown until the first backup apply', 'stopped gracefully for the copy'):
             self.assertIn(words, out)
@@ -1091,7 +1091,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIn(browser_oid, pr.pointer_sizes('r'), 'Hermes now counts every lane on every branch')
         # The cap leaves exactly twice Hermes's payload above what is stored: nothing more for the browser.
         cap = pr.lfs_usage('r')['total'] + 2 * hermes
-        self.m.settings['lfs_cap_bytes'] = cap
+        self.m.settings = {'lfs_cap_bytes': cap}
         before = self.branch()
         with self.assertRaisesRegex(P.Refused, 'kept for OM Hermes'):
             self.publish()
@@ -1186,13 +1186,13 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(self.branch(), moved)
 
     def test_no_cap_or_no_deploy_key_publishes_nothing(self):
-        self.m.settings['lfs_cap_bytes'] = None
+        self.m.settings = {'lfs_cap_bytes': None}
         code, out = run_main('backup')
         self.assertEqual(code, 1)
         self.assertIn('✕ lfs_cap_bytes is not set', out)
         with self.assertRaisesRegex(P.Refused, 'nothing was captured'):
             self.publish()
-        self.m.settings['lfs_cap_bytes'] = 1024 ** 3
+        self.m.settings = {'lfs_cap_bytes': 1024 ** 3}
         hp.DEPLOY_KEY.unlink()
         with patch.object(pr, 'create_deploy_key') as create:
             self.assertEqual(self.publish()[0], 1)
@@ -1214,7 +1214,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(code, 0)
         self.assertIn('→ ' + newest, out)
         self.assertIn('  ' + first, out)
-        self.assertIn('Export-BrowserRestore.ps1 -Repository <owner/repo> -Recipient', out)
+        self.assertIn('Export-BrowserRestore.ps1 -Recipient', out)
         self.assertNotIn('-Payload', out, 'the newest needs no name')
         self.assertIn('-Payload ' + first, run_main('restore', '--payload', first)[1])
         with self.assertRaisesRegex(P.Refused, 'needs the owner-side re-encryption'):
@@ -1233,12 +1233,6 @@ class RepositoryTests(hermes_tests.ApplyCase):
 
 
 class CommandTests(unittest.TestCase):
-    def test_empty_state_repo_is_refused(self):
-        with self.assertRaises(P.Refused) as error:
-            P.repo_preflight({'state_repo': ''})
-        self.assertEqual(str(error.exception),
-                         f'Set state_repo in {hp.SETTINGS} before backing up or restoring from the state repository.')
-
     def test_argument_rules(self):
         with patch.object(P, 'require_host'):
             for argv, why in ((['restore', '--target', 'live'], 'belongs to'), (['restore', '--import', 'x'], 'needs --target'),

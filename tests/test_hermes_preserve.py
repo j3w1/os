@@ -21,7 +21,6 @@ import ce_hermes_preserve as pr
 import ce_hermes_state as st
 
 SENTINELS = ('CE-SENTINEL-ENV', 'CE-SENTINEL-AUTH', 'CE-SENTINEL-PAIR', 'CE-SENTINEL-TRANSCRIPT', 'CE-SENTINEL-TITLE')
-STATE_REPO = hp._STATE_OWNER + '/fixture-state'
 RECIPIENT = 'age1' + 'q' * 58
 
 
@@ -116,8 +115,7 @@ class PreserveRepoCase(unittest.TestCase):
         e(patch.dict(st.SKILL_SOURCES, self.sources, clear=True))
         e(patch.object(pr, 'skill_sources', return_value=dict(self.sources)))
         e(contextlib.redirect_stdout(io.StringIO()))
-        self.settings = hp.validate_settings({'state_repo': STATE_REPO, 'age_recipient': RECIPIENT,
-                                              'lfs_cap_bytes': 10 * 1024**2})
+        self.settings = hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
 
     def tearDown(self):
         self.stack.close()
@@ -143,15 +141,15 @@ class PreserveRepoCase(unittest.TestCase):
 
     def preserve(self):
         """One preserve apply, with the ce-hermes unit replaced by the same code in-process."""
-        head = pr.remote_head(STATE_REPO, 'main')
-        pr.checkout(STATE_REPO, 'main')
+        head = pr.remote_head('j3w1/private-state', 'main')
+        pr.checkout('j3w1/private-state', 'main')
         pr.git('r', pr.REPO_DIR, 'checkout', '-q', '-B', 'main', head)
         pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
         staging = pr.STAGING / os.urandom(4).hex()
         staging.parent.mkdir(parents=True, exist_ok=True)
         result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous())
         try:
-            return pr.publish(STATE_REPO, 'main', head, staging, result, self.settings)
+            return pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -227,7 +225,7 @@ class PublishTests(PreserveRepoCase):
         result = st.capture(staging, RECIPIENT, pr.previous_manifest().get('components', {}))
         stale = pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
         with self.assertRaisesRegex(pr.Refused, 'moved'):
-            pr.publish(STATE_REPO, 'main', stale, staging, result, self.settings)
+            pr.publish('j3w1/private-state', 'main', stale, staging, result, self.settings)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), owner)
 
     def test_a_rejected_push_leaves_the_next_preserve_able_to_publish(self):
@@ -665,7 +663,7 @@ class ProvenanceReviewTests(SkillCase):
         result = st.capture(staging, RECIPIENT, pr.capture_previous())
         edit(result)
         with self.assertRaises(pr.Refused):
-            pr.publish(STATE_REPO, 'main', head, staging, result, self.settings)
+            pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), head)
         self.assertEqual(self.lfs_objects(), objects)
         status = pr.git('r', pr.REPO_DIR, 'status', '--porcelain').stdout
@@ -931,7 +929,7 @@ class ApplyCase(PreserveRepoCase):
         return rc, out.getvalue(), ''
 
     def apply(self):
-        return pr.apply(self.settings, {'remote_head': pr.remote_head(STATE_REPO, 'main')})
+        return pr.apply(self.settings, {'remote_head': pr.remote_head('j3w1/private-state', 'main')})
 
     def change(self, text='a new turn'):
         con = sqlite3.connect(self.home / 'state.db')
@@ -1214,8 +1212,7 @@ for source in ('hermes', 'ce'):
     (base / ('src-' + source)).mkdir()
 st.SKILL_SOURCES.clear(); st.SKILL_SOURCES.update({'hermes': base / 'src-hermes', 'ce': base / 'src-ce'})
 pr.skill_sources = lambda: dict(st.SKILL_SOURCES)
-settings = hp.validate_settings({'state_repo': hp._STATE_OWNER + '/fixture-state', 'age_recipient': recipient,
-                                 'lfs_cap_bytes': 64 * 1024**2})
+settings = hp.validate_settings({'age_recipient': recipient, 'lfs_cap_bytes': 64 * 1024**2})
 
 def unit(argv, **kw):
     out = io.StringIO()
@@ -1299,15 +1296,9 @@ class RealDiskFullTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
-    def test_empty_state_repo_is_refused(self):
-        with self.assertRaises(pr.Refused) as error:
-            pr.preflight({'state_repo': ''}, network=False)
-        self.assertEqual(str(error.exception),
-                         f'Set state_repo in {hp.SETTINGS} before backing up or restoring from the state repository.')
-
     def test_unknown_capacity_missing_recipient_and_key_are_named(self):
         with patch.object(hp, 'DEPLOY_KEY', pathlib.Path('/nonexistent/key')):
-            pre = pr.preflight(hp.validate_settings({'state_repo': STATE_REPO}), network=False)
+            pre = pr.preflight(hp.validate_settings({}), network=False)
         text = ' '.join(pre['problems'])
         for word in ('age_recipient', 'lfs_cap_bytes', 'deploy key'):
             self.assertIn(word, text)
@@ -1315,8 +1306,7 @@ class PreflightTests(unittest.TestCase):
     def test_a_public_state_repository_is_refused(self):
         with tempfile.NamedTemporaryFile() as key, patch.object(hp, 'DEPLOY_KEY', pathlib.Path(key.name)), \
              patch.object(pr, 'private', return_value=False), patch.object(pr, 'remote_head', return_value='a' * 40):
-            pre = pr.preflight(hp.validate_settings({'state_repo': STATE_REPO, 'age_recipient': RECIPIENT,
-                                                     'lfs_cap_bytes': 1}))
+            pre = pr.preflight(hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 1}))
         self.assertIn('must be private', ' '.join(pre['problems']))
 
     def test_restore_needs_an_exact_revision(self):
@@ -1327,7 +1317,7 @@ class PreflightTests(unittest.TestCase):
 class RecoverTests(unittest.TestCase):
     """2.25.0: restore refused on a fresh machine (no deploy key), and the key came only from preserve apply."""
 
-    SETTINGS = {'state_repo': STATE_REPO, 'branch': 'main'}
+    SETTINGS = {'state_repo': 'j3w1/private-state', 'branch': 'main'}
     FOUND = ('a' * 40, '2026-09-29T00:00:00+00:00', [])
 
     def recover(self, key, apply, found=FOUND, account=(965, 965)):
@@ -1351,7 +1341,7 @@ class RecoverTests(unittest.TestCase):
     def test_without_a_key_the_plan_changes_nothing_and_apply_makes_one_and_stops(self):
         code, made, restored, out = self.recover(key=False, apply=False)
         self.assertEqual((code, made, restored), (1, [], []))
-        self.assertIn('gh repo deploy-key delete KEY_ID --repo ' + STATE_REPO, out)
+        self.assertIn('gh repo deploy-key delete KEY_ID --repo j3w1/private-state', out)
         code, made, restored, out = self.recover(key=False, apply=True)
         self.assertEqual((code, made, restored), (1, ['sudo omctl host hermes recover apply'], []))
         self.assertIn('old machine', out)
@@ -1363,7 +1353,7 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual((code, made, restored), (0, [], []))
         self.assertIn('Latest preserved revision', out)
         self.assertIn('recover apply', out)
-        self.assertIn('Export-HermesRestore.ps1 -Repository <owner/repo> -Revision ' + 'a' * 40, out)
+        self.assertIn('Export-HermesRestore.ps1 -Revision ' + 'a' * 40, out)
         code, made, restored, out = self.recover(key=True, apply=True)
         self.assertEqual((code, restored), (0, ['a' * 40]))
 
@@ -1447,10 +1437,10 @@ class KnownHostsTests(unittest.TestCase):
                     kh = self.preserve / 'known_hosts'
                     if kh.exists():
                         kh.unlink()
-                    pr.git(STATE_REPO, None, *args)
+                    pr.git('j3w1/private-state', None, *args)
                     self.assertTrue(kh.is_file())
             (self.preserve / 'known_hosts').unlink()
-            pr.git(STATE_REPO, None, 'log')
+            pr.git('j3w1/private-state', None, 'log')
             self.assertFalse((self.preserve / 'known_hosts').exists(), 'a local command contacts nothing')
         ssh = pr.git_env()['GIT_SSH_COMMAND']
         for word in ('-F /dev/null', 'IdentitiesOnly=yes', 'StrictHostKeyChecking=yes', 'BatchMode=yes', 'GlobalKnownHostsFile=/dev/null',
@@ -1513,8 +1503,7 @@ class FirstUsePreflightTests(unittest.TestCase):
                  patch.object(pr, 'git_env', side_effect=lambda: dict(real_env(), PATH=str(stub.parent) + ':/usr/bin')), \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertFalse(preserve.exists())
-                settings = hp.validate_settings({'state_repo': STATE_REPO, 'age_recipient': RECIPIENT,
-                                                 'lfs_cap_bytes': 10 * 1024**2})
+                settings = hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
                 result = pr.preflight(settings)
                 self.assertEqual(result['problems'], [])
                 self.assertRegex(result['remote_head'], r'[0-9a-f]{40}')
@@ -1522,7 +1511,7 @@ class FirstUsePreflightTests(unittest.TestCase):
                 # Without the file the same stub refuses, as ssh does: the preflight is what made it work.
                 (preserve / 'known_hosts').write_text('github.com ssh-ed25519 AAAAother\n')
                 os.chmod(preserve / 'known_hosts', 0o600)
-                p = subprocess.run(['git', 'ls-remote', f'git@github.com:{STATE_REPO}.git'], capture_output=True,
+                p = subprocess.run(['git', 'ls-remote', 'git@github.com:j3w1/private-state.git'], capture_output=True,
                                    text=True, env=pr.git_env())
                 self.assertIn('Host key verification failed', p.stderr)
 
@@ -1576,7 +1565,7 @@ class LatestPreservationTests(unittest.TestCase):
                             'payload/history.tar.zst.age': 'pointer\n'}, message)
 
     def latest(self):
-        return pr.latest_preservation(STATE_REPO, 'main')
+        return pr.latest_preservation('j3w1/private-state', 'main')
 
     def test_an_empty_repository_and_a_readme_only_one_have_no_preservation(self):
         self.assertIsNone(self.latest())
@@ -1637,8 +1626,8 @@ class LatestPreservationTests(unittest.TestCase):
             if args[:1] == ('lfs',):
                 raise AssertionError('LFS fetched before the shape check')
             return real(repo, cwd, *args, **kw)
-        settings = dict(hp.SETTINGS_DEFAULT, state_repo=STATE_REPO)
-        with patch.object(pr, 'git', side_effect=record), patch.object(hp, 'read_settings', return_value=settings), \
+        with patch.object(pr, 'git', side_effect=record), patch.object(hp, 'read_settings',
+                                                                      return_value=dict(hp.SETTINGS_DEFAULT)), \
              patch.object(hp, 'DEPLOY_KEY', pathlib.Path(self.t.name) / 'seed/README.md'), \
              patch('getpass.getpass', side_effect=AssertionError('prompted')), \
              self.assertRaisesRegex(pr.Refused, 'not an OM Hermes preservation'):

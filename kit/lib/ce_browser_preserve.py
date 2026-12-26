@@ -6,8 +6,8 @@ encrypted to the owner's recovery recipient, and publishes it off this machine o
     sudo omctl host browser backup [DEST]           the plan: what is captured, its size, the browser stop
     sudo omctl host browser backup [DEST] apply     stop the browser gracefully, stream, start it again
 
-Without DEST, the backup goes to the ce-browser branch of the private OM Hermes state repository.
-With DEST, it goes to a single file at that path.
+Without DEST, the backup is published to the ce-browser branch of the private OM Hermes state repository
+(j3w1/private-state), the way OM Hermes preserve publishes; with DEST it is the one file DEST.
 
 The browser unit is stopped (Chromium closes over its pipe and saves the session) so the copy is
 consistent, and started again afterwards, after a failure too. The profile and the session's XDG
@@ -57,7 +57,7 @@ import ce_browser as browser
 import ce_browser_instances as instances
 import ce_browser_launch as launch
 from ce_browser_ui import settings as ui_settings
-from ce_core import (DEV_HOST, WORKSTATIONS, capture, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (DEV_HOST, capture, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host, run, uidgid)
 from ce_dev import model
@@ -103,8 +103,7 @@ PREPARE = 'sudo omctl host browser restore --import-prepare'
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 NO_RECIPIENT = ('No recovery recipient is configured: put the public age1... line of your recovery identity into '
                 'age_recipient in /etc/ce-dev/hermes.json (sudo vim /etc/ce-dev/hermes.json; the same recipient '
-                'OM Hermes preservation uses). Make a classic X25519 recovery identity on '
-                + (' or '.join(WORKSTATIONS) or 'a trusted workstation') + ' and keep it '
+                'OM Hermes preservation uses). Make a classic X25519 recovery identity on laptop-1 or laptop-2 and keep it '
                 'off dev (docs/agents/HERMES.md, setup step 6). '
                 'Nothing was backed up.')
 
@@ -449,10 +448,10 @@ def current_facts() -> dict:
 
 def backup_main(dest, do_apply) -> int:
     """`backup [DEST]`: to the state repository's ce-browser branch, or to the file DEST."""
-    if dest is None:
-        return publish_main(do_apply)
     precheck()
     recipient = owner_recipient()
+    if dest is None:
+        return publish_main(recipient, do_apply)
     target = checked_dest(dest)
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     echo(render_backup_plan(target, recipient, facts, running))
@@ -464,7 +463,7 @@ def backup_main(dest, do_apply) -> int:
 
 def capture_lines(facts, recipient, running) -> list:
     left = [rule + ' ' + str(c['files']) for rule, c in facts['excluded'].items() if c['files']]
-    return ['  Captures           the browser profile (' + str(launch.paths().PROFILE) + '), the session\'s keyrings, NSS database '
+    return ['  Captures           the j3w1 profile (' + str(launch.paths().PROFILE) + '), the session\'s keyrings, NSS database '
             'and configuration (' + str(launch.paths().SESSION) + '/data, /config), and the key store\'s unlock secret, '
             'decrypted by root from ' + str(browser.paths().CREDENTIAL_FILE) + ' into the encrypted stream only',
             '  Leaves out         ' + (', '.join(left) if left else 'nothing found to leave out') + ' (caches, locks, '
@@ -587,7 +586,7 @@ def restart_browser():
     return True
 
 
-# ---------- backup to the ce-browser branch of the state repository ----------
+# ---------- backup to the state repository: the ce-browser branch of j3w1/private-state ----------
 #
 # The owner's decision (#137, coordinator msg_43b4a54dc584): encrypted backups go to the private OM Hermes
 # preservation repository, published the way OM Hermes preserve publishes (deploy key, pinned host key,
@@ -606,14 +605,14 @@ HERMES_FLOOR = 256 * 1024 ** 2
 REJECTED = re.compile(r'\[remote rejected\]|GH0\d\d|protected branch|rule violations|denied to deploy key|marked as read '
                       r'only|Permission to \S+ denied|pre-receive hook declined|not allowed to push', re.I)
 NON_FAST_FORWARD = re.compile(r'non-fast-forward|fetch first|\[rejected\]')
-README = f"""# OM Browser backups
+README = """# OM Browser backups
 
 This branch of the OM Hermes preservation repository holds encrypted backups of OM Browser, the owner's
-Chromium workstation on {DEV_HOST}. Only `sudo omctl host browser backup apply` writes it; it never
+Chromium workstation on forge. Only `sudo omctl host browser backup apply` writes it; it never
 touches OM Hermes's branch.
 
 - `payload/<UTC time>.tar.zst.age` (Git LFS): one backup, age-encrypted to the owner's recovery recipient. It
-  holds the browser profile, the browser session's keyrings, NSS database and configuration, and the key store's
+  holds the j3w1 profile, the browser session's keyrings, NSS database and configuration, and the key store's
   unlock secret. Caches, locks, crash dumps and temporary files are left out.
 - `payload/<UTC time>.json`: what that backup holds, in numbers only (sizes, versions, exclusions) and the
   SHA-256 of the encrypted file, which is also its LFS object id.
@@ -622,10 +621,10 @@ Cost: GitHub meters Git LFS storage and bandwidth, and a history rewrite never f
 adds its whole encrypted size for good. A backup refuses when the repository would pass `lfs_cap_bytes` less
 a reserve kept for OM Hermes (twice its payload on its branch).
 
-Restore: the recovery identity never goes to {DEV_HOST} (docs/site/BROWSER.md, "Preservation and restore"):
+Restore: the recovery identity never goes to forge (docs/site/BROWSER.md, "Preservation and restore"):
 
     sudo omctl host browser restore --import-prepare        # a one-use transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Repository <owner/repo> -Recipient <age1...> -Identity <file> -Out <file> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient <age1...> -Identity <file> -Out <file> -Apply
     sudo omctl host browser restore --import <file> --target scratch       # then --target live apply
 """
 
@@ -684,7 +683,7 @@ def repo_preflight(settings, lane=None) -> dict:
     lane = lane or browser_lane()
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
-    repo, problems = hp.require_state_repo(settings, Refused), []
+    repo, problems = settings['state_repo'], []
     out = {'problems': problems, 'head': None, 'private': None}
     if settings['lfs_cap_bytes'] is None:
         problems.append('lfs_cap_bytes is not set in /etc/ce-dev/hermes.json: set it only after confirming the '
@@ -722,14 +721,11 @@ def room_line(room) -> str:
     return preserve_room_line(room, launch.mib, label='browser backups')
 
 
-def publish_main(do_apply) -> int:
+def publish_main(recipient, do_apply) -> int:
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
     settings = state_settings()
-    repo = hp.require_state_repo(settings, Refused)
-    precheck()
-    recipient = owner_recipient()
-    folder = repo_dir()
+    repo, folder = settings['state_repo'], repo_dir()
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     with hermes_refusals():
         pre = repo_preflight(settings)
@@ -762,10 +758,9 @@ def publish_main(do_apply) -> int:
 
 
 def publish_apply(settings, recipient, running, facts) -> int:
-    import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
     import ce_hermes_update as upd
-    repo, folder = hp.require_state_repo(settings, Refused), repo_dir()
+    repo, folder = settings['state_repo'], repo_dir()
     with upd.management(), hermes_refusals():
         pr.checkout(repo, paths().BRANCH, folder)
         head = pr.remote_head(repo, paths().BRANCH)
@@ -861,7 +856,7 @@ def commit_backup(repo, settings, folder, name, made, sidecar) -> tuple:
     message = (instances.prose('Back up OM Browser ') + m['created_at'] + '\n\n' + str(m['files']) + ' files (' + launch.mib(m['bytes'])
                + '), ' + launch.mib(m['encrypted_bytes']) + ' encrypted; SHA-256 ' + m['sha256'] + instances.prose('.\n'
                'Written by omctl host browser backup apply.\n'))
-    pr.git(repo, folder, '-c', instances.prose('user.name=OM Browser backup'), '-c', f'user.email=ce-browser@{DEV_HOST}.invalid',
+    pr.git(repo, folder, '-c', instances.prose('user.name=OM Browser backup'), '-c', 'user.email=ce-browser@forge.invalid',
            'commit', '-q', '-F', '-', input=message)
     return pr.git(repo, folder, 'rev-parse', 'HEAD').stdout.strip(), room
 
@@ -1062,7 +1057,7 @@ def published_backups(repo, folder, lane=None) -> list:
 def export_steps(payload='') -> str:
     return ('The recovery identity never comes to this machine. Re-encrypt on your workstation and import here:\n'
             '  1. ' + paths().PREPARE + '     (a one-use transport key; prints its recipient)\n'
-            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Repository <owner/repo> -Recipient <that recipient> '
+            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient <that recipient> '
             '-Identity <your recovery identity file> -Out <new file>' + (' -Payload ' + payload if payload else '')
             + ' -Apply\n'
             '  3. Copy <new file> here, then: sudo omctl host browser restore --import <file> --target scratch\n'
@@ -1079,7 +1074,7 @@ def repository_restore(payload, do_apply) -> int:
     if payload and not PAYLOAD_NAME.fullmatch(payload):
         raise Refused('--payload is a backup name such as 20261014T120000Z.tar.zst.age.')
     settings = state_settings()
-    repo, folder = hp.require_state_repo(settings, Refused), repo_dir()
+    repo, folder = settings['state_repo'], repo_dir()
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The your workstation step '
                       'reads the repository with your own GitHub login:\n' + export_steps(payload))
@@ -1230,8 +1225,8 @@ def import_prepare() -> int:
     echo('Prepared a transport key for one browser import (root-only in ' + str(folder) + ', valid '
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
          'On your workstation, with your recovery identity, for the newest backup on ' + paths().BRANCH + ' (add -Payload NAME for another, '
-         'or replace -Repository <owner/repo> with -Backup FILE for a backup file):\n'
-         '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Repository <owner/repo> -Recipient ' + recipient
+         'or -Backup FILE for a backup file):\n'
+         '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient ' + recipient
          + ' -Identity <your recovery identity file> -Out <new file> -Apply\n'
          'It prints a SHA-256; copy <new file> here, then:\n'
          '  sudo omctl host browser restore --import <file> --target scratch')

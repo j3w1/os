@@ -62,8 +62,8 @@ MAX_ANCESTORS = 8
 MAX_ADDRESSES = 16
 MAX_PEERS = 8
 #: Settings must refuse every other kit machine. The UI also refuses this machine itself.
-KIT_PEERS = (EDGE_HOST,) if EDGE_HOST else ()
-KIT_MACHINES = tuple(host for host in HOSTS.values() if host)
+KIT_PEERS = (EDGE_HOST,)
+KIT_MACHINES = tuple(HOSTS.values())
 PEER_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 #: Always this machine's own.
 LOOPBACK = ('127.0.0.1', '::1')

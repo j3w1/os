@@ -45,7 +45,6 @@ from ce_dev.registry import PINS_UNAVAILABLE
 
 TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 
-GATEWAY_LABEL = EDGE_HOST or 'gateway'
 CLASSES = ('O', 'R', 'M', 'D')
 CLASS_NAMES = {'O': 'observe', 'R': 'routine repair', 'M': 'change', 'D': 'disruptive'}
 #: Family codes of the table, named for people (the CLI and docs/run/ADMIN.md).
@@ -56,7 +55,7 @@ FAMILIES = {
     'T': 'Task worktrees',
     'P': 'Pod objectives',
     'D': f'This machine ({DEV_HOST})',
-    'E': GATEWAY_LABEL,
+    'E': EDGE_HOST,
     'A': 'The administrator\'s own controls',
     'X': 'Owner-level execution',
     'R': 'Fixed OS roles',
@@ -949,10 +948,10 @@ CAPABILITIES = (
 
     # ---- E: restricted gateway operations ----
     Capability('edge.health', 'E', 'Edge reachability, nginx, TLS renewal, certificate expiry and a pending reboot.', 'O', 'required', {},
-               GATEWAY_LABEL, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
+               EDGE_HOST, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
                audience=('gateway-key',), dependencies=_EDGE_DEPS, idempotency='read', positive=({},),
                negative=(({'script': 'x'}, 'unknown_key'),), implemented='M2'),
-    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, GATEWAY_LABEL, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
+    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, EDGE_HOST, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
                dependencies=_EDGE_DEPS, idempotency='read', positive=({},), negative=(({'all': 1}, 'unknown_key'),),
                implemented='M2'),
     Capability('edge.preview.remove', 'E', 'Remove one edge preview route.', 'M', 'required',
@@ -1319,7 +1318,7 @@ CAPABILITIES = (
                positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'GitHub j3w1',
                           'username': 'j3w1', 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
                          {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
-                          'origins': [f'http://{TEST_NET_1[57]}']}),
+                          'origins': ['http://10.0.0.57']}),
                negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'missing'),
                          ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
                            'password': 'y'}, 'unknown_key'),

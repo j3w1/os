@@ -15,9 +15,7 @@ OWNER = _DEPLOY['linux_user']
 WORKSTATIONS = tuple(_DEPLOY['workstations'])
 DEV_HOST, EDGE_HOST = _DEPLOY['machine_name'], _DEPLOY['gateway']['host']
 #: Every machine this kit builds, by role.
-HOSTS = {'dev': DEV_HOST}
-if EDGE_HOST:
-    HOSTS['edge'] = EDGE_HOST
+HOSTS = {'dev': DEV_HOST, 'edge': EDGE_HOST}
 ROLES = tuple(HOSTS)
 DOMAIN = _DEPLOY['domain']
 PREVIEW_DOMAIN = _DEPLOY['preview']['address']

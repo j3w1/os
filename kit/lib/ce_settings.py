@@ -24,7 +24,7 @@ _REPO = r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}'
 _P = {
     'owner': r'[A-Za-z0-9._-]{1,32}', 'user': _USER, 'label': _LABEL, 'fqdn': _FQDN,
     'locale': r'[a-z]{2}_[A-Z]{2}\.UTF-8', 'keymap': r'[a-z0-9_-]{1,32}', 'github': _GH,
-    'repo': _REPO, 'ws': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}',
+    'repo': _REPO, 'ws': rf'(?i:{_LABEL})',
     'tz': r'[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}',
     'login': r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,63}|[A-Za-z0-9][A-Za-z0-9-]{0,62})',
     'ed25519': r'ssh-ed25519 [A-Za-z0-9+/]{68}', 'tg': r'[1-9][0-9]{0,19}',
@@ -71,7 +71,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, core=True, fallback='j3w1'),
     S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, core=True, fallback='/home/j3w1'),
     S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label'], core=True),
-    S('', 'time_zone', 'text', 'IANA time zone for what people and agents see only. Never changes the system clock or timers.', 'UTC', 'IANA time zone', _P['tz']),
+    S('', 'time_zone', 'text', 'IANA time zone for what people and agents see only. Never changes the system clock or timers.', 'UTC', 'IANA time zone', _P['tz'], fallback='Asia/Shanghai'),
     S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
     S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
@@ -85,7 +85,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True, core=True),
     S('tailscale', 'login', 'text', 'Tailscale login for the web UI. Step 2a reads owner_login from /etc/ce-dev/browser-ui.json.' + _INACTIVE, 'alex@example.com', 'email, name@provider or empty', _P['login'], allow_empty=True),
     S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn'], core=True),
-    S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
+    S('gateway', 'enabled', 'bool', 'This version requires the ce-edge gateway for deployment.', False, 'true or false', fallback=True),
     S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True, core=True),
     S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True, core=True),
     S('gateway', 'ssh_user', 'name', 'SSH login name on the ce-edge gateway.', '', 'POSIX account name or empty', _P['user'], allow_empty=True),
@@ -208,13 +208,15 @@ def _default_machine() -> dict[str, Any]:
 
 
 def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
-    """Keep owner identity fixed until step 2b removes this guard."""
+    """Keep owner identity and gateway availability fixed until step 2b."""
     built_in = fallback_values()
     errors: list[str] = []
     for key in ('owner_name', 'linux_user', 'home', 'github_user'):
         spec = _BY_SECTION[''][key]
         if data[key] != built_in[key]:
             errors.append(f'{spec.full_key} differs from the built-in value; this version cannot use it yet.')
+    if not data['gateway']['enabled']:
+        errors.append('gateway.enabled differs from the built-in value; this version cannot use it yet.')
     return errors
 
 
@@ -285,11 +287,12 @@ def validate(
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
     if not errors:
-        taken = {'dev', 'edge', 'fold', 'phone', 'machine',
-                 out['machine_name'].casefold(), out['gateway']['host'].casefold()}
-        for name in out['workstations']:
-            if name.casefold() in taken:
-                errors.append(f'workstations: duplicate or reserved name {name!r}')
+        taken = {'dev', 'edge', 'fold', 'phone', 'machine'}
+        names = [('machine_name', out['machine_name']), ('gateway.host', out['gateway']['host'])]
+        names.extend(('workstations', name) for name in out['workstations'])
+        for key, name in names:
+            if name and name.casefold() in taken:
+                errors.append(f'{key}: duplicate or reserved name {name!r}')
             taken.add(name.casefold())
     # Restore Telegram and backup requirements when those settings take effect.
     if not errors and out['gateway']['enabled']:

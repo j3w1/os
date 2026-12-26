@@ -2,7 +2,7 @@
 
 The local store (ce_pm_store: /var/lib/ce-secrets-broker/pm/store.json) is the only copy on dev of the passwords that
 are not synced. A backup publishes one encrypted copy of it to the ce-password-manager branch of the private OM Hermes
-state repository, beside the OM Browser backups, and only when the owner runs it (OD10):
+state repository (j3w1/private-state), beside the OM Browser backups, and only when the owner runs it (OD10):
 
     sudo omctl secrets backup            the plan: the store's generation and the changes since the last backup
     sudo omctl secrets backup apply      capture, encrypt, publish, read back, record
@@ -57,7 +57,7 @@ import uuid
 
 import ce_pm_store as pms
 import ce_secrets as s
-from ce_core import (WORKSTATIONS, DEV_HOST, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (DEV_HOST, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host)
 from ce_dev import model
@@ -85,8 +85,8 @@ HEX40 = re.compile(r'[0-9a-f]{40}\Z')
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 NO_RECIPIENT = ('No recovery recipient is configured: put the public age1... line of your recovery identity into '
                 'age_recipient in /etc/ce-dev/hermes.json (sudo vim /etc/ce-dev/hermes.json; the same recipient '
-                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on '
-                f'{" or ".join(WORKSTATIONS) or "a workstation"} and keep a copy of it off os: never only in this '
+                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on laptop-1 or '
+                'laptop-2 and keep a copy of it off os: never only in this '
                 'Password Manager, whose backup it opens (docs/agents/HERMES.md, setup step 6). Nothing was backed up.')
 
 
@@ -98,14 +98,14 @@ class Unverified(ValueError):
     """The backup is published but was not read back: an error (exit 2), never a refusal."""
 
 
-# ---------- the lane: the ce-password-manager branch of the state repository ----------
+# ---------- the lane: the ce-password-manager branch of j3w1/private-state ----------
 
 BRANCH = FOLDER = 'ce-password-manager'
 PAYLOADS = FOLDER + '/payload'
-README = f"""# Password Manager backups
+README = """# Password Manager backups
 
 This branch of the OM Hermes preservation repository holds encrypted backups of the OS Password Manager's local
-store on {DEV_HOST}. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
+store on forge. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
 (main) or the OM Browser backups (ce-browser).
 
 - `payload/<UTC time>.tar.zst.age` (Git LFS): one backup, age-encrypted to the owner's recovery recipient. It holds
@@ -118,10 +118,10 @@ Cost: GitHub meters Git LFS storage and bandwidth, and a history rewrite never f
 whole encrypted size for good. A backup refuses when the repository would pass `lfs_cap_bytes` less a reserve kept
 for OM Hermes (twice its payload on its branch).
 
-Restore: the recovery identity never goes to {DEV_HOST} (docs/secure/SECRETS.md):
+Restore: the recovery identity never goes to forge (docs/secure/SECRETS.md):
 
     sudo omctl secrets backup restore --import-prepare        # a one-use transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo> -Recipient <age1...> -Identity <file> -Out <file> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient <age1...> -Identity <file> -Out <file> -Apply
     sudo omctl secrets backup restore --import <file> --target scratch       # then --target live apply
 """
 
@@ -560,8 +560,6 @@ def backup_main(do_apply) -> int:
     import ce_browser_preserve as P
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
-    settings = state_settings()
-    repo = hp.require_state_repo(settings, Refused)
     st = store()
     facts = live_facts(st)
     if facts['state'] != 'ok':
@@ -570,7 +568,8 @@ def backup_main(do_apply) -> int:
     if opened:
         raise Refused(journal_refusal(opened))
     recipient = owner_recipient()
-    folder = repo_dir()
+    settings = state_settings()
+    repo, folder = settings['state_repo'], repo_dir()
     backed = read_backed_up(st)
     since = pending_changes(facts, backed)
     with lane_refusals():
@@ -628,10 +627,9 @@ def same_backup(backed, manifest, recipient) -> bool:
 
 def publish_apply(settings, recipient) -> int:
     import ce_browser_preserve as P
-    import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
     import ce_hermes_update as upd
-    repo, folder, ln = hp.require_state_repo(settings, Refused), repo_dir(), lane()
+    repo, folder, ln = settings['state_repo'], repo_dir(), lane()
     with upd.management(), lane_refusals():
         pr.checkout(repo, BRANCH, folder)
         head = pr.remote_head(repo, BRANCH)
@@ -721,7 +719,7 @@ def commit_backup(repo, settings, folder, name, enc, sidecar) -> tuple:
                + str(sidecar['entries']) + ' passwords; ' + size_text(sidecar['encrypted_bytes']) + ' encrypted; SHA-256 '
                + sidecar['sha256'] + '.\nWritten by omctl secrets backup apply.\n')
     pr.git(repo, folder, '-c', 'user.name=Password Manager backup',
-           '-c', f'user.email=ce-password-manager@{DEV_HOST}.invalid', 'commit', '-q', '-F', '-', input=message)
+           '-c', 'user.email=ce-password-manager@forge.invalid', 'commit', '-q', '-F', '-', input=message)
     return pr.git(repo, folder, 'rev-parse', 'HEAD').stdout.strip(), room
 
 
@@ -730,7 +728,7 @@ def commit_backup(repo, settings, folder, name, enc, sidecar) -> tuple:
 def export_steps(payload='') -> str:
     return ('The recovery identity never comes to this machine. Re-encrypt on your workstation and import here:\n'
             '  1. ' + PREPARE + '     (a one-use transport key; prints its recipient)\n'
-            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo> '
+            '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager '
             '-Recipient <that recipient> -Identity <your recovery identity file> -Out <new file>'
             + (' -Payload ' + payload if payload else '') + ' -Apply\n'
             '  3. Copy <new file> here, then: ' + RESTORE + ' --import <file> --target scratch\n'
@@ -747,7 +745,7 @@ def repository_restore(payload, do_apply) -> int:
     if payload and not P.PAYLOAD_NAME.fullmatch(payload):
         raise Refused('--payload is a backup name such as 20261016T120000Z.tar.zst.age.')
     settings = state_settings()
-    repo, folder = hp.require_state_repo(settings, Refused), repo_dir()
+    repo, folder = settings['state_repo'], repo_dir()
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The your workstation step '
                       'reads the repository with your own GitHub login:\n' + export_steps(payload))
@@ -812,7 +810,7 @@ def import_prepare() -> int:
     echo('Prepared a transport key for one Password Manager import (root-only in ' + str(folder) + ', valid '
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
          'On your workstation, with your recovery identity, for the newest backup on ' + BRANCH + ' (add -Payload NAME for another):\n'
-         '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo> -Recipient ' + recipient
+         '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient ' + recipient
          + ' -Identity <your recovery identity file> -Out <new file> -Apply\n'
          'It prints a SHA-256; copy <new file> here, then:\n'
          '  ' + RESTORE + ' --import <file> --target scratch')

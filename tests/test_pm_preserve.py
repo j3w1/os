@@ -128,7 +128,7 @@ class Machine:
         self.broker.mkdir(parents=True)
         os.chmod(self.broker, 0o700)
         self.recipient = None
-        self.settings = {'state_repo': hermes_tests.STATE_REPO}
+        self.settings = {}
         self.spawned = []
         self.asked = []
         self.answer = X.CONFIRM
@@ -403,7 +403,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
         self.m.seed()
-        self.m.settings['lfs_cap_bytes'] = 1024 ** 3
+        self.m.settings = {'lfs_cap_bytes': 1024 ** 3}
         deploy = self.base / 'deploy_key'
         deploy.write_text('a key file\n')
         e = self.stack.enter_context
@@ -453,7 +453,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         with writes() as seen:
             code, out = run_main()
         self.assertEqual(code, 0)
-        for words in (f'to {hermes_tests.STATE_REPO}, branch ce-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
+        for words in ('to j3w1/private-state, branch ce-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
                       '3 passwords', 'never (no verified backup of this store)', 'a new branch', '(private)',
                       'main (OM Hermes) and ce-browser are never touched', 'GitHub meters LFS storage',
                       'Run sudo omctl secrets backup apply'):
@@ -595,7 +595,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(self.apply(), 0)
         hermes = sum(pr.commit_objects('r', 'main').values())
         pr.checkout('r', 'main')
-        self.m.settings['lfs_cap_bytes'] = pr.lfs_usage('r')['total'] + 2 * hermes
+        self.m.settings = {'lfs_cap_bytes': pr.lfs_usage('r')['total'] + 2 * hermes}
         with self.assertRaisesRegex(X.Refused, 'kept for OM Hermes'):
             self.publish()
         self.assertIsNone(self.ref(X.BRANCH), 'nothing was pushed')
@@ -603,13 +603,13 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIsNone(self.m.backed())
 
     def test_no_cap_or_no_deploy_key_publishes_nothing(self):
-        self.m.settings['lfs_cap_bytes'] = None
+        self.m.settings = {'lfs_cap_bytes': None}
         code, out = run_main()
         self.assertEqual(code, 1)
         self.assertIn('✕ lfs_cap_bytes is not set', out)
         with self.assertRaisesRegex(X.Refused, 'nothing was captured'):
             self.publish()
-        self.m.settings['lfs_cap_bytes'] = 1024 ** 3
+        self.m.settings = {'lfs_cap_bytes': 1024 ** 3}
         hp.DEPLOY_KEY.unlink()
         with patch.object(pr, 'create_deploy_key') as create:
             self.assertEqual(self.publish()[0], 1)
@@ -650,7 +650,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIn('→ ' + newest, out)
         self.assertIn('  ' + first, out)
         self.assertIn('generation 2, 3 accounts', out)
-        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo> -Recipient', out)
+        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Recipient', out)
         self.assertNotIn('-Payload', out)
         self.assertIn('-Payload ' + first, run_main('restore', '--payload', first)[1])
         with self.assertRaisesRegex(X.Refused, 'needs the owner-side re-encryption'):
@@ -726,7 +726,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((folder / 'transport.key').stat().st_mode), 0o600)
         self.assertIn(recipient, out)
         self.assertNotIn('AGE-SECRET-KEY', out)
-        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo> -Recipient ' + recipient, out)
+        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Recipient ' + recipient, out)
         self.assertIn('sudo omctl secrets backup restore --import <file> --target scratch', out)
         self.assertEqual(self.prepare()[1].count('Destroyed the earlier transport key'), 1)
 
@@ -996,12 +996,6 @@ class StatusTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def test_empty_state_repo_is_refused(self):
-        with patch.object(X, 'state_settings', return_value={'state_repo': ''}), self.assertRaises(X.Refused) as error:
-            X.backup_main(False)
-        self.assertEqual(str(error.exception),
-                         f'Set state_repo in {hp.SETTINGS} before backing up or restoring from the state repository.')
-
     def test_argument_rules(self):
         with patch.object(X, 'require_host'):
             for argv, why in ((['backup', 'restore', '--target', 'live'], 'belongs to'),
@@ -1070,8 +1064,8 @@ class ExportScriptTests(unittest.TestCase):
         self.assertEqual(P.PAYLOAD_NAME.pattern, r'(\d{8}T\d{6}Z)(?:-\d+)?\.tar\.zst\.age\Z')
 
     def test_the_commands_dev_prints_name_the_option(self):
-        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo>', X.export_steps())
-        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager -Repository <owner/repo>', X.README)
+        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager', X.export_steps())
+        self.assertIn('Export-BrowserRestore.ps1 -Store password-manager', X.README)
 
 
 if __name__ == '__main__':

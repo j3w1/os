@@ -90,20 +90,24 @@ class SettingsInstallTests(unittest.TestCase):
             check.assert_called_once_with()
             prepare.assert_not_called()
 
-    def test_viewer_without_gateway(self):
-        from ce_browser_ui import settings as viewer
-
+    def test_step_2a_requires_a_gateway_for_deployment(self):
         data = settings.fallback_values()
-        data['gateway'].update(enabled=False, host='')
-        data = settings.validate(data)
-        with patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'EDGE_HOST', ''), \
-                patch.dict(ce_core.HOSTS, edge=''), patch.dict(vars(viewer)):
-            importlib.reload(viewer)
-            self.assertNotIn('', viewer.KIT_MACHINES)
-            self.assertEqual(tuple(viewer.KIT_PEERS), ())
-            doc = viewer.default(origin='https://desk.example.ts.net')
-            doc['refused_peers'] = {name: [] for name in viewer.KIT_PEERS}
-            self.assertEqual(viewer.checked(doc, ce_browser.instances.MAIN), doc)
+        data['gateway']['enabled'] = False
+        self.assertIn('gateway.enabled differs from the built-in value; this version cannot use it yet.',
+                      settings._check_step1_compatibility(data))
+
+    def test_step_2a_requires_distinct_dns_labels_for_machine_names(self):
+        for key, name in (('machine_name', 'machine'), ('gateway.host', 'phone'),
+                          ('gateway.host', 'forge'), ('workstations', 'desk.lab'),
+                          ('workstations', 'ce-edge')):
+            with self.subTest(key=key, name=name):
+                data = settings.fallback_values()
+                if key == 'gateway.host':
+                    data['gateway']['host'] = name
+                else:
+                    data[key] = [name] if key == 'workstations' else name
+                with self.assertRaisesRegex(settings.SettingsError, re.escape(key)):
+                    settings.validate(data)
 
     def test_empty_web_address_omits_bare_dot_from_browser_policy(self):
         data = dict(settings.fallback_values(), web_address='')
@@ -170,45 +174,6 @@ class SettingsInstallTests(unittest.TestCase):
             rules.symlink_to(trusted)
             self.assertEqual(install.changed_paths(manifest=manifest)['changed'], [rel])
         self.assertEqual(release.generated_documents('dev')[target], agents)
-
-    def test_state_repository_owner_and_unconfigured_lanes(self):
-        import ce_browser_preserve as browser
-        import ce_hermes_paths as hp
-        import ce_hermes_preserve as hermes
-        import ce_pm_preserve as pm
-
-        self.assertEqual(hp.validate_settings({})['state_repo'], '')
-        repo = ce_core._DEPLOY['github_user'] + '/state'
-        self.assertEqual(hp.validate_settings({'state_repo': repo})['state_repo'], repo)
-        with self.assertRaisesRegex(ValueError, 'state_repo'):
-            hp.validate_settings({'state_repo': 'someone/else'})
-        args = SimpleNamespace(import_prepare=True, import_dir=None, target=None, revision=None)
-        with patch.object(hp, 'read_settings', return_value={'state_repo': ''}), \
-                patch.object(browser, 'precheck') as precheck, patch.object(pm, 'store') as store, \
-                patch.object(hermes, 'import_prepare') as prepare:
-            with self.assertRaisesRegex(browser.Refused, 'Set state_repo'):
-                browser.backup_main(None, True)
-            with self.assertRaisesRegex(pm.Refused, 'Set state_repo'):
-                pm.backup_main(True)
-            with self.assertRaisesRegex(hermes.Refused, 'Set state_repo'):
-                hermes.restore_dispatch(args, True)
-            precheck.assert_not_called()
-            store.assert_not_called()
-            prepare.assert_not_called()
-
-    def test_cached_checkout_tracks_changed_state_repository(self):
-        import ce_hermes_preserve as hermes
-
-        old, new = self.folder / 'old.git', self.folder / 'new.git'
-        subprocess.run(['git', 'init', '--bare', '-q', str(new)], check=True)
-        cache = self.folder / 'checkout'
-        subprocess.run(['git', 'init', '-q', str(cache)], check=True)
-        # The old repository is absent, so fetching before the switch would fail.
-        subprocess.run(['git', '-C', str(cache), 'remote', 'add', 'origin', old.as_uri()], check=True)
-        with patch.object(hermes, 'ensure_known_hosts'), patch.object(hermes, 'remote_url', return_value=new.as_uri()):
-            hermes.checkout('alex/state', 'main', cache)
-        url = subprocess.check_output(['git', '-C', str(cache), 'remote', 'get-url', 'origin'], text=True)
-        self.assertEqual(url.strip(), new.as_uri())
 
     def test_native_hosts_coexist_at_start(self):
         with Layout() as layout:
