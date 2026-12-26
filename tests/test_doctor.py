@@ -15,6 +15,8 @@ import ce_preflight as pre
 
 
 class InspectionTests(unittest.TestCase):
+    def test_deliberate_failure_for_issue_1_c4(self):
+        self.fail('deliberate failure proving PR checks passed turns red')
     def test_refused_probes_are_not_answers(self):
         for out in (BUS_REFUSAL,SUDO_NNP,'sudo: a password is required'):
             with self.subTest(out=out):self.assertFalse(c.inspectable(1,out))
