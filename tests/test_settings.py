@@ -171,6 +171,31 @@ class FileSafetyTests(unittest.TestCase):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_digest_ids_and_provider_login(self):
+        data = _example_data()
+        data['tailscale']['login'] = 'alex@github'
+        for key in ('digest_job', 'previous_digest_job'):
+            self.assertEqual(data['telegram'][key], '')
+            for value in ('', 'abcdef012345'):
+                data['telegram'][key] = value
+                self.assertEqual(s.validate(data)['telegram'][key], value)
+            for value in ('a' * 11, 'a' * 13, 'A' * 12, 'g' * 12, 123):
+                data['telegram'][key] = value
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(s.SettingsError, f'telegram.{key}'):
+                    s.validate(data)
+            data['telegram'][key] = ''
+
+    def test_invented_values_in_scalar_section_and_list(self):
+        data = {'machine_name': 'anvil', 'workstations': ['desk-1'], 'tailscale': {'login': 'alex@github'}}
+        s.check_not_invented(data)
+        for value in s.INVENTED_VALUES:
+            with self.subTest(value=value), self.assertRaisesRegex(s.SettingsError, 'workstations'):
+                s.check_not_invented(dict(data, workstations=['desk-1', value]))
+        with self.assertRaisesRegex(s.SettingsError, 'machine_name'):
+            s.check_not_invented(dict(data, machine_name='forge'))
+        with self.assertRaisesRegex(s.SettingsError, 'tailscale.login'):
+            s.check_not_invented(dict(data, tailscale={'login': 'alex@example.com'}))
+
     def test_unknown_top_level_key(self):
         data = _example_data()
         data['extra_setting'] = 'nope'
@@ -289,6 +314,21 @@ class ValidationTests(unittest.TestCase):
         self.assertGreaterEqual(len(ctx.exception.errors), 2)
 
 
+class DigestSettingsTests(unittest.TestCase):
+    def test_broker_ignores_empty_and_invented_job_ids(self):
+        import ce_hermes_broker as broker
+
+        for value in ('', '000000000001', '000000000002', 'abcdef012345'):
+            for key in ('digest_job', 'previous_digest_job'):
+                with self.subTest(key=key, value=value), patch.dict(ce_core._DEPLOY['telegram'], {key: value}):
+                    self.assertEqual(broker._digest_id(key), value if value == 'abcdef012345' else '')
+        with patch.object(broker, 'OM_DIGEST_JOB', ''), patch.object(broker, '_read_om_digest_jobs') as read:
+            self.assertEqual(broker.om_digest_slot([], 0), ('disabled', None))
+            self.assertEqual(broker.read_om_digest_job(1000, 0), ('disabled', None))
+            self.assertIsNone(broker.read_next_om_digest(1000, 0))
+            read.assert_not_called()
+
+
 class MachineCheckAndCliTests(unittest.TestCase):
     def _machine(self, **overrides):
         base = {
@@ -325,39 +365,6 @@ class MachineCheckAndCliTests(unittest.TestCase):
 
         with self.assertRaisesRegex(s.SettingsError, 'cannot read /proc/swaps'):
             s.validate(data, check_machine=True, machine=self._machine(active_swaps=lambda: None))
-
-    def test_step1_guard_refuses_every_changed_core_setting_by_name(self):
-        alternates = {
-            'linux_user': 'alex',
-            'home': '/home/alex',
-            'machine_name': 'anvil',
-            'domain': 'other.test',
-            'web_address': 'dev.other.test',
-            'workstations': ['desk-1'],
-            'dev_vcpu': 16,
-            'dev_lan': '192.0.2.10',
-            'esxi_lan': '192.0.2.11',
-            'public_ipv4': '198.51.100.20',
-            'preview.address': 'dev.other.test',
-            'gateway.host': 'edge-2',
-            'gateway.lan': '192.0.2.12',
-        }
-        core_specs = [spec for spec in s.SETTINGS if spec.core]
-        self.assertEqual({spec.full_key for spec in core_specs}, set(alternates))
-        for spec in core_specs:
-            data = s.fallback_values()
-            if spec.section:
-                data[spec.section][spec.key] = alternates[spec.full_key]
-            else:
-                data[spec.key] = alternates[spec.full_key]
-            user, home = data['linux_user'], data['home']
-            machine = self._machine(user_info=lambda u, usr=user, h=home: (1000, h) if u == usr else None,
-                                    is_dir=lambda p, h=home: p == h)
-            expected = f'{spec.full_key} differs from the built-in value; this version cannot use it yet.'
-            with self.subTest(setting=spec.full_key):
-                self.assertEqual(s.validate(data)['machine_name'], data['machine_name'])
-                with self.assertRaisesRegex(s.SettingsError, expected):
-                    s.validate(data, check_machine=True, machine=machine)
 
     def test_standalone_cli_check_passes_and_fails(self):
         out = io.StringIO()
@@ -423,23 +430,44 @@ class CoreIntegrationTests(unittest.TestCase):
                     with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
                         s.load_core()
 
-    def test_load_core_accepts_equal_file_and_refuses_changed_core_values(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = pathlib.Path(tmp)
-            equal_path = _write_toml(folder, 'equal.toml', s.fallback_values(), mode=0o644)
-            changed = s.fallback_values()
-            changed['machine_name'] = 'anvil'
-            changed_path = _write_toml(folder, 'changed.toml', changed, mode=0o644)
-            with patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
-                    patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
-                with patch.object(s, 'SETTINGS_PATH', equal_path):
-                    self.assertEqual(s.load_core()['machine_name'], 'forge')
-                with patch.object(s, 'SETTINGS_PATH', changed_path):
-                    with self.assertRaisesRegex(
-                        s.SettingsError,
-                        'machine_name differs from the built-in value; this version cannot use it yet.',
-                    ):
+    def test_installed_core_requires_settings(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s, 'SETTINGS_PATH', pathlib.Path(tmp) / 'absent.toml'):
+            with patch.object(s, '_is_installed', return_value=True):
+                with self.assertRaisesRegex(s.SettingsError, 'file not found'):
+                    s.load_core()
+            with patch.object(s, '_is_installed', return_value=False):
+                self.assertEqual(s.load_core(), s.fallback_values())
+
+    def test_core_and_machine_check_accept_host_changes_and_guard_owner(self):
+        data = s.fallback_values()
+        data.update(machine_name='anvil', domain='other.test', web_address='ui.other.test',
+                    workstations=['desk-1'], dev_vcpu=16, dev_lan='192.0.2.10',
+                    esxi_lan='192.0.2.11', public_ipv4='198.51.100.20')
+        data['preview']['address'] = 'dev.other.test'
+        data['gateway'].update(host='edge-2', lan='192.0.2.12')
+        data['tailscale']['login'] = 'alex@github'
+        data['telegram'].update(digest_job='abcdef012345', previous_digest_job='123456789abc')
+        with tempfile.TemporaryDirectory() as tmp, patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
+            path = _write_toml(pathlib.Path(tmp), 'settings.toml', data)
+            machine = self._machine_for(data['linux_user'], data['home'])
+            with patch.object(s, 'SETTINGS_PATH', path), patch.object(s, '_default_machine', return_value=machine):
+                self.assertEqual(s.load_core(), data)
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(s.main(['check', str(path), '--machine']), 0)
+            for key in ('owner_name', 'linux_user', 'home', 'github_user'):
+                changed = dict(data, **{key: '/home/alex' if key == 'home' else 'alex'})
+                _write_toml(path.parent, path.name, changed)
+                machine = self._machine_for(changed['linux_user'], changed['home'])
+                expected = f'{key} differs from the built-in value; this version cannot use it yet.'
+                with self.subTest(key=key), patch.object(s, 'SETTINGS_PATH', path), \
+                        patch.object(s, '_default_machine', return_value=machine):
+                    with self.assertRaises(s.SettingsError) as failure:
                         s.load_core()
+                    self.assertIn(expected, failure.exception.errors)
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        self.assertEqual(s.main(['check', str(path), '--machine']), 1)
+                    self.assertIn(expected, err.getvalue())
 
     def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
         orig_local_reg = ce_core.LOCAL_REG
@@ -515,7 +543,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(ce_core.DEV_HOST, 'anvil')
                 self.assertEqual(ce_core.EDGE_HOST, 'edge-2')
                 self.assertEqual(ce_core.DOMAIN, 'other.test')
-                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
+                self.assertEqual(ce_core.VIEWER_NAME, '')
                 self.assertEqual(ce_core.WORKSTATIONS, ('desk-1',))
                 self.assertEqual(ce_core.DEV_LAN, '192.0.2.10')
                 self.assertEqual(ce_core.EDGE_LAN, '192.0.2.12')
@@ -607,7 +635,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 ce_kit.update_main(['apply', '--only', 'codex'], here=ce_kit.INSTALLED)
             req.assert_called_once_with('anvil')
 
-    def test_ce_core_refuses_split_viewer_identity(self):
+    def test_ce_core_uses_configured_viewer_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
             absent = folder / 'absent.toml'
@@ -620,11 +648,9 @@ class CoreIntegrationTests(unittest.TestCase):
                 with patch.object(s, 'SETTINGS_PATH', p_split), \
                         patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
                         patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
-                    with self.assertRaisesRegex(
-                        s.SettingsError,
-                        'web_address differs from the built-in value; this version cannot use it yet.',
-                    ):
-                        importlib.reload(ce_core)
+                    importlib.reload(ce_core)
+                    self.assertEqual(ce_core.VIEWER_NAME, 'dev.other.test')
+                    self.assertEqual(ce_core.PREVIEW_DOMAIN, 'dev.example.com')
             finally:
                 self._restore_core(orig_local_reg, absent)
 

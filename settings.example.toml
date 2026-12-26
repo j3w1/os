@@ -1,6 +1,6 @@
 # OS settings schema sample (invented names: alex, forge, example.com).
 # Generated from kit/lib/ce_settings.py. Edit that table, not this file.
-# In this version, /etc/ce-dev/settings.toml must match the built-in core values until step 2 finishes.
+# Only owner_name, linux_user, home and github_user must match the built-in core values until step 2b.
 # Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`
 # before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).
 # No password, token or private key ever goes in this file.
@@ -13,7 +13,7 @@ linux_user = "alex"
 home = "/home/alex"
 # Hostname of this machine on the network and Tailscale. [name: DNS label]
 machine_name = "forge"
-# Local IANA time zone for schedules and timestamps. [text: IANA time zone]
+# IANA time zone for what people and agents see only. Never changes the system clock or timers. [text: IANA time zone]
 time_zone = "UTC"
 # System language locale. [text: UTF-8 locale]
 locale = "en_US.UTF-8"
@@ -21,7 +21,7 @@ locale = "en_US.UTF-8"
 keyboard = "us"
 # Base domain name for this deployment. [address: domain name]
 domain = "example.com"
-# The address where you open OS in your browser (Tailscale only; must match the built-in value in this version). [address: domain name or empty]
+# The address where you open OS in your browser (Tailscale only, empty when unused). [address: domain name or empty]
 web_address = "dev.example.com"
 # Your GitHub username for repository ownership and releases. [name: GitHub username]
 github_user = "alex"
@@ -39,7 +39,7 @@ esxi_lan = "192.0.2.65"
 public_ipv4 = "198.51.100.53"
 
 [tailscale]
-# The only Tailscale login allowed to open the web UI (empty when unset). [text: email login or empty]
+# The only Tailscale login allowed to open the web UI (empty when unset). [text: email, name@provider or empty]
 login = "alex@example.com"
 
 [preview]
@@ -59,10 +59,14 @@ ssh_user = ""
 ssh_host_key = ""
 
 [telegram]
-# Enable Telegram cards and notifications. [bool: true or false]
+# Enable Telegram cards and notifications. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Numeric Telegram user ID allowed to interact with the bot. [text: positive integer string or empty]
+# Numeric Telegram user ID allowed to interact with the bot. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: positive integer string or empty]
 owner_id = ""
+# Active Hermes digest job ID (12 hex characters; empty disables digest handling). [text: 12 lowercase hex characters or empty]
+digest_job = ""
+# Previous Hermes digest job ID (12 hex characters; empty when none). [text: 12 lowercase hex characters or empty]
+previous_digest_job = ""
 
 [phone]
 # Enable the socket-activated Android test phone container. [bool: true or false]
@@ -73,19 +77,19 @@ enabled = false
 enabled = true
 
 [backups]
-# Enable encrypted state backups. [bool: true or false]
+# Enable encrypted state backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Private GitHub repository (owner/repo) for encrypted backups. [text: owner/repo or empty]
+# Private GitHub repository (owner/repo) for encrypted backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: owner/repo or empty]
 repo = ""
-# Git branch used for encrypted backups. [name: git branch name]
+# Git branch used for encrypted backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [name: git branch name]
 branch = "main"
-# Public age recipient (age1...) for encrypting backups. [text: age1 public key or empty]
+# Public age recipient (age1...) for encrypting backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: age1 public key or empty]
 age_recipient = ""
 
 [passwords]
-# Enable the password manager broker. [bool: true or false]
+# Enable the password manager broker. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Password manager environment. [choice: prod, staging or dev]
+# Password manager environment. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [choice: prod, staging or dev]
 environment = "prod"
 
 [disk]
