@@ -1,7 +1,7 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
 import json, os, pathlib, socket, subprocess
 
-from ce_core import edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
+from ce_core import EDGE_SSH, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
 import ce_auth_registry as auth_registry
 
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
@@ -401,7 +401,9 @@ def edge_checks():
     try:
         checks = edge_summary(edge_call)['checks']
     except (OSError, ValueError):
-        return Probe('edge', NA, 'gateway status unavailable')
+        if not _ssh_identity(EDGE_SSH[-1]):
+            return Probe('edge', NA, 'gateway status unavailable')
+        return Probe('edge', FAIL, 'the gateway did not answer', data={'link': 'down'})
     vals = {key: None if rc is None else str(rc) for key, rc in checks.items()}
     rows = [('unknown' if v is None else 'pass' if v == '0' else 'fail', k, '') for k, v in vals.items()]
     level = FAIL if '1' in vals.values() else NA if None in vals.values() else OK

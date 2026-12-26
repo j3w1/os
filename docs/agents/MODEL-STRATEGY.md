@@ -112,7 +112,7 @@ The Antigravity Claude-and-GPT quota pool (`agy-claude`, covering `antigravity/c
   `codex/gpt-6.1-terra/xhigh`, `codex/gpt-6.2-sol/xhigh`, `claude/claude-sonnet-5-5/xhigh`, `claude/claude-fable-5-2/xhigh`. Sol and Terra xhigh are disabled; GPT-6.3 Astra is on at `low`, `medium` and `high` only (`xhigh` and `max` are off; no persistent mode), GPT-6.2 Astra is removed everywhere with no rollback, and Sol ultra remains an open question for j3w1.
 - **Keep `xhigh` on the Pareto-frontier tier:** `gemini-4-neon/xhigh`, plus any explicit seat override j3w1 names.
 
-The profile chains above are the ones accepted in [#1288](https://github.com/j3w1/os/issues/1288). Follow the next eligible route when the current route reads empty after accounting for available credits, or when the provider refuses for quota. The Helium and direct Claude 5.6 routes require Pod `0.23.75+`.
+The profile chains above are the ones accepted in [#1288](https://github.com/j3w1/os/issues/1288). Follow the next eligible route when the current route reads empty after accounting for available credits, or when the provider refuses for quota. No pre-emptive slowdown, rerouting or stop while a quota has anything left. The Helium and direct Claude 5.6 routes require Pod `0.23.75+`.
 
 
 Earlier decisions, kept as history: #1288 replaced the chains named in #836, #860 and #1045 below. The two Codex steps from #1024 still stand.

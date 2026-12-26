@@ -543,6 +543,24 @@ For `owner.exec` scripts:
   output. Its commands read no standard input (it is `/dev/null`), and only a script that reaches
   its end prints the completion marker that exit 0 needs; without it the outcome is `unknown` (#384).
 
+- **A Default change** is `secrets.pm.default.propose {"alias": …, "account": …, "kind": "switch", "entry":
+  "e…"}` (`kind` `switch`, `add_default` with the new password in `ephemeral.value`, `remove_default` with an
+  optional `successor`, or `confirm_provisional`). It returns the proposal and, once, in `ephemeral`, the old and
+  new plaintext passwords labelled `old (current Default)` and `new (proposed Default)`. The proposing agent
+  reports the account, proposal ID and confirmation channel, and keeps both passwords out of agent chat.
+  It then follows the proposal with `secrets.pm.proposal {"alias": …, "proposal": "p…", "wait_seconds": 120}`
+  while you answer OS's own Telegram message or its card on the private UI's Passwords page. The result names
+  the actual channels; when Telegram is down or the values exceed one message, the proposal waits on the UI only
+  and the verdict directs you there. It expires after 15 minutes; only your bound Telegram reply or authenticated
+  private-UI confirmation lets OS change the Default. No agent can confirm, even if the owner asked in advance.
+  A delivered Telegram proposal accepts only the owner's reply to that exact message: YES/y/confirm or
+  NO/n/decline, case-insensitively. An unbound yes confirms nothing. The first bound Telegram or private-UI
+  answer decides once. `secrets.pm.entry.remove` of the Default and `secrets.pm.field.remove` of `PASSWORD`
+  are refused `confirmation_required`. At most ten nonexpired proposals wait across all channels. The broker
+  refuses an eleventh before changing the store (`proposal_limit`); a relay `rate_limited` refusal creates
+  no UI fallback and removes that never-delivered proposal and its held new password. The nonsecret audit keeps
+  the refusal's diagnosis.
+
 An `unknown` operation keeps its locks, so later work on the same resource waits, and nothing is
 retried before its effect was read back or resolved. What no readback can prove is settled by
 the owner after checking native evidence, in one of two ways: j3w1's own
@@ -2024,6 +2042,11 @@ The launch needs an eligible route in the permanent fallback chain and a readabl
 no `implement` hold. Linux `MemAvailable` must be at least 12 GiB, with at least 8 GiB of headroom under the
 workload slice's `memory.high` when finite (subtracting reclaimable `inactive_file` page cache from
 `memory.stat`, while keeping `shmem` counted). Unavailable or invalid required memory evidence holds a launch.
+Pressure holds stay advisory during calibration until 10 complete ordinary gates including at least
+3 concurrent overlaps are recorded; once calibrated, sustained host or workload PSI breaches at or
+above 1% memory `some`, 0.1% memory `full`, or 2% I/O `full` (confirmed across a 10-second gap) hold new
+starts until pressure stays continuously healthy for 60 seconds with at least 16 GiB host `MemAvailable`
+and 10 GiB workload memory headroom. A missing or unproved sample appears as unavailable.
 CPU load is reported for context. It refuses any pre-existing `issue-N` worktree path (regular path, symlink
 including dangling, dirty, or apparently safe) without attempting Git or Orca adoption, creates a fresh task
 worktree via `omctl tasks add` (never launching if worktree creation races, fails, or ends uncertainly),

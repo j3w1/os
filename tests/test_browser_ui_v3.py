@@ -35,7 +35,7 @@ UI_PAGES = ROOT / 'kit/browser/ui/pages'
 UI_TESTS = ROOT / 'tests/ui'
 FIXTURES = ROOT / 'tests/fixtures/ui-v3'
 FRAMES = FIXTURES / 'frames'
-KIT_EXPORTS = {'helpers': 113, 'engine': 45}
+KIT_EXPORTS = {'helpers': 100, 'engine': 45}
 
 #: Site asset and fixture SHA-256 pins from the approved design contracts.
 #: The live CSS and helpers include the ★98 overlay approved in #970.
