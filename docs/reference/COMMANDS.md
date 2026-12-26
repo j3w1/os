@@ -675,7 +675,7 @@ sudo omctl host update apply [OPTIONS]
 
 > --system then upgrades Arch (PACKAGES) and the developer tools (INSTALL) with Orca running; new sessions use the updated owner tools. --orca activates staged policy and updates Orca itself; it asks DRAINED once, which --activate may pre-answer. --all does both. --yes never answers DRAINED or REPLACE.
 
-**--check-only=omitted** — Install and reconcile the reviewed OS release. Changes state directly. Options: `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--tag <v0.6.N>`, `--check-only`, `--detach`, `--resume-job <job>`.
+**--check-only=omitted** — Install and reconcile the reviewed OS release. Changes state directly. Options: `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--detach`, `--resume-job <job>`.
 
 **--check-only=present** — Download and verify the release in temporary storage without installing or asking for confirmation. Read only. Options: `--check-only`, `--tag <v0.6.N>`.
 
