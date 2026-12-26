@@ -15,7 +15,7 @@ write (the owner's approval, or GitHub's own answer for main), it:
    the id that was asked for), walking from the commit to its tree, every subtree and every blob,
    so a lying reader can withhold an object but never substitute one;
 3. writes the files into a fresh root-owned directory with their recorded modes, refusing
-   symlinks, submodules and paths that could escape.
+   symlinks (except the root CLAUDE.md -> AGENTS.md link), submodules and paths that could escape.
 
 The result is exactly the reviewed commit's tracked files, or nothing.
 """
@@ -33,6 +33,7 @@ SHA1 = re.compile(r'[0-9a-f]{40}\Z')
 MAX_OBJECT = 64 * 1024 * 1024
 MAX_FILES = 20000
 SAFE_NAME = re.compile(r'[A-Za-z0-9._@+-][A-Za-z0-9._@+ -]{0,254}\Z')
+ALLOWED_SYMLINK = ('CLAUDE.md', 'AGENTS.md')
 
 
 class Unverified(Exception):
@@ -206,7 +207,7 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
         level = [(tree, dest, '')]
         while level:
             got = fetch(repo, [t for t, _, _ in level], run, as_root)
-            blobs, next_level = [], []
+            blobs, links, next_level = [], [], []
             for tid, folder, rel in level:
                 kind, data = got[tid]
                 if kind != 'tree':
@@ -220,13 +221,15 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
                         next_level.append((oid, path, sub))
                     elif mode in ('100644', '100755'):
                         blobs.append((oid, path, 0o755 if mode == '100755' else 0o644, sub))
+                    elif mode == '120000' and not rel and name == ALLOWED_SYMLINK[0]:
+                        links.append((oid, path, sub))
                     else:
                         raise Unverified(sub + ': mode ' + mode + ' (symlinks and submodules are refused)')
-            files += len(blobs)
+            files += len(blobs) + len(links)
             if files > MAX_FILES:
                 raise Unverified('the commit holds too many files')
-            if blobs:
-                got_blobs = fetch(repo, sorted({b[0] for b in blobs}), run, as_root)
+            if blobs or links:
+                got_blobs = fetch(repo, sorted({b[0] for b in blobs} | {l[0] for l in links}), run, as_root)
                 for oid, path, mode, sub in blobs:
                     kind, content = got_blobs[oid]
                     if kind != 'blob':
@@ -235,6 +238,13 @@ def materialize(repo, commit: str, dest: pathlib.Path, *, run=None, as_root=None
                     with os.fdopen(fd, 'wb') as f:
                         f.write(content)
                     os.chmod(path, mode)
+                for oid, path, sub in links:
+                    kind, content = got_blobs[oid]
+                    if kind != 'blob':
+                        raise Unverified(sub + ' is not a blob')
+                    if content != ALLOWED_SYMLINK[1].encode('ascii'):
+                        raise Unverified(sub + ': symlink target is refused')
+                    os.symlink(ALLOWED_SYMLINK[1], path)
             level = next_level
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
