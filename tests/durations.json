@@ -172,6 +172,7 @@
  "test_protected_tree": 1.5,
  "test_rebuild": 0.5,
  "test_redact": 0.7,
+ "test_release_build": 0.9,
  "test_release_identity": 4.9,
  "test_release_lane": 10.0,
  "test_release_transaction": 8.7,
