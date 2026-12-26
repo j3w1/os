@@ -5534,7 +5534,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_no_trace(update['message']['text'])
 
     def test_fold_tuple_sent_while_pending_is_swallowed_when_first_polled_after_cancel(self):
-        card = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        card = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.clock.advance(2)
         update = self.fake.message(OWNER, '12345 23456 345678')
         self.clock.advance(2)
@@ -5546,7 +5546,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_fold_tuple_swallowed(late_reply)
 
     def test_fold_tuple_from_before_restart_never_reaches_a_new_password_prompt(self):
-        self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.clock.advance(2)
         update = self.fake.message(OWNER, '12345 23456 345678')
         self.clock.advance(2)
@@ -5567,7 +5567,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_fold_tuple_swallowed(update)
 
     def test_unthreaded_pasted_fold_replies_stay_private(self):
-        for reply in ('198.51.100.52:37121 41993 482915', '37121, 41993, 482915', '192.0.2.1:37121 code 482915',
+        for reply in ('100.64.0.52:37121 41993 482915', '37121, 41993, 482915', '192.0.2.1:37121 code 482915',
                       'pair 37121 connect 41993 code 482915', 'code 482915 pair 37121 connect 41993'):
             with self.subTest(form=reply):
                 update = self.fake.message(OWNER, reply)
@@ -5575,13 +5575,13 @@ class OriginBoundCodeTests(AuthCase):
                 self.assert_fold_tuple_swallowed(update)
 
     def test_incomplete_pasted_fold_reply_stays_private_while_its_card_is_open(self):
-        self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         update = self.fake.message(OWNER, 'pair 192.0.2.1:37121 code 482916')
         self.relay.poll_once()
         self.assert_fold_tuple_swallowed(update, 'fold-pair')
 
     def test_fold_setup_uses_one_protected_card_for_both_steps(self):
-        origin = 'https://198.51.100.33:5900'
+        origin = 'https://100.64.0.33:5900'
         prompt = self.prompt(self.ask('fold-pair', origin=origin, fold_setup=True))
         self.assertIn('IP address & Port on the main Wireless debugging screen', prompt['text'])
         self.assertIn('\n37121 482915', prompt['text'])
@@ -5620,7 +5620,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assertEqual([d['value'] for d in self.controller.requests], ['012345'])
 
     def test_fold_connection_port_card_names_the_screen_and_accepts_only_direct_reply(self):
-        prompt = self.prompt(self.ask('fold-port', origin='https://198.51.100.33:5900', fold_setup='port'))
+        prompt = self.prompt(self.ask('fold-port', origin='https://100.64.0.33:5900', fold_setup='port'))
         self.assertIn('main Wireless debugging screen', prompt['text'])
         self.assertIn('IP address & Port', prompt['text'])
         self.assertNotIn('pairing code', prompt['text'])
@@ -5636,7 +5636,7 @@ class OriginBoundCodeTests(AuthCase):
         expires_in = 300
         expected_deadline = china_expiry_words(created, created + expires_in)
         before_edits = len(self.fake.called('editMessageText'))
-        prompt = self.prompt(self.ask('fold-port-loud', origin='https://198.51.100.33:5900',
+        prompt = self.prompt(self.ask('fold-port-loud', origin='https://100.64.0.33:5900',
                                       fold_setup='port', expires_in_s=expires_in))
         sent = self.fake.called('sendMessage')
         self.assertEqual(len(sent), 2)
@@ -5652,7 +5652,7 @@ class OriginBoundCodeTests(AuthCase):
             self.assertTrue(any(shape.fullmatch(legacy) for shape in r.PROMPT_SHAPES))
 
     def test_fold_setup_allows_only_one_open_prompt_at_a_time(self):
-        origin = 'https://198.51.100.33:5900'
+        origin = 'https://100.64.0.33:5900'
         first = self.ask('fold-port-one', origin=origin, fold_setup='port')
         self.assertTrue(first['ok'])
         sent_after_first = len(self.fake.called('sendMessage'))
@@ -5670,7 +5670,7 @@ class OriginBoundCodeTests(AuthCase):
     def test_fold_ready_with_port_delivers_hint_privately_deletes_and_sanitizes(self):
         cases = (
             ('fold ready 41993', 41993, 'fold ready'),
-            ('phone ready: 198.51.100.52:42111', 42111, 'phone ready'),
+            ('phone ready: 100.64.0.52:42111', 42111, 'phone ready'),
             ('fold ready port 43222 for #578', 43222, 'fold ready for #578'),
         )
         recorded_work = []
@@ -5774,7 +5774,7 @@ class OriginBoundCodeTests(AuthCase):
         from ce_phone_cards import FOLD_PORT_HEADSUP_TEXT
         headsup = self.relay._send_ce(FOLD_PORT_HEADSUP_TEXT)
         self.admission.requests.clear()
-        self.fake.message(OWNER, '198.51.100.52:42666', reply_to_message=headsup)
+        self.fake.message(OWNER, '100.64.0.52:42666', reply_to_message=headsup)
         self.relay.poll_once()
         self.assertEqual([req for req in self.admission.requests if req.get('op') == 'relay.work'], [])
         self.assert_no_trace('42666')
@@ -5857,7 +5857,7 @@ class OriginBoundCodeTests(AuthCase):
 
     def test_split_tunnel_tip_replies_to_the_answered_fold_card_only(self):
         req = {'v': 1, 'op': 'auth.cancel', 'request_id': 'fold-pair', 'reason': 'fold_port_timeout'}
-        prompt = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        prompt = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.assertEqual(self.relay.browser_request(req, self.PEER)['code'], 'invalid')
         self.answer('12345 23456 345678', prompt)
         self.assertTrue(self.relay.browser_request(req, self.PEER)['ok'])
@@ -5869,7 +5869,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_no_trace('12345 23456 345678')
 
     def test_split_tunnel_tip_stays_unsent_if_the_answered_card_was_deleted(self):
-        prompt = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        prompt = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.answer('12345 23456 345678', prompt)
         del self.fake.messages[(OWNER, prompt['message_id'])]
         send = self.relay.upstream.call

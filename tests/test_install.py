@@ -1687,7 +1687,7 @@ class BrowserStagingTests(unittest.TestCase):
 
         stale = '/usr/local/lib/ce-devbox/browser/extension'
         installed = '/usr/local/lib/ce-dev/browser/extension'
-        phones = [{'id': 'phone', 'address': '198.51.100.52', 'port': 5900, 'password_id': 'p1'}]
+        phones = [{'id': 'phone', 'address': '100.64.0.52', 'port': 5900, 'password_id': 'p1'}]
         main_doc = {'schema': 1, 'extension': stale, 'native_host': 'com.example.ce_browser', 'phones': phones}
 
         with tempfile.TemporaryDirectory() as tmp:

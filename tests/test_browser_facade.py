@@ -1100,10 +1100,10 @@ class CertificateTests(Base):
     this certificate reads the warning again from the browser, records it as owner_ui for that account and applies it
     through the window flow. Metadata only: hosts, digests and account ids."""
 
-    LAN = '192.0.2.60'
+    LAN = '192.168.99.20'
     LEAF = 'a' * 64
     ROWS = [{'id': ACCOUNT_ID, 'path': '/lan/nas/admin/', 'label': 'NAS', 'username': 'admin', 'service': 'nas',
-             'origins': ['https://192.0.2.60:8443'], 'auth': 'password', 'has_password': True, 'has_totp': False,
+             'origins': ['https://192.168.99.20:8443'], 'auth': 'password', 'has_password': True, 'has_totp': False,
              'idp_account': None, 'totp_auto': False, 'default': ENTRY_NEW, 'entries': [ENTRY_NEW]},
             {'id': '6c1e1c1e-0000-4000-8000-0000000000ff', 'path': '/web/other/user1/', 'label': 'Other',
              'username': 'user1', 'service': 'other', 'origins': ['https://example.test'], 'auth': 'password',
@@ -1144,7 +1144,7 @@ class CertificateTests(Base):
         self.assertEqual(await self.f.pm_cert_revoke(ACCOUNT_ID, self.LAN), {'action': 'revoke', 'removed': 2})
         self.assertEqual(self.sent('pm.cert'), [{'operation': 'pm.cert', 'account': ACCOUNT_ID, 'action': 'revoke',
                                                  'host': self.LAN, 'alias': 'password-manager', 'on_behalf': 'owner_ui'}])
-        for host in ('', 'NAS.lan', '192.0.2.60/x', None, 'h' * 254):
+        for host in ('', 'NAS.lan', '192.168.99.20/x', None, 'h' * 254):
             with self.subTest(host=host):
                 self.assertEqual((await self.refused(self.f.pm_cert_revoke(ACCOUNT_ID, host))).code, 'invalid')
         self.assertEqual(len(self.sent('pm.cert')), 1)
@@ -1731,7 +1731,7 @@ class StableRemovalTests(unittest.TestCase):
         case = StoreCase()
         case.setUp()
         self.addCleanup(case.doCleanups)
-        host = '192.0.2.60'
+        host = '192.168.99.20'
         account = new_account(path='/lan/nas/user1/', partition='dev', passwords=(), origins=('https://' + host,))
         case.seed(account, partition='dev')
         opened = [False]

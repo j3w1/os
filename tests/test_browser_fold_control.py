@@ -36,7 +36,7 @@ class FoldControlTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         config = Config(state=root, home=root, phone=True,
-                        fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111'))
+                        fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111'))
         self.owner = actor('owner', 'owner')
         self.fold_agent = actor('fold-agent')
         self.peer = SimpleNamespace(check=Mock())

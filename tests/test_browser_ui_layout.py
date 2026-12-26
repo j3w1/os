@@ -1342,7 +1342,7 @@ class PageScriptTests(unittest.TestCase):
     """The page scripts as the owner's browser runs them, in node against a DOM built from the real page."""
 
     def run_page(self, scenario, name='renovation/passwords.html', *args):
-        tree = [account(1), account(2, label='Router', origins=['http://192.0.2.57'], username='admin'),
+        tree = [account(1), account(2, label='Router', origins=['http://192.168.99.1'], username='admin'),
                 account(3, label='NAS', default_confirmed=False)]
         tree += [account(n) for n in range(4, 8)]
         prelude = ('const TREE = ' + json.dumps({'source': {'store': 'local', 'generation': 9}, 'complete': True,
