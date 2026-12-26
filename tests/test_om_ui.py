@@ -624,7 +624,7 @@ class PageTests(ui.Harness):
 
                         def expected(stale):
                             age = {'stale': stale, 'age_s': 66.9}
-                            rows = [dict(release, dev=None, edge=None)] if stale else [release]
+                            rows = [{'version': release['version'], 'dev': None}] if stale else [release]
                             build = dict(release_build, release_rows=rows, **age)
                             if view == 'usage':
                                 return {'ok': True, 'tab': {'build': dict(age, usage=None if stale else usage)}}

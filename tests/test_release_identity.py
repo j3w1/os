@@ -50,6 +50,8 @@ class ReleaseFixture:
     def make_release(self, root, version, pins=None, commit=True):
         """A checkout-shaped tree: VERSION, SHA256SUMS and kit/templates/toolchain.json."""
         (root / 'kit/templates').mkdir(parents=True, exist_ok=True)
+        (root / 'kit/lib').mkdir(exist_ok=True)
+        (root / 'kit/lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         (root / 'docs').mkdir(exist_ok=True)
         for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             (root / 'docs' / name).parent.mkdir(parents=True, exist_ok=True)
@@ -206,14 +208,12 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
 class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
     """Real fixture trees through apply, integrity, status and the next plan.
 
-    Edge avoids developer-tool probes; source promotion is shared by every role.
     Only machine/configuration boundaries are mocked, never installed identity.
     """
 
     def setUp(self):
         super().setUp()
         self.make_release(self.source, '2.16.2')
-        (self.source / 'kit/lib').mkdir()
         (self.source / 'kit/lib/example.py').write_text('# old code\n')
         (self.source / 'tests').mkdir()
         (self.source / 'tests/example.py').write_text('old test\n')
@@ -240,12 +240,45 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.stack.enter_context(patch.object(ce_machine_update, 'note_release'))
         self.stack.enter_context(patch.object(ce_machine_update, 'candidate_state', return_value=None))
         self.stack.enter_context(patch.object(ce_machine_update, 'lock_status', return_value={'status': 'CURRENT'}))
+        self.isolate_dev_host()
         # changed_paths' default KIT was bound at import, before the fixture existed.
         changed_paths = inst.changed_paths
         self.stack.enter_context(patch.object(inst, 'changed_paths',
             side_effect=lambda kit=None, manifest=None: changed_paths(kit or self.source / 'kit', manifest)))
-        inst.sync_source('edge')
+        inst.sync_source('dev')
         self.before = ce_kit.installed_release()
+
+    def isolate_dev_host(self):
+        # Keep Git, source comparison, promotion, the transaction journal and kit pin comparison real.
+        capture = rel.capture
+
+        def local_capture(argv, **kwargs):
+            if argv[0] == 'systemctl':
+                return 3, 'inactive'
+            return capture(argv, **kwargs)
+
+        for target, value in (
+            ('ce_orca_update.management', contextlib.nullcontext()),
+            ('ce_orca_update.lifecycle_guard', None), ('ce_orca_update.incomplete', False),
+            ('ce_stage_d.assert_no_hold', None), ('ce_install.dev_config_document', {}),
+            ('ce_install.dropins_drifted', False), ('ce_orca.policy_state', {'state': 'STOPPED'}),
+            ('ce_project_contract.inspect', []), ('ce_orca.pending_view', None),
+            ('ce_machine_update.browser_engine_state', {'state': 'absent'}),
+            ('ce_toolchain.observations', {}), ('ce_core.reboot_pending', False),
+            ('ce_retention.status', {}), ('ce_release.hermes_summary', None),
+            ('ce_release.hermes_changes', []), ('ce_release.retired_preflight', None),
+            ('ce_release._relay_preflight', {}), ('ce_release.migrate_admin', ('skipped', '')),
+            ('ce_release.migrate_password_manager', None), ('ce_release.migrate_cert_window_guard', None),
+            ('ce_release.installed_pod_capacity_drift', ''),
+            ('ce_release.restart_relay', {'state': 'not-running', 'detail': 'inactive'}),
+            ('ce_release.restart_om_comms', None), ('ce_release.stage_hermes', {'state': 'current'}),
+            ('ce_release.install_browser_engine', {'state': 'absent'}),
+            ('ce_release.browser_controller_restarts', {}), ('ce_release.reconcile_orca_lock', None),
+            ('ce_release.reconcile_pod_lock', None), ('ce_release._check_release_seats', None),
+            ('ce_release.record_rollback_retention', None),
+        ):
+            self.stack.enter_context(patch(target, return_value=value))
+        self.stack.enter_context(patch.object(rel, 'capture', side_effect=local_capture))
 
     def commit_release(self, message):
         self.git(self.source, 'add', '-A')
@@ -265,7 +298,7 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
 
     def apply(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            return rel.apply('edge')
+            return rel.apply('dev')
 
     def transaction(self):
         return json.loads(rel.RECORD.read_text())
@@ -278,13 +311,13 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
             self.assertEqual(actual[key], value, key)
         self.assertEqual((self.installed / 'VERSION').read_text(), expected['version'] + '\n')
         self.assertEqual(ce_kit.integrity(), ([], False))
-        status = rel.status_model(self.source / 'kit', role='edge')
+        status = rel.status_model(self.source / 'kit', role='dev')
         self.assertEqual(status['release']['installed'], expected['version'])
         self.assertEqual(status['release']['installed_commit'], expected['source_commit'])
         self.assertEqual(status['release']['relation'], 'matches')
         self.assertFalse(status['release']['pending_source'])
         self.assertEqual(status['maintenance']['pins'][0]['verdict'], 'current')
-        plan = rel.plan('edge')
+        plan = rel.plan('dev')
         self.assertEqual((plan.from_version, plan.to_version), (expected['version'], expected['version']))
         self.assertEqual(plan.source_sha, expected['source_commit'][:12])
         self.assertEqual(plan.changes, [])

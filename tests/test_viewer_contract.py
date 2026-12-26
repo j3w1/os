@@ -25,8 +25,8 @@ ORIGIN = 'https://forge.tail0000.ts.net'
 
 def settings_doc(**changes):
     doc = {'schema_version': 1, 'owner_login': 'owner@example.com', 'origin': ORIGIN, 'port': 443,
-           'frame_ancestors': [], 'self_addresses': ['198.51.100.10', '127.0.0.1', '::1'],
-           'refused_peers': {'ce-edge': ['198.51.100.16']}}
+           'frame_ancestors': [], 'self_addresses': ['100.64.0.10', '127.0.0.1', '::1'],
+           'refused_peers': {'ce-edge': ['100.64.0.16']}}
     doc.update(changes)
     return doc
 
@@ -183,7 +183,7 @@ class CertificateStoreTests(unittest.TestCase):
     def test_status_never_calls_a_multi_name_or_non_dns_certificate_valid(self):
         import ce_browser_viewer as viewer
         for san in (ce_core.VIEWER_NAME + ',DNS:second.invalid',
-                    ce_core.VIEWER_NAME + ',IP:198.51.100.10'):
+                    ce_core.VIEWER_NAME + ',IP:100.64.0.10'):
             chain, _ = self.throwaway(san)
             path = self.dir / 'multi.pem'
             path.write_text(chain)

@@ -82,7 +82,7 @@ class PanelLogicTests(unittest.TestCase):
         cases = {
             'hosts': ['ap.www.namecheap.com', 'shop.example.co.uk', 'tienda.example.com.pe', 'namecheap.com',
                       'NameCheap.COM.', 'a.b.example.com.cn', 'x.example.com.au', 'y.example.co.jp', 'z.example.com.br',
-                      'w.example.com.mx', 'v.example.co.nz', 'u.example.org.uk', 'localhost', '192.0.2.58', '[::1]',
+                      'w.example.com.mx', 'v.example.co.nz', 'u.example.org.uk', 'localhost', '192.168.99.2', '[::1]',
                       'nas.lan', 'co.uk', ''],
             'tabs': [[], [{'tab': 'A'}], [{'tab': 'A'}, {'tab': 'B'}], [{'tab': 'A', 'active': True}, {'tab': 'B'}]],
             'accounts': ACCOUNTS,
@@ -114,7 +114,7 @@ class PanelLogicTests(unittest.TestCase):
             ['namecheap', 'namecheap.com'], ['namecheap', 'namecheap.com'], ['example', 'example.com.cn'],
             ['example', 'example.com.au'], ['example', 'example.co.jp'], ['example', 'example.com.br'],
             ['example', 'example.com.mx'], ['example', 'example.co.nz'], ['example', 'example.org.uk'],
-            ['localhost', 'localhost'], ['192.0.2.58', '192.0.2.58'], ['[::1]', '[::1]'], ['nas', 'nas.lan'],
+            ['localhost', 'localhost'], ['192.168.99.2', '192.168.99.2'], ['[::1]', '[::1]'], ['nas', 'nas.lan'],
             ['co', 'co.uk'], ['', '']])
 
     def test_the_suffix_table_is_small_and_built_in(self):

@@ -81,7 +81,7 @@ COMPONENTS = (
          setup='Codex sign-in inside a chat, the Telegram bot token, preservation recipient and state repository'),
     dict(name='OM Browser (Chromium workstation)', kind='service', role=DEV, need=OPTIONAL, pins=(),
          identity='Arch packages chromium, tigervnc, openbox, gnome-keyring, xdotool, xclip, xorg-xwd, xorg-server-xephyr and, for the Password '
-                  'Manager\'s TOTP codes, python-pyotp; (in DEV_PACKAGES); '
+                  'Manager\'s TOTP codes, python-pyotp; noto-fonts-cjk and noto-fonts-emoji (CJK and emoji fonts) (in DEV_PACKAGES); '
                   'the automation engine by its npm lock in kit/browser/engine',
          locked='pacman; the engine: npm lockfile with integrity hashes', source='Arch official repositories; npm registry (engine)',
          path='units ce-browser* in /etc/systemd/system; profile ~/.local/share/ce-browser; engine ~/.npm-global/ce-browser-engine/<lock> (owner, not worker-writable)',

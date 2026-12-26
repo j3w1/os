@@ -635,7 +635,8 @@ class SeatReportTests(unittest.TestCase):
         fences, catalog = ('DRIFTED', 'claude_launch_settings_drifted'), ('HELD', 'director_catalog_unverified')
         for change, named, expected in (
             (lambda argv: [word for word in argv if word != '--strict-mcp-config'], 'role MCP fences', fences),
-            (lambda argv: [word.replace('CE_BROWSER_LAZY_TOOLS', 'OTHER') for word in argv], 'role MCP fences', fences),
+            (lambda argv: [word.replace(roles.EMPTY_CLAUDE_MCP_CONFIG, '{"mcpServers":{"extra":{"command":"extra"}}}')
+                           for word in argv], 'role MCP fences', fences),
             (lambda argv: argv[:argv.index('--autocompact')] + argv[argv.index('--autocompact') + 2:],
              '--autocompact', catalog),
             (without_hooks, 'state-card hooks', catalog),

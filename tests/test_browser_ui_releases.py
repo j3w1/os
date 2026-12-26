@@ -663,6 +663,7 @@ print(json.dumps({
     boardState.board.work.push({ id: 'os#701', item: 'Catalog display sample', stage: 'closed' });
     delete boardState.board.build[0].release_rows.at(-1).title;
     const row144Data = boardState.board.build[0].release_rows.find(r => r.version === '5.0.144');
+    row144Data.title = 'Ahead/behind diff helper';
     row144Data.summary = 'Multi-line changelog prose that should not replace compact title and issue labels.';
     row144Data.issues = ['#755'];
     row144Data.issue_names = { '#755': 'Diff markers green/red' };

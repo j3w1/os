@@ -3067,7 +3067,7 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
             script = td / 'orca-serve-start'
             fake_bin = td / 'bin'
             fake_bin.mkdir()
-            (fake_bin / 'tailscale').write_text('#!/usr/bin/env bash\necho 198.51.100.10\n')
+            (fake_bin / 'tailscale').write_text('#!/usr/bin/env bash\necho 100.64.0.10\n')
             (fake_bin / 'tailscale').chmod(0o755)
             fake_apprun = td / 'AppRun'
             fake_apprun.write_text(f'#!/usr/bin/env bash\necho ran >> "{app_log}"\n')
@@ -3103,7 +3103,7 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
             # 2. Hold appears during tailscale wait -> second guard (Stage D only) exits 3 before AppRun.
             py_log.unlink()
             hold.unlink()
-            (fake_bin / 'tailscale').write_text(f'#!/usr/bin/env bash\ntouch "{hold}"\necho 198.51.100.10\n')
+            (fake_bin / 'tailscale').write_text(f'#!/usr/bin/env bash\ntouch "{hold}"\necho 100.64.0.10\n')
             res2 = sp.run([str(script)], cwd=shadow_cwd, env=env, capture_output=True, text=True)
             self.assertEqual(res2.returncode, 3, res2.stderr)
             self.assertFalse(app_log.exists())

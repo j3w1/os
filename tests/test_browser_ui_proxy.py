@@ -31,7 +31,7 @@ def preface(payload, *, version_command=0x21, family=0x11, length=None, signatur
 
 def proxy_frame(source=PEER, authority=NAME, *, tlvs=None):
     ip = ipaddress.ip_address(source)
-    destination = ipaddress.ip_address('198.51.100.10' if ip.version == 4 else 'fd7a:115c:a1e0::1')
+    destination = ipaddress.ip_address('100.64.0.10' if ip.version == 4 else 'fd7a:115c:a1e0::1')
     payload = ip.packed + destination.packed + struct.pack('>HH', 53210, 443)
     payload += tlv(0x02, authority.encode('ascii')) if tlvs is None else tlvs
     return preface(payload, family=0x11 if ip.version == 4 else 0x21)
@@ -372,7 +372,7 @@ class ProxyConnectionTests(ProxyHarness):
 class ProxyIdentityTests(ProxyHarness):
     async def test_every_identity_refusal_closes_without_waiting_for_a_body_or_another_request(self):
         cases = [
-            ('self', '198.51.100.10', NAME, NAME, OWNER_NODE),
+            ('self', '100.64.0.10', NAME, NAME, OWNER_NODE),
             ('login', PEER, NAME, NAME, dict(OWNER_NODE, login='another@example.com')),
             ('host', PEER, HOST, NAME, OWNER_NODE),
             ('authority', PEER, 'unknown.example', 'unknown.example', OWNER_NODE),
@@ -427,7 +427,7 @@ class ProxyIdentityTests(ProxyHarness):
         self.assertEqual(sum('(unknown authority)' in line for line in self.log.lines), 1)
 
     async def test_the_configured_addresses_and_loopback_are_refused_before_whois(self):
-        for source in ('198.51.100.10', '198.51.100.16', 'fd7a:115c:a1e0::1', '127.2.3.4', '::1', '::ffff:198.51.100.10'):
+        for source in ('100.64.0.10', '100.64.0.16', 'fd7a:115c:a1e0::1', '127.2.3.4', '::1', '::ffff:100.64.0.10'):
             with self.subTest(source=source):
                 status, headers, _ = await self.call('GET', '/', source=source)
                 self.assertEqual(status, 403)
@@ -465,12 +465,12 @@ class ProxyIdentityTests(ProxyHarness):
         self.node = None
         self.assertEqual((await self.call('GET', '/'))[0], 403)
         self.node = dict(OWNER_NODE, login='')
-        self.assertEqual((await self.call('GET', '/', source='198.51.100.42'))[0], 403)
+        self.assertEqual((await self.call('GET', '/', source='100.64.0.42'))[0], 403)
 
     async def test_whois_identity_is_required_even_for_an_existing_session(self):
         cookie, csrf = await self.session()
         self.node = dict(OWNER_NODE, login='another@example.com')
-        status, _, _ = await self.call('GET', '/api/status', cookie=cookie, csrf=csrf, source='198.51.100.43')
+        status, _, _ = await self.call('GET', '/api/status', cookie=cookie, csrf=csrf, source='100.64.0.43')
         self.assertEqual(status, 403)
         self.assertEqual(self.facade.calls, [])
 

@@ -328,6 +328,8 @@ def classify_kind(raw_type: str, from_node: dict, to_node: dict, subject: str = 
         if verdict in ('FAIL', 'CHANGES', 'CHANGES_REQUESTED') or (is_reviewer and _FAIL_RE.search(subject or '')):
             return 'review_fail'
         return 'done'
+    if rt == 'merge_ready':
+        return 'done'
     if rt in ('escalation', 'quota_state'):
         return 'escalation'
     if rt in ('question', 'decision_gate'):
