@@ -3,7 +3,7 @@ pm.cert, pm.cert_check and pm.cert_window, and the one policy file the broker wr
 
 Mocked: a temporary state folder stands in for /var/lib/ce-secrets-broker and a temporary folder for
 /etc/ce-dev/browser-policies (test_pm_store's StoreCase); peers are classified from synthetic /proc facts. Hosts
-are private examples (192.0.2.60, fd00::5, nas.lan); certificates are synthetic digests.
+are private examples (192.168.99.20, fd00::5, nas.lan); certificates are synthetic digests.
 
 What must hold: an exception names a private host of its account's origins and a leaf's SHA-256; accept and revoke are
 ordinary writes for the owners, the agents and the controller, never a Default change; a check spans both partitions;
@@ -29,10 +29,10 @@ import ce_secrets_broker as b
 from test_pm_store import (NOW, PRINCIPALS, PROD, PW1, DEV, Fixtures, StoreCase, assert_clean,
                            new_account, peer)
 
-LAN = '192.0.2.60'
+LAN = '192.168.99.20'
 LEAF = 'a' * 64
 NEW_LEAF = 'b' * 64
-ORIGINS = ('https://example.test', 'https://192.0.2.60:8443', 'http://192.0.2.60', 'https://[fd00::5]',
+ORIGINS = ('https://example.test', 'https://192.168.99.20:8443', 'http://192.168.99.20', 'https://[fd00::5]',
            'https://nas.lan')
 WRITERS = sorted(api.WRITERS | {api.CONTROLLER})
 
@@ -60,14 +60,14 @@ class Ledger(unittest.TestCase):
     def test_invalid_records_are_refused(self):
         bad = {
             'public host': record(host='example.test'),
-            'tailnet address': record(host='198.51.100.35'),
+            'tailnet address': record(host='100.64.0.35'),
             'loopback': record(host='127.0.0.1'),
-            'a port': record(host='192.0.2.60:8443'),
+            'a port': record(host='192.168.99.20:8443'),
             'uppercase': record(host='NAS.lan'),
             'brackets': record(host='[fd00::5]'),
             'uncompressed IPv6': record(host='fd00:0:0:0:0:0:0:5'),
             'zone': record(host='fe80::1%eth0'),
-            'not an origin of the account': record(host='192.0.2.61'),
+            'not an origin of the account': record(host='192.168.99.21'),
             'short digest': record(sha256='a' * 63),
             'uppercase digest': record(sha256='A' * 64),
             'error text': record(error='a self-signed certificate'),
@@ -95,7 +95,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'exists')
         pms.cert_accept(account, LAN, NEW_LEAF, None, by=by, now=NOW)
         self.assertEqual([e['sha256'] for e in account['cert_exceptions']], [LEAF, NEW_LEAF], 'the older one is kept')
-        for host, code in (('example.test', 'refused'), ('192.0.2.61', 'refused')):
+        for host, code in (('example.test', 'refused'), ('192.168.99.21', 'refused')):
             with self.subTest(host), self.assertRaises(s.Coded) as caught:
                 pms.cert_accept(account, host, LEAF, None, by=by, now=NOW)
             self.assertEqual(caught.exception.code, code)
@@ -129,8 +129,8 @@ class Ledger(unittest.TestCase):
 
 
 #: What a private name resolves to in these tests (ce_pm_api.private_resolution asks socket.getaddrinfo).
-NAMES = {'nas.lan': ['192.0.2.61'], 'printer.local': ['fd00::30'], 'public.lan': ['203.0.113.9'],
-         'mixed.home.arpa': ['192.0.2.62', '203.0.113.10']}
+NAMES = {'nas.lan': ['192.168.99.21'], 'printer.local': ['fd00::30'], 'public.lan': ['203.0.113.9'],
+         'mixed.home.arpa': ['192.168.99.22', '203.0.113.10']}
 
 
 def resolve(host, port, *args, **kwargs):
@@ -164,7 +164,7 @@ class Operations(Fixtures):
             self.refused('controller', {'operation': 'pm.cert_window', 'host': 'nas.lan', 'sha256': LEAF,
                                         'state': 'open', 'permit': permit}, 'address_public')
         finally:
-            NAMES['nas.lan'] = ['192.0.2.61']
+            NAMES['nas.lan'] = ['192.168.99.21']
 
     def setUp(self):
         super().setUp()
@@ -244,9 +244,9 @@ class Operations(Fixtures):
         cases = {
             'the same host and leaf again': ({}, 'exists'),
             'a public host': ({'host': 'example.test'}, 'refused'),
-            'the tailnet': ({'host': '198.51.100.35'}, 'refused'),
-            'a host with a port': ({'host': '192.0.2.60:8443'}, 'refused'),
-            'a host not among the origins': ({'host': '192.0.2.61'}, 'refused'),
+            'the tailnet': ({'host': '100.64.0.35'}, 'refused'),
+            'a host with a port': ({'host': '192.168.99.20:8443'}, 'refused'),
+            'a host not among the origins': ({'host': '192.168.99.21'}, 'refused'),
             'no sha256': ({'sha256': None}, 'refused'),
             'a short sha256': ({'sha256': 'a' * 63}, 'refused'),
             'an error that is no net error': ({'error': 'self-signed'}, 'refused'),
@@ -314,7 +314,7 @@ class Operations(Fixtures):
         self.cert('owner', host='fd00::5')
         out = self.win('controller', 'open')
         self.assertEqual((out['state'], out['host'], out['sha256']), ('open', LAN, LEAF))
-        self.assertEqual(self.window.read_bytes(), b'{"SSLErrorOverrideAllowedForOrigins":["192.0.2.60"]}\n')
+        self.assertEqual(self.window.read_bytes(), b'{"SSLErrorOverrideAllowedForOrigins":["192.168.99.20"]}\n')
         self.assertEqual(stat.S_IMODE(os.stat(self.window).st_mode), 0o644, 'Chromium reads it as the owner')
         self.assertEqual(os.stat(self.window).st_uid, os.geteuid())
         # One host at a time: an open for another host replaces it; an IPv6 literal is bracketed.

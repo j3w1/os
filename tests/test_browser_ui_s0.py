@@ -137,7 +137,7 @@ class TemplateSourceTests(unittest.TestCase):
         viewer_js = (STATIC / 'viewer.js').read_text()
         self.assertNotIn('id="bar-tip"', browser_js)
         self.assertNotIn('touchTips(', browser_js)
-        self.assertIn('function followTip(button) {\n    if (templatePage) { return; }', viewer_js)
+        self.assertIn('function followTip(button) {\n    if (kitPage) { return; }', viewer_js)
         self.assertFalse((PAGES / 'index.html').exists())
 
     def test_one_audited_markup_sink_and_no_other_markup_parsing_api(self):

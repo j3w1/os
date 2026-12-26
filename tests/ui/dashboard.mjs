@@ -226,7 +226,7 @@ function dashboardFixtureReads() {
     releases: [],
     agents,
     steps: [{
-      id: step.slug,
+      id: 'example-step-11',
       title: step.title,
       from: 'Director',
       status: 'open',
@@ -1865,7 +1865,7 @@ try:
         for gap in board['build'][0]['gaps']
         if (match := re.fullmatch(r'(Board(?: page)?): (\d+) work omitted to fit the reply', gap))
     }
-    assert omitted == {'Board': 588, 'Board page': 223}, omitted
+    assert omitted == {'Board': 577, 'Board page': 231}, omitted
     assert any(row['id'].startswith('page-gap:') and
                row['item'] == f"Board page: {omitted['Board page']} work omitted to fit the reply"
                for row in board['work'])
@@ -2065,8 +2065,8 @@ async function checkDashboardSurfaces(browser) {
       const lookNote = page.locator('.look-note');
       assert.equal(await lookNote.count(), 1);
       assert.match(await lookNote.textContent(), /#741 \(Agent Map parenting\).*failed a test at 16:08 · Coordinator is on it/);
-      const row741 = page.locator('[data-timeline-panel] [data-dashboard-row="pod#741"] .tl-note');
-      assert.equal(await row741.textContent(), 'Test failed: orphan seat edge case.');
+      const row741 = page.locator('[data-timeline-panel] [data-dashboard-row="project-4#741"] .tl-note');
+      assert.equal(await row741.textContent(), 'Explain a failed preview · 6');
 
       const stopBtn = page.getByRole('button', { name: 'Stop agents' });
       assert.equal(await stopBtn.count(), 1);

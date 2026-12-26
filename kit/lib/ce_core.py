@@ -325,11 +325,14 @@ def edge_call(op, params, *, check=False, argv=None, env=None, timeout=120):
                     out.extend(chunk)
                     if len(out) > EDGE_LIMIT or time.monotonic() >= deadline:
                         break
-            except subprocess.TimeoutExpired:
+            except (OSError, subprocess.TimeoutExpired):
                 pass
             finally:
                 if proc.poll() is None:
-                    proc.kill()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
     raise ValueError('Gateway outcome unknown. Read back routes before retrying.')
 
 

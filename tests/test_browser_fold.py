@@ -84,7 +84,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        spec = FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')
+        spec = FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')
         settings = Config(state=root, home=root, phone=True, fold=spec)
         self.requested = asyncio.Event()
         self.payload = None
@@ -1018,11 +1018,11 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pairing_accepts_numbers_copied_from_android(self):
         for text in (
-            '198.51.100.52:37121 41993 482915',
+            '100.64.0.52:37121 41993 482915',
             '37121, 41993, 482915',
             'pair 37121 connect 41993 code 482915',
             'Pair 37121, connect 41993, code 482915.',
-            '198.51.100.52 37121 41993 482915',
+            '100.64.0.52 37121 41993 482915',
             'Wi-Fi pairing code: 482915\nIPv4: 192.0.2.1:37121\nIP address & Port: 192.0.2.1:41993',
         ):
             with self.subTest(form=text):
@@ -1442,7 +1442,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         fold = self.ctl.fold
         for options in ({'debugging_port': 1023}, {'debugging_port': 65536}, {'debugging_port': True},
                         {'debugging_port': 5555}, {'debugging_port': fold.spec.port},
-                        {'debugging_port': 46387, 'host': '198.51.100.34'}, {'rearm_5555': True}):
+                        {'debugging_port': 46387, 'host': '100.64.0.34'}, {'rearm_5555': True}):
             with self.subTest(options=options):
                 result = await self.tool('connect', phone=FOLD, route='adb', **options)
                 self.assertEqual(json.loads(result['content'][0]['text'])['refused'], 'invalid')

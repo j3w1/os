@@ -1390,7 +1390,8 @@ class PublicGuardTests(unittest.TestCase):
         shim = self.root / 'fixture.py'
         shim.write_text('import os, sys, runpy, pathlib\n'
                         f'sys.path.insert(0, {str(ROOT / "kit/lib")!r})\n'
-                        'import ce_privacy as p\n'
+                        'import ce_core, ce_privacy as p\n'
+                        'ce_core.uidgid = lambda: (os.getuid(), os.getgid())\n'
                         'p.CONFIG = pathlib.Path.home()\np.ROOT_UID = os.getuid()\n'
                         'sys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
         for visibility in ('public', 'private'):

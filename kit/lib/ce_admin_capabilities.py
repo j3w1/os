@@ -1301,7 +1301,7 @@ CAPABILITIES = (
                           help='The host alone, as secrets.pm.cert.list shows it (an exception covers every port).')},
                'one account\'s certificate exceptions', 'root', 'pm.cert revoke through the secrets broker',
                'the exceptions removed and left', idempotency='source',
-               positive=(dict(_PM_DEMO, host='192.0.2.60'), dict(_PM_DEMO, host='[fd00::5]')),
+               positive=(dict(_PM_DEMO, host='192.168.99.20'), dict(_PM_DEMO, host='[fd00::5]')),
                negative=((_PM_DEMO, 'missing'), (dict(_PM_DEMO, host='nas lan'), 'format')), implemented='4.5.1',
                notice='OS revokes this certificate exception: OM Browser warns about that host again until one is '
                       'accepted.'),
@@ -1314,7 +1314,7 @@ CAPABILITIES = (
                positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'GitHub j3w1',
                           'username': 'j3w1', 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
                          {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
-                          'origins': ['http://192.0.2.57']}),
+                          'origins': ['http://192.168.99.1']}),
                negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'missing'),
                          ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
                            'password': 'y'}, 'unknown_key'),

@@ -4773,18 +4773,28 @@ class LegacyPromptShapeTests(RelayCase):
                      'text': text}, **extra)
 
     def test_current_prompts_say_ce_dev_and_legacy_prompts_keep_their_bytes(self):
-        current = (r.CODE_TEXT, r.HUMAN_TEXT, r.PASSWORD_TEXT, r.VAULT_INPUT_TEXT, r.CONTROL_TEXT)
-        for text in current:
+        for text in (r.CODE_TEXT, r.HUMAN_TEXT, r.CONTROL_TEXT):
             with self.subTest(text=text[:40]):
-                self.assertIn('OS', text)
+                self.assertIn('OM Browser', text)
+                self.assertNotRegex(text, r'\bCE (?!Dev\b)')
+        for text in (r.PASSWORD_TEXT, r.VAULT_INPUT_TEXT):
+            with self.subTest(text=text[:40]):
+                self.assertIn('OM Hermes', text)
+                self.assertIn('OS stores it', text)
                 self.assertNotRegex(text, r'\bCE (?!Dev\b)')
         self.assertTrue(r.SECRET_PLACEHOLDER.startswith('[OS: '))
         self.assertTrue(r.CONFIRM_HEAD.startswith('OS Password Manager: '))
         self.assertEqual(r.LEGACY_CONFIRM_HEAD, 'Password Manager: a Default password change needs your answer')
-        # The base (4.6.124) CODE, HUMAN, PASSWORD and VAULT_INPUT texts, joined by newlines, byte for byte.
-        import hashlib
-        self.assertEqual(hashlib.sha256('\n'.join(r.LEGACY_PROMPT_TEXTS).encode()).hexdigest(),
-                         '9635af3e3e273015dd6d9af82551d17da550d8b9d76a090c56e30b885366e19a')
+        self.assertEqual(r.LEGACY_PROMPT_TEXTS, (
+            'To help you with {task}, {service} is asking for a 2FA code. Please reply to this message with the '
+            'code so I can enter it in OM Browser for you.',
+            'To help you with {task}, {service} needs you in OM Browser: {what}. Take over in the viewer, finish it, '
+            'then tap Done.',
+            'OM Hermes asked to save the {field} of {account} ({service}) in the Password Manager. Reply to '
+            'this message with it: CE stores it and deletes your reply, and Hermes never sees it.',
+            'OM Hermes asked to {vault_op} the value at {account}. Reply to this message with the exact '
+            'value: CE stores it and deletes your reply, and Hermes never sees it.',
+        ))
         self.assertIn('logged out in OM Browser.', r.RETIRED_APPROVAL_TEXT, 'never sent again, so it keeps its bytes')
 
     def test_old_and_new_copies_of_each_prompt_are_known_by_their_text(self):
@@ -4797,7 +4807,7 @@ class LegacyPromptShapeTests(RelayCase):
                     known[text] = self.relay._ce_prompt(self.copy(shown))[0]
                     self.assertTrue(known[text])
                     self.assertFalse(self.relay._ce_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown.replace('CE', 'XE', 1)))[0])
+                    self.assertFalse(self.relay._ce_prompt(self.copy(shown.replace('OM', 'XM', 1)))[0])
             self.assertEqual(known[old], known[new], 'the new wording is exactly as strict as the old')
 
     def test_379_a_real_vault_prompt_is_known_by_its_text_and_another_verb_is_not(self):
@@ -4825,13 +4835,14 @@ class LegacyPromptShapeTests(RelayCase):
         self.assertTrue(self.relay._ce_prompt(self.copy(shown))[0], 'the vault prompt\'s account is any text')
 
     def test_old_and_new_instance_prompts_are_known_by_their_text(self):
-        names = [n for n in r.instances.NAMES if n != r.instances.MAIN.name]
-        self.assertTrue(names)
-        for name in names:
-            for text in (r.CODE_TEXT, r.HUMAN_TEXT, *r.LEGACY_PROMPT_TEXTS[:2]):
-                with self.subTest(name=name, text=text[:60]):
-                    shown = r._titled(text, name).format(**self.LABELS)
-                    self.assertTrue(any(s.fullmatch(shown) for s in r.INSTANCE_PROMPT_SHAPES))
+        name = r.instances.MAIN.name
+        self.assertEqual(r.instances.NAMES, (name,))
+        self.assertEqual(r.INSTANCE_PROMPT_SHAPES, ())
+        for text in (r.CODE_TEXT, r.HUMAN_TEXT, *r.LEGACY_PROMPT_TEXTS[:2]):
+            with self.subTest(name=name, text=text[:60]):
+                self.assertEqual(r._titled(text, name), text)
+                shown = text.format(**self.LABELS)
+                self.assertTrue(any(s.fullmatch(shown) for s in r.PROMPT_SHAPES))
 
     def test_old_and_new_confirmations_are_secret_bearing_and_nothing_looser_is(self):
         tail = '\nOld (current Default):\nx\n' + r.CONFIRM_TAIL
@@ -5455,7 +5466,8 @@ class BrowserSocketTests(AuthCase):
 
     def test_code_notice_refuses_unknown_and_oversized_fields(self):
         relay = self.classified_browser(r.instances.MAIN.controller_context)
-        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u2060separator'}, {'excerpt': 'raw text'},
+        for fields in ({'service_label': 'x' * 81}, {'service_label': 'Hidden\u200bseparator'},
+                       {'service_label': 'Hidden\u2060separator'}, {'excerpt': 'raw text'},
                        {'text_html': '<b>untrusted</b>'}, {'link': 'https://example.invalid/'},
                        {'origin': '../bad'}, {'request_id': 'z' * 65}, {'kind': 'other'}):
             with self.subTest(fields=fields):
@@ -5751,7 +5763,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_no_trace(update['message']['text'])
 
     def test_fold_tuple_sent_while_pending_is_swallowed_when_first_polled_after_cancel(self):
-        card = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        card = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.clock.advance(2)
         update = self.fake.message(OWNER, '12345 23456 345678')
         self.clock.advance(2)
@@ -5763,7 +5775,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_fold_tuple_swallowed(late_reply)
 
     def test_fold_tuple_from_before_restart_never_reaches_a_new_password_prompt(self):
-        self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.clock.advance(2)
         update = self.fake.message(OWNER, '12345 23456 345678')
         self.clock.advance(2)
@@ -5784,7 +5796,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_fold_tuple_swallowed(update)
 
     def test_unthreaded_pasted_fold_replies_stay_private(self):
-        for reply in ('198.51.100.52:37121 41993 482915', '37121, 41993, 482915', '192.0.2.1:37121 code 482915',
+        for reply in ('100.64.0.52:37121 41993 482915', '37121, 41993, 482915', '192.0.2.1:37121 code 482915',
                       'pair 37121 connect 41993 code 482915', 'code 482915 pair 37121 connect 41993'):
             with self.subTest(form=reply):
                 update = self.fake.message(OWNER, reply)
@@ -5792,13 +5804,13 @@ class OriginBoundCodeTests(AuthCase):
                 self.assert_fold_tuple_swallowed(update)
 
     def test_incomplete_pasted_fold_reply_stays_private_while_its_card_is_open(self):
-        self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         update = self.fake.message(OWNER, 'pair 192.0.2.1:37121 code 482916')
         self.relay.poll_once()
         self.assert_fold_tuple_swallowed(update, 'fold-pair')
 
     def test_fold_setup_uses_one_protected_card_for_both_steps(self):
-        origin = 'https://198.51.100.33:5900'
+        origin = 'https://100.64.0.33:5900'
         prompt = self.prompt(self.ask('fold-pair', origin=origin, fold_setup=True))
         self.assertIn('IP address & Port on the main Wireless debugging screen', prompt['text'])
         self.assertIn('\n37121 482915', prompt['text'])
@@ -5837,7 +5849,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assertEqual([d['value'] for d in self.controller.requests], ['012345'])
 
     def test_fold_connection_port_card_names_the_screen_and_accepts_only_direct_reply(self):
-        prompt = self.prompt(self.ask('fold-port', origin='https://198.51.100.33:5900', fold_setup='port'))
+        prompt = self.prompt(self.ask('fold-port', origin='https://100.64.0.33:5900', fold_setup='port'))
         self.assertIn('main Wireless debugging screen', prompt['text'])
         self.assertIn('IP address & Port', prompt['text'])
         self.assertNotIn('pairing code', prompt['text'])
@@ -5853,7 +5865,7 @@ class OriginBoundCodeTests(AuthCase):
         expires_in = 300
         expected_deadline = china_expiry_words(created, created + expires_in)
         before_edits = len(self.fake.called('editMessageText'))
-        prompt = self.prompt(self.ask('fold-port-loud', origin='https://198.51.100.33:5900',
+        prompt = self.prompt(self.ask('fold-port-loud', origin='https://100.64.0.33:5900',
                                       fold_setup='port', expires_in_s=expires_in))
         sent = self.fake.called('sendMessage')
         self.assertEqual(len(sent), 2)
@@ -5869,7 +5881,7 @@ class OriginBoundCodeTests(AuthCase):
             self.assertTrue(any(shape.fullmatch(legacy) for shape in r.PROMPT_SHAPES))
 
     def test_fold_setup_allows_only_one_open_prompt_at_a_time(self):
-        origin = 'https://198.51.100.33:5900'
+        origin = 'https://100.64.0.33:5900'
         first = self.ask('fold-port-one', origin=origin, fold_setup='port')
         self.assertTrue(first['ok'])
         sent_after_first = len(self.fake.called('sendMessage'))
@@ -5887,7 +5899,7 @@ class OriginBoundCodeTests(AuthCase):
     def test_fold_ready_with_port_delivers_hint_privately_deletes_and_sanitizes(self):
         cases = (
             ('fold ready 41993', 41993, 'fold ready'),
-            ('phone ready: 198.51.100.52:42111', 42111, 'phone ready'),
+            ('fold ready: 100.64.0.52:42111', 42111, 'fold ready'),
             ('fold ready port 43222 for #578', 43222, 'fold ready for #578'),
         )
         recorded_work = []
@@ -5991,7 +6003,7 @@ class OriginBoundCodeTests(AuthCase):
         from ce_phone_cards import FOLD_PORT_HEADSUP_TEXT
         headsup = self.relay._send_ce(FOLD_PORT_HEADSUP_TEXT)
         self.admission.requests.clear()
-        self.fake.message(OWNER, '198.51.100.52:42666', reply_to_message=headsup)
+        self.fake.message(OWNER, '100.64.0.52:42666', reply_to_message=headsup)
         self.relay.poll_once()
         self.assertEqual([req for req in self.admission.requests if req.get('op') == 'relay.work'], [])
         self.assert_no_trace('42666')
@@ -6074,7 +6086,7 @@ class OriginBoundCodeTests(AuthCase):
 
     def test_split_tunnel_tip_replies_to_the_answered_fold_card_only(self):
         req = {'v': 1, 'op': 'auth.cancel', 'request_id': 'fold-pair', 'reason': 'fold_port_timeout'}
-        prompt = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        prompt = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.assertEqual(self.relay.browser_request(req, self.PEER)['code'], 'invalid')
         self.answer('12345 23456 345678', prompt)
         self.assertTrue(self.relay.browser_request(req, self.PEER)['ok'])
@@ -6086,7 +6098,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_no_trace('12345 23456 345678')
 
     def test_split_tunnel_tip_stays_unsent_if_the_answered_card_was_deleted(self):
-        prompt = self.prompt(self.ask('fold-pair', origin='https://198.51.100.33:5900', fold_setup=True))
+        prompt = self.prompt(self.ask('fold-pair', origin='https://100.64.0.33:5900', fold_setup=True))
         self.answer('12345 23456 345678', prompt)
         del self.fake.messages[(OWNER, prompt['message_id'])]
         send = self.relay.upstream.call
@@ -12887,7 +12899,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(visible['reply_to_message'], anchor)
         # #635 card style: the outcome as the title, sections a blank line apart, one small italic bottom line.
         self.assertEqual(visible['text'], '❌ Failed\n\nWhat Comment on an issue or pull request\n\nWhy ' + verdict
-                         + '\n\nCE Dev Hermes · Changed Tue 18:04')
+                         + '\n\nOM Hermes · Changed Tue 18:04')
         self.assertTrue(sent.fields['text'].endswith('\n\n<i>OM Hermes · Changed Tue 18:04</i>'))
         lines = [line for line in visible['text'].splitlines() if line]
         self.assertFalse(any(line.startswith(('Action', 'Your action', 'Next')) for line in lines))
@@ -13102,7 +13114,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ OS Network · Healthy',
             'All monitored checks pass. Unchanged since Sun 01:14. OS checks every 5 minutes.',
-            '✅ os · Healthy',
+            '✅ forge · Healthy',
             '✅ ce-edge · Healthy',
             'Checked Sun 01:14',
         ])
@@ -13121,7 +13133,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ OS Network · Failing',
             '1 area needs attention. Unchanged since Sun 01:19. OS checks every 5 minutes.',
-            '✅ os · Healthy',
+            '✅ forge · Healthy',
             '❌ ce-edge · Failing · nginx service',
             'Checked Sun 01:19',
         ])

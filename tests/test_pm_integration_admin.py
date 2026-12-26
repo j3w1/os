@@ -876,15 +876,15 @@ class HermesMetadata(RowsCase):
         router = '/home/router/admin/'
         added, result = self.ok('secrets.pm.account.add', {
             'alias': PROD, 'account': router, 'label': 'Router', 'service': 'router', 'username': 'admin',
-            'site': 'the router in the hall', 'origins': ['https://router.example.test', 'http://192.0.2.57'],
-            'login_url': 'http://192.0.2.57/login', 'auth': 'password', 'totp_auto': True})
+            'site': 'the router in the hall', 'origins': ['https://router.example.test', 'http://192.168.99.1'],
+            'login_url': 'http://192.168.99.1/login', 'auth': 'password', 'totp_auto': True})
         self.assertEqual((result['native']['action'], result['native']['account']), ('add_account', router))
         account = self.side.account(router)
         self.assertEqual({k: account[k] for k in ('label', 'service', 'username', 'site', 'origins', 'login_url',
                                                   'auth', 'default')},
                          {'label': 'Router', 'service': 'router', 'username': 'admin', 'site': 'the router in the hall',
-                          'origins': ['https://router.example.test', 'http://192.0.2.57'],
-                          'login_url': 'http://192.0.2.57/login', 'auth': 'password', 'default': None})
+                          'origins': ['https://router.example.test', 'http://192.168.99.1'],
+                          'login_url': 'http://192.168.99.1/login', 'auth': 'password', 'default': None})
         self.assertTrue(account['totp']['auto'])
         edited, result = self.ok('secrets.pm.account.edit', {'alias': PROD, 'account': router, 'username': 'admin2',
                                                              'clear': ['login_url', 'site']})
@@ -1108,7 +1108,7 @@ class HermesImport(RowsCase):
         data = tpi.edge_csv([('Example', 'https://example.test/login', 'user1', CSV1, ''),
                              ('Multi', 'https://multi.example.test', 'user3', CSV2, CSV_NOTE),
                              ('Multi', 'https://multi.example.test/other', 'user3', CSV3, ''),
-                             ('Router', 'http://192.0.2.57', 'admin', PW4, '')])
+                             ('Router', 'http://192.168.99.1', 'admin', PW4, '')])
         data += b'Bad,"https://bad.example.test,user6,x\r\n'
         digest = hashlib.sha256(data).hexdigest()
         args = {'alias': PROD, 'path': '~/archive/Microsoft Edge Passwords.csv'}
@@ -1132,7 +1132,7 @@ class HermesImport(RowsCase):
         self.assertEqual(([e['value'] for e in multi['history']], multi['default_confirmed'], multi['note']),
                          ([CSV2, CSV3], False, CSV_NOTE))
         self.assertEqual(multi['history'][0]['added_by'], {'source': 'import', 'principal': 'hermes'})
-        self.assertEqual(self.side.get_value('/web/192-168-1-1/admin/'), PW4)
+        self.assertEqual(self.side.get_value('/web/192-168-99-1/admin/'), PW4)
         example = self.side.account(EXAMPLE)
         self.assertEqual((example['default'], example['history'][-1]['value']), (self.e1, CSV1),
                          'an existing account gains an entry, never a new Default')

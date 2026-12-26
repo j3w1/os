@@ -1491,9 +1491,9 @@ class Certificates(Harness):
 
     def setUp(self):
         super().setUp()
-        self.broker.add(NAS_ID, NAS, 'NAS', (OLD,), origins=('https://192.0.2.60:8443', 'http://192.0.2.60',
+        self.broker.add(NAS_ID, NAS, 'NAS', (OLD,), origins=('https://192.168.99.20:8443', 'http://192.168.99.20',
                                                             'https://nas.lan', 'https://[fd00::5]'))
-        self.leaf = synthetic_certificate('192.0.2.60', names=('nas.lan',), ips=('192.0.2.60',))
+        self.leaf = synthetic_certificate('192.168.99.20', names=('nas.lan',), ips=('192.168.99.20',))
         self.sha = hashlib.sha256(self.leaf).hexdigest()
         self.fetched = []
 
@@ -1505,45 +1505,45 @@ class Certificates(Harness):
         self.addCleanup(patcher.stop)
 
     def test_the_plan_reads_the_certificate_and_apply_binds_exactly_it(self):
-        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.0.2.60:8443')
+        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.168.99.20:8443')
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.fetched, [('192.0.2.60', 8443)])
-        for piece in ('leaf sha256: ' + self.sha, 'subject: CN=192.0.2.60, O=Example Devices',
+        self.assertEqual(self.fetched, [('192.168.99.20', 8443)])
+        for piece in ('leaf sha256: ' + self.sha, 'subject: CN=192.168.99.20, O=Example Devices',
                       'issuer: CN=Synthetic Test CA, O=Example Devices', 'valid: 2026-10-16T00:00:00Z to 2027-10-16T00:00:00Z',
-                      'names: nas.lan, 192.0.2.60', 'every port and', '--sha256 ' + self.sha + ' apply'):
+                      'names: nas.lan, 192.168.99.20', 'every port and', '--sha256 ' + self.sha + ' apply'):
             self.assertIn(piece, out)
         self.assertEqual(self.writes(), [])
         self.assertNotIn('pm.cert', self.ops(), 'a plan writes nothing')
-        code, out, err = self.main('cert', 'accept', 'password-manager', NAS, '192.0.2.60:8443', 'apply')
+        code, out, err = self.main('cert', 'accept', 'password-manager', NAS, '192.168.99.20:8443', 'apply')
         self.assertEqual(code, 3, 'apply needs the digest its plan printed')
         self.assertIn('--sha256', err)
-        code, out, err = self.main('cert', 'accept', 'password-manager', NAS, '192.0.2.60:8443', '--sha256', '0' * 64,
+        code, out, err = self.main('cert', 'accept', 'password-manager', NAS, '192.168.99.20:8443', '--sha256', '0' * 64,
                                    'apply')
         self.assertEqual(code, 3)
         self.assertIn('differs from the one its plan printed', err)
         self.assertNotIn('pm.cert', self.ops())
-        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.0.2.60:8443', '--sha256', self.sha,
+        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.168.99.20:8443', '--sha256', self.sha,
                                  'apply')
         self.assertEqual(code, 0, out)
         accept = [r for r in self.broker.requests if r['operation'] == 'pm.cert']
         self.assertEqual(accept, [{'operation': 'pm.cert', 'alias': 'password-manager', 'account': NAS_ID,
-                                   'action': 'accept', 'host': '192.0.2.60', 'sha256': self.sha}])
-        self.assertIn('Accepted this certificate of 192.0.2.60', out)
+                                   'action': 'accept', 'host': '192.168.99.20', 'sha256': self.sha}])
+        self.assertIn('Accepted this certificate of 192.168.99.20', out)
         self.assertEqual(len(self.fetched), 4, 'every run reads the certificate again')
-        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.0.2.60', '--sha256', self.sha, 'apply')
+        code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '192.168.99.20', '--sha256', self.sha, 'apply')
         self.assertEqual((code, 'accepted already' in out), (0, True), 'the same certificate again: exists')
         code, out, _ = self.main('cert', 'accept', 'password-manager', NAS, '[fd00::5]', '--json')
         self.assertEqual(json.loads(out)['certificate']['sha256'], self.sha)
         self.assertEqual(self.fetched[-1], ('fd00::5', 443))
         code, out, _ = self.main('cert', 'list', 'password-manager', '--json')
         rows = json.loads(out)['exceptions']
-        self.assertEqual([(r['account']['path'], r['host'], r['sha256']) for r in rows], [(NAS, '192.0.2.60', self.sha)])
+        self.assertEqual([(r['account']['path'], r['host'], r['sha256']) for r in rows], [(NAS, '192.168.99.20', self.sha)])
         code, out, _ = self.main('cert', 'list', 'password-manager', NAS)
-        self.assertIn('192.0.2.60  sha256 ' + self.sha, out)
+        self.assertIn('192.168.99.20  sha256 ' + self.sha, out)
         self.assert_no_values(out)
 
     def test_public_unknown_and_malformed_hosts_are_refused_before_anything_connects(self):
-        for host in ('example.test', '8.8.8.8', '198.51.100.35', '127.0.0.1', 'NAS.lan', '192.0.2.61', 'nas.lan:99999',
+        for host in ('example.test', '8.8.8.8', '100.64.0.35', '127.0.0.1', 'NAS.lan', '192.168.99.21', 'nas.lan:99999',
                      '[fd00::5', '[fd00::5]x', 'nas.lan:0', '[2001:db8::1]', 'fe80::1%eth0'):
             with self.subTest(host=host):
                 code, _, err = self.main('cert', 'accept', 'password-manager', NAS, host)
@@ -1563,39 +1563,39 @@ class Certificates(Harness):
                 REAL_FETCH_LEAF('nas.lan', 443)
             self.assertIn('outside the private ranges', str(caught.exception))
         self.assertEqual(connects, [], 'nothing was contacted')
-        with patch.object(cli.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('192.0.2.68', 443))]), \
+        with patch.object(cli.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('192.168.99.28', 443))]), \
                 patch.object(cli.socket, 'create_connection', side_effect=connect):
             with self.assertRaises(s.Explained) as caught:
                 REAL_FETCH_LEAF('nas.lan', 443)
             self.assertIn('could not read a certificate', str(caught.exception))
-        self.assertEqual(connects, [(('192.0.2.68', 443),)], 'the resolved private address, never the name again')
+        self.assertEqual(connects, [(('192.168.99.28', 443),)], 'the resolved private address, never the name again')
         self.assertEqual(cli.CERT_TIMEOUT, 10)
 
     def test_revoke_plans_then_removes_every_exception_of_the_host(self):
         self.broker.accounts[NAS_ID]['cert_exceptions'] = [
-            {'host': '192.0.2.60', 'sha256': 'a' * 64, 'error': None, 'accepted_by': {'principal': 'owner'},
+            {'host': '192.168.99.20', 'sha256': 'a' * 64, 'error': None, 'accepted_by': {'principal': 'owner'},
              'accepted_at': '2026-10-15T05:00:00Z'},
-            {'host': '192.0.2.60', 'sha256': 'b' * 64, 'error': None, 'accepted_by': {'principal': 'hermes'},
+            {'host': '192.168.99.20', 'sha256': 'b' * 64, 'error': None, 'accepted_by': {'principal': 'hermes'},
              'accepted_at': '2026-10-16T05:00:00Z'}]
-        code, out, _ = self.main('cert', 'revoke', 'password-manager', NAS, '192.0.2.60')
+        code, out, _ = self.main('cert', 'revoke', 'password-manager', NAS, '192.168.99.20')
         plan = json.loads(out)
         self.assertEqual((code, plan['mode'], len(plan['exceptions'])), (0, 'plan', 2))
         self.assertNotIn('pm.cert', self.ops())
-        code, out, _ = self.main('cert', 'revoke', 'password-manager', NAS, '192.0.2.60', 'apply')
+        code, out, _ = self.main('cert', 'revoke', 'password-manager', NAS, '192.168.99.20', 'apply')
         self.assertEqual(code, 0)
-        self.assertIn('Revoked 2 certificate exception(s) for 192.0.2.60', out)
-        code, _, err = self.main('cert', 'revoke', 'password-manager', NAS, '192.0.2.60', 'apply')
+        self.assertIn('Revoked 2 certificate exception(s) for 192.168.99.20', out)
+        code, _, err = self.main('cert', 'revoke', 'password-manager', NAS, '192.168.99.20', 'apply')
         self.assertEqual(code, 3, 'none left: not_found')
-        code, _, err = self.main('cert', 'revoke', 'password-manager', NAS, '192.0.2.60:8443', 'apply')
+        code, _, err = self.main('cert', 'revoke', 'password-manager', NAS, '192.168.99.20:8443', 'apply')
         self.assertEqual(code, 3)
         self.assertIn('host alone', err)
         self.assertEqual(self.fetched, [], 'revoke contacts nothing')
 
     def test_the_certificate_reader(self):
         info = cli.describe_certificate(self.leaf)
-        self.assertEqual(info, {'sha256': self.sha, 'subject': 'CN=192.0.2.60, O=Example Devices',
+        self.assertEqual(info, {'sha256': self.sha, 'subject': 'CN=192.168.99.20, O=Example Devices',
                                 'issuer': 'CN=Synthetic Test CA, O=Example Devices', 'not_before': '2026-10-16T00:00:00Z',
-                                'not_after': '2027-10-16T00:00:00Z', 'names': ['nas.lan', '192.0.2.60']})
+                                'not_after': '2027-10-16T00:00:00Z', 'names': ['nas.lan', '192.168.99.20']})
         hostile = cli.describe_certificate(synthetic_certificate('evil\u202e\x1b[2Jname', names=('a\x07b.lan',)))
         self.assertEqual(hostile['subject'], 'CN=evil??[2Jname, O=Example Devices', 'controls and bidi are shown as ?')
         self.assertEqual(hostile['names'], ['a?b.lan'])

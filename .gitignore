@@ -19,4 +19,5 @@ tests/fixtures/__pycache__/
 *pairing*.json
 auth.json
 config.yaml
+!.pod/config.yaml
 hosts.yml

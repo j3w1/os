@@ -1572,7 +1572,7 @@ class FoldQualityButtonsChromiumTests(unittest.IsolatedAsyncioTestCase):
         blank = _blank_png(270, 585)
         ctl = Controller(
             Config(state=tmp, home=tmp, phone=True,
-                   fold=FoldSpec('198.51.100.33', 5900, '11111111-1111-4111-8111-111111111111')),
+                   fold=FoldSpec('100.64.0.33', 5900, '11111111-1111-4111-8111-111111111111')),
             log_fn=lambda _: None,
         )
         ctl.phone.ready = tmp / 'dev-ready'

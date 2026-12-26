@@ -36,12 +36,12 @@ from test_browser_controller import FakeDesktop
 import test_browser_controller as controller_tests
 from ce_browser_ctl import server
 
-LAN = '192.0.2.60'
+LAN = '192.168.99.20'
 NAS = 'nas.lan'
 LEAF = 'a' * 64
 OTHER_LEAF = 'b' * 64
 ERROR = 'net::ERR_CERT_AUTHORITY_INVALID'
-LAN_HTTPS = 'https://192.0.2.60'
+LAN_HTTPS = 'https://192.168.99.20'
 PROD = 'password-manager'
 
 
@@ -228,7 +228,7 @@ class CertCase(Case):
         for name, value in (('POLICY_WAIT', 0.0), ('RELOAD_WAIT', 0.0)):
             self.enterContext(patch.object(certs, name, value))
 
-    def world(self, body, tabs=None, accounts=((PROD, '/lan/nas/admin/', (LAN_HTTPS, 'http://192.0.2.60')),)):
+    def world(self, body, tabs=None, accounts=((PROD, '/lan/nas/admin/', (LAN_HTTPS, 'http://192.168.99.20')),)):
         async def go():
             w = CertWorld(tabs or {'T1': 'login', 'T2': 'login'})
             w.vault = CertVault(w.vault)
@@ -555,7 +555,7 @@ class GuardTests(CertCase):
 
     def test_an_accepted_error_document_still_closes_without_a_private_connected_address(self):
         for address, code in ((None, 'address_unknown'), ('', 'address_unknown'),
-                              ('203.0.113.9', 'address_public'), ('198.51.100.16', 'address_public')):
+                              ('203.0.113.9', 'address_public'), ('100.64.0.16', 'address_public')):
             with self.subTest(address=address):
                 async def body(w):
                     self.accept(w, host=NAS)
@@ -1537,7 +1537,7 @@ class AcceptToolTests(CertCase):
             self.assertEqual(caught.exception.code, 'public_host')
             self.assertEqual([c for c in w.vault.calls if c['operation'].startswith('pm.')], [],
                              'a public host is refused before the vault is asked')
-            w.chromium.show('T1', host='192.0.2.70', announce=False)
+            w.chromium.show('T1', host='192.168.99.30', announce=False)
             with self.assertRaises(Refused) as caught:
                 await self.call(w, agent)
             self.assertEqual(caught.exception.code, 'no_account')
@@ -1557,7 +1557,7 @@ class AcceptToolTests(CertCase):
         self.world(body)
 
     def test_several_accounts_need_one_named(self):
-        accounts = ((PROD, '/lan/nas/admin/', (LAN_HTTPS,)), (PROD, '/lan/nas/backup/', ('http://192.0.2.60:8080',)))
+        accounts = ((PROD, '/lan/nas/admin/', (LAN_HTTPS,)), (PROD, '/lan/nas/backup/', ('http://192.168.99.20:8080',)))
 
         async def body(w):
             w.chromium.show('T1', announce=False)
@@ -1638,12 +1638,12 @@ class AddressRefusalTests(CertCase):
 class ExceptedFillTests(CertCase):
     def test_the_rule(self):
         base = {'origin': LAN_HTTPS, 'certificate_error': True}
-        self.assertIsNone(login.lan_refusal(dict(base, remote_address='192.0.2.60'), PROD))
+        self.assertIsNone(login.lan_refusal(dict(base, remote_address='192.168.99.20'), PROD))
         self.assertIsNone(login.lan_refusal(dict(base, remote_address='[fd00::5]', origin='https://[fd00::5]'), PROD))
         self.assertEqual(login.lan_refusal(dict(base, remote_address=None), PROD).signal, 'address_unknown')
         self.assertEqual(login.lan_refusal(dict(base, remote_address='203.0.113.9'), PROD).signal, 'address_public')
         public = login.lan_refusal({'origin': 'https://example.test', 'certificate_error': True,
-                                    'remote_address': '192.0.2.60'}, PROD)
+                                    'remote_address': '192.168.99.20'}, PROD)
         self.assertEqual(public.signal, 'address_public', 'a public host never fills through a certificate error')
         # B4 deliberately changes the old expectation: unknown private HTTPS must reload, never ordinary HTTPS.
         self.assertIsNone(login.lan_refusal(dict(base, certificate_error=False, remote_address=None), PROD))
@@ -1654,7 +1654,7 @@ class ExceptedFillTests(CertCase):
                                             'remote_address': '127.0.0.1'}, login.DEV_ALIAS).signal, 'address_public')
 
     def test_browser_login_fills_an_excepted_page_only_at_a_private_address(self):
-        for address, outcome in (('192.0.2.60', 'success'), ('203.0.113.9', 'refused'), (None, 'refused')):
+        for address, outcome in (('192.168.99.20', 'success'), ('203.0.113.9', 'refused'), (None, 'refused')):
             with self.subTest(address=address):
                 async def body(w):
                     self.accept(w)

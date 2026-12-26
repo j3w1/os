@@ -517,7 +517,7 @@ class AgentWrites(Case):
         self.assertEqual(self.get(PROD, 'AGENT_TEST_USER2_PASSWORD', who=who), PW3)
         e2 = self.add_password(PW2, 'AGENT_TEST_USER2', PROD, who)
         self.json_ok('account', 'edit', PROD, path, '--label', 'Agent site 2', '--origin', 'https://agent.example.test',
-                     '--origin', 'http://192.0.2.60:8080', 'apply', who=who)
+                     '--origin', 'http://192.168.99.20:8080', 'apply', who=who)
         self.ok('note', PROD, 'AGENT_TEST_USER2', '--stdin', 'apply', who=who, stdin=NOTE2.encode('utf-8'))
         self.assertEqual(self.get(PROD, 'AGENT_TEST_USER2_NOTE', who='owner'), NOTE2, 'a note round-trips exactly')
         moved = self.json_ok('account', 'move', PROD, path, '--to', '/web/agent-test/user2-new/', 'apply', who=who)
@@ -525,7 +525,7 @@ class AgentWrites(Case):
         path = '/web/agent-test/user2-new/'
         account = self.account(path)
         self.assertEqual((account['label'], account['origins'], account['default'], account['revision']),
-                         ('Agent site 2', ['https://agent.example.test', 'http://192.0.2.60:8080'], first, 5))
+                         ('Agent site 2', ['https://agent.example.test', 'http://192.168.99.20:8080'], first, 5))
         self.assertEqual([e['added_by'] for e in account['history']],
                          [{'source': 'orca_agent', 'principal': 'orca_agent'}] * 2)
         # A non-Default entry goes without a question; the Default never goes or moves directly (OD14).
@@ -590,7 +590,7 @@ class Import(Case):
             ('Example', 'https://example.test/login', 'user1', CSV1, ''),            # an existing account: one entry more
             ('Multi', 'https://multi.example.test', 'user3', CSV2, CSV_NOTE),        # new, two passwords: provisional
             ('Multi', 'https://multi.example.test/other', 'user3', CSV3, ''),
-            ('Router', 'http://192.0.2.57', 'admin', CSV4, ''),                     # private http: a fill origin
+            ('Router', 'http://192.168.99.1', 'admin', CSV4, ''),                     # private http: a fill origin
             ('Public', 'http://shop.example.test', 'buyer', CSV1, ''),               # public http: site text only
             ('App', 'android://hash@com.example.app', 'user5', CSV2, ''),            # non-web: site text only
             ('Multi', 'https://multi.example.test', 'user3', CSV2, CSV_NOTE),        # a duplicate row
@@ -620,7 +620,7 @@ class Import(Case):
                          ('applied', True, before + 1))
         self.assertEqual(done['result']['counts'], counts)
         tree = {a['path']: a for a in self.tree()['accounts']}
-        self.assertEqual(sorted(tree), ['/web/192-168-1-1/admin/', '/web/app/user5/', EXAMPLE,
+        self.assertEqual(sorted(tree), ['/web/192-168-99-1/admin/', '/web/app/user5/', EXAMPLE,
                                         '/web/multi-example-test/user3/', '/web/public/buyer/'])
         multi = tree['/web/multi-example-test/user3/']
         self.assertEqual((multi['label'], multi['origins'], multi['default_confirmed'], multi['has_note']),
@@ -630,8 +630,8 @@ class Import(Case):
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_PASSWORD'), CSV2)
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_PASSWORD', '--entry', m2), CSV3)
         self.assertEqual(self.get(PROD, 'MULTI_EXAMPLE_TEST_USER3_NOTE'), CSV_NOTE)
-        self.assertEqual(self.get(PROD, '192_168_1_1_ADMIN_PASSWORD'), CSV4, 'edge spaces kept exactly')
-        self.assertEqual(tree['/web/192-168-1-1/admin/']['origins'], ['http://192.0.2.57'])
+        self.assertEqual(self.get(PROD, '192_168_99_1_ADMIN_PASSWORD'), CSV4, 'edge spaces kept exactly')
+        self.assertEqual(tree['/web/192-168-99-1/admin/']['origins'], ['http://192.168.99.1'])
         self.assertEqual((tree['/web/public/buyer/']['origins'], tree['/web/public/buyer/']['site']),
                          ([], 'http://shop.example.test'))
         self.assertEqual((tree['/web/app/user5/']['origins'], tree['/web/app/user5/']['site']),
@@ -739,7 +739,7 @@ class Sync(Case):
     SITES = (('/web/github-com/dev1/', 'GitHub', 'https://github.com'),
              ('/web/vercel-com/dev1/', 'Vercel', 'https://vercel.com'),
              ('/web/neon-tech/dev1/', 'Neon', 'https://console.neon.tech'),
-             ('/web/unifi/admin/', 'UniFi', 'http://192.0.2.59'),
+             ('/web/unifi/admin/', 'UniFi', 'http://192.168.99.3'),
              ('/web/google-com/dev1/', 'Google', 'https://accounts.google.com'),
              ('/web/example-org/user9/', 'Example Org', 'https://example.org'))
 
@@ -1592,7 +1592,7 @@ class Controller(Wiring, tbl.Case):
     def test_lan_logins_and_account_resolution_need_no_infisical(self):
         # R12 (a): plain http accounts for private hosts, in prod; R1: logins never reach Infisical.
         self.who = 'owner'
-        for path, origin, label in (('/web/192-168-1-20-8080/demo/', tbl.LAN, 'Router'),
+        for path, origin, label in (('/web/192-168-99-20-8080/demo/', tbl.LAN, 'Router'),
                                     ('/web/nas-lan/demo/', tbl.NAS, 'NAS'), ('/web/framed/demo/', tbl.A, 'Framed')):
             alias = DEV if origin == tbl.A else PROD
             self.ok('account', 'add', alias, path, '--label', label, '--origin', origin, '--username', tbl.USERNAME,
@@ -1616,7 +1616,7 @@ class Controller(Wiring, tbl.Case):
             self.enterContext(patch.object(w.ctl.broker, 'call', track_record))
             r = await w.login(w.session('orca_agent'), tab='T1', task_label='the router')
             self.assertEqual((r['outcome'], r['account']['id']),
-                             ('success', self.account('/web/192-168-1-20-8080/demo/')['id']))
+                             ('success', self.account('/web/192-168-99-20-8080/demo/')['id']))
             r = await w.login(w.session('hermes'), tab='T2', task_label='the NAS')
             self.assertEqual((r['outcome'], r['account']['id']), ('success', self.account('/web/nas-lan/demo/')['id']))
             # The router's page, which Chromium reports it reached at a public address: refused before any fill.
