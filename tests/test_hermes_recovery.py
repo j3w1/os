@@ -25,7 +25,7 @@ from support import ROOT
 import ce_hermes_paths as hp
 import ce_hermes_preserve as pr
 import ce_hermes_state as st
-from test_hermes_preserve import NoAdmin, PreserveRepoCase
+from test_hermes_preserve import STATE_REPO, NoAdmin, PreserveRepoCase
 
 AGE = bool(shutil.which('age') and shutil.which('age-keygen') and shutil.which('zstd'))
 REAL_SEAL = st.seal
@@ -323,7 +323,7 @@ class RecoveryRepoCase(PreserveRepoCase):
             clone = self.base / ('fetched-' + os.urandom(4).hex())
             # Faults injected into restore's copyfile must reach restore, after a valid candidate exists.
             return pathlib.Path(shutil.copytree(self._published / 'fetched', clone, copy_function=REAL_COPYFILE))
-        return pr.fetch_revision('j3w1/private-state', revision)
+        return pr.fetch_revision(STATE_REPO, revision)
 
     def encrypt(self, plain, recipient=None):
         z = subprocess.run(['zstd', '-q', '-c'], input=plain, capture_output=True, check=True).stdout
@@ -619,7 +619,7 @@ class TransportTests(unittest.TestCase):
 
 
 def export_doc(files, recipient='age1' + 'q' * 58, revision='a' * 40, manifest_sha256='b' * 64):
-    return {'kind': pr.EXPORT_KIND, 'schema': 1, 'repo': 'j3w1/private-state', 'revision': revision,
+    return {'kind': pr.EXPORT_KIND, 'schema': 1, 'repo': STATE_REPO, 'revision': revision,
             'recipient': recipient, 'manifest_sha256': manifest_sha256, 'files': files,
             'exported_at': '2026-10-03T10:00:00.0000000Z'}
 
@@ -883,7 +883,7 @@ class ImportTests(RecoveryRepoCase):
             with self.assertRaisesRegex(pr.Refused, 'needs the owner-side export'):
                 pr.restore_main(self.revision, True)
         self.assertNotIn(('lfs', 'fetch'), seen)
-        self.assertIn('Export-HermesRestore.ps1 -Revision ' + self.revision, out.getvalue())
+        self.assertIn('Export-HermesRestore.ps1 -Repository <owner/repo> -Revision ' + self.revision, out.getvalue())
         self.assertEqual(list((hp.PRESERVE / 'restore').iterdir()), [], 'the fetched clone is removed')
 
 
@@ -903,7 +903,8 @@ class ParserTests(unittest.TestCase):
     def dispatch(self, *words):
         a, do_apply = self.parse(*words)
         calls = []
-        with patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
+        with patch.object(hp, 'read_settings', return_value={'state_repo': STATE_REPO}), \
+             patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
              patch.object(pr, 'restore_import', side_effect=lambda *x: calls.append(('import',) + x) or 0), \
              patch.object(pr, 'restore_main', side_effect=lambda *x: calls.append(('main',) + x) or 0):
             pr.restore_dispatch(a, do_apply)

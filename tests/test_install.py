@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
+import ce_browser_instances as instances
 import ce_core as c
 import ce_install as inst
 import ce_policy as p
@@ -1771,8 +1772,9 @@ class BrowserStagingTests(unittest.TestCase):
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
         path = '/etc/ce-dev/browser-policies/ce-browser.json'
         self.assertEqual(str(inst.BROWSER_POLICY), path)
-        self.assertEqual(json.loads(written[path]),
-                         json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()))
+        template = (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()
+        self.assertEqual(json.loads(written[path]), json.loads(instances.browser_policy(template, instances.MAIN)))
+        self.assertNotIn('@', written[path])
         self.assertEqual([p for p in written if p.startswith('/etc/chromium/policies')], [],
                          'no managed policy for every Chromium on dev')
         folders = next(c for c in calls if c[:4] == ['install', '-d', '-m', '0755'])

@@ -35,7 +35,7 @@ UI_PAGES = ROOT / 'kit/browser/ui/pages'
 UI_TESTS = ROOT / 'tests/ui'
 FIXTURES = ROOT / 'tests/fixtures/ui-v3'
 FRAMES = FIXTURES / 'frames'
-KIT_EXPORTS = {'helpers': 113, 'engine': 45}
+KIT_EXPORTS = {'helpers': 114, 'engine': 45}
 
 #: Site asset and fixture SHA-256 pins from the approved design contracts.
 #: The live CSS and helpers include the ★98 overlay approved in #970.
@@ -43,7 +43,7 @@ EXACT_PINS = {
     'kit/browser/ui/static/ce-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
     'kit/browser/ui/static/ce-ui.js':
-        'c8a9e63548e731ab8a4a4615f5cb21c01e1bb8e89c46e4888c22ab4193ea3cd7',
+        'a57bb6626ed3a0d4fe8a91faf6351e0116c1a9c88cbf238ecd7f9467f2f7229f',
     'kit/browser/ui/static/ce-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
     'kit/browser/ui/static/ce-agent-map.js':
@@ -701,7 +701,7 @@ console.log(JSON.stringify({
         self.assertNotIn('queueFrames', summary['v31']['c30'])
         self.assertNotIn('healthFrames', summary['v31']['c30'])
         v321 = summary['v321']
-        self.assertEqual(v321['exports'], KIT_EXPORTS)
+        self.assertEqual(v321['exports'], KIT_EXPORTS, 'helpers include CEUI.deployment')
         self.assertGreaterEqual(v321['touchLinks'], 2)
         self.assertEqual(v321['oversizedTapAreas'], 0)
         self.assertGreaterEqual(v321['r1']['fieldButton'], 4)
