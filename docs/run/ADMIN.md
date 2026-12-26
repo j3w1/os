@@ -538,6 +538,11 @@ Reconcile reports how many unreadable operation records it skipped.
 | `secrets.input`, `secrets.delete`, `secrets.restore` | Inspect the live tree, recovery metadata and native outcome, resolve this operation, then explicitly acknowledge an unknown target on a new write. Never replay. An input prompt with no material step wrote nothing. |
 | Other `secrets.pm.*` | Nothing yet: check `omctl secrets show` or `omctl secrets audit` (the operation id is the entry's label), then resolve |
 
+For `owner.exec` scripts:
+- The script must run to its last line; do not exit 0 early and do not redirect the shell's own
+  output. Its commands read no standard input (it is `/dev/null`), and only a script that reaches
+  its end prints the completion marker that exit 0 needs; without it the outcome is `unknown` (#384).
+
 An `unknown` operation keeps its locks, so later work on the same resource waits, and nothing is
 retried before its effect was read back or resolved. What no readback can prove is settled by
 the owner after checking native evidence, in one of two ways: j3w1's own

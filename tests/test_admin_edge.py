@@ -588,6 +588,37 @@ class AdmissionFlowTests(AdminCase):
             self.assertEqual(e.exception.code, 'edge_not_configured')
         self.assertEqual(self.store.list(), [])
 
+    def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
+        import types
+        import ce_monitor as mon
+        from ce_admin_exec import StepError
+        step = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
+        with patch.object(edge.tempfile, 'mkdtemp', side_effect=OSError('no space')):
+            with self.assertRaises(StepError) as local_err:
+                edge.edge_step(step, KEY)
+        self.assertEqual(local_err.exception.code, 'local')
+        created = []
+        real_mkdtemp = edge.tempfile.mkdtemp
+        def track_mkdtemp(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            created.append(pathlib.Path(path))
+            return path
+        with patch.object(edge.tempfile, 'mkdtemp', side_effect=track_mkdtemp), \
+                patch.object(edge, '_write_private', side_effect=OSError('write failed')):
+            with self.assertRaises(StepError) as write_err:
+                edge.edge_step(step, KEY)
+        self.assertEqual(write_err.exception.code, 'local')
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists(), 'local setup failure cleans up private folder')
+        for code, expected_level in (('gateway', 'FAIL'), ('local', 'UNKNOWN')):
+            with self.subTest(code=code):
+                fake_admin = types.SimpleNamespace(
+                    policy={'edge': EDGE},
+                    request=lambda *a, **k: {'op': {}, 'result': {'ok': False, 'code': code, 'error': code + ' error'}},
+                )
+                out = mon.collect_edge(lambda: fake_admin, lambda: MONITOR)
+                self.assertEqual(out['findings'][0]['level'], expected_level)
+
 
 if __name__ == '__main__':
     unittest.main()

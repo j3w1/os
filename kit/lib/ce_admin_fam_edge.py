@@ -149,12 +149,15 @@ class Session:
     def __enter__(self):
         if not isinstance(self.key, bytes) or not self.key.lstrip().startswith(PEM_BEGIN):
             raise StepError('credential', CREDENTIAL + ' is not an OpenSSH private key; nothing was sent.')
-        self.folder = tempfile.mkdtemp(prefix='ce-edge-', dir=TMP)
         try:
+            self.folder = tempfile.mkdtemp(prefix='ce-edge-', dir=TMP)
             self.key_path = os.path.join(self.folder, 'key')
             _write_private(self.key_path, self.key if self.key.endswith(b'\n') else self.key + b'\n')
             self.known_hosts = os.path.join(self.folder, 'known_hosts')
             _write_private(self.known_hosts, known_hosts(self.target))
+        except OSError:
+            self.__exit__(None, None, None)
+            raise StepError('local', 'Could not prepare the gateway connection on this host; nothing was sent.') from None
         except BaseException:
             self.__exit__(None, None, None)
             raise

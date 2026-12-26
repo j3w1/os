@@ -1032,7 +1032,10 @@ class PlainShellEndToEndTests(unittest.TestCase):
 
 class WorktreeInUseRefusalTests(unittest.TestCase):
     """#1193: `tasks remove` (plan and apply) refuses a worktree held by a pending release job,
-    open Pod objective or live Orca terminal/seat, and fails closed when any source is unreadable."""
+    open Pod objective or live Orca terminal/seat, and fails closed when any source is unreadable.
+    Note: real detached `install` receipts write no `worktree` key today; records with a `worktree`
+    exercise an optional field the reader still accepts, while the admission-lock test exercises
+    real `remove ... apply` refusal against the live `install` job kind."""
 
     setUp_ = WorktreeSafetyTests.setUp
     git_commands = WorktreeSafetyTests.git_commands

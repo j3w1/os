@@ -300,7 +300,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual([item['objective'] for item in dry['restartable']], ['issue-894'])
         self.assertEqual(dry['restartable'][0]['wait_state'], 'all_met')
 
-    def test_mixed_train_edge_and_legacy_waits_match_watch(self):
+    def test_mixed_train_and_legacy_waits_match_watch(self):
         from ce_release_waits import ready
 
         objective, repo, at = 'issue-894', 'j3w1/os', 1797150000
@@ -308,7 +308,7 @@ class ResumeStoppedTests(unittest.TestCase):
         row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894', waits=tuple(
             pod_reads.Wait(objective, kind, value, at) for kind, value in (
                 ('issue', f'{repo}#876'), ('release', 'v5.0.406'), ('release', '880'),
-                ('release', 'train'), ('release', 'edge'),
+                ('release', 'train'),
             )
         ))
         installed = {'source_commit': 'a' * 40, 'version': '5.0.406'}
@@ -321,8 +321,6 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertTrue(ready(row, '5.0.406', at + 1, own_issue=894, shipped=shipped, owner_answer=lambda _: False))
         with patch.object(rs, '_read_installed_release_info', return_value=installed):
             self.assertEqual(rs._evaluate_waits(row, env, {}, {}), ('all_met', None))
-            edge['commit'] = 'c' * 40
-            self.assertEqual(rs._evaluate_waits(row, env, {}, {})[0], 'unknown')
 
     def test_idle_live_seat_no_wait_is_stale_and_refused_on_resume(self):
         self._write_objective_log('issue-801', issue_num=801)

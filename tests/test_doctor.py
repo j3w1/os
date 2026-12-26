@@ -77,14 +77,14 @@ class OwnerProbeTests(unittest.TestCase):
         status_warning = 'Warning: an unrelated status diagnostic'
         prefs_warning = '# Warning: an unrelated preferences diagnostic'
         out = {
-            ('tailscale', 'ip', '-4'): (0, '\n'.join((version, ip_warning, '198.51.100.10'))),
+            ('tailscale', 'ip', '-4'): (0, '\n'.join((version, ip_warning, '100.64.0.10'))),
             ('tailscale', 'status', '--json'): (0, '\n'.join((version, status_warning, '{"BackendState":"Running"}'))),
             ('tailscale', 'debug', 'prefs'): (0, '\n'.join(('# ' + version, prefs_warning, '{"RunSSH":false}'))),
         }
         _, report = self.host_report(out)
         rows = report['checks']
         checks = {row['check']: row for row in rows}
-        self.assertEqual((checks['tailscale-ip']['level'], checks['tailscale-ip']['detail']), ('PASS', '198.51.100.10'))
+        self.assertEqual((checks['tailscale-ip']['level'], checks['tailscale-ip']['detail']), ('PASS', '100.64.0.10'))
         self.assertEqual(checks['tailscale-state']['level'], 'PASS')
         self.assertEqual(checks['tailscale-role']['level'], 'PASS')
         mismatch, = [row for row in rows if row['check'] == 'tailscale-version']

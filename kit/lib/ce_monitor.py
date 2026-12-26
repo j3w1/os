@@ -3714,7 +3714,7 @@ def observation(capability) -> dict:
 
 
 #: Edge failures that are the edge's own condition, not the monitor's blind spot.
-EDGE_DOWN = ('edge_unreachable', 'edge_host_key', 'edge_auth', 'edge_command', 'ssh')
+EDGE_DOWN = ('gateway',)
 
 
 def collect_edge(admin_factory, who_factory, *, now=time.time) -> dict:
