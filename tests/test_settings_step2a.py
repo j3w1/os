@@ -184,14 +184,21 @@ class SettingsInstallTests(unittest.TestCase):
 
         with patch.object(settings, 'load_core', return_value=data), \
                 self.owner_stat(rules, 0), patch.object(install, 'DEST', install.KIT):
-            generated = release.generated_documents('dev')[str(self.folder / 'AGENTS.md')]
+            documents = release.generated_documents('dev')
+            generated = documents[str(self.folder / 'AGENTS.md')]
+            profiles = documents[str(self.folder / 'PROFILES.md')]
             provider = install.agent_load_set()
             role = install.source_text('templates/roles/lead.md', templates / 'roles/lead.md')
 
         self.assertIn('Show alex short China times', generated)
         self.assertIn('/srv/linux-owner/dev/<exact-repository-name>', generated)
         self.assertTrue(generated.endswith('\n\n' + local_rules))
-        self.assertEqual(provider, generated.rstrip() + '\n\n' + (templates / 'PROFILES.md').read_text())
+        theme = f'{source_owner} Theme for OS unless'
+        expected_profiles = (templates / 'PROFILES.md').read_text().replace(
+            f'{theme} {source_owner} overrides.', f'{theme} alex overrides.')
+        self.assertIn(f'{theme} alex overrides.', profiles)
+        self.assertEqual(profiles, expected_profiles)
+        self.assertEqual(provider, generated.rstrip() + '\n\n' + expected_profiles)
         self.assertIn('needs alex', role)
         self.assertIn(f'{source_owner} Theme', role)
         self.assertTrue(role.endswith('\n\n' + local_rules))
@@ -204,6 +211,8 @@ class SettingsInstallTests(unittest.TestCase):
         role = templates / 'roles/worker.md'
         rel = 'templates/roles/worker.md'
         self.assertEqual(release.generated_documents('dev')[target], agents)
+        self.assertEqual(release.generated_documents('dev')[str(self.folder / 'PROFILES.md')],
+                         (templates / 'PROFILES.md').read_text())
         self.assertEqual(install.source_text(rel, role), role.read_text())
         rules.write_text('Local instructions.\n')
         rules.chmod(0o644)
