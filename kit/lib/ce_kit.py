@@ -753,10 +753,13 @@ def _check_checkout_downgrade(tree: pathlib.Path, role: str, requested_commit: s
     if previous is not None and previous.role == role and previous.status in ('failed', 'running'):
         return
     installed_ver = installed.get('version') if installed.get('state') == 'ok' else None
-    try:
-        source_ver = (tree / 'VERSION').read_text(encoding='utf-8').strip() or None
-    except OSError:
-        source_ver = None
+    if tree == ce_release.KIT.parent:
+        source_ver = ce_release.checkout_version() or None
+    else:
+        try:
+            source_ver = (tree / 'VERSION').read_text(encoding='utf-8').strip() or None
+        except OSError:
+            source_ver = None
     installed_key, source_key = os_version_key(installed_ver), os_version_key(source_ver)
     actual_commit = _checkout_commit(tree, record)
     cmd = f'sudo {entry} host update apply --no-pull --commit {actual_commit or "FULL_COMMIT"}'
