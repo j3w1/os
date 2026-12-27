@@ -194,6 +194,9 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             'health_path': '/ready',
         }
         self.contract_route = json.loads(CONTRACT_SET_WIRE)['result']['after']
+        clock = patch.object(ce_preview.time, 'time', return_value=1800000000)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def _plan_result(self, *, expires_at=1800007195):
         planned_after = dict(self.contract_route, expires_at=expires_at)
@@ -354,6 +357,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             ('cert error', self._fake_https(error=ssl.SSLCertVerificationError('untrusted'))),
             ('timeout', self._fake_https(error=TimeoutError('timed out'))),
             ('http 502', self._fake_https(status=502, header=_route_digest(self.contract_route))),
+            ('expired 410', self._fake_https(status=410, header=_route_digest(self.contract_route))),
             ('redirect 302', self._fake_https(status=302, header=_route_digest(self.contract_route))),
             ('missing header', self._fake_https(status=200, header=None)),
             ('wrong digest', self._fake_https(status=200, header='0' * 64)),
@@ -437,6 +441,31 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                         self.preview.publish(call_unknown, self.record, planned)
                 self.assertEqual(calls, ['route.preview.set', 'route.list', 'route.undo'])
                 self.assertIn('unknown', str(err.exception).lower())
+
+        # Already-expired preview (expires_at <= now): refused and undone once even if HTTPS would return 200.
+        for now in (1800007200, 1800007201):
+            with self.subTest(expired_at_now=now):
+                calls = []
+
+                def call_expired(op, params, *, check=False):
+                    calls.append(op)
+                    if op == 'route.preview.set':
+                        return self.core.edge_reply(CONTRACT_SET_WIRE)
+                    if op == 'route.list':
+                        return self.core.edge_reply(CONTRACT_LIST_WIRE)
+                    if op == 'route.undo':
+                        return self.core.edge_reply(CONTRACT_UNDO_WIRE)
+                    raise AssertionError(f'unexpected op {op}')
+
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(self.preview.time, 'time', return_value=now), \
+                        patch.object(http.client, 'HTTPSConnection') as https_cls:
+                    with self.assertRaises(ValueError) as err:
+                        self.preview.publish(call_expired, self.record, planned)
+                https_cls.assert_not_called()
+                self.assertEqual(calls, ['route.preview.set', 'route.list', 'route.undo'])
+                self.assertIn('already expired', str(err.exception).lower())
+                self.assertIn('undone', str(err.exception).lower())
 
     def test_failed_real_address_check_skips_undo_when_changed_absent_or_unreadable(self):
         planned = self.core.edge_route(self.contract_route)

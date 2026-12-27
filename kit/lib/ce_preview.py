@@ -103,7 +103,7 @@ def publish(call, record, planned):
     params = preview_params(record)
     host = params['hostname']
     after = changed_route(call('route.preview.set', params), host, planned=planned)
-    failure = _check_real_address(after)
+    failure = 'preview already expired' if after['expires_at'] <= time.time() else _check_real_address(after)
     if failure is None:
         return after
     try:
