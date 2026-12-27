@@ -351,6 +351,65 @@ class RecoveryRepoCase(PreserveRepoCase):
 class PlainTests(RecoveryRepoCase):
     """validate_plain and validate_readable: the decrypted state is exactly what the manifest recorded."""
 
+    def apply_with_fixture_capture(self):
+        import ce_hermes_update as upd
+        branch = self.settings['branch']
+        head = pr.remote_head('j3w1/private-state', branch)
+        with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
+             patch.object(upd, 'chats', return_value=[]), \
+             patch.object(pr, 'capture', side_effect=st.capture):
+            return pr.apply(self.settings, {'remote_head': head})
+
+    def test_interrupted_first_publication_cannot_supply_reuse_proof(self):
+        self.settings = dict(self.settings, branch='first-backup')
+        real_git, real_atomic = pr.git, pr.atomic
+
+        def interrupt_before_add(repo, cwd, *args, **kwargs):
+            if args == ('add', '-A'):
+                raise KeyboardInterrupt
+            return real_git(repo, cwd, *args, **kwargs)
+
+        def interrupt_before_manifest(path, *args, **kwargs):
+            if path == pr.REPO_DIR / 'manifest.json':
+                raise KeyboardInterrupt
+            return real_atomic(path, *args, **kwargs)
+
+        # A process that exits before cleanup leaves both the manifest and ciphertext untracked.
+        with patch.object(pr, 'reset_checkout'), patch.object(pr, 'git', side_effect=interrupt_before_add):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply_with_fixture_capture()
+        original_recipient = self.settings['age_recipient']
+        _, recipient = keypair(self.base, 'other.key')
+        self.settings = dict(self.settings, age_recipient=recipient)
+        # The next interrupted write replaces the ciphertext, leaving the prior manifest.
+        with patch.object(pr, 'reset_checkout'), patch.object(pr, 'atomic', side_effect=interrupt_before_manifest):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply_with_fixture_capture()
+        self.assertIsNone(pr.remote_head('j3w1/private-state', 'first-backup'))
+        self.settings = dict(self.settings, age_recipient=original_recipient)
+        (self.home / 'sessions/saved/a.json').write_text('{"title": "after interruption"}')
+        self.assertEqual(self.apply_with_fixture_capture(), 0)
+        revision = pr.remote_head('j3w1/private-state', 'first-backup')
+        clone = pr.fetch_revision('j3w1/private-state', revision)
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        self.assertEqual(st.restore_check(clone, self.owner)['decrypted'], sorted(manifest['components']))
+
+    def test_a_pending_snapshot_rechecks_the_current_storage_cap(self):
+        _, recipient = keypair(self.base, 'other.key')
+        self.settings = dict(self.settings, age_recipient=recipient)
+        path = self.bare / 'lfs/objects'
+        objects = {p.relative_to(path): p.stat().st_size for p in path.rglob('*') if p.is_file()}
+        with patch.object(pr, 'push', side_effect=pr.Refused('push interrupted')):
+            with self.assertRaisesRegex(pr.Refused, 'push interrupted'):
+                self.preserve()
+        marker = pr.pending_path().read_bytes()
+        self.settings = dict(self.settings, lfs_cap_bytes=sum(objects.values()))
+        with self.assertRaisesRegex(pr.Refused, 'over lfs_cap_bytes'):
+            self.apply_with_fixture_capture()
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
+        self.assertEqual(pr.pending_path().read_bytes(), marker)
+        self.assertEqual({p.relative_to(path): p.stat().st_size for p in path.rglob('*') if p.is_file()}, objects)
+
     def test_a_recipient_change_reencrypts_unchanged_components_and_keeps_history(self):
         before = self.fetched(self.published())
         previous = json.loads((before / 'manifest.json').read_text())
