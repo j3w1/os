@@ -977,6 +977,12 @@ def browser_restart(changed, instance=instances.MAIN) -> dict | None:
     except Exception:                # a status problem never fails the release
         running = None
     restart = [unit for unit in units if unit != instance.slice]
+    # ce-browser.service Requires= display and session: restarting either propagates the restart to
+    # ce-browser.service, but `systemctl try-restart` returns as soon as the named units finish
+    # unless ce-browser.service is listed too — coming back before Chromium is ready. Listing it
+    # awaits a running browser until ready while try-restart still leaves a stopped browser stopped.
+    if (_DISPLAY in restart or _SESSION in restart) and _BROWSER not in restart:
+        restart = [unit for unit in browser_units(instance) if unit in restart or unit == _BROWSER]
     command = _browser_restart_command(restart)
     out = {'loaded': sorted(loaded), 'units': units, 'command': command,
            'running': None if running is None else [unit for unit in running if unit in units]}

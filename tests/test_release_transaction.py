@@ -2052,11 +2052,48 @@ class BrowserRestartTests(unittest.TestCase):
                  ('browser/extension/fill.js', 'bin/ce-browser-native'): ['ce-browser.service'],
                  ('templates/ce-browser-openbox.xml',): ['ce-browser-display.service'],
                  ('templates/ce-browser-bus.conf',): ['ce-browser-session.service'],
+                 ('templates/ce-browser-display.service', 'templates/ce-browser-session.service',
+                  'templates/ce-browser.service'): ['ce-browser-display.service', 'ce-browser-session.service',
+                                                    'ce-browser.service'],
                  ('lib/ce_ws.py',): LAUNCHER_UNITS, ('bin/ce-browser-launch',): LAUNCHER_UNITS[:3]}
         for paths, units in cases.items():
             with self.subTest(paths), patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
                 b = rel.browser_restart(list(paths))
-            self.assertEqual((b['units'], b['command']), (units, 'sudo systemctl try-restart ' + ' '.join(units)))
+            expected_cmd_units = (
+                [u for u in rel.BROWSER_UNITS if u in units or u == 'ce-browser.service']
+                if ('ce-browser-display.service' in units or 'ce-browser-session.service' in units)
+                else units
+            )
+            self.assertEqual((b['units'], b['command']),
+                             (units, 'sudo systemctl try-restart ' + ' '.join(expected_cmd_units)))
+
+    def test_display_and_session_restart_command_awaits_running_browser_and_leaves_stopped_browser_stopped(self):
+        paths = ['templates/ce-browser-display.service', 'templates/ce-browser-session.service']
+        expected_cmd = ('sudo systemctl try-restart ce-browser-display.service '
+                        'ce-browser-session.service ce-browser.service')
+        # Running browser: try-restart includes ce-browser.service so the command waits until Chromium is ready.
+        with patch.object(rel, 'browser_running', return_value=[
+            'ce-browser-display.service', 'ce-browser-session.service', 'ce-browser.service',
+        ]):
+            running = rel.browser_restart(paths)
+        self.assertEqual(running['state'], 'pending')
+        self.assertEqual(running['units'], ['ce-browser-display.service', 'ce-browser-session.service'])
+        self.assertEqual(running['command'], expected_cmd)
+        self.assertEqual(running['command'].count('ce-browser.service'), 1)
+
+        # Stopped browser with display/session running: try-restart still leaves the stopped browser stopped.
+        with patch.object(rel, 'browser_running', return_value=[
+            'ce-browser-display.service', 'ce-browser-session.service',
+        ]):
+            browser_stopped = rel.browser_restart(paths)
+        self.assertEqual(browser_stopped['state'], 'pending')
+        self.assertEqual(browser_stopped['command'], expected_cmd)
+
+        # All stopped: not-running, and command stays try-restart (never starts a stopped browser).
+        with patch.object(rel, 'browser_running', return_value=[]):
+            all_stopped = rel.browser_restart(paths)
+        self.assertEqual(all_stopped['state'], 'not-running')
+        self.assertEqual(all_stopped['command'], expected_cmd)
 
     def test_a_stopped_unit_or_an_unrelated_change_needs_nothing(self):
         with Harness(a_plan([CONTROLLER_CHANGE])) as h, \
