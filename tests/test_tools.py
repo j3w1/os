@@ -1080,7 +1080,7 @@ class ParallelSuiteTests(unittest.TestCase):
     def _allocator_stat_fields(pid):
         try:
             return pathlib.Path(f'/proc/{pid}/stat').read_bytes().rpartition(b') ')[2].split()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return []
 
     def test_allocator_stat_when_process_exits_during_read(self):
