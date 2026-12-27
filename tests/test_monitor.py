@@ -4240,6 +4240,14 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual(len(self.queries), 3)  # two repositories, only the affected one reread
         self.assertFalse([c for c in self.orca.calls if c[:3] == ('gh', 'run', 'list')])
 
+    def test_first_sighting_of_a_registered_job_without_a_lead_starts_health_tracking(self):
+        self.roles.pop()
+        with patch.object(mon, '_resolve_wake_project', return_value='fixture'):
+            self.watch(0)
+            self.watch(3600)
+        self.assertIn('missing lead', self.notices('run_director')[0])
+        self.assertFalse(self.notices())
+
     def test_missing_lead_is_not_a_success_and_recovery_reaches_director(self):
         self.watch(0)
         lead = self.roles.pop()

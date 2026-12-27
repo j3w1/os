@@ -6423,6 +6423,7 @@ class Monitor:
             leads = {p: lead for p, lead in leads.items() if p in only}
         known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
+        known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
         result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
         source = 'time budget'
         try:
@@ -6430,10 +6431,10 @@ class Monitor:
                 raise TimeoutError
             source = 'Pod'
             jobs = native.pod_objectives(timeout=POD_LIST_S)
-            for row in jobs:
-                if row.repository.startswith(c.OWNER + '/'):
-                    project = row.repository.split('/')[1]
-                    if project not in leads:
+            # A Pod repository name alone does not prove a local project (origins can be renamed).
+            if only is None:
+                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
+                    if (project := _resolve_wake_project(slug)) and project not in leads:
                         result[project] = None, {}, 'missing lead'
             if not leads:
                 return result
