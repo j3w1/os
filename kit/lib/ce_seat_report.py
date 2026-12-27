@@ -1523,8 +1523,10 @@ def _inactive_seats(report, rows, census):
         handles.add(session['handle'])
         paths.setdefault(_norm_path(session['worktree']), set()).add(session['handle'])
 
-    analysts = {r['handle']: r['workspace_id'] for r in rows
-                if r['kind'] == 'analyst' and r['status'] in ('BACK', 'DRIFTED') and r.get('handle')}
+    # _classify_analyst checks every connected pane in the workspace, including
+    # helpers. Only the Analyst itself is named by the seat's handle.
+    live_labs = {r['workspace_id'] for r in rows
+                 if r['kind'] == 'analyst' and r['status'] in ('BACK', 'DRIFTED') and r.get('handle')}
 
     def other_agent(seat, handle):
         before = report.get('endpoints', {}).get(handle)
@@ -1534,7 +1536,7 @@ def _inactive_seats(report, rows, census):
             return False
         if seat['kind'] == 'coordinator':
             return report.get('workers', {}).get(handle) == seat['seat']
-        return (seat['kind'] == 'analyst' and analysts.get(handle) == after['worktreeId']
+        return (seat['kind'] == 'analyst' and after['worktreeId'] in live_labs
                 and seat.get('workspace_id') != after['worktreeId'])
 
     return [seat for seat in candidates
@@ -1554,7 +1556,10 @@ def check_seats_startable(*, store=None, native=None, analyst_status_root=None, 
         options = {'include_endpoints': True} if shared else {}
         census = lambda: maint.drain_census(store=store, **options)
     inactive = _inactive_seats(report, rows, census)
-    unstartable = [fmt(r) for r in rows if r.get('status') in ('HELD', 'UNKNOWN', 'DUPLICATE') and r not in inactive]
+    # OWED meant empty at report time. A new or unidentified agent in the
+    # card census invalidates that evidence even if there was no shell.
+    unstartable = [fmt(r) for r in rows if r.get('status') in ('HELD', 'UNKNOWN', 'DUPLICATE', 'OWED')
+                   and r not in inactive]
     drifted = [fmt(r) for r in rows if r.get('status') not in ('HELD', 'UNKNOWN', 'DUPLICATE')
                and (r.get('status') == 'DRIFTED' or r.get('launch_settings') == 'drifted')]
     errors = [f"{k}: {v.get('code') or v.get('detail') or 'unreadable'}"
