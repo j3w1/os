@@ -86,7 +86,7 @@ EXTERNAL = {'ce-edge', 'ce-preview-smoke',
             'ce-dev-analysts', 'ce-dev-managed-question-hook', 'ce-devbox', 'ce_stop'}
 MIGRATION = {'ce-dev', 'ce-editor', 'ce-owner', 'ce-dev-stage-d', 'ce-browser-downloads', 'ce_browser',
              'ce-browser', 'ce-hermes', 'ce-hermes-build', 'ce-gd', 'ce-secrets', 'ce-om-digest',
-             'ce-browser-api', 'ce-dev-'}
+             'ce-browser-api', 'ce-dev-', 'ce-dev-phone'}
 PROBES = {'CE-EXAMPLE', 'CE-Browser', 'CE-CSRF', 'CE_STATE_DIR', 'CE-started', 'CE_SETTINGS',
           'ce-edge-1', 'ce-edge-old', 'ce-edge/v2', 'ce-work-board/v9', 'ce-director-tmp'}
 
@@ -1094,7 +1094,7 @@ class MoveTests(unittest.TestCase):
         )
         with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'control', side_effect=fake_control), patch.object(m, 'restore'), \
-                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''), \
                 patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
                 patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
             m.back(state)
@@ -1446,6 +1446,107 @@ class MoveTests(unittest.TestCase):
             m.restore(rstate)
         self.assertEqual(status_file.read_text(), '{"to_version": "0.6.634"}\n')
         self.assertFalse(lane_file.exists())
+
+    def test_backup_exclusions_report_tar_args_and_roundtrip_with_phone_store(self):
+        import hashlib
+        import io
+        import os
+        m = self.move
+        # 1) Exact 5 excluded subtrees (no wildcards), shared by tar -cpf and tar --compare, missing paths ok.
+        excl_args = m.tar_exclude_args(str(self.root))
+        self.assertEqual(excl_args[:2], ['--anchored', '--no-wildcards'])
+        expected_five = [
+            'var/lib/ce-dev/rollback',
+            str(self.root / '.local/state/ce-dev/installers').lstrip('/'),
+            'var/lib/ce-dev/orca-update',
+            'home/ce-dev-phone/store',
+            str(self.root / '.local/share/ce-browser/rollback').lstrip('/'),
+        ]
+        for rel in expected_five:
+            self.assertIn('--exclude=' + rel, excl_args)
+        self.assertFalse(any('release-src' in a or 'hermes' in a for a in excl_args))
+        # Present subset prints size + "comes back by renaming" and phone image notice; missing ones are no error.
+        inst_dir = self.root / '.local/state/ce-dev/installers'
+        inst_dir.mkdir(parents=True)
+        (inst_dir / 'pkg.bin').write_bytes(b'x' * 4096)
+        phone_old = self.root / 'home/ce-dev-phone'
+        phone_store = phone_old / 'store'
+        phone_store.mkdir(parents=True)
+        (phone_store / 'db.sql').write_bytes(b'libpod-db')
+        (phone_store / 'db.sql').chmod(0o640)
+        real_path = pathlib.Path
+        def map_phone(p):
+            s = str(p)
+            if s.startswith('/home/ce-dev-phone'):
+                return self.root / s.lstrip('/')
+            return real_path(p)
+        with patch.object(m, 'Path', side_effect=map_phone), patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.report_backup_exclusions(str(self.root))
+        text = out.getvalue()
+        self.assertIn(str(inst_dir), text)
+        self.assertIn('comes back by renaming', text)
+        self.assertIn('The phone loads its image again at the first start (about 1.2 GB)', text)
+        # Verify backup() passes the EXACT same exclude args to both -cpf and --compare.
+        tar_calls = []
+        def fake_tar(*args, **kw):
+            tar_calls.append(list(args))
+            if '-cpf' in args:
+                (self.root / 'before.tar').write_bytes(b'archive')
+        bak_state = dict(home=str(self.root), originals=[], edits=[], moves=[[str(self.root / '.local/state/ce-dev'), str(self.root / '.local/state/om')]])
+        with patch.object(m, 'run', side_effect=fake_tar):
+            m.backup(bak_state)
+        self.assertEqual(len(tar_calls), 2)
+        for call_argv in tar_calls:
+            for arg in excl_args:
+                self.assertIn(arg, call_argv)
+        # 2) Forward + back roundtrip: excluded installers & phone store return with exact file names, sizes, owners, modes,
+        #    even after a start under new names created a fresh om-phone/store and wrote into installers.
+        phone_new = self.root / 'home/om-phone'
+        om_store = phone_new / 'store'
+        saved_store = phone_new / '.os-before-phone-store'
+        (phone_old / 'keys').mkdir()
+        (phone_old / 'keys/adbkey').write_text('key')
+        st_old_dir = self.root / '.local/state/ce-dev'
+        st_new_dir = self.root / '.local/state/om'
+        orig_store_stat = (phone_store / 'db.sql').stat()
+        orig_inst_stat = (inst_dir / 'pkg.bin').stat()
+        phone_id = phone_old.stat().st_dev, phone_old.stat().st_ino
+        store_id = phone_store.stat().st_dev, phone_store.stat().st_ino
+        st_id = st_old_dir.stat().st_dev, st_old_dir.stat().st_ino
+        # Forward renames: state dir, phone dir, then phone store aside.
+        m.rename(st_old_dir, st_new_dir, *st_id)
+        m.rename(phone_old, phone_new, *phone_id)
+        m.rename(om_store, saved_store, *store_id)
+        # Simulate new-name start creating a fresh om-phone/store and writing a file inside it.
+        om_store.mkdir()
+        (om_store / 'new-db.sql').write_text('fresh-om-store')
+        (self.root / 'before.tar').write_bytes(b'archive')
+        bstate = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(st_old_dir), 'move:' + str(phone_old), 'phone-store', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(st_old_dir), 'move:' + str(phone_old), 'phone-store', 'files', 'install'],
+            moves=[[str(st_old_dir), str(st_new_dir), *st_id], [str(phone_old), str(phone_new), *phone_id]],
+            phone_store=[str(phone_store), str(om_store), str(saved_store), *store_id],
+            accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records={}, backup=hashlib.sha256(b'archive').hexdigest(),
+        )
+        with patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'run', return_value=''), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(bstate)
+        self.assertTrue(phone_store.is_dir())
+        self.assertEqual((phone_store.stat().st_dev, phone_store.stat().st_ino), store_id)
+        restored_db = (phone_store / 'db.sql').stat()
+        self.assertEqual((restored_db.st_size, restored_db.st_uid, restored_db.st_gid, restored_db.st_mode),
+                         (orig_store_stat.st_size, orig_store_stat.st_uid, orig_store_stat.st_gid, orig_store_stat.st_mode))
+        restored_inst = (inst_dir / 'pkg.bin').stat()
+        self.assertEqual((restored_inst.st_size, restored_inst.st_uid, restored_inst.st_gid, restored_inst.st_mode),
+                         (orig_inst_stat.st_size, orig_inst_stat.st_uid, orig_inst_stat.st_gid, orig_inst_stat.st_mode))
+        # The newly created om-phone/store was moved aside inside /home/ce-dev-phone, never deleted.
+        aside_dirs = [p for p in phone_old.iterdir() if p.name.startswith('.os-back-aside-store-')]
+        self.assertEqual(len(aside_dirs), 1)
+        self.assertEqual((aside_dirs[0] / 'new-db.sql').read_text(), 'fresh-om-store')
 
 
 if __name__ == '__main__':

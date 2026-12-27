@@ -319,6 +319,12 @@ def preflight(proof):
             pair[1] = saved
         elif pair[0] == '/opt/ce-hermes':
             pair[1] = saved_hermes
+    phone_store = Path('/home/ce-dev-phone/store')
+    check(not exists(Path('/home/ce-dev-phone/.os-before-phone-store')), 'Previous phone store copy already exists.')
+    if exists(phone_store):
+        check(stat.S_ISDIR(phone_store.lstat().st_mode) and phone_store.resolve() == phone_store,
+              f'Unsafe directory: {phone_store}')
+        state['phone_store'] = [str(phone_store), '/home/om-phone/store', '/home/om-phone/.os-before-phone-store']
     check(not exists(Path('/etc/tmpfiles.d/om-neighbour.conf')), 'Neighbour configuration already exists.')
     for kind, names in [('group', GROUPS), ('user', USERS)]:
         for suffix in names:
@@ -363,6 +369,7 @@ def preflight(proof):
     if 'download_mount' in state:
         check(any(u.endswith('.mount') for u in state['active']), 'Downloads mount has no active managed unit.')
     require(not errors, 'Preflight refused:\n' + '\n'.join(dict.fromkeys(errors)))
+    report_backup_exclusions(home)
     return state
 
 
@@ -467,10 +474,45 @@ def backup_excludes(home):
     }
 
 
+def backup_subtree_excludes(home):
+    return (
+        '/var/lib/ce-dev/rollback',
+        str(Path(home) / '.local/state/ce-dev/installers'),
+        '/var/lib/ce-dev/orca-update',
+        '/home/ce-dev-phone/store',
+        str(Path(home) / '.local/share/ce-browser/rollback'),
+    )
+
+
+def tar_exclude_args(home):
+    return ['--anchored', '--no-wildcards', *('--exclude=' + p.lstrip('/') for p in backup_subtree_excludes(home))]
+
+
+def dir_bytes(path):
+    total = 0
+    for root, _, files in os.walk(path, followlinks=False):
+        for name in files:
+            with contextlib.suppress(OSError):
+                info = (Path(root) / name).lstat()
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+    return total
+
+
+def report_backup_exclusions(home):
+    for p in backup_subtree_excludes(home):
+        path = Path(p)
+        if exists(path):
+            print(f'Backup skip: {p} ({dir_bytes(path) / (1024 * 1024):.1f} MiB) — comes back by renaming', flush=True)
+    if exists(Path('/home/ce-dev-phone/store')):
+        print('The phone loads its image again at the first start (about 1.2 GB)', flush=True)
+
+
 def backup(state):
     started = time.monotonic()
     excluded = backup_excludes(state['home'])
-    state['backup_excluded'] = sorted(p for p in excluded if exists(Path(p)))
+    subtrees = backup_subtree_excludes(state['home'])
+    state['backup_excluded'] = sorted(p for p in (*excluded, *subtrees) if exists(Path(p)))
     hermes_paths = ('/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes/config.yaml', '/etc/hermes/.env')
     state['hermes_backup'] = sorted(p for p in hermes_paths if exists(Path(p)))
     state['release_state'] = [p for p in RELEASE_STATE if exists(Path(p))]
@@ -481,8 +523,9 @@ def backup(state):
     roots = [key.lstrip('/') for key in sorted(names)
              if exists(Path(key)) and not any(str(p) in names for p in Path(key).parents)]
     archive = BASE / 'before.tar'
-    run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', '-cpf', archive, '-C', '/', '--', *roots)
-    run('tar', '--acls', '--xattrs', '--compare', '-f', archive, '-C', '/')
+    excl = tar_exclude_args(state['home'])
+    run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', *excl, '-cpf', archive, '-C', '/', '--', *roots)
+    run('tar', '--acls', '--xattrs', '--compare', *excl, '-f', archive, '-C', '/')
     with archive.open('rb') as stream:
         os.fsync(stream.fileno())
         state['backup'] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -574,6 +617,11 @@ def quiesce(state):
         info = path.lstat()
         require(stat.S_ISDIR(info.st_mode) and not os.path.ismount(path), f'Busy or unsafe directory: {path}')
         pair.extend([info.st_dev, info.st_ino])
+    if 'phone_store' in state and len(state['phone_store']) == 3:
+        p = Path(state['phone_store'][0])
+        info = p.lstat()
+        require(stat.S_ISDIR(info.st_mode) and not os.path.ismount(p), f'Busy or unsafe directory: {p}')
+        state['phone_store'].extend([info.st_dev, info.st_ino])
 
 
 def run_logged(log_path, *args):
@@ -684,6 +732,9 @@ def forward(state, proof):
     for a, b, *identity in state['moves']:
         if identity:
             once(state, 'move:' + a, lambda: rename(Path(a), Path(b), *identity))
+    if 'phone_store' in state and len(state['phone_store']) == 5:
+        _, om_store, saved_store, dev, ino = state['phone_store']
+        once(state, 'phone-store', lambda: rename(Path(om_store), Path(saved_store), dev, ino))
     om_settings.load(NEW / 'settings.toml', check_machine=True)
     for folder, old, new in state['branches']:
         once(state, 'branch:' + folder, lambda: branch(state, folder, old, new))
@@ -953,8 +1004,14 @@ def back_preflight(state, attempted):
                 errors.append(f'Command path occupied: {link}')
     mounted_download = (state['download_mount'][1]
                         if 'download_mount' in state and os.path.ismount(state['download_mount'][1]) else None)
-    for a, b, *ident in reversed(state['moves']):
-        if 'move:' + a not in attempted or 'back-move:' + a in done or len(ident) != 2:
+    check_moves = list(reversed(state['moves']))
+    if 'phone-store' in attempted and 'back-phone-store' not in done and len(state.get('phone_store', ())) == 5:
+        _, om_store, saved_store, dev, ino = state['phone_store']
+        check_moves.insert(0, [om_store, saved_store, dev, ino])
+    for a, b, *ident in check_moves:
+        step_name = 'phone-store' if (len(state.get('phone_store', ())) == 5 and a == state['phone_store'][1]) else 'move:' + a
+        done_name = 'back-phone-store' if step_name == 'phone-store' else 'back-move:' + a
+        if step_name not in attempted or done_name in done or len(ident) != 2:
             continue
         if b == mounted_download:
             continue  # stat() sees the mounted filesystem root while mounted; verified after unmount in back()
@@ -1067,6 +1124,9 @@ def back(state):
     for folder, old, new in reversed(state['branches']):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
+    if 'phone-store' in attempted and len(state.get('phone_store', ())) == 5:
+        _, om_store, saved_store, dev, ino = state['phone_store']
+        once(state, 'back-phone-store', lambda: rename(Path(saved_store), Path(om_store), dev, ino, aside=aside))
     for a, b, *ident in reversed(state['moves']):
         if 'move:' + a in attempted:
             once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside))

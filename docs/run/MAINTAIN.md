@@ -163,10 +163,17 @@ first. Keep every other update and configuration writer stopped until verificati
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    second command. It proves the login and sudo before retiring either original
    policy. The service stops managed services and the downloads mount, verifies the
-   post-quiesce backup (measuring its duration separately and skipping rebuildable
-   or aside-moved caches), renames the layout, installs the verified release and
-   starts services. The command returning only proves dispatch. Inspect
-   `/var/lib/os-move/steps.log` and `journalctl -u os-layout-move`.
+   post-quiesce backup (measuring its duration separately; five exact heavy subtrees
+   that come back by renaming — rollback snapshots, tool installers, Orca update
+   staging, the phone image store, and old browser rollback versions — are listed
+   with their sizes before the stop and left out of the tar copy), renames the
+   layout, moves the old phone image store aside to `/home/om-phone/.os-before-phone-store`
+   (removed only together with `/usr/local/lib/.os-before-move` and
+   `/opt/.os-before-hermes` after the rename is accepted; the phone loads its
+   pinned-digest image on first start while keeping existing Android data and ADB
+   keys), installs the verified release and starts services. The command returning
+   only proves dispatch. Inspect `/var/lib/os-move/steps.log` and
+   `journalctl -u os-layout-move`.
 4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
    previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
    its build cache moves in place to `/var/cache/om-hermes-build`, so the installer
