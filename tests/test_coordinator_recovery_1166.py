@@ -100,7 +100,13 @@ class Desk(OrcaRuns):
         assert handoff['ticket'] == words[words.index('--launch-ticket') + 1], words
         path.unlink()
         route, session = handoff['route'], handoff.get('resume_session')
-        self.provider(handle, fenced_argv(route, session))
+        if route['agent'] == 'claude' and session is None:
+            session = SESSION
+            argv = fenced_argv(route, session)
+            argv[argv.index('--resume')] = '--session-id'
+        else:
+            argv = fenced_argv(route, session)
+        self.provider(handle, argv)
         process = {key: self.processes[handle][key] for key in ('pid', 'start_ticks')}
         binding = {key: self.panes[handle][key] for key in BINDING_KEYS}
         write_receipt(self.worktree, binding, route, process=process, provider_session=session,

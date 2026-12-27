@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -84,9 +85,40 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertEqual((self.desk.closed(), len(self.created())), ([desks.PANE], 1))
         self.assertEqual(self.desk.runs[desks.RUN]['coordinator_handle'], item['handle'])
 
-    def test_current_namespace_holds_a_sleeping_coordinator_before_closing_its_tab(self):
+    def recover_current(self, *, paused=()):
+        from test_coordinator_launch import BatchA5CoordinatorLaunchRegressionTests
+
+        quota = BatchA5CoordinatorLaunchRegressionTests._healthy_quota(time.time())
+        with (patch.object(cl, '_owner_pod_config', return_value=self.pod(paused_agents=list(paused))),
+              patch.object(cl, '_read_coordinator_quota', return_value=quota)):
+            return self.recover()[1]
+
+    def test_sleeping_coordinator_uses_the_next_eligible_route_in_the_same_run(self):
+        for paused, route in (((), desks.CODEX), (('codex',), roles.COORDINATOR_DEFAULT_ROUTES[2])):
+            with self.subTest(route=route):
+                self.setUp()
+                desk = self.asleep()
+                item = self.recover_current(paused=paused)
+                self.assertFresh(item)
+                receipt = roles.read_status_file(cl.coordinator_status_path(self.worktree, item['handle']))
+                self.assertEqual((receipt['route'], receipt['objective'], receipt['run'], receipt['provider_session']),
+                                 (route, 'issue-1166', desks.RUN, desks.SESSION))
+                self.assertEqual(len(desk.sent()), 2)
+                self.assertIn('pod resume --objective issue-1166', desk.sent()[1])
+                self.assertIn('namespace hides root ownership', desk.sent()[1])
+                self.assertIn(route['model'], desk.sent()[1])
+
+    def test_no_eligible_replacement_keeps_the_sleeping_tab(self):
         self.asleep()
-        self.assertUntouched(self.recover()[1], 'coordinator_no_eligible_route')
+        item = self.recover_current(paused=('codex', 'claude'))
+        self.assertUntouched(item, 'coordinator_no_eligible_route')
+        for reason in ('namespace hides root ownership', 'codex/', 'claude/', 'pod_paused'):
+            self.assertIn(reason, item['message'])
+
+    def test_replacement_waits_for_the_old_provider_process_to_exit(self):
+        self.asleep()
+        with patch.object(roles, '_rebind_live_process', return_value={'pid': 3999, 'start_ticks': '3'}):
+            self.assertUntouched(self.recover_current(), 'coordinator_session_live_elsewhere')
 
     def test_a_sleeping_gemini_coordinator_comes_back_once_in_one_new_tab(self):
         self.asleep()

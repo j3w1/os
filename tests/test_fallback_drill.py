@@ -66,8 +66,20 @@ class FallbackDrillTests(unittest.TestCase):
         self.assertEqual(by_role['scout-fast']['first_after_simulated_outage']['reasons'], ['pod_paused'])
         self.assertEqual(by_role['scout-fast']['landing']['route'], HYDROGEN)
         standard = by_role['coordinator-standard']
-        self.assertEqual(standard['first_after_simulated_outage']['reasons'], ['route_disabled'])
+        self.assertEqual(standard['first_after_simulated_outage']['reasons'],
+                         ['route_disabled', 'coordinator_namespace_hides_root'])
         self.assertEqual(standard['landing']['route'], 'claude/claude-opus-5-6/medium')
+
+    def test_held_coordinator_shows_the_first_route_history_and_all_reasons(self):
+        self.config['paused_agents'] = ['agy-gemini']
+        self.snapshot['pools']['claude-max'] = pool(0)
+        report = self.report()
+        row = report['scenarios'][0]['roles'][0]
+        row['first_after_simulated_outage']['last_launch'] = '19:02'
+        text = drill._format_report(dict(report, history_complete=True))
+        line = next(line for line in text.splitlines() if 'coordinator-standard' in line)
+        for part in (NEON, '19:02', 'pod_paused', 'namespace hides root ownership', 'Claude unavailable'):
+            self.assertIn(part, line)
 
     def test_claude_quota_never_holds_other_providers(self):
         def workers(report):

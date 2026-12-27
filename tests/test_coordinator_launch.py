@@ -11813,6 +11813,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             with patch('sys.stderr', new_callable=io.StringIO) as errors, patch('os.execve') as execute:
                 self.assertEqual(launch.start([*OWN_TICKET, agent, neon['model'], neon['effort']]), launch.HELD)
                 self.assertIn(switch.exception.detail, errors.getvalue())
+                self.assertNotIn('No step in the reserved coordinator fallback chain', errors.getvalue())
                 execute.assert_not_called()
 
     def test_expired_codex_cache_is_refreshed_once_before_route_selection(self):
