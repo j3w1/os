@@ -929,11 +929,10 @@ def codex_folder_trust(project, worktree):
     return _codex_folder_args(folder)
 
 
-def _launch_provider_argv(row):
-    argv = provider_argv(row)
+def _lead_trust_args(row):
     if row['role'] == 'lead' and row['requested_route']['agent'] == 'codex':
-        argv += codex_folder_trust(row['project'], row['worktree'])
-    return argv
+        return codex_folder_trust(row['project'], row['worktree'])
+    return []
 
 
 def without_codex_folder_args(argv, worktree):
@@ -1579,12 +1578,14 @@ _ENDED_RUN_STATES = frozenset({'completed', 'cancelled', 'canceled', 'ended', 'f
 _ENDED_RUN_STAMPS = ('ended_at', 'endedAt', 'closed_at', 'closedAt', 'retired_at', 'retiredAt')
 
 
-def _local_role_call(adapter, *words, write=False, guard=None):
+def _local_role_call(adapter, *words, write=False, guard=None, launch=None):
     from ce_hermes_broker import Refusal as BrokerRefusal
     from ce_peer import Refusal as PeerRefusal
 
     timeout = 30 if write and not guard else 5
     with guard() if guard else contextlib.nullcontext():
+        if launch is not None:
+            words = _role_create_words(launch, words)
         try:
             reply = adapter.orca(*words, '--environment', 'local', write=write, timeout=timeout)
         except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired, BrokerRefusal, PeerRefusal):
@@ -2283,7 +2284,7 @@ def _reopened_provider(pane, *, role, allow_missing_scope=False, allow_unfenced=
 
 def _rebind_invocation(role, agent, argv, *, worktree=None):
     """Consume only known option forms for fenced standing-role launches."""
-    if role == 'lead' and agent == 'codex':
+    if role in ('lead', 'coordinator') and agent == 'codex':
         argv = without_codex_folder_args(argv, worktree)
     variants = _accepted_role_mcp_flags(role, agent)
     if agent == 'claude':
@@ -5965,7 +5966,7 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
             env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
             for name in (*projection['remove_env'], 'CE_DEV_OWNER_SESSION'):
                 env.pop(name, None)
-            argv = _launch_provider_argv(draft)
+            argv = provider_argv(draft)
             if route['agent'] == 'codex':
                 from ce_coordinator_launch import Refused, codex_runtime_paths
 
@@ -6054,6 +6055,7 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
         updated = records.change_locked(role, project, adopt)
     print(f'{role}/{project}: adopted this tab (owner sudo).', flush=True)
     if argv is not None:
+        argv += _lead_trust_args(draft)
         _exec_adopted_role(argv, env)
     return updated
 
@@ -7443,7 +7445,7 @@ def _launch_first_role(role, project, records, adapter, draft, words, *, existin
         return False
 
     try:
-        created = adapter.orca(*words, write=True)
+        created = adapter.orca(*_role_create_words(draft, words), write=True)
     except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired):
         created = {}
     runtime = _reply_runtime(created)
@@ -7579,7 +7581,7 @@ def _launch_first_card_role(attempt, adapter, draft, words):
             attempt.change(lambda row: row['pending'].update(run_dispatched=True), locked=True)
             yield
 
-    created = _local_role_call(adapter, *words, write=True, guard=create_guard)
+    created = _local_role_call(adapter, *words, write=True, guard=create_guard, launch=draft)
     if created.get('ok') is False and created.get('outage') is False and created.get('code') == 'invalid_argument':
         attempt.change(lambda row: row.update(pending=None))
         raise RoleProblem('held', 'role_create_refused', 'Orca refused to create the first role pane.')
@@ -7762,7 +7764,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         checked = None if guard else check_creation()
         if not guard:
             create_sent(False)
-        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None)
+        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None, launch=draft)
     except RoleProblem:
         if exit_proof is None or absent_exit is not None:
             attempt.change(lambda current: current.update(pending=None))
@@ -7901,17 +7903,29 @@ def _role_launch_spec(action, role, existing, place, route, *, retained_session=
                   and admitted_route(existing)['agent'] == route['agent'] else None) or str(uuid.uuid4()))
     draft = _role_launch_record(action, existing, place, route, session_id, uuid.uuid4().hex)
     return draft, ('terminal', 'create', '--worktree', 'path:' + place['worktree'],
-                   '--title', launch_title(draft), '--command', _role_launch_command(draft))
+                   '--title', launch_title(draft), '--command', _role_launch_command(draft, prepare=True))
 
 
-def _role_launch_command(draft, *, environment=None, remove_env=()):
+def _role_create_words(draft, words):
+    # A switch may spend minutes waiting for the previous provider to exit.
+    # Only grant trust after the last creation guard, immediately before dispatch.
+    trust = _lead_trust_args(draft)
+    if not trust:
+        return words
+    return (*words[:-1], words[-1] + ' ' + shlex.join(trust))
+
+
+def _role_launch_command(draft, *, environment=None, remove_env=(), prepare=False):
     projection = provider_launch_projection(draft)
     env = {**(environment or {}), **role_browser_env(draft['role'])}
     if projection['route']['agent'] == 'codex' and draft.get('status_nonce'):
         env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
     env_prefix = ['/usr/bin/env', *(arg for key in (*projection['remove_env'], *remove_env) for arg in ('-u', key)),
                   *(key + '=' + value for key, value in env.items())]
-    return shlex.join([*env_prefix, *_launch_provider_argv(draft)])
+    argv = provider_argv(draft)
+    if not prepare:
+        argv += _lead_trust_args(draft)
+    return shlex.join([*env_prefix, *argv])
 
 
 def _role_launch_record(action, existing, place, route, session_id, nonce):

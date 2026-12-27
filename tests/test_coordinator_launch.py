@@ -251,6 +251,25 @@ class CodexFolderTrustTests(unittest.TestCase):
         self.assertIn(self.exe, command)
         self.assertFalse(self.grants(command))
 
+    def test_lead_dispatch_checks_the_final_creation_guard(self):
+        roles = self.roles
+        place = roles.placement('lead', 'os')
+        adapter = Mock()
+
+        @contextlib.contextmanager
+        def guard():
+            self.runtime.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+            yield
+
+        with patch.object(roles, 'agent_executable', return_value=self.exe):
+            draft, words = roles._role_launch_spec('start', 'lead', None, place, self.route)
+            for barrier, expected in ((None, [{str(self.lead): {'trust_level': 'trusted'}}]), (guard, [])):
+                roles._local_role_call(adapter, *words, write=True, guard=barrier, launch=draft)
+                args = adapter.orca.call_args.args
+                command = shlex.split(args[args.index('--command') + 1])
+                self.assertEqual(self.grants(command), expected)
+                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+
 
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):

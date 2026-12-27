@@ -438,7 +438,10 @@ def allowed_argv(argv, *, worktree=None):
     agent = pathlib.Path(argv[0]).name
     if agent == 'codex':
         from ce_roles_thin import without_codex_folder_args
-        argv = without_codex_folder_args(argv, worktree)
+        base = without_codex_folder_args(argv, worktree)
+        if base != argv and tuple(base[-len(CODEX_NO_MCP_FLAGS):]) != CODEX_NO_MCP_FLAGS:
+            return False
+        argv = base
     flag_count = len(CODEX_NO_MCP_FLAGS)
     if agent == 'codex' and argv[1:2] == ['resume']:
         if len(argv) not in (9, 9 + flag_count) or not UUID.fullmatch(argv[2]):
@@ -16368,9 +16371,6 @@ def start(args):
             )
             if handoff is None:
                 raise Refused(fail_code)
-            if agent == 'codex':
-                from ce_roles_thin import codex_folder_trust
-                argv += codex_folder_trust(coord_project, worktree)
             if handoff.get('resume_session'):
                 session = handoff['resume_session']
                 if agent == 'claude':
@@ -16414,6 +16414,10 @@ def start(args):
                     _prove_isolated_agy_launch(
                         executable, agy_seat['agent_name'], agy_seat['settings_json'], worktree, env=env,
                     )
+                if agent == 'codex':
+                    # Receipt publication and the title update can outlive a settings change.
+                    from ce_roles_thin import codex_folder_trust
+                    argv += codex_folder_trust(coord_project, worktree)
                 os.execve(executable, argv, env)
             except BaseException:
                 if receipt is not None:
