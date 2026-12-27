@@ -9,7 +9,8 @@ depends on what the release is:
   * an unpacked release archive (ce-edge, a bootstrap copy), which needs no Git: every
     file and symlink in the tree must be listed, apart from SHA256SUMS itself and the
     __pycache__ folders Python writes when the kit runs from it, which are never
-    installed. ce-edge deliberately has no Git, so this mode must not depend on it.
+    installed. Cut lists only regular files and checks the root rules link separately.
+    ce-edge deliberately has no Git, so this mode must not depend on it.
 
 A checkout whose Git cannot be run is a FAIL, not an archive: its .git folder would
 otherwise be judged as unexpected release content, or its tracked set go unchecked.
@@ -23,9 +24,20 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'SHA256SUMS'
+LINK_HASH = hashlib.sha256(b'symlink\0AGENTS.md').hexdigest()
+
+
+def rules_link(path):
+    try:
+        return path == ROOT / 'CLAUDE.md' and os.readlink(path) == 'AGENTS.md'
+    except OSError:
+        return False
 
 
 def main() -> int:
+    if MANIFEST.is_symlink() or (ROOT / '.git').is_symlink():
+        print('FAIL release manifest: SHA256SUMS and .git must not be symlinks.')
+        return 1
     if not MANIFEST.is_file():
         print('FAIL release manifest: SHA256SUMS is missing. Maintainers: python3 tools/make-manifest.py after the tests pass.')
         return 1
@@ -41,17 +53,24 @@ def main() -> int:
             errors.append('line ' + str(n) + ' of SHA256SUMS (malformed)')
             continue
         name = pathlib.PurePosixPath(rel)
-        if name.is_absolute() or '..' in name.parts:
+        if name.is_absolute() or '..' in name.parts or name.as_posix() != rel or rel in listed:
             errors.append(rel + ' (unsafe path)')
             continue
         listed.add(rel)
         path = ROOT / name
         try:
-            ok = not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+            if any((ROOT / p).is_symlink() for p in reversed(name.parents)):
+                ok = False
+            elif rel == 'CLAUDE.md' and digest == LINK_HASH:
+                ok = rules_link(path)
+            else:
+                ok = not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
         except OSError:
             ok = False
         if not ok:
             errors.append(rel)
+    if 'CLAUDE.md' in listed and (ROOT / 'CLAUDE.md').is_symlink() and 'AGENTS.md' not in listed:
+        errors.append('AGENTS.md (missing link target)')
     if errors:
         say('FAIL release manifest: these files do not match SHA256SUMS: ' + ', '.join(errors))
         return 1
@@ -60,6 +79,13 @@ def main() -> int:
         say('FAIL release manifest: ' + detail)
         return 1
     if mode == 'archive':
+        # Cut omits the link from its regular-file manifest. Require the link
+        # itself in that case, even if the directory walk would find nothing.
+        if {'VERSION', 'RELEASE.json'} <= listed and 'CLAUDE.md' not in listed:
+            if 'AGENTS.md' not in listed or not rules_link(ROOT / 'CLAUDE.md'):
+                say('FAIL release manifest: expected CLAUDE.md -> AGENTS.md in the release archive.')
+                return 1
+            listed.add('CLAUDE.md')
         extra = unlisted_files(listed)
         if extra:
             say('FAIL release manifest: the unpacked release holds files SHA256SUMS does not list: '
@@ -167,10 +193,10 @@ def unlisted_files(listed):
         dirnames[:] = [d for d in dirnames if not (d == '__pycache__' and bytecode_cache(here / d, listed))]
         for name in dirnames + filenames:
             path = here / name
-            if path.is_dir() and not path.is_symlink():
+            if not path.is_symlink() and path.is_dir():
                 continue
             rel = path.relative_to(ROOT).as_posix()
-            if rel != 'SHA256SUMS' and (rel not in listed or path.is_symlink()):
+            if rel != 'SHA256SUMS' and (rel not in listed or (path.is_symlink() and not rules_link(path))):
                 extra.append(rel)
     return sorted(extra)
 

@@ -1,4 +1,4 @@
-"""Exact single-symlink exception for root CLAUDE.md -> AGENTS.md in unpacking/secrets and commit-credit rules (#6)."""
+"""The single root rules link in checkouts, releases and installs, and commit credits."""
 import support  # noqa: F401  (first: pins the test environment and sys.path)
 from support import ROOT, git, git_repo, tool
 
@@ -52,15 +52,36 @@ class ClaudeLinkTests(unittest.TestCase):
             result = script.main()
         self.assertEqual(result, expected, output.getvalue())
 
-    def test_root_link_round_trip(self):
+    def test_repository_has_the_manifested_link(self):
         self.assertEqual(os.readlink(ROOT / 'CLAUDE.md'), 'AGENTS.md')
+        if (ROOT / 'RELEASE.json').is_file():
+            self.assertFalse(any(line.endswith('  CLAUDE.md') for line in (ROOT / 'SHA256SUMS').read_text().splitlines()))
+        else:
+            self.assertIn(LINK_HASH + '  CLAUDE.md', (ROOT / 'SHA256SUMS').read_text().splitlines())
+
+    def test_root_link_round_trip(self):
         repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
         self.manifest(repo, 'make-manifest', 0)
         sums = repo / 'SHA256SUMS'
         self.assertIn(LINK_HASH + '  CLAUDE.md', sums.read_text().splitlines())
         self.manifest(repo, 'verify-release', 0)
+        git(repo, 'add', 'SHA256SUMS')
+        git(repo, 'commit', '-qm', 'record manifest')
+        tree = repo.parent / 'tree'
+        pt.materialize(repo, git(repo, 'rev-parse', 'HEAD').stdout.strip(), tree, as_root=False)
+        self.manifest(tree, 'verify-release', 0)
         sums.write_text(sums.read_text().replace(LINK_HASH, hashlib.sha256(b'rules\n').hexdigest()))
         self.manifest(repo, 'verify-release', 1)
+
+    def test_link_line_must_be_unique_and_canonical(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.manifest(repo, 'make-manifest', 0)
+        sums = repo / 'SHA256SUMS'
+        original = sums.read_text()
+        for alias in ('CLAUDE.md', './CLAUDE.md', 'CLAUDE.md/'):
+            with self.subTest(alias=alias):
+                sums.write_text(original + LINK_HASH + '  ' + alias + '\n')
+                self.manifest(repo, 'verify-release', 1)
 
     def assert_refused_link(self, rel, target):
         repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=(rel, target))
@@ -129,9 +150,15 @@ class ClaudeLinkTests(unittest.TestCase):
     def test_cut_archive_reaches_the_protected_reader_and_its_own_verifier(self):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         archive, tree = tmp / 'os-0.6.631.tar.gz', tmp / 'tree'
-        commit = git(ROOT, 'rev-parse', 'HEAD').stdout.strip()
+        repo = ROOT
+        if not (repo / '.git').exists():
+            # Tests shipped in an archive have no commit history to build from.
+            repo = self.make_repo({'AGENTS.md': (ROOT / 'AGENTS.md').read_text(),
+                                   'tools/verify-release.py': (ROOT / 'tools/verify-release.py').read_text()},
+                                  symlink=('CLAUDE.md', 'AGENTS.md'))
+        commit = git(repo, 'rev-parse', 'HEAD').stdout.strip()
         builder = tool('build-release')
-        built = builder.build_archive(ROOT, commit, '0.6.631', archive)
+        built = builder.build_archive(repo, commit, '0.6.631', archive)
         builder.verify_archive(archive, expected_commit=commit)
         pt.unpack_archive(archive, tree, 'os-0.6.631')
         self.assertEqual(pt.verify_manifest_tree(tree)[0], built['files'])
@@ -164,6 +191,12 @@ class ClaudeLinkTests(unittest.TestCase):
         tree = self.cut_tree()
         (tree / 'CLAUDE.md').unlink()
         (tree / 'CLAUDE.md').symlink_to('./AGENTS.md')
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_unlisted_link_requires_cut_metadata(self):
+        tree = self.cut_tree()
+        (tree / 'RELEASE.json').unlink()
+        tool('build-release')._write_sha256sums(tree)
         self.manifest(tree, 'verify-release', 1)
 
     def test_unpack_and_install_with_and_without_link(self):
