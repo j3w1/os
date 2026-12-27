@@ -8901,7 +8901,7 @@ def _prove_isolated_agy_launch(executable, seat, worktree, *, env,
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         if isinstance(exc, subprocess.TimeoutExpired):
             c.note_unanswered('agy check')
         raise Refused(
@@ -8927,7 +8927,7 @@ def _prove_isolated_agy_launch(executable, seat, worktree, *, env,
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         if isinstance(exc, subprocess.TimeoutExpired):
             c.note_unanswered('agy check')
         raise Refused(
