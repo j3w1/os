@@ -95,6 +95,30 @@ jobs:
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
           sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
+      - name: Repeat dashboard restore and Usage behavior on Chromium
+        if: ${{ matrix.part == 6 }}
+        env:
+          CE_BROWSER_ENGINE_REQUIRED: '1'
+          CE_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys
+
+          tests = (
+              'test_om_ui.DashboardChromiumTests.test_dashboard_keeps_private_answers_bound_to_the_current_session',
+              'test_browser_ui_usage.UsageChromiumTests.test_usage_behavior_pools_escaping_and_refresh',
+          )
+          for attempt in range(1, 6):
+              print(f'Chromium repetition {attempt} of 5', flush=True)
+              report = pathlib.Path(os.environ['RUNNER_TEMP']) / f'ui-repeat-{attempt}.json'
+              subprocess.run([
+                  sys.executable, 'tools/run-tests.py', '--jobs', '1',
+                  '--only', ','.join(tests), '--timings-out', str(report),
+              ], check=True)
+              result = json.loads(report.read_text())
+              if not result['ok'] or result['skipped_tests'] or sorted(result['started_tests']) != sorted(tests):
+                  raise SystemExit(f'Repetition did not pass both tests: {result}')
+          PY
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
