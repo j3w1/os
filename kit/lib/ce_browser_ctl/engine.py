@@ -204,7 +204,7 @@ class Engine:
         self._wake = asyncio.Event()
 
     def argv(self) -> list:
-        return [str(self.config.node), str(self.config.engine), '--modules', str(self.config.engine_modules)]
+        return [str(self.config.node), str(self.config.engine), '--modules', str(self.config.engine_modules), '--verbose']
 
     def init_params(self) -> dict:
         state = self.config.state

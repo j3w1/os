@@ -158,7 +158,7 @@ RENOVATION_ROUTES = {
     '/renovation/kit': 'renovation/kit-date.html',
     AGENTS_ROUTE: AGENTS_PAGE,
     '/previews': PREVIEWS_PAGE,
-    '/usage': USAGE_PAGE,
+    '/usage-old': USAGE_PAGE,
     '/releases': RELEASES_PAGE,
     '/steps': STEPS_PAGE,
     **SYSTEM_ROUTES,
