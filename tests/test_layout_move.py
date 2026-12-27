@@ -197,7 +197,7 @@ class MoveTests(unittest.TestCase):
         pid = os.getpid()
         started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
         points = ['backup', 'access', 'login', 'stop', 'group:old', 'user:old', 'move:' + str(original),
-                  'branch:folder', 'edit:settings', 'files', 'install', 'compatibility', 'enable', 'start']
+                  'branch:folder', 'edit:settings', 'files', 'mount', 'install', 'compatibility', 'enable', 'start']
         for point in points:
             for phase in ('pending', 'done'):
                 for resume in (True, False):
@@ -206,11 +206,23 @@ class MoveTests(unittest.TestCase):
                                      done=[], moves=[[str(original), str(target), info.st_dev, info.st_ino]],
                                      accounts=[['group', 'old', 'new', 2], ['user', 'old', 'new', 3]],
                                      branches=[['folder', 'old', 'new']], edits=['settings'], records={},
-                                     active=[], enabled=[], targets=[], units=[], access=[], home=str(self.root))
+                                     active=['old.mount'], enabled=[], targets=[], units=[['old.mount', 'new.mount']],
+                                     access=[], home=str(self.root), download_mount=['old', 'new'])
                         actions = {key: Mock() for key in (
                             'backup', 'access', 'quiesce', 'account_move', 'branch', 'edit', 'prepare_files',
                             'install', 'compatibility', 'control', 'check_access', 'run', 'restore')}
                         stack.enter_context(patch.multiple(m, **actions))
+                        mounts = {'old'}
+                        def control(action, units):
+                            for unit in units:
+                                name = unit.removesuffix('.mount')
+                                if action == 'stop':
+                                    mounts.discard(name)
+                                if action == 'start':
+                                    mounts.add(name)
+                        actions['control'].side_effect = control
+                        actions['quiesce'].side_effect = lambda _: mounts.discard('old')
+                        stack.enter_context(patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__))
                         stack.enter_context(patch.object(m, 'records', return_value={}))
                         stack.enter_context(patch.object(m.om_settings, 'load'))
                         stack.enter_context(patch.object(m, 'OLD', self.root / 'unused'))
@@ -239,6 +251,7 @@ class MoveTests(unittest.TestCase):
                             self.assertEqual((target / 'proof').read_bytes(), b'keep')
                             actions['install'].assert_called_once()
                         m.back(state)
+                        self.assertEqual(mounts, {'old'})
                         self.assertFalse(target.exists())
                         self.assertEqual((original / 'proof').read_bytes(), b'keep')
 
@@ -249,6 +262,14 @@ class MoveTests(unittest.TestCase):
             m.forward(state, {})
             stop.assert_not_called()
             self.assertEqual(state['done'], ['backup', 'access'])
+
+    def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
+        m = self.move
+        self.assertIn(('ce-hermes.slice', 'om-hermes.slice'), list(m.unit_pairs(str(self.root))))
+        with patch.object(m, 'control') as control, patch.object(m.os.path, 'ismount', return_value=True):
+            with self.assertRaisesRegex(ValueError, 'did not unmount'):
+                m.quiesce(dict(active=['old.mount'], download_mount=['old', 'new']))
+            control.assert_called_once_with('stop', ['old.mount'])
 
 
 if __name__ == '__main__':

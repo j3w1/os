@@ -213,7 +213,7 @@ def unit_pairs(home):
     templates = TREE / 'kit/templates'
     names = {p.name for p in templates.glob('om-*') if p.suffix in
              ('.service', '.socket', '.timer', '.path', '.slice')}
-    names.update(('om-workloads.slice', 'om.slice'))
+    names.update(('om-workloads.slice', 'om-hermes.slice', 'om.slice'))
     for name in sorted(names):
         if name == 'om.slice':
             old = 'ce.slice'
@@ -240,68 +240,86 @@ def preflight(proof):
                  moves=[], accounts=[], access=[], units=[], active=[], enabled=[], edits=[])
     state['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text()
     state['login_after'] = 0
-    state['original_login'] = fresh_login(state)
-    run(BIN, 'host', 'update', 'integrity')
-    require(run('systemctl', 'show', '-p', 'ActiveState', '--value', 'orca-serve.service',
+    errors = []
+    def check(ok, reason):
+        if not ok:
+            errors.append(reason)
+    def inspect(action):
+        try:
+            return action()
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            errors.append(str(exc))
+    state['original_login'] = inspect(lambda: fresh_login(state))
+    inspect(lambda: run(BIN, 'host', 'update', 'integrity'))
+    check(run('systemctl', 'show', '-p', 'ActiveState', '--value', 'orca-serve.service',
                 read=True).strip() == 'inactive', 'Finish the approved Orca shutdown first.')
     for old, new in paths(home):
-        require(not exists(new), f'Target exists: {new}')
+        check(not exists(new), f'Target exists: {new}')
         if exists(old):
-            require(stat.S_ISDIR(old.lstat().st_mode), f'Expected a real directory: {old}')
-            require(old.resolve() == old, f'Unsafe directory: {old}')
+            check(stat.S_ISDIR(old.lstat().st_mode), f'Expected a real directory: {old}')
+            check(old.resolve() == old, f'Unsafe directory: {old}')
+            if os.path.ismount(old):
+                check(old == Path(home) / 'Downloads/ce-browser', f'Unexpected mount: {old}')
+                state['download_mount'] = [str(old), str(new)]
             state['moves'].append([str(old), str(new)])
     for name in ('/var/lib/ce-dev', '/usr/local/lib/ce-dev'):
-        require([name, str(Path(name).with_name('om'))] in state['moves'], f'Missing installation: {name}')
+        check([name, str(Path(name).with_name('om'))] in state['moves'], f'Missing installation: {name}')
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
-    require(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
+    check(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
             int(previous['version'].split('.')[-1]) >= 632, 'Unrecognized starting release.')
     state['previous'] = previous['source_commit']
-    require(not exists(Path('/var/lib/ce-dev/access-transaction/lock')) or
+    check(not exists(Path('/var/lib/ce-dev/access-transaction/lock')) or
             json.loads(Path('/var/lib/ce-dev/access-transaction/transaction.json').read_bytes())['state'] != 'ARMED',
             'Complete the pending SSH transaction first.')
     # Source promotion replaces the destination directory. Keep the entire previous
     # installed release on the original disk for reversal, outside the new tree.
     saved = '/usr/local/lib/.os-before-move'
-    require(not exists(Path(saved)), 'Previous installed copy already exists.')
+    check(not exists(Path(saved)), 'Previous installed copy already exists.')
     for pair in state['moves']:
         if pair[0] == '/usr/local/lib/ce-dev':
             pair[1] = saved
-    require(not exists(Path('/etc/tmpfiles.d/om-neighbour.conf')), 'Neighbour configuration already exists.')
+    check(not exists(Path('/etc/tmpfiles.d/om-neighbour.conf')), 'Neighbour configuration already exists.')
     for kind, names in [('group', GROUPS), ('user', USERS)]:
         for suffix in names:
             old = 'ce-' + suffix
             new = mapped(old)
-            require(account(kind, new) is None, f'Target {kind} exists: {new}')
+            check(account(kind, new) is None, f'Target {kind} exists: {new}')
             number = account(kind, old)
             if number is not None:
                 state['accounts'].append([kind, old, new, number])
     for name in ACCESS:
         old = Path(name)
         new = old.with_name(re.sub('ce-dev(box)?|ce-', lambda m: 'om-' if m[0]=='ce-' else 'om', old.name))
-        require(not exists(new), f'Target exists: {new}')
+        check(not exists(new), f'Target exists: {new}')
         if exists(old):
-            require(om_kit._owned(old, False) and str(new) not in [p[1] for p in state['access']],
+            check(om_kit._owned(old, False) and str(new) not in [p[1] for p in state['access']],
                     'Unsafe or ambiguous login policy.')
             state['access'].append([name, str(new)])
-    require(any('sshd_config.d' in a for a, b in state['access']) and
+    check(any('sshd_config.d' in a for a, b in state['access']) and
             any(a.endswith('-owner') for a, b in state['access']), 'Missing managed SSH or sudo policy.')
-    require(om_kit._owned(SSH, False) and SSH.read_text().splitlines().count('Include /etc/ssh/sshd_config.d/*.conf') == 1,
+    check(om_kit._owned(SSH, False) and SSH.read_text().splitlines().count('Include /etc/ssh/sshd_config.d/*.conf') == 1,
             'Unexpected SSH include. Review before moving.')
     taken = set(run('systemctl', 'list-unit-files', '--no-legend', '--no-pager', read=True).split())
     taken.update(run('systemctl', 'list-units', '--all', '--no-legend', '--no-pager', read=True).split())
     for old, new in unit_pairs(home):
-        require(not exists(UNITS / new), f'Target unit exists: {new}')
-        require(new not in taken, f'Target unit is already loaded: {new}')
+        check(not exists(UNITS / new), f'Target unit exists: {new}')
+        check(new not in taken, f'Target unit is already loaded: {new}')
         if exists(UNITS / old):
-            require(om_kit._owned(UNITS / old, False), 'Unexpected unit type: ' + old)
+            check(om_kit._owned(UNITS / old, False), 'Unexpected unit type: ' + old)
             state['units'].append([old, new])
     for file in UNITS.glob('ce-*'):
-        require(file.name.removesuffix('.d') in dict(state['units']), f'Unrecognized old unit: {file.name}')
-    require(BIN.is_symlink() and BIN.resolve(strict=True) == Path('/usr/local/lib/ce-dev/bin/omctl'),
+        check(file.name.removesuffix('.d') in dict(state['units']), f'Unrecognized old unit: {file.name}')
+    check(BIN.is_symlink() and BIN.resolve() == Path('/usr/local/lib/ce-dev/bin/omctl'),
             'Unrecognized installed command.')
-    state['entry'] = os.readlink(BIN)
+    if BIN.is_symlink():
+        state['entry'] = os.readlink(BIN)
     if LINK.is_symlink() and LINK.resolve().is_relative_to('/usr/local/lib/ce-dev'):
         state['alias'] = os.readlink(LINK)
+    inspect(lambda: plan_files(state, check))
+    inspect(lambda: role_plan(state))
+    if 'download_mount' in state:
+        check(any(u.endswith('.mount') for u in state['active']), 'Downloads mount has no active managed unit.')
+    require(not errors, 'Preflight refused:\n' + '\n'.join(dict.fromkeys(errors)))
     return state
 
 
@@ -317,7 +335,7 @@ def managed_name(text):
     return re.sub(r'(?<=[/.-])ce-(?!edge\b|china\b)', 'om-', text)
 
 
-def plan_files(state):
+def plan_files(state, check):
     home = Path(state['home'])
     ledger = Path('/var/lib/ce-dev/install-files.json')
     require(om_kit._owned(ledger, False), 'Missing managed-file inventory.')
@@ -331,12 +349,12 @@ def plan_files(state):
                 any(path.is_relative_to(p) for p in (Path('/etc'), Path('/usr/local'), home, Path('/home/ce-hermes'))),
                 'Unexpected managed path. Review the inventory before moving.')
         if exists(path):
-            require(path.is_file() and not path.is_symlink() and path.resolve() == path and
+            check(path.is_file() and not path.is_symlink() and path.resolve() == path and
                     hashlib.sha256(path.read_bytes()).hexdigest() == digest, f'Managed file drift: {key}')
             paths.add(path)
         dest = Path(managed_name(key))
         if dest != path:
-            require(not exists(dest) and dest not in targets, f'Target exists: {dest}')
+            check(not exists(dest) and dest not in targets, f'Target exists: {dest}')
             targets.add(dest)
     for old, new in state['units']:
         paths.add(UNITS / old)
@@ -348,18 +366,18 @@ def plan_files(state):
         import om_browser_download_cap as cap
         for dest in [cap.UDEV_RULE_PATH, *cap.DROPIN_PATHS]:
             original = Path(str(dest).replace('om-', 'ce-'))
-            require(om_kit._owned(original, False) and not exists(dest), 'Unexpected download mount policy.')
+            check(om_kit._owned(original, False) and not exists(dest), 'Unexpected download mount policy.')
             paths.add(original)
             targets.add(dest)
     state['originals'] = sorted(map(str, paths))
     state['targets'] = sorted(map(str, targets))
     state['ledger'] = {managed_name(k): v for k, v in files.items()}
-    require(len(files) == len(state['ledger']), 'Two managed paths would merge.')
+    check(len(files) == len(state['ledger']), 'Two managed paths would merge.')
     for old, new in state['units']:
         if '@.' in old:
             continue
         active = run('systemctl', 'show', '-p', 'ActiveState', '--value', old, read=True).strip()
-        require(active in ('active', 'inactive'), f'Unit is not settled: {old}')
+        check(active in ('active', 'inactive'), f'Unit is not settled: {old}')
         if active == 'active':
             state['active'].append(old)
         if run('systemctl', 'show', '-p', 'UnitFileState', '--value', old, read=True).strip() == 'enabled':
@@ -438,6 +456,8 @@ def control(action, units):
 
 def quiesce(state):
     control('stop', state['active'])
+    if 'download_mount' in state:
+        require(not os.path.ismount(state['download_mount'][0]), 'Downloads did not unmount.')
     control('disable', state['enabled'])
     state['records'] = records(state['home'], Path('/var/lib/ce-dev'))
     for pair in state['moves']:
@@ -538,6 +558,9 @@ def forward(state, proof):
         once(state, 'edit:' + source, lambda: edit(state, source))
     once(state, 'files', lambda: prepare_files(state))
     require(state['approved'] == today(), 'Renew owner approval before installing.')
+    if 'download_mount' in state:
+        once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
+        require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
     once(state, 'install', lambda: install(proof))
     once(state, 'compatibility', compatibility)
     require(records(state['home'], DATA) == state['records'], 'Saved record count or content changed.')
@@ -651,6 +674,9 @@ def back(state):
         if exists(active):
             checked_dir(active)
             active.rename(active.with_name('.os-return-' + str(time.time_ns())))
+    if 'mount' in attempted:
+        control('stop', [u for u in dict(state['units']).values() if u.endswith('.mount')])
+        require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
     if 'compatibility' in attempted:
         for link, target in ((OLD / 'neighbour.json', NEW / 'neighbour.json'),
                              (Path('/run/ce-secrets'), Path('/run/om-secrets'))):
@@ -685,6 +711,8 @@ def back(state):
     if 'stop' in attempted:
         control('enable', state['enabled'])
         control('start', state['active'])
+        if 'download_mount' in state:
+            require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')
     save(state, 'back', 'done')
     # Keep a distinct record and backup for each attempt, including a second forward run.
     suffix = str(time.time_ns())
@@ -717,8 +745,6 @@ def main():
         else:
             require(not (args.back or args.prove_access or args.resume), 'No move in progress.')
             state = preflight(proof)
-            plan_files(state)
-            role_plan(state)
         if args.back:
             back(state)
             return
@@ -748,4 +774,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
