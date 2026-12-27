@@ -573,7 +573,8 @@ def orca_sync(repo):
         return 'Orca: '+ORCA_OWED+' is owed ('+_clean(exc,lines=1,limit=160)+').'
     path=str(root_of(repo))
     if path in plan.get('added',[]):
-        return 'Orca: added '+path+'.'
+        notice = plan.get('claude_notices', {}).get(path)
+        return 'Orca: added '+path+'.'+(' '+notice if notice else '')
     return 'Orca: already lists '+path+'.' if path not in plan.get('add',[]) else 'Orca: '+ORCA_OWED+' is owed.'
 
 

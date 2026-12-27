@@ -311,13 +311,31 @@ class RouteTests(tbu.Harness):
                 self.assertEqual(status, 200)
         self.assertTrue({'/', '/browser', '/phone'} <= (set(server.MAIN_ROUTES) | set(server.RENOVATION_ROUTES)))
 
+class WorkboardTimeoutTests(unittest.TestCase):
+    def test_workboard_timeout_reports_both_output_streams_and_last_step(self):
+        timeout = subprocess.TimeoutExpired(
+            'node', 180, output=b'fixture stdout\n', stderr=b'fixture stderr\n411x793 /previews: popup ready\n',
+        )
+        proof = ChromiumProofTests('test_workboard_tabs_match_one_snapshot_on_all_routes')
+        with patch(__name__ + '.chromium_reason', return_value=(ROOT, None)), \
+                patch('subprocess.run', side_effect=timeout):
+            with self.assertRaisesRegex(AssertionError, r'(?s)180.*fixture stdout.*fixture stderr.*411x793 /previews: popup ready'):
+                proof.test_workboard_tabs_match_one_snapshot_on_all_routes()
+
+
 @unittest.skipUnless(chromium_reason()[0] is not None, chromium_reason()[1] or '')
 class ChromiumProofTests(unittest.TestCase):
     def test_workboard_tabs_match_one_snapshot_on_all_routes(self):
         modules_dir, _ = chromium_reason()
         env = dict(os.environ, MODULES=str(modules_dir), CE_UI_V3_FIXTURE_MODE='test')
-        proc = subprocess.run(['node', 'tests/ui/tooltip-runtime.mjs', 'workboard-tabs'],
-                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+        try:
+            proc = subprocess.run(['node', 'tests/ui/tooltip-runtime.mjs', 'workboard-tabs'],
+                                  cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+        except subprocess.TimeoutExpired as error:
+            # TimeoutExpired carries bytes even with text=True.
+            stdout = (error.stdout or b'').decode(errors='replace')
+            stderr = (error.stderr or b'').decode(errors='replace')
+            self.fail(f'Workboard tabs timed out after {error.timeout}s\nstdout:\n{stdout}\nstderr:\n{stderr}')
         self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-3000:])
 
     def test_the_offline_proof_checks_top_bar_height(self):

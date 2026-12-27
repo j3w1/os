@@ -3383,8 +3383,9 @@ def _user_manager_scope(uid):
 
 
 _PHONE_CONTAINER_CGROUP_PREFIX = '/system.slice/ce-dev-phone.service/'
-_PHONE_CGROUP_MAX_BYTES = 1024
-_PHONE_STATUS_MAX_BYTES = 16384
+_MACHINE_SCOPE = re.compile(r'/machine\.slice/machine-(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})+\.scope(?:/|$)')
+_CONTAINER_CGROUP_MAX_BYTES = 1024
+_CONTAINER_STATUS_MAX_BYTES = 16384
 
 
 def _read_bounded_proc_text(path: pathlib.Path, limit: int, *, strict_ascii: bool = True) -> str:
@@ -3395,17 +3396,14 @@ def _read_bounded_proc_text(path: pathlib.Path, limit: int, *, strict_ascii: boo
     return raw.decode('ascii') if strict_ascii else raw.decode('utf-8', 'replace')
 
 
-def _parse_phone_container_cgroup(raw: str) -> str | None:
+def _parse_container_cgroup(raw: str) -> str | None:
     lines = raw.splitlines()
     if len(lines) != 1 or not lines[0].startswith('0::'):
         return None
     cg = lines[0][3:]
-    if not cg.startswith(_PHONE_CONTAINER_CGROUP_PREFIX):
+    if not cg.startswith(_PHONE_CONTAINER_CGROUP_PREFIX) and not _MACHINE_SCOPE.match(cg):
         return None
-    tail = cg[len(_PHONE_CONTAINER_CGROUP_PREFIX):]
-    if not tail:
-        return None
-    parts = tail.split('/')
+    parts = cg.split('/')[1:]
     if any(not part or part in ('.', '..') or any(ord(ch) < 33 or ord(ch) >= 127 for ch in part) for part in parts):
         return None
     return cg
@@ -3436,7 +3434,7 @@ def _stat_identity(path: pathlib.Path, pid: int, *, allow_exiting: bool = False)
 
 
 def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bool = False) -> bool:
-    """True only when kernel cgroup and PID-namespace proofs place this exact process in ce-dev-phone.service."""
+    """Require a phone service or machine scope and a stable nested PID namespace for this process."""
     from ce_coordinator_launch import Refused
 
     proc_path = pathlib.Path(path)
@@ -3446,7 +3444,7 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
     proc_root = proc_path.parent
     read = budget.call if budget is not None else (lambda fn, *args, **kwargs: fn(*args, **kwargs))
     try:
-        cgroup = _parse_phone_container_cgroup(read(_read_bounded_proc_text, proc_path / 'cgroup', _PHONE_CGROUP_MAX_BYTES))
+        cgroup = _parse_container_cgroup(read(_read_bounded_proc_text, proc_path / 'cgroup', _CONTAINER_CGROUP_MAX_BYTES))
         if cgroup is None:
             return False
         if row is None:
@@ -3455,7 +3453,7 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
                                             and str(row.get('start_ticks', '')).isdecimal()):
             return False
         ns_pids = _parse_nested_nspid(
-            read(_read_bounded_proc_text, proc_path / 'status', _PHONE_STATUS_MAX_BYTES, strict_ascii=False), pid,
+            read(_read_bounded_proc_text, proc_path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False), pid,
         )
         if ns_pids is None:
             return False
@@ -3463,19 +3461,21 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
         try:
             target_ns = read(os.readlink, proc_path / 'ns/pid')
         except PermissionError:
+            # A protected link still leaves the kernel's nested NSpid list, checked again below.
             pass
         except (FileNotFoundError, ProcessLookupError):
-            if read(os.path.lexists, proc_root / 'self/ns/pid'):
+            if (not cgroup.startswith(_PHONE_CONTAINER_CGROUP_PREFIX)
+                    or read(os.path.lexists, proc_root / 'self/ns/pid')):
                 return False
         else:
             host_ns = read(os.readlink, proc_root / 'self/ns/pid')
             if not (target_ns.startswith('pid:[') and host_ns.startswith('pid:[') and target_ns != host_ns):
                 return False
-        if _parse_phone_container_cgroup(
-                read(_read_bounded_proc_text, proc_path / 'cgroup', _PHONE_CGROUP_MAX_BYTES)) != cgroup:
+        if _parse_container_cgroup(
+                read(_read_bounded_proc_text, proc_path / 'cgroup', _CONTAINER_CGROUP_MAX_BYTES)) != cgroup:
             return False
         if _parse_nested_nspid(
-                read(_read_bounded_proc_text, proc_path / 'status', _PHONE_STATUS_MAX_BYTES, strict_ascii=False),
+                read(_read_bounded_proc_text, proc_path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False),
                 pid) != ns_pids:
             return False
         if target_ns is not None and read(os.readlink, proc_path / 'ns/pid') != target_ns:
