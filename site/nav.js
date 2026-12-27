@@ -81,9 +81,12 @@ const articleText = pages.map((page) => {
   return article.textContent.replace(/\s+/g, ' ');
 });
 
-// Keep a name whole even at the edge of a search excerpt.
+// The index uses single spaces. Expand both edges to include whole words.
 function searchExcerpt(copy, start, end) {
   const excerpt = document.createElement('span');
+  start = copy.lastIndexOf(' ', start) + 1;
+  const nextSpace = copy.indexOf(' ', end);
+  end = nextSpace === -1 ? copy.length : nextSpace;
   let offset = start;
   for (const match of copy.matchAll(/\b(?:j3w1\/)?os\b/g)) {
     if (match.index + match[0].length <= start || match.index >= end) continue;

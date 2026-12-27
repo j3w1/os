@@ -8,7 +8,7 @@ docs before it acts, so a stale instruction is a stale machine. Two checks run:
     this tool. tests/ is skipped too: the suite spells retired forms on purpose, to
     prove they are rejected.
   * RETIRED command names, in the prose people and agents read: README.md,
-    AGENTS.md, docs/ and the kit/templates guidance. A name that is part of a unit,
+    AGENTS.md, docs/, site/ and the kit/templates guidance. A name that is part of a unit,
     path or longer identifier (ce-agent-HEX.service, /etc/ce-preview-edge/) is
     not a command and is not flagged.
 
@@ -71,16 +71,19 @@ def files():
     """(path, relative name) for every file the syntax check reads."""
     for rel in tracked_files():
         parts = pathlib.PurePosixPath(rel).parts
+        if rel.startswith('site/node_modules/'):
+            continue
         if SKIP & set(parts) or rel in HISTORY or parts[0] == 'tests' or rel.startswith('tools/check-command-guidance'):
             continue
         path = ROOT / rel
-        if path.is_file() and path.suffix.lower() in TEXT:
+        site_text = rel.startswith('site/') and path.suffix.lower() in {'.html', '.js'}
+        if path.is_file() and (site_text or path.suffix.lower() in TEXT):
             yield path, rel
 
 
 def is_prose(rel: str) -> bool:
     """Where a retired command name would reach a reader as an instruction."""
-    return (rel in ('README.md', 'AGENTS.md') or rel.startswith('docs/')
+    return (rel in ('README.md', 'AGENTS.md') or rel.startswith(('docs/', 'site/'))
             or (rel.startswith('kit/templates/') and rel.endswith(('.md', '.txt'))))
 
 
