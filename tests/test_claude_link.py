@@ -3,16 +3,21 @@ import support  # noqa: F401  (first: pins the test environment and sys.path)
 from support import ROOT, git, git_repo, tool
 
 from contextlib import redirect_stdout
+import hashlib
 import io
 import os
 import pathlib
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import ce_install as inst
 import ce_protected_tree as pt
+
+LINK_HASH = hashlib.sha256(b'symlink\0AGENTS.md').hexdigest()
 
 REFUSED_LINKS = (
     ('another_name', 'OTHER.md', 'AGENTS.md'),
@@ -38,6 +43,128 @@ class ClaudeLinkTests(unittest.TestCase):
             git(repo, 'add', rel)
             git(repo, 'commit', '-q', '-m', 'add ' + rel)
         return repo
+
+    def manifest(self, root, name, expected):
+        script = tool(name)
+        output = io.StringIO()
+        with (patch.object(script, 'ROOT', root), patch.object(script, 'MANIFEST', root / 'SHA256SUMS'),
+              redirect_stdout(output)):
+            result = script.main()
+        self.assertEqual(result, expected, output.getvalue())
+
+    def test_root_link_round_trip(self):
+        self.assertEqual(os.readlink(ROOT / 'CLAUDE.md'), 'AGENTS.md')
+        repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.manifest(repo, 'make-manifest', 0)
+        sums = repo / 'SHA256SUMS'
+        self.assertIn(LINK_HASH + '  CLAUDE.md', sums.read_text().splitlines())
+        self.manifest(repo, 'verify-release', 0)
+        sums.write_text(sums.read_text().replace(LINK_HASH, hashlib.sha256(b'rules\n').hexdigest()))
+        self.manifest(repo, 'verify-release', 1)
+
+    def assert_refused_link(self, rel, target):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=(rel, target))
+        self.manifest(repo, 'make-manifest', 1)
+        (repo / 'SHA256SUMS').write_text(hashlib.sha256(b'rules\n').hexdigest() + '  AGENTS.md\n'
+                                         + LINK_HASH + '  ' + rel + '\n')
+        self.manifest(repo, 'verify-release', 1)
+
+    def test_manifest_refuses_another_name(self):
+        self.assert_refused_link('OTHER.md', 'AGENTS.md')
+
+    def test_manifest_refuses_another_target(self):
+        for label, rel, target in REFUSED_LINKS:
+            if rel == 'CLAUDE.md':
+                with self.subTest(label=label):
+                    self.assert_refused_link(rel, target)
+
+    def test_manifest_refuses_subfolder(self):
+        self.assert_refused_link('docs/CLAUDE.md', 'AGENTS.md')
+
+    def test_regular_file_cannot_claim_the_link_digest(self):
+        repo = self.make_repo({'CLAUDE.md': 'symlink\0AGENTS.md'})
+        (repo / 'SHA256SUMS').write_text(LINK_HASH + '  CLAUDE.md\n')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def test_legacy_regular_file(self):
+        repo = self.make_repo({'CLAUDE.md': '@AGENTS.md\n', 'AGENTS.md': 'rules\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        self.manifest(repo, 'verify-release', 0)
+
+    def test_manifest_cannot_itself_be_a_link(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        other = repo.parent / 'other'
+        other.write_text(hashlib.sha256(b'rules\n').hexdigest() + '  AGENTS.md\n')
+        (repo / 'SHA256SUMS').symlink_to(other)
+        self.manifest(repo, 'verify-release', 1)
+        other.write_text('keep\n')
+        self.manifest(repo, 'make-manifest', 1)
+        self.assertEqual(other.read_text(), 'keep\n')
+
+    def test_manifest_write_does_not_overwrite_a_hard_link(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        other = repo.parent / 'other'
+        other.write_text('keep\n')
+        os.link(other, repo / 'SHA256SUMS')
+        self.manifest(repo, 'make-manifest', 0)
+        self.assertEqual(other.read_text(), 'keep\n')
+
+    def test_manifest_refuses_symlinked_parent(self):
+        repo = self.make_repo({'docs/file': 'text\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        (repo / 'docs').rename(repo.parent / 'outside')
+        (repo / 'docs').symlink_to('../outside')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def test_symlinked_git_marker_is_refused(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        (repo / '.git').rename(repo.parent / 'metadata')
+        (repo / '.git').symlink_to('../metadata')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def test_cut_archive_reaches_the_protected_reader_and_its_own_verifier(self):
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive, tree = tmp / 'os-0.6.631.tar.gz', tmp / 'tree'
+        commit = git(ROOT, 'rev-parse', 'HEAD').stdout.strip()
+        builder = tool('build-release')
+        built = builder.build_archive(ROOT, commit, '0.6.631', archive)
+        builder.verify_archive(archive, expected_commit=commit)
+        pt.unpack_archive(archive, tree, 'os-0.6.631')
+        self.assertEqual(pt.verify_manifest_tree(tree)[0], built['files'])
+        self.assertEqual(os.readlink(tree / 'CLAUDE.md'), 'AGENTS.md')
+        checked = subprocess.run([sys.executable, '-I', '-B', str(tree / 'tools/verify-release.py')],
+                                 env={'PATH': ''}, capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def cut_tree(self):
+        tree = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tree / 'VERSION').write_text('0.6.631\n')
+        (tree / 'RELEASE.json').write_text('{"version":"0.6.631"}\n')
+        (tree / 'AGENTS.md').write_text('rules\n')
+        (tree / 'CLAUDE.md').symlink_to('AGENTS.md')
+        tool('build-release')._write_sha256sums(tree)
+        return tree
+
+    def test_cut_refuses_missing_link(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_cut_refuses_unlisted_regular_file(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        (tree / 'CLAUDE.md').write_text('rules\n')
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_cut_checks_unlisted_link_target(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        (tree / 'CLAUDE.md').symlink_to('./AGENTS.md')
+        self.manifest(tree, 'verify-release', 1)
 
     def test_unpack_and_install_with_and_without_link(self):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
