@@ -354,6 +354,7 @@ def _orca_rows():
     if (not current['runtime'] or current['version'] != journal['selected']['version']
             or current['runtime'] != journal['acceptance'].get('runtime')):
         raise ValueError('Accepted release is not running.')
+    current_order = tuple(map(int, updater.VERSION.fullmatch(current['version']).groups()))
     dependencies = _orca_links(updater)
     releases = updater.ROOT / 'releases'
     _safe_directory(releases)
@@ -374,8 +375,8 @@ def _orca_rows():
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or info.st_mode & 0o022
                     or updater.package_version(path) != tag):
                 raise ValueError('Uncertain package identity.')
-            order = tuple(map(int, tag[1:].split('.')))
-            if order < tuple(map(int, current['version'][1:].split('.'))):
+            order = tuple(map(int, updater.VERSION.fullmatch(tag).groups()))
+            if order < current_order:
                 row.update(order=order, reason='')
             if _overlaps(path, dependencies):
                 row['reason'] = 'Orca launcher or service dependency.'

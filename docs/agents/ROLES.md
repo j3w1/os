@@ -80,7 +80,7 @@ and line (or issue) where it lives. Memory may hold only a pointer line
    or open work. A completed objective has landed and closed in Pod.
    Ordinary protections stay: dirty, active or shared work and unique unpublished work (its
    unmerged commits and uncommitted changes) are left in place and reported. The Director clears
-   completed work that has no lead the same way. Nobody deletes what j3w1 designated to keep: the laptop-1
+   completed work that has no lead the same way. Nobody deletes what j3w1 designated to keep: the workstation
    retirement copy, the earlier tool-retirement home copies and the theme design workbench.
    Pod tidies its own workers. Merged work needs no confirmation.
    Live and open work stays protected.
@@ -703,7 +703,7 @@ as `omctl tasks coordinators resume-all` does.
 **From Telegram while the Director is down (`/ce_recover`).** Accepted only from j3w1's verified
 private Telegram account without Hermes or a live Director, `/ce_recover` opens one model-free
 recovery card showing the read-only seat report first, a link to the post-boot seat report on the
-Workboard (`https://dev.example.com/agents`), and four actions with **Bring back the Director**
+Workboard (`/agents` on the configured viewer), and four actions with **Bring back the Director**
 first: **Bring back the Director** (retained same-session `dev.roles.switch` `bring-back` with
 the existing live-provider, shell-only proof and fenced-replacement guards; no Director token),
 **Restart Orca when idle** (`dev.orca.maintain` `restart`, waiting until Orca is proved idle or stopped
@@ -997,7 +997,7 @@ or an unknown operation is **paused**, any other open issue is **later**, and an
 **done**. When a source that would place a row cannot be read (Pod, for an open issue), the row is **unknown** and the
 build names the gap. The board keeps no hand-written rows or wording. When a reply would not fit, the least current
 rows, then done or dropped steps, are left out and the build says how many.
-The live Workboard at https://dev.example.com/ is owner-only and refuses agents with 403. That is a stop: report it.
+The live Workboard at the configured viewer is owner-only and refuses agents with 403. That is a stop: report it.
 Follow [browser scout routing](../site/BROWSER.md#browser-scout-routing). Work shows Now, Next and Open.
 Agents includes the Roles guide from the table above. Releases shows delivery and Steps holds the steps for j3w1.
 The Browser's owner login, session and CSRF checks protect the page. The document starts with the first rows in Work →

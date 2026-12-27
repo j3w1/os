@@ -86,7 +86,7 @@ function Assert-ServerPublicKey([string]$Keygen,[string]$PublicKey) {
     $Output=$PublicKey | & $Keygen -lf - -E sha256 2>&1
     if ($LASTEXITCODE -ne 0 -or @($Output).Count -ne 1) {throw 'Invalid incoming Ed25519 public key.'}
 }
-function Get-ServerCandidate([string]$Original,[string]$Ip) {
+function Get-ServerCandidate([string]$Original,[string]$Ip,[string]$WorkstationName) {
     $N=if ($Original.Contains("`r`n")) {"`r`n"} else {"`n"}
     $Desired=[ordered]@{Port='22';AddressFamily='inet';ListenAddress=$Ip;AuthenticationMethods='publickey';
         PubkeyAuthentication='yes';PasswordAuthentication='no';KbdInteractiveAuthentication='no';
@@ -102,7 +102,7 @@ function Get-ServerCandidate([string]$Original,[string]$Ip) {
     $Legacy='# Managed by Enable-WorkstationSSHServer; edit deliberately, directives above this block win.'
     if ($Rest.Contains($Legacy)) {
         $Old=$Legacy+$N+"ListenAddress $Ip"+$N+'PasswordAuthentication no'+$N+'PubkeyAuthentication yes'+$N+'KbdInteractiveAuthentication no'
-        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw 'Edited legacy laptop-1 block; resolve it manually.'}
+        if (([regex]::Matches($Rest,[regex]::Escape($Legacy))).Count -ne 1 -or -not $Rest.Contains($Old)) {throw "Edited legacy block for $WorkstationName; resolve it manually."}
         $Rest=$Rest.Replace($Old,'')
     }
     $Have=@{};$InMatch=$false
@@ -306,7 +306,7 @@ function Get-ServerFirewall($Spec,[string]$Sshd) {
         $Address=$Rule | Get-NetFirewallAddressFilter
         # TCP discards multicast sources (RFC 9293 3.9.2.3; RFC 1112 7.2).
         if (Test-ServerMulticastOnly $Address.RemoteAddress) {continue}
-        if ($Rule.Name -eq 'OpenSSH-Server-In-TCP' -or $Rule.DisplayName -eq 'CE laptop-1 sshd (tailnet only)') {$Disable+=,$Rule}
+        if ($Rule.Name -eq 'OpenSSH-Server-In-TCP' -or $Rule.DisplayName -eq "CE $($Spec.WorkstationName) sshd (tailnet only)") {$Disable+=,$Rule}
         else {
             # Explicit blocks override ordinary allows, but not authenticated bypass rules.
             $Security=$Rule | Get-NetFirewallSecurityFilter
@@ -437,7 +437,7 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
     # Reject a service wrapper, alternate -f config or injected arguments.
     if ($Service.PathName.Trim('"') -ine $Sshd -or $Service.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM')) {throw 'sshd must use the standard executable/default config as LocalSystem.'}
     $Original=Read-ServerText $Spec.SshdConfigPath
-    $Proposed=Get-ServerCandidate $Original $Spec.VerifiedTailnetIp
+    $Proposed=Get-ServerCandidate $Original $Spec.VerifiedTailnetIp $Spec.WorkstationName
     $HadKeys=Test-Path -LiteralPath $Spec.AuthorizedKeysPath
     $Keys=if ($HadKeys) {Read-ServerText $Spec.AuthorizedKeysPath} else {''}
     $Identity=($Spec.PublicKey -split ' ')[1]

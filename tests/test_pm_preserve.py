@@ -1042,6 +1042,13 @@ class ExportScriptTests(unittest.TestCase):
 
     script = (support.ROOT / 'machines/windows/Export-BrowserRestore.ps1').read_text()
 
+    def test_printed_export_command_names_the_configured_repository(self):
+        command = next(line for line in X.export_steps(repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn('-Repository j3w1/restore-fixture', command)
+        for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
+            self.assertIn(option, command)
+        self.assertIn("-Store password-manager", command)
+
     def test_store_chooses_the_lane_and_browser_stays_the_default(self):
         self.assertIn("[ValidateSet('browser','password-manager',IgnoreCase=$false)][string]$Store='browser'",
                       self.script)

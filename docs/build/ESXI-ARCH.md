@@ -17,7 +17,7 @@ VMX-overhead swap files can exist. Never delete them by hand.
 
 ## Create the VMs
 
-Create/Register → new VM → name `forge`; compatibility ESXi 8 / vmx-20; Linux / Other 6.x
+Create/Register → new VM → name it using your `machine_name`; compatibility ESXi 8 / vmx-20; Linux / Other 6.x
 or later, 64-bit; datastore `example-ds`.
 
 | Field | Value |
@@ -58,7 +58,7 @@ Preserve a verified recovery path and use the checklist below to review the sele
 | Encryption | None |
 | Swap / zram | Disabled |
 | Bootloader / kernel | systemd-boot / linux-lts only |
-| Hostname | `forge` |
+| Hostname | `machine_name` from your settings |
 | User | `j3w1`, sudo/wheel; a private emergency root password |
 | Profile | Minimal, no desktop or audio |
 | Network | NetworkManager / DHCP |
@@ -78,7 +78,7 @@ If you use TSM-SSH, verify the ESXi host key first and turn it off afterward. Ne
 1. On **ESXi**, find the VM's ID and read its summary:
 
    ```sh
-   vim-cmd vmsvc/getallvms | grep forge
+   vim-cmd vmsvc/getallvms | grep YOUR_MACHINE_NAME
    vim-cmd vmsvc/get.summary VMID
    ```
 
@@ -124,8 +124,8 @@ On ESXi:
 
 ```sh
 esxcli storage filesystem list
-ls -lh /vmfs/volumes/example-ds/forge/
-du -h /vmfs/volumes/example-ds/forge/
+ls -lh /vmfs/volumes/example-ds/YOUR_MACHINE_NAME/
+du -h /vmfs/volumes/example-ds/YOUR_MACHINE_NAME/
 ```
 
 Thin disks: `ls` can show 700 GiB while far less is allocated, so trust `du` and the free bytes.

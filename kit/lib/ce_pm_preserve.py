@@ -121,7 +121,8 @@ for OM Hermes (twice its payload on its branch).
 Restore: the recovery identity never goes to forge (docs/secure/SECRETS.md):
 
     sudo omctl secrets backup restore --import-prepare        # a one-use transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient <age1...> -Identity <file> -Out <file> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient <age1...> -Identity <file> -Out <file> -Repository "<your state repository>" -Apply
+    Use state_repo in /etc/ce-dev/hermes.json for the repository.
     sudo omctl secrets backup restore --import <file> --target scratch       # then --target live apply
 """
 
@@ -725,13 +726,14 @@ def commit_backup(repo, settings, folder, name, enc, sidecar) -> tuple:
 
 # ---------- restore: the published backups and the steps ----------
 
-def export_steps(payload='') -> str:
+def export_steps(payload='', *, repo=None) -> str:
+    import ce_hermes_paths as hp
     return ('The recovery identity never comes to this machine. Re-encrypt on your workstation and import here:\n'
             '  1. ' + PREPARE + '     (a one-use transport key; prints its recipient)\n'
             '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager '
             '-Recipient <that recipient> -Identity <your recovery identity file> -Out <new file>'
-            + (' -Payload ' + payload if payload else '') + ' -Apply\n'
-            '  3. Copy <new file> here, then: ' + RESTORE + ' --import <file> --target scratch\n'
+            + (' -Payload ' + payload if payload else '') + hp.restore_repository_option(repo)
+            + '  3. Copy <new file> here, then: ' + RESTORE + ' --import <file> --target scratch\n'
             '  4. To replace the live store: the same import with --target live apply (' + CONFIRM + ').')
 
 
@@ -748,7 +750,7 @@ def repository_restore(payload, do_apply) -> int:
     repo, folder = settings['state_repo'], repo_dir()
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The your workstation step '
-                      'reads the repository with your own GitHub login:\n' + export_steps(payload))
+                      'reads the repository with your own GitHub login:\n' + export_steps(payload, repo=repo))
     with upd.management(), lane_refusals():
         pr.checkout(repo, BRANCH, folder)
         backups = P.published_backups(repo, folder, lane())
@@ -767,8 +769,8 @@ def repository_restore(payload, do_apply) -> int:
                  type(v) is int for v in accounts.values()) else '?') + ' accounts, '
              + (size_text(doc['encrypted_bytes']) if type(doc.get('encrypted_bytes')) is int else '?') + ' encrypted')
     if do_apply:
-        raise Refused('restore apply needs the owner-side re-encryption; nothing was changed.\n' + export_steps(chosen))
-    echo('\n' + export_steps('' if chosen == names[-1] else chosen) + '\n\nNo changes made.')
+        raise Refused('restore apply needs the owner-side re-encryption; nothing was changed.\n' + export_steps(chosen, repo=repo))
+    echo('\n' + export_steps('' if chosen == names[-1] else chosen, repo=repo) + '\n\nNo changes made.')
     return 0
 
 
@@ -811,8 +813,8 @@ def import_prepare() -> int:
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
          'On your workstation, with your recovery identity, for the newest backup on ' + BRANCH + ' (add -Payload NAME for another):\n'
          '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient ' + recipient
-         + ' -Identity <your recovery identity file> -Out <new file> -Apply\n'
-         'It prints a SHA-256; copy <new file> here, then:\n'
+         + ' -Identity <your recovery identity file> -Out <new file>'
+         + hp.restore_repository_option() + 'It prints a SHA-256; copy <new file> here, then:\n'
          '  ' + RESTORE + ' --import <file> --target scratch')
     return 0
 

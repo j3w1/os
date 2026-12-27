@@ -711,6 +711,36 @@ class RetiredCapabilityTests(AdminCase):
                 self.assertEqual(self.store.read(op['id'])['state'], 'unknown')
         self.assertEqual(self.launches(), [])
 
+    def test_unrecognized_unknown_does_not_block_later_native_readback(self):
+        import ce_admin_cli as cli
+
+        def store_unknown(capability):
+            op = self.store.create({'capability': capability, 'state': 'requested', 'steps': []})
+            for state in ('planned', 'starting', 'running', 'unknown'):
+                self.store.update(op['id'], lambda row, state=state: row.update(state=state))
+            return self.store.read(op['id'])
+
+        unavailable = store_unknown('example.unavailable')
+        known = store_unknown('dev.orca.maintain')
+        list_ops = self.store.list
+
+        def ordered_ops(*args, **kwargs):
+            return sorted(list_ops(*args, **kwargs), key=lambda op: op['id'] != unavailable['id'])
+
+        def readback(capability):
+            self.assertEqual(capability, known['capability'])
+            return lambda _: 'succeeded'
+
+        with patch.object(self.store, 'list', side_effect=ordered_ops), \
+                patch.object(families, 'readback', side_effect=readback):
+            self.admin.reconcile()
+            self.assertEqual(self.admin._readback_locked(unavailable), ('unchanged', unavailable))
+            self.assertEqual(self.admin.readback_remote(unavailable['id'])['readback'], 'not applicable')
+        self.assertEqual(self.store.read(unavailable['id']), unavailable)
+        self.assertEqual(self.store.read(known['id'])['state'], 'succeeded')
+        self.assertIn("not in this release's table", '\n'.join(cli.show_lines(cli.redact(unavailable))))
+        self.assertEqual(self.launches(), [])
+
     def test_the_owner_settles_a_retired_unknown_and_no_effect_runs(self):
         owner = {'kind': 'owner', 'session': 'session-7.scope'}
         for ident in caps.RETIRED:
@@ -5726,7 +5756,7 @@ class LauncherTests(AdminCase):
     def test_a_front_from_an_earlier_boot_is_unknown_until_its_readback_proves_it(self):
         import ce_admin_families as families
         self.set_up()
-        op = self.store.create({'capability': 'pod.objective.start', 'state': 'requested', 'steps': []})
+        op = self.store.create({'capability': 'dev.orca.maintain', 'state': 'requested', 'steps': []})
         with patch.object(st, 'boot_id', return_value='boot-earlier'):
             for s in ('planned', 'starting', 'running'):
                 self.store.update(op['id'], lambda o, s=s: o.update(state=s))

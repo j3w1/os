@@ -3,7 +3,7 @@ Mandatory host rules. /usr/local/lib/ce-dev/docs
 Tabs: docs/agents/ORCA.md#tab-names.
 /usr/local/lib/ce-dev/templates/roles/
 Show j3w1 short China times (19:02, Wed 19:02, Nov 3), never UTC/ISO.
-j3w1 uses laptop-1 and laptop-2; machine-facing work must work from both, never hardcode one.
+Machine-facing work must support all configured workstations. Never hardcode one.
 ## Layout
 Canonical checkouts: /home/j3w1/dev/<exact-repository-name>.
 Task worktrees: /home/j3w1/worktrees/<exact-repository-name>/<task-slug>.

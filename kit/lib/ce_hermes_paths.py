@@ -422,6 +422,19 @@ def read_settings(repos=None) -> dict:
     return validate_settings(data, repos)
 
 
+def restore_repository_option(repo=None) -> str:
+    """Render the owner-side export option without advertising the built-in repository."""
+    if not repo:
+        try:
+            repo = read_settings().get('state_repo')
+        except (OSError, ValueError):
+            repo = None
+    if repo and repo != SETTINGS_DEFAULT['state_repo']:
+        return ' -Repository ' + repo + ' -Apply\n'
+    return (' -Repository "<your state repository>" -Apply\n'
+            '  Replace the repository placeholder with state_repo from /etc/ce-dev/hermes.json.\n')
+
+
 # ---------- the administrator mode's activation state ----------
 
 #: The Telegram relay's Bot API facade on loopback (ce_core.RELAY_PORT), as Hermes addresses it.

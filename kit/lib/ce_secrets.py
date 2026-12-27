@@ -27,12 +27,12 @@ import urllib.request
 import ce_pm_api
 import ce_vault_api
 from ce_context import inspect
-from ce_core import WORKSTATIONS, require_host
+from ce_settings import SECRETS_CATALOG_PATH, fallback_values
+from ce_core import DEV_HOST, WORKSTATIONS, require_host
 
-CONFIG = pathlib.Path('/etc/ce-dev/secrets/catalog.json')
+CONFIG = SECRETS_CATALOG_PATH
 BOOTSTRAP = pathlib.Path('/etc/ce-dev/secrets/bootstrap.json')
 BROKER = '/run/ce-secrets/broker.sock'
-DOMAINS = {'example', 'j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review'}
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 ALIAS = re.compile(r'[a-z0-9][a-z0-9-]*\Z')
 UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
@@ -232,11 +232,11 @@ def checked_catalog(raw):
             raise Refusal('Invalid catalog identity metadata.')
     if raw['endpoint'] not in ('https://app.infisical.com', 'https://us.infisical.com', 'https://eu.infisical.com'):
         raise Refusal('Unreviewed vault endpoint.')
-    if (not isinstance(raw['domains'], dict) or set(raw['domains']) != DOMAINS
+    if (not isinstance(raw['domains'], dict) or set(raw['domains']) != set(ce_vault_api.DOMAINS)
             or not isinstance(raw['owner_recovery_project_id'], str)
             or not UUID.fullmatch(raw['owner_recovery_project_id'])
             or any(not isinstance(v, str) or not UUID.fullmatch(v) for v in raw['domains'].values())
-            or len(set(raw['domains'].values())) != len(DOMAINS)
+            or len(set(raw['domains'].values())) != len(ce_vault_api.DOMAINS)
             or raw['owner_recovery_project_id'] in raw['domains'].values()):
         raise Refusal('Invalid domain identity boundary.')
     if not isinstance(raw['aliases'], dict):
@@ -264,7 +264,7 @@ def checked_catalog(raw):
             for field in ('source_reference', 'source_observed_utc'):
                 if field in item and (not isinstance(item[field], str) or '\x00' in item[field]):
                     raise Refusal('Invalid source metadata.')
-            if item['domain'] not in DOMAINS or item['owner'] != 'j3w1':
+            if item['domain'] not in ce_vault_api.DOMAINS or item['owner'] != 'j3w1':
                 raise Refusal('Owner-recovery or unreviewed domain/owner is not machine accessible.')
             if item['project_id'] != raw['domains'][item['domain']]:
                 raise Refusal('Project does not match the approved domain.')
@@ -391,8 +391,10 @@ def checked_placement_path(kind, path):
         raise Refusal('Unsafe native placement path component.')
     lowered = [p.lower() for p in parts]
     # Retiring a workstation must not make its legacy owner key paths eligible.
-    protected_workstations = {'laptop-1'} | {name.lower() for name in WORKSTATIONS}
-    if any(name in part for name in protected_workstations for part in lowered):
+    legacy = fallback_values()['workstations']
+    owner_key_name = lowered[-1].removeprefix('id_') if kind == 'ssh-key' else ''
+    if (any(name.lower() in part for name in legacy for part in lowered)
+            or any(name.lower() in owner_key_name for name in WORKSTATIONS)):
         raise Refusal('Workstation key material (' + ', '.join(WORKSTATIONS) + ') is owner-recovery material, never a native placement.')
     # `*.age`, anything in an age folder (such as age/keys.txt) and named age identities.
     if any(AGE_WORD.search(p) or 'age-identity' in p or 'age_identity' in p for p in lowered):
@@ -855,7 +857,7 @@ def main(argv=None):
     parser.add_argument('args', nargs=argparse.REMAINDER)
     a = parser.parse_args(argv)
     try:
-        require_host('forge', root=False)
+        require_host(DEV_HOST, root=False)
         if a.verb == 'domain':
             import ce_secrets_setup
             return ce_secrets_setup.main(['domain', *a.args])

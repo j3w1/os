@@ -20,7 +20,7 @@ import pathlib
 import re
 import subprocess
 
-from ce_core import HOME, OWNER, as_owner
+from ce_core import HOME, OWNER, _DEPLOY, as_owner
 
 # ---------- states: one finite vocabulary for JSON, CLI and the console ----------
 AUTHENTICATED = 'AUTHENTICATED'      # the provider answered and the identity is the expected one
@@ -55,7 +55,7 @@ REPAIR_KINDS = (DEVICE_OAUTH, OOB_OAUTH, TOKEN_PROMPT, API_KEY_PROMPT, OWNER_PRO
                 GIT_CREDENTIAL_SETUP)
 
 GITHUB_OWNER = OWNER
-DOCTL_CONTEXT = 'example'
+DOCTL_CONTEXT = _DEPLOY['accounts']['doctl_context']
 
 CHECK_SCHEMA = 'ce-auth-check/v1'
 HEAL_SCHEMA = 'ce-auth-heal/v1'
@@ -548,12 +548,12 @@ def _vercel(p):
 
 
 def _doctl(p):
-    source = env_source(p) or 'context example'
+    source = env_source(p) or 'context ' + DOCTL_CONTEXT
     rc, out, err = _run(p.id, ['auth', 'list'])
     if rc:
         return _answer(p, _state(rc, _error_text(out, err)), source=source)
     if not re.search(r'(?m)^\s*' + re.escape(DOCTL_CONTEXT) + r'(?:\s|$)', out):
-        return _answer(p, MISSING, 'DigitalOcean context example is missing.', source=source)
+        return _answer(p, MISSING, f'DigitalOcean context {DOCTL_CONTEXT} is missing.', source=source)
     rc, out, err = _run(p.id, ['account', 'get', '--context', DOCTL_CONTEXT, '-o', 'json'])
     doc = _json(out)
     account = doc[0] if isinstance(doc, list) and doc else doc

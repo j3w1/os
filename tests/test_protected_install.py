@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -25,6 +26,7 @@ import ce_kit
 import ce_manage
 import ce_protected_tree as pt
 import ce_release
+from ce_dev import cli, model, registry
 
 
 class Replaced(Exception):
@@ -371,6 +373,264 @@ class IdentityTests(ProtectedCase):
         removed = ce_kit.prune(base, keep=3, now_ns=now + 10 * hour)
         self.assertEqual(len(removed), 3)
         self.assertEqual(sorted(p.name for p in base.iterdir()), sorted(names[:3] + ['not-a-tree']))
+
+
+class ReleaseDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        files = {'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
+                 'AGENTS.md': 'policy\n', 'tools/verify-release.py': 'raise RuntimeError("never run this")\n'}
+        files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
+        repo = support.git_repo(self.base / 'src', files)
+        (repo / 'CLAUDE.md').symlink_to('AGENTS.md')
+        support.git(repo, 'add', 'CLAUDE.md')
+        support.git(repo, 'commit', '-qm', 'include the allowed link')
+        self.sha = support.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        self.tree = support.git(repo, 'rev-parse', 'HEAD^{tree}').stdout.strip()
+        self.archive = self.base / 'os-0.6.630.tar.gz'
+        built = support.tool('build-release').build_archive(repo, self.sha, '0.6.630', self.archive)
+        self.data = self.archive.read_bytes()
+        self.tag = 'v0.6.630'
+        self.asset = dict(name=self.archive.name, state='uploaded', digest='sha256:' + built['sha256'])
+        self.release = dict(tag_name=self.tag, draft=False, prerelease=True, assets=[self.asset])
+        self.ref = dict(ref='refs/tags/' + self.tag, object=dict(type='commit', sha=self.sha))
+        self.proof = {'verificationResult': {'statement': {'subject': [
+            {'name': self.archive.name, 'digest': {'sha256': built['sha256']}}]}}}
+        self.attested = True
+        self.installed = dict(state='ok', version='0.6.629', source_commit='b' * 40, source_tree='a' * 40)
+        self.enterContext(patch.multiple(ce_kit, VAR=self.base, PROTECTED=self.base / 'protected',
+                                         PROTECTED_OWNER=os.getuid(), INSTALLED=self.base / 'installed'))
+        self.enterContext(patch.object(ce_kit, 'installed_release', side_effect=lambda: self.installed))
+        self.enterContext(patch.object(ce_kit, 'source_root', side_effect=AssertionError('unexpected checkout')))
+        self.enterContext(patch.object(ce_kit, '_reader_root', return_value=True))
+        self.net = self.enterContext(patch.object(ce_kit, '_run_bytes', side_effect=self.read))
+        self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
+        self.enterContext(patch('ce_stage_d.assert_no_hold'))
+        self.enterContext(patch.dict(os.environ))
+        self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def read(self, argv, data, timeout):
+        self.assertNotIn('ReadWritePaths=', ' '.join(argv))
+        if '/usr/bin/curl' in argv:
+            self.assertIn('--disable', argv)
+            url = argv[-1]
+            prefix = 'https://api.github.com/repos/j3w1/os/'
+            if url == 'https://github.com/j3w1/os/releases/download/v0.6.630/os-0.6.630.tar.gz':
+                return subprocess.CompletedProcess(argv, 0, self.data)
+            result = {prefix + 'releases?per_page=100&page=1': [self.release],
+                      prefix + 'releases/tags/' + self.tag: self.release,
+                      prefix + 'git/ref/heads/main': dict(self.ref, ref='refs/heads/main'),
+                      prefix + 'git/ref/tags/' + self.tag: self.ref}[url]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(result).encode())
+        command = argv[argv.index('/usr/bin/gh') + 1:]
+        self.assertEqual(command[:2], ['attestation', 'verify'])
+        self.assertEqual(pathlib.Path(command[2]).read_bytes(), self.data)
+        self.assertEqual(command[3:], ['--hostname', 'github.com', '--repo', 'j3w1/os', '--signer-workflow',
+                                       'j3w1/os/.github/workflows/cut-release.yml', '--source-ref', 'refs/heads/main',
+                                       '--source-digest', self.ref['object']['sha'], '--deny-self-hosted-runners',
+                                       '--format', 'json'])
+        return subprocess.CompletedProcess(argv, 0 if self.attested else 1, json.dumps([self.proof]).encode())
+
+    def check(self, *args):
+        return ce_kit.update_main(['apply', '--check-only', *args], here=ce_kit.INSTALLED)
+
+    def test_check_only_uses_the_registered_command_and_leaves_no_install_or_copy(self):
+        with patch.object(cli, 'KIT', ce_kit.INSTALLED), patch('ce_manage.confirm') as confirm, \
+                patch.object(ce_release, 'apply') as apply:
+            spec = registry.by_path(('host', 'update', 'apply'))
+            self.assertFalse(registry.operation(spec, ['--check-only'])['mutates'])
+            with self.assertRaisesRegex(model.Refused, 'install by hand'):
+                cli.public_dispatch(spec, ['--tag', self.tag], model.Invocation(role='dev'))
+            self.net.assert_not_called()
+            self.assertEqual(cli.public_dispatch(spec, ['--check-only', '--tag', self.tag],
+                                                model.Invocation(role='dev')), 0)
+            confirm.assert_not_called()
+            apply.assert_not_called()
+        self.assertIn(self.sha, self.stdout.getvalue())
+        self.assertIn(self.tree, self.stdout.getvalue())
+        self.assertIn('No copy was kept.', self.stdout.getvalue())
+        self.assertTrue(self.stdout.getvalue().rstrip().endswith('Nothing was installed.'))
+        self.assertFalse(ce_kit.PROTECTED.exists())
+        self.assertFalse(list(self.base.glob('.os-release-*')))
+
+    def test_changed_archive_cannot_reach_verification_or_unpacking(self):
+        self.data += b'changed'
+        with patch.object(pt, 'unpack_archive') as unpack, patch.object(ce_kit, '_verify_provenance') as verify:
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                self.check()
+            verify.assert_not_called()
+            unpack.assert_not_called()
+
+    def test_hand_upload_with_correct_digest_but_no_cut_proof_is_refused_before_unpacking(self):
+        self.attested = False
+        with patch.object(pt, 'unpack_archive') as unpack:
+            with self.assertRaisesRegex(ValueError, 'attestation'):
+                self.check()
+            unpack.assert_not_called()
+
+    def test_changed_file_during_attestation_stops_before_unpacking(self):
+        verify = ce_kit._verify_provenance
+        def changed(path, release):
+            proof = verify(path, release)
+            path.write_bytes(b'replaced')
+            return proof
+        with patch.object(ce_kit, '_verify_provenance', changed), patch.object(pt, 'unpack_archive') as unpack:
+            with self.assertRaisesRegex(ValueError, 'changed during verification'):
+                self.check()
+            unpack.assert_not_called()
+
+    def test_wrong_proof_and_moved_tag_never_publish_a_checked_tree(self):
+        for failure in ('subject', 'tag', 'readback', 'download'):
+            with self.subTest(failure), contextlib.ExitStack() as stack:
+                if failure == 'subject':
+                    stack.enter_context(patch.dict(self.proof, verificationResult={'statement': {'subject': []}}))
+                elif failure == 'tag':
+                    stack.enter_context(patch.dict(self.ref['object'], sha='d' * 40))
+                elif failure == 'readback':
+                    release = ce_kit._select_github_release()
+                    stack.enter_context(patch.object(ce_kit, '_select_github_release',
+                                                    side_effect=[release, dict(release, commit='d' * 40)]))
+                else:
+                    stack.enter_context(patch.object(ce_kit, '_run_bytes', side_effect=subprocess.TimeoutExpired('curl', 1)))
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.assertFalse(ce_kit.PROTECTED.exists())
+                self.assertFalse(list(self.base.glob('.os-release-*')))
+
+    def test_downgrade_requires_a_named_tag_and_legacy_version_can_upgrade(self):
+        self.installed['version'] = '0.6.631'
+        with self.assertRaisesRegex(ValueError, 'downgrade'):
+            self.check()
+        self.assertEqual(self.check('--tag', self.tag), 0)
+        self.installed['version'] = '5.0.630'
+        self.assertEqual(self.check(), 0)
+
+    def test_incompatible_check_flags_are_refused_without_any_network_or_install(self):
+        for flag in ('--detach', '--system', '--yes', '--no-pull', '--activate'):
+            with self.subTest(flag), self.assertRaises(model.Refused):
+                self.check(flag)
+        self.net.assert_not_called()
+
+
+class OfflineCutTests(ProtectedCase):
+    """The operator prepares the copy up front. Only the final host reconciliation is simulated."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = self.tmp / 'installed'
+        self.bindir = self.tmp / 'bin'
+        self.bindir.mkdir()
+        self.enterContext(patch.multiple(ce_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
+        self.enterContext(patch.multiple(inst, DEST=self.dest, BINDIR=self.bindir, ROLLBACK=self.tmp / 'rollback'))
+        self.enterContext(patch.object(inst, 'confirm'))
+        self.enterContext(patch.object(inst, 'as_owner', side_effect=lambda argv: argv))
+        self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
+        self.enterContext(patch('ce_stage_d.assert_no_hold'))
+        self.enterContext(patch.object(ce_kit, 'source_root', side_effect=AssertionError('no checkout')))
+        self.enterContext(patch.object(ce_kit, 'prepare_checkout', side_effect=AssertionError('no pull')))
+        self.net = self.enterContext(patch.object(ce_kit, '_run_bytes', side_effect=AssertionError('no network')))
+
+    def prepare(self, version):
+        archive = self.tmp / f'os-{version}.tar.gz'
+        built = support.tool('build-release').build_archive(self.checkout, self.head, version, archive)
+        folder = ce_kit.PROTECTED / (self.head[:12] + '-' + version.split('.')[-1])
+        folder.mkdir(parents=True)
+        tree = folder / 'tree'
+        pt.unpack_archive(archive, tree, f'os-{version}')
+        count, _ = pt.verify_manifest_tree(tree)
+        record = ce_kit._save(folder, dict(schema_version=1, commit=self.head, subject='Trial', origin='release',
+                                          checkout=None, path=str(tree), source_tree=built['tree'], files=count,
+                                          state='verified', reason=None))
+        return tree, record
+
+    def apply(self, tree):
+        with patch.object(cli, 'KIT', tree / 'kit'), patch.object(inst, 'KIT', tree / 'kit'):
+            spec = registry.by_path(('host', 'update', 'apply'))
+            return cli.public_dispatch(spec, ['--no-pull'], model.Invocation(role='dev'))
+
+    def test_protected_switch_and_next_version_install_offline(self):
+        self.dest.mkdir()
+        (self.dest / 'release.json').write_text(json.dumps({'schema_version': 1, 'version': '5.0.630'}))
+        self.assertEqual(ce_kit.installed_release()['version'], '5.0.630')
+
+        def promote(role, **kwargs):
+            inst._sync_source(role)
+            return 0
+
+        with patch.object(ce_release, 'apply', side_effect=promote) as apply:
+            for version in ('0.6.630', '0.6.631'):
+                if version == '0.6.631':
+                    self.head = self.commit('kit/lib/ce_demo.py', 'A = 2\n', 'Second release')
+                tree, record = self.prepare(version)
+                self.assertEqual(self.apply(tree), 0)
+                installed = ce_kit.installed_release()
+                self.assertEqual(installed['version'], version)
+                self.assertEqual(installed['source_commit'], self.head)
+                self.assertEqual(installed['source_tree'], record['source_tree'])
+                self.assertEqual(installed['manifest_digest'], hashlib.sha256((tree / 'SHA256SUMS').read_bytes()).hexdigest())
+            self.assertEqual(apply.call_count, 2)
+        self.assertEqual((self.dest / 'lib/ce_demo.py').read_text(), 'A = 2\n')
+        self.net.assert_not_called()
+
+    def test_refuses_unbound_cut_after_manifest_verification(self):
+        tree, record = self.prepare('0.6.630')
+        source = tree.parent / 'source.json'
+        owned = ce_kit._owned
+        with patch.object(ce_release, 'apply') as apply:
+            for case in ('missing', 'commit', 'tree', 'path', 'owner', 'folder', 'version'):
+                with self.subTest(case=case), contextlib.ExitStack() as stack:
+                    wrong = dict(record)
+                    if case == 'commit':
+                        wrong['commit'] = 'd' * 40
+                    elif case == 'tree':
+                        wrong['source_tree'] = 'e' * 40
+                    elif case == 'path':
+                        wrong['path'] = str(self.tmp / 'another-tree')
+                    elif case in ('owner', 'folder'):
+                        untrusted = source if case == 'owner' else tree.parent
+                        stack.enter_context(patch.object(ce_kit, '_owned',
+                                                       side_effect=lambda p, d: p != untrusted and owned(p, d)))
+                    elif case == 'version':
+                        (tree / 'VERSION').write_text('0.6.631\n')
+                        (tree / 'SHA256SUMS').write_text(manifest(tree))
+                    if case == 'missing':
+                        source.unlink()
+                    else:
+                        ce_kit._save(tree.parent, wrong)
+                    with self.assertRaisesRegex(ValueError, 'matching root-owned source.json'):
+                        self.apply(tree)
+                    if case == 'commit':
+                        self.assertEqual(json.loads(source.read_text())['state'], 'verified')
+            (tree / 'kit/bin/omctl').write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'failed release verification'):
+                self.apply(tree)
+            apply.assert_not_called()
+        self.net.assert_not_called()
+
+
+class ArchivePolicyTests(unittest.TestCase):
+    def test_all_entries_and_limits_are_checked_before_any_output(self):
+        for name, kind in (('root', tarfile.DIRTYPE), ('root/../outside', tarfile.REGTYPE),
+                           ('/root/path', tarfile.REGTYPE), ('root/f', tarfile.REGTYPE),
+                           ('root/hard', tarfile.LNKTYPE), ('root/node', tarfile.CHRTYPE),
+                           ('root/CLAUDE.md', tarfile.SYMTYPE), ('root/.git', tarfile.DIRTYPE),
+                           ('root/extra', tarfile.REGTYPE), ('root/big', tarfile.REGTYPE)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                archive = pathlib.Path(folder) / 'release.tar.gz'
+                target = pathlib.Path(folder) / 'tree'
+                with tarfile.open(archive, 'w:gz') as tar:
+                    for path, typ in [('root', tarfile.DIRTYPE), ('root/f', tarfile.REGTYPE), (name, kind)]:
+                        entry = tarfile.TarInfo(path)
+                        entry.type = typ
+                        if entry.issym() or entry.islnk():
+                            entry.linkname = 'f'
+                        data = b'big' if path == 'root/big' else b''
+                        entry.size = len(data)
+                        tar.addfile(entry, io.BytesIO(data))
+                with patch.object(pt, 'MAX_FILES', 2 if name == 'root/extra' else 100), \
+                        patch.object(pt, 'MAX_OBJECT', 2), self.assertRaises(pt.Unverified):
+                    pt.unpack_archive(archive, target, 'root')
+                self.assertFalse(target.exists())
 
 
 if __name__ == '__main__':

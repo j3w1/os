@@ -45,6 +45,9 @@ from pathlib import Path
 import ce_ws
 import ce_browser_download_cap as download_cap
 import ce_browser_instances as instances
+import ce_settings
+
+VIEWER_NAME = ce_settings.viewer_name()
 
 OWNER = 'j3w1'
 HOME = Path('/home') / OWNER
@@ -109,8 +112,10 @@ CERT_WINDOW_CLOCK_SKEW = 5             # a future mtime past this grace is expir
 #: inspects its service worker: the extension's contexts receive every password a page submits, so no DevTools (which
 #: stays) may run code in them (FINALB-3). The extension pattern names the host alone: a URLBlocklist path is a literal
 #: prefix, so ".../*" would block nothing. The leading dot on the private site entry excludes subdomains.
-REQUIRED_BLOCKED = ('.' + instances.UNIFIED_VIEWER_NAME, 'file://*', 'chrome://inspect', 'chrome://extensions',
-                    'chrome-extension://mknacpmbegbabgjfeficomijcpacbidb', 'chrome://serviceworker-internals')
+REQUIRED_BLOCKED = (('.' + VIEWER_NAME,) if VIEWER_NAME else ()) + (
+    'file://*', 'chrome://inspect', 'chrome://extensions',
+    'chrome-extension://mknacpmbegbabgjfeficomijcpacbidb', 'chrome://serviceworker-internals',
+)
 #: The folder in the profile where Chromium looks for user-level native-messaging hosts.
 USER_HOSTS = 'NativeMessagingHosts'
 GEOMETRY = instances.MAIN.geometry
@@ -1916,14 +1921,14 @@ class Bridge:
                     parent = obj.get('sessionId')
                     self.sessions[params['sessionId']] = parent if isinstance(parent, str) else None
                 elif method == 'Target.detachedFromTarget' and isinstance(params.get('sessionId'), str):
-                    self._forget(params['sessionId'])
+                    self._discard_session(params['sessionId'])
         if self.client is not None:
             try:
                 await self.client.send_text_bytes(msg)
             except (ConnectionError, OSError):
                 pass                     # the client is leaving; its handler cleans up
 
-    def _forget(self, session):
+    def _discard_session(self, session):
         gone = {session}
         changed = True
         while changed:
@@ -2033,7 +2038,7 @@ class Bridge:
         for session, parent in reversed(list(self.sessions.items())):
             if session in self.sessions and (parent is None or parent not in self.sessions):
                 await self.command('Target.detachFromTarget', {'sessionId': session}, timeout=CLEANUP_TIMEOUT)
-                self._forget(session)
+                self._discard_session(session)
         download_behavior = {'behavior': 'default'}
         for method, params in (('Target.setAutoAttach', {'autoAttach': False, 'waitForDebuggerOnStart': False,
                                                          'flatten': True}),

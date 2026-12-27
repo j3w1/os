@@ -278,7 +278,7 @@ root's own effect line and the reason. The relay shows it with `Confirm` and `De
 
 ```text
 OS request · Director: Confirm · Needs you.
-The Director asks: Reboot forge. Orca, Hermes and the relay start at boot. See Orca restart and
+The Director asks to reboot the development host. Orca, Hermes and the relay start at boot. See Orca restart and
 reboot recovery in /usr/local/lib/ce-dev/docs/agents/ROLES.md.
 Operation: dev.reboot {}
 Why (the agent's words): "Kernel 6.18.61 is installed; 6.18.60 runs."
@@ -386,7 +386,7 @@ Expires 19:02.
     existing bring-back path resumes it in its same session.
   - **Model-free Telegram recovery (`/ce_recover`):** accepted only from j3w1's verified private Telegram
     DM through the kernel-pinned relay (`relay.recover.*`) and works with the Director down. Opens one card
-    with the read-only seat report first, a link to `https://dev.example.com/agents`, and buttons for
+    with the read-only seat report first, a link to `/agents` at the configured viewer, and buttons for
     **Bring back the Director** (`dev.roles.switch` `bring-back`), **Restart Orca when idle**
     (`dev.orca.maintain` `restart`), **Drain and restart Orca** (`dev.orca.maintain` `restart` with
     `drain:true`), and **Reboot** (`dev.reboot`). Each tap proposes the existing 15-minute `CONFIRM` card
@@ -1298,7 +1298,7 @@ The report names them.
 For any seat the seat report still names, follow
 [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery).
 From Telegram (including while the Director is down), `/ce_recover` renders the read-only seat report
-first with a link to `https://dev.example.com/agents` and opens existing 15-minute confirmation cards
+first with a link to `/agents` at the configured viewer and opens existing 15-minute confirmation cards
 for Director bring-back (primary), idle Orca restart, drained Orca restart, or reboot.
 Run `sudo omctl tasks roles report --json` first (read-only, works with no Director and monitoring off)
 to inspect standing roles, coordinators and Lab Analysts in one same-runtime snapshot before acting.
@@ -3381,7 +3381,7 @@ the original observation time and reading ID.
 
 | Area | Source |
 |---|---|
-| forge | Monitored probes from `omctl host check` (medium cadence), the `omctl host update status --json` report, and every-sweep host `statvfs` and memory PSI reads: disk space (`dev/disk:/`, `dev/disk:/home`, `dev/disk:/boot`: filesystem identity and capacity read from the same open directory; independent `/` and `/home` round used percentage to one decimal before checking WARN >= 80% and FAIL >= 95%, while a distinct `/boot` filesystem compares unrounded for exact WARN >= 80% and FAIL >= 95%; confirmed shared mounts deduplicated to one primary finding; current `statvfs` owning every checked mount—including `UNKNOWN` for unreadable mounts—rather than falling back to `host check` rows without current identity; and persisted incident state reconciled by filesystem identity so a filesystem still observed at another tracked mount keeps its incident across aliases, split, rejoin and swap without double-notifying, while a replacement filesystem starts fresh and opens its own incident without inheriting pending or open state), memory pressure (`dev/pressure:memory`) and its observation blind spot (`dev/observed:pressure-memory`), memory, the browser's memory (`dev/browser-memory:browser`), failed units, sshd, firewall, DNS, clock, integrity, a release waiting, drift, tool pins, a failed transaction, a pending reboot |
+| Development host | Monitored probes from `omctl host check` (medium cadence), the `omctl host update status --json` report, and every-sweep host `statvfs` and memory PSI reads: disk space (`dev/disk:/`, `dev/disk:/home`, `dev/disk:/boot`: filesystem identity and capacity read from the same open directory; independent `/` and `/home` round used percentage to one decimal before checking WARN >= 80% and FAIL >= 95%, while a distinct `/boot` filesystem compares unrounded for exact WARN >= 80% and FAIL >= 95%; confirmed shared mounts deduplicated to one primary finding; current `statvfs` owning every checked mount—including `UNKNOWN` for unreadable mounts—rather than falling back to `host check` rows without current identity; and persisted incident state reconciled by filesystem identity so a filesystem still observed at another tracked mount keeps its incident across aliases, split, rejoin and swap without double-notifying, while a replacement filesystem starts fresh and opens its own incident without inheriting pending or open state), memory pressure (`dev/pressure:memory`) and its observation blind spot (`dev/observed:pressure-memory`), memory, the browser's memory (`dev/browser-memory:browser`), failed units, sshd, firewall, DNS, clock, integrity, a release waiting, drift, tool pins, a failed transaction, a pending reboot |
 | Hermes | The Hermes lifecycle: an outage, a conflict, a chat that does not hand the home back |
 | Telegram relay | Telegram, the token, the bot, custody, messages waiting, a stale poll |
 | Orca | Host check's Orca service, IPC and listener rows, and the generated Orca policy in update status |
@@ -3517,7 +3517,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 |---|---|---|---|---|---|---|
 | `git.push` | Push one exact commit to a hermes/, orca/ or agent/ branch, fast-forward only. | M | govx | `github-native` | — | required, built |
 
-#### This machine (forge) (`D`)
+#### This machine (`D`)
 
 | Capability | Does | Class | Runs as | Credentials | Notice | Status |
 |---|---|---|---|---|---|---|
@@ -3535,7 +3535,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 | `dev.orca.maintain` | Orca maintenance as one operation: drain, resume, restart or update. | D | root | — | Orca maintenance: | required, built |
 | `dev.reboot` | Reboot this machine. | D | root | — | Orca, Hermes and the relay start at boot. See [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery). | required, built |
 
-#### ce-edge (`E`)
+#### Gateway (`E`)
 
 | Capability | Does | Class | Runs as | Credentials | Notice | Status |
 |---|---|---|---|---|---|---|

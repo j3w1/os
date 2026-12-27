@@ -402,14 +402,14 @@ PLATFORM_SWITCHES = {'telegram': ('telegram', 'enabled'), 'whatsapp': ('whatsapp
                      'webhook': ('platforms', 'webhook', 'enabled')}
 #: What Hermes's own .env and .op.env, and the top-level scalars of its config.yaml (which the gateway
 #: exports into its environment at start), may not set: variables that choose Hermes's code, files
-#: and Python, its network trust (a proxy with its own CA could forge Telegram's answers), or who
+#: and Python, its network trust (a proxy with its own CA could falsify Telegram's answers), or who
 #: the gateway answers and how (allowlists, a webhook listener). One definition, in ce_hermes_paths:
 #: the 2.29 set before env protection, the whole protected subset once it is active. Written by
 #: Hermes's own setup and harmless before protection: two OAuth client identifiers. The bot token is
 #: not among them: a .env copy that differs from the unit's own is a second bot.
 ALLOWED_ENV = hp.LEGACY_ALLOWED
 #: Telegram adapter settings that choose where the bot connects or what it trusts: another Bot API
-#: server would see the token and could forge any sender. Refused whatever sets them; in relay mode
+#: server would see the token and could impersonate any sender. Refused whatever sets them; in relay mode
 #: base_url and base_file_url must be exactly the managed relay.
 TELEGRAM_ENDPOINT_KEYS = ('base_url', 'base_file_url', 'proxy_url', 'fallback_ips', 'local_mode')
 #: Checked once more in the gateway's final environment, whatever set them.

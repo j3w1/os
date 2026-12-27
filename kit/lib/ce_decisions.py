@@ -141,13 +141,13 @@ def _system_effect(args):
     """ce_admin_fam_dev.system_maintain: a run of named tools (`only`) updates only those tools; a full run
     updates system packages and developer tools while Orca keeps running."""
     if args.get('only'):
-        return ('Update only ' + ', '.join(args['only']) + ' on forge. Orca keeps running'
+        return ('Update only ' + ', '.join(args['only']) + f' on {c.DEV_HOST}. Orca keeps running'
                 + ('; Hermes restarts once its new release is built' if 'hermes' in args['only']
                    else '') + '.')
     if args.get('reboot') is True:
-        return ('Install the planned system package and developer-tool updates on forge, and reboot only if '
+        return (f'Install the planned system package and developer-tool updates on {c.DEV_HOST}, and reboot only if '
                 'the update needs it. ' + _SEATS_RETURN)
-    return ('Install the planned system package and developer-tool updates on forge. Orca keeps running. '
+    return (f'Install the planned system package and developer-tool updates on {c.DEV_HOST}. Orca keeps running. '
             'Hermes restarts if the update moves it.')
 
 
@@ -157,13 +157,13 @@ def _release_install_effect(args):
     if set(args) != {'sha'} or not isinstance(sha, str) or _SHA.fullmatch(sha) is None:
         return None
     return ('Ship release candidate ' + sha + ' of ' + SHIP_REPO + ': OS will run the normal release gate '
-            'and install the resulting merge on forge once.')
+            f'and install the resulting merge on {c.DEV_HOST} once.')
 
 
 CONFIRM = {
     # Class 1: host restarts, system updates and release shipping.
     'dev.reboot': (lambda args: True, HOUR, lambda args: (
-        "Reboot forge. Orca, Hermes and the relay start at boot. See Orca restart and reboot recovery "
+        f"Reboot {c.DEV_HOST}. Orca, Hermes and the relay start at boot. See Orca restart and reboot recovery "
         "in /usr/local/lib/ce-dev/docs/agents/ROLES.md.")),
     'dev.orca.maintain': (lambda args: args.get('action') == 'restart'
                           or (args.get('action') == 'update' and args.get('drain') is True), HOUR, _orca_effect),
@@ -184,7 +184,7 @@ CONFIRM = {
     # Class 3: registering or unregistering a repository name, as this one fixed root command. One day.
     'owner.exec': (_project_command, DAY, lambda args: (
         ('Register the repository name ' if args['argv'][2] == 'add' else 'Unregister the empty repository ')
-        + args['argv'][3] + ' on forge, by running exactly `' + ' '.join(args['argv']) + '` as root.')),
+        + args['argv'][3] + f' on {c.DEV_HOST}, by running exactly `' + ' '.join(args['argv']) + '` as root.')),
     # Class 4: settling an operation whose outcome no machine reading proves. One day. Which settlements a card
     # may make (only `resolve_without_role`) is decided from the live preview at proposal and again at admission.
     'admin.resolve': (lambda args: True, DAY, lambda args: (
@@ -432,7 +432,7 @@ def confirm_text(value):
     why_label = '\nWhy: ' if is_recover else "\nWhy (the agent's words): "
     if value['capability'] == SHIP_CAPABILITY:
         ship = value['binding']
-        effect = ('Approve installation only for this merged release, once on forge after the release checks pass.'
+        effect = (f'Approve installation only for this merged release, once on {c.DEV_HOST} after the release checks pass.'
                   if 'merge' in ship else value['effect'])
         return (proposer_words(value['proposer']) + ' asks: ' + effect
                 + '\nRepository: ' + ship['repo']

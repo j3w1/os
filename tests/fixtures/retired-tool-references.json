@@ -50,7 +50,7 @@
     "lines": [
       "    \"copilot\","
     ],
-    "sha256": "d55d9f8bd44afd4bc5fddec241fab878efadbc1202af67f3402bad355cab2b95"
+    "sha256": "25bd63c70e0ca196110efdcc38fa89f1d5111e65665d1f59cf7b0db1426aaf7f"
   },
   "tests/test_hermes_env.py": {
     "reason": "Credential-pointer denial and its regression cases; required security boundary.",

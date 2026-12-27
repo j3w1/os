@@ -29,6 +29,7 @@ import secrets
 import time
 
 import ce_pm_api
+from ce_phone_cards import PHONE_ID
 
 from .control import iso
 
@@ -176,7 +177,7 @@ class AuthWaits:
     def has_pending_fold_setup(self) -> bool:
         self.expire()
         return any(
-            wait.state == 'pending' and wait.target_id == 'phone' and wait.phone_guard is not None
+            wait.state == 'pending' and wait.target_id == PHONE_ID and wait.phone_guard is not None
             for wait in self.waits.values()
         )
 
@@ -196,7 +197,7 @@ class AuthWaits:
         if kind not in KINDS:
             raise AuthRefused('invalid', 'kind is code, human or control.')
         if phone_guard is not None and (
-                kind != 'code' or target_id != 'phone' or origin is None or not callable(phone_guard)):
+                kind != 'code' or target_id != PHONE_ID or origin is None or not callable(phone_guard)):
             raise AuthRefused('invalid', 'A phone pairing code needs its admitted phone scope.')
         if (type(fold_setup) is not bool and fold_setup != 'port') or (fold_setup and phone_guard is None):
             raise AuthRefused('invalid', 'phone setup needs its protected pairing scope.')
