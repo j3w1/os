@@ -3894,6 +3894,9 @@ class WatchStandstillTests(WatchCase):
                     self.before_reread()
                 self.queries.append(args)
                 nodes = [n for n in self.search['nodes'] if 'repo:' + n['repository']['nameWithOwner'] in ' '.join(args)]
+                for node in nodes:
+                    if 'commits' in node:
+                        node['commits']['nodes'][0]['commit']['oid'] = node['headRefOid']
                 page = dict(self.search, nodes=nodes[:100], issueCount=len(nodes))
                 if len(nodes) > 100:
                     page['pageInfo'] = {'hasNextPage': True}
@@ -4114,6 +4117,32 @@ class WatchStandstillTests(WatchCase):
     def owner_card(self, run='run_second', letter='a'):
         return dict(id='oq-' + letter * 24, kind='question', source={'answer_run': run},
                     state='open', created_at=T0 - 120, epoch=self.epoch)
+
+    def test_owner_response_keeps_only_live_closed_seats(self):
+        self.logs[0].update(closed=True, state='closed')
+        self.assertEqual(mon.standstill_logs(6, [])['jobs'], [])
+        self.assertEqual(len(mon.standstill_logs(6, ['run_coord'])['jobs']), 1)
+
+    def test_unreadable_pod_data_cannot_bypass_replaced_lead_binding(self):
+        self.watch(0)
+        self.roles[1]['incarnation'] = 'replacement'
+        with patch.object(self.orca, 'pod_objectives', side_effect=OSError):
+            self.watch(3600)
+        self.assertFalse(self.notices())
+        self.assertEqual(len(self.notices('run_director')), 1)
+
+    def test_proven_worker_of_a_shared_run_covers_its_own_job_only(self):
+        self.add_job('second', 23, run=self.job.run)
+        self.orca.objectives[-1] = dataclasses.replace(
+            self.orca.objectives[-1], unaccepted=(('a1', 'task_second', 'ctx_second'),))
+        self.lead_db.executescript('''
+            INSERT INTO dispatch_contexts VALUES ('ctx_second','run_coord','task_second','dispatched');
+            INSERT INTO worker_dispatches VALUES ('ctx_second','running');
+        ''')
+        self.watch(3600)
+        body, = self.notices()
+        self.assertIn('task ·', body)
+        self.assertNotIn('second ·', body)
 
     def test_unknown_send_stays_frozen_until_receipt_even_when_group_changes(self):
         self.item(41)

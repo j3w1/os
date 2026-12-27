@@ -208,7 +208,7 @@ def _format_empty_queue_wake_body(unfiled_view, unready_view, *, max_bytes=EMPTY
 WATCH_STANDSTILL_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
     'from ce_monitor import standstill_logs; '
-    'print(json.dumps(standstill_logs(float(sys.argv[2]))))'
+    'print(json.dumps(standstill_logs(float(sys.argv[2]), json.loads(sys.stdin.buffer.read() or b"null"))))'
 )
 WATCH_UNREADY_OBSERVE_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
@@ -1070,7 +1070,7 @@ def _ci_completion_text(ci_run, repository, conclusion, sha=None, failing_jobs=N
     return ' '.join(parts)
 
 
-def standstill_logs(timeout):
+def standstill_logs(timeout, live_runs=None):
     """Fold Pod logs inside the confined owner observation. Return only ownership and closed seats."""
     import ce_pod_reads as pod
     from ce_admin_fam_git import GIT_SAFE
@@ -1083,7 +1083,7 @@ def standstill_logs(timeout):
     for log in logs:
         source = log['source'] or {}
         repo = log['repository']
-        if log['closed'] and not log['run']:
+        if log['closed'] and (not log['run'] or live_runs is not None and log['run'] not in live_runs):
             continue
         issue = source.get('number') if source.get('repository') == repo else None
         head = None
@@ -1097,11 +1097,14 @@ def standstill_logs(timeout):
     return {'ok': True, 'jobs': sorted(jobs), 'problems': sorted({p['namespace'] for p in problems})}
 
 
-def _open_work(native, repo):
+def _open_work(native, repo, heads):
     """Read every page for one repository. Never infer absence from a partial search."""
     owner, name = repo.split('/')
+    if len(heads) > 100:
+        raise ValueError('GitHub head budget')
+    objects = ' '.join(f'h{oid}:object(oid:"{oid}") {{ ...checks }}' for oid in sorted(heads))
     query = """query($q:String!, $endCursor:String, $owner:String!, $name:String!) {
-      repository(owner:$owner,name:$name) { defaultBranchRef { name target { ... on Commit {
+      repository(owner:$owner,name:$name) { HEADS defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
         checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
           workflowRun { workflow { id } } app { id } checkRuns(first:1) { totalCount } } }
@@ -1110,12 +1113,13 @@ def _open_work(native, repo):
         issueCount pageInfo { hasNextPage endCursor } nodes { __typename
           ... on Issue { number labels(first:50) { totalCount nodes { name } } }
           ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner }
-            commits(last:1) { nodes { commit { statusCheckRollup { state
-              contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
-            } } } } }
+            commits(last:1) { nodes { commit { ...checks } } } }
         }
       }
-    }"""
+    }
+    fragment checks on Commit { oid statusCheckRollup { state
+      contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
+    } }""".replace('HEADS', objects)
     rc, raw, _ = native.call(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query,
                              '-f', 'q=is:open repo:' + repo, '-f', 'owner=' + owner, '-f', 'name=' + name],
                              timeout=WATCH_READ_S, bounded_read=True)
@@ -1132,11 +1136,13 @@ def _open_work(native, repo):
     if (not pages or pages[-1]['data']['search']['pageInfo']['hasNextPage'] is not False
             or pages[0]['data']['search']['issueCount'] != len(items)):
         raise ValueError('GitHub pages')
-    return items, pages[-1]['data']['repository']['defaultBranchRef']
+    repository = pages[-1]['data']['repository']
+    return items, repository['defaultBranchRef'], {oid: repository['h' + oid] for oid in heads}
 
 
-def _held_work(rows, info, cards, now):
+def _held_work(rows, info, cards, now, repo, aliases):
     """Follow exact objective and repository-local issue/PR references at most three edges."""
+    from ce_release_waits import release_target
     from ce_telegram_relay import format_china_time
 
     owners, people, edges, lines = {}, {}, {}, {}
@@ -1148,18 +1154,23 @@ def _held_work(rows, info, cards, now):
                 owners[key] = row if key not in owners or owners[key] == row else None
         targets = edges[name] = set()
         for wait in row.waits:
-            if wait.type not in ('parked', 'issue', 'owner'):
-                continue
-            targets.add(wait.value)
-            targets.update(map(int, re.findall(r'(?:#|(?<!\w)(?:pr|issue)-?)(\d+)', wait.value, re.I)))
-            if wait.type == 'issue' and wait.value.isdecimal():
-                targets.add(int(wait.value))
+            if wait.type == 'release':
+                target = release_target(wait.value, repo)
+                if type(target) is int:
+                    targets.add(target)
+            elif wait.type in ('parked', 'issue'):
+                targets.add(wait.value)
+                if wait.type == 'issue' and wait.value.isdecimal():
+                    targets.add(int(wait.value))
+                for origin, number in re.findall(r'(?:(?:([\w.-]+/[\w.-]+))?#|(?<![\w/])(?:pr|issue)-?)(\d+)', wait.value, re.I):
+                    if not origin or origin in aliases:
+                        targets.add(int(number))
         unique_run = row.run and sum(x.run == row.run for x in rows) == 1
         for card in cards:
             if (any(card['id'] in w.value for w in row.waits)
                     or unique_run and card['source'].get('answer_run') == row.run):
                 kind = 'question' if card.get('kind') == 'question' else 'card'
-                people[name] = card['id'], kind, card['created_at']
+                people.setdefault(name, []).append((card['id'], kind, card['created_at']))
 
     def follow(row, path):
         for target in sorted(edges[row.objective], key=str):
@@ -1171,10 +1182,10 @@ def _held_work(rows, info, cards, now):
             if other in path:
                 lines['loop:' + st.digest(sorted(r.objective for r in path[path.index(other):]))] = text + ' (loop)'
             elif other.objective in people:
-                ident, kind, since = people[other.objective]
-                key = 'held:' + st.digest(ident)
-                if len(path) > lines.get(key, '').count(' is held by '):
-                    lines[key] = f'{text}, which waits for a {kind} since {format_china_time(since, now)}. Does it have to be?'
+                for ident, kind, since in people[other.objective]:
+                    key = 'held:' + st.digest(ident)
+                    if len(path) > lines.get(key, '').count(' is held by '):
+                        lines[key] = f'{text}, which waits for a {kind} since {format_china_time(since, now)}. Does it have to be?'
             elif len(chain) <= 3:
                 follow(other, chain)
     for row in sorted(rows, key=lambda r: r.objective):
@@ -1182,7 +1193,7 @@ def _held_work(rows, info, cards, now):
     return lines, people
 
 
-def _watch_standstill_logs(native, *, deadline=None):
+def _watch_standstill_logs(native, *, deadline=None, live_runs=None):
     """Keep the Watch owner-unit boundary and timeout for Pod log reads."""
     import ce_admin_fam_pod as fam
     import ce_pod_reads as pod_reads
@@ -1223,7 +1234,7 @@ def _watch_standstill_logs(native, *, deadline=None):
                 write=False,
                 timeout=effective_timeout,
                 cwd=str(home / 'dev' / 'os'),
-                bounded_read=True,
+                bounded_read=True, stdin=st.canonical(live_runs),
                 env_extra=pod_extra or None,
             )
         except Exception as exc:
@@ -6287,7 +6298,7 @@ class Monitor:
             return False
         return '0::/system.slice/ce-monitor.service' in cgroup
 
-    def _standstill_items(self, native, project, repo, jobs, logs, github, panes, conn, cards, now):
+    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen):
         import ce_pod_reads as pod
         from ce_release_waits import bound_run_panes
         from ce_telegram_relay import format_china_time
@@ -6299,12 +6310,12 @@ class Monitor:
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
-        owned, errors, by_head = set(), set(), {}
+        owned, errors, by_head, commits = set(), set(), {}, {}
         items = {}
         if github is None:
             errors.add('GitHub search')
         else:
-            github, branch = github
+            github, branch, commits = github
             if branch:
                 target, name = branch['target'], branch['name']
                 suites = target['checkSuites']
@@ -6327,10 +6338,14 @@ class Monitor:
                         items[key] = text
                         if now - at >= 3600 and len(runs) == len(finished):
                             items['list:' + key] = text
-        for pr in (github or {}).values():
-            if pr['__typename'] != 'PullRequest':
+        for item in (github or {}).values():
+            if item['__typename'] == 'PullRequest':
+                commits[item['headRefOid']] = item['commits']['nodes'][0]['commit']
+        for oid, commit in commits.items():
+            if commit is None or commit['oid'] != oid:
+                errors.add('GitHub head')
                 continue
-            rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+            rollup = commit['statusCheckRollup']
             contexts = rollup['contexts'] if rollup else {'nodes': [], 'totalCount': 0}
             checks = contexts['nodes']
             if len(checks) != contexts['totalCount']:
@@ -6340,44 +6355,47 @@ class Monitor:
                     c.get('status') != 'COMPLETED' and c.get('state') not in ('SUCCESS', 'ERROR', 'FAILURE')
                     for c in checks):
                 checks = None
-            by_head[pr['headRefOid']] = None if checks is None else sorted(
+            by_head[oid] = None if checks is None else sorted(
                 (c['id'], c.get('completedAt') or c.get('createdAt')) for c in checks)
-        held, people = _held_work(rows, records, cards, now)
+        # A PR can precede its Pod number. Infer it only for one unique local branch in both directions.
+        branches = {}
+        for n, pr in (github or {}).items():
+            if (pr.get('headRepository') or {}).get('nameWithOwner') in aliases:
+                branches.setdefault(pr['headRefName'], []).append(n)
+        for i, row in enumerate(rows):
+            links = branches.get(row.branch, ())
+            if not row.pr and len(links) == 1 and sum(r.branch == row.branch for r in rows) == 1:
+                rows[i] = dataclasses.replace(row, pr=links[0])
+        held, people = _held_work(rows, records, cards, now, repo, aliases)
         items.update(held)
         for row in rows:
             _, issue, head, accepted, last = records[row.objective, row.run]
             owned.update((row.pr, issue))
             if now - last < 3600 or row.objective in people:
                 continue
-            if row.run and conn.execute("""SELECT 1 FROM dispatch_contexts d JOIN worker_dispatches w
-                    ON w.dispatch_id=d.id WHERE d.run_id=? AND w.state='running' LIMIT 1""", (row.run,)).fetchone():
-                continue
+            if row.run:
+                running = {r[0] for r in conn.execute("""SELECT d.id FROM dispatch_contexts d
+                    JOIN worker_dispatches w ON w.dispatch_id=d.id WHERE d.run_id=? AND w.state='running'""", (row.run,))}
+                # Unknown assignments conservatively cover the Run. Proven siblings cover only their own job.
+                siblings = {d for r in jobs if r.run == row.run and r.objective != row.objective
+                            for _, _, d in r.unaccepted}
+                if running - siblings or running.intersection(d for _, _, d in row.unaccepted):
+                    continue
             if row.branch and not head:
                 errors.add('Git head')
                 continue
-            checks = by_head.get(head, [])
+            checks = by_head.get(head) if head else []
             if checks is None:
                 continue
-            if head and head not in by_head:
-                try:
-                    rc, raw, _ = native.call(['gh', 'run', 'list', '--repo', repo, '--commit', head, '--limit', '100',
-                        '--json', 'databaseId,attempt,status,headSha'], timeout=WATCH_READ_S, bounded_read=True)
-                    runs = json.loads(raw) if rc == 0 else None
-                    if not isinstance(runs, list) or len(runs) >= 100 or any(r['headSha'] != head for r in runs):
-                        raise ValueError
-                    if any(r['status'] != 'completed' for r in runs):
-                        by_head[head] = None
-                        continue
-                    by_head[head] = checks = sorted((r['databaseId'], r['attempt']) for r in runs)
-                except Exception:
-                    errors.add('GitHub checks')
-                    continue
-            # Shared head changes cannot be credited to either objective without a unique binding.
+            job = st.digest([row.objective, row.opened, accepted, row.events])[7:39]
+            base = f'list:quiet:{job}:'
+            key = base + st.digest([head, checks])[7:39]
+            # Sharing is not progress. Reuse this job's existing receipt while the head is ambiguous.
             if sum(r.worktree == row.worktree for r in jobs) > 1:
-                head, checks = None, []
-            key = st.digest([row.objective, row.opened, head, accepted, checks, row.events])
+                prefix = f'standstill:{project}:item:'
+                key = next((k[len(prefix):] for k in seen if k.startswith(prefix + base)), key)
             waits = ', '.join(f'{w.type}:{w.value}' for w in row.waits) or 'no recorded wait'
-            items['list:' + key] = f'{row.objective} · last Pod record {format_china_time(last, now)} · {waits}'
+            items[key] = f'{row.objective} · last Pod record {format_china_time(last, now)} · {waits}'
 
         live = {t['handle']: t['worktreePath'] for t in panes[1] if t.get('executionHostId') == 'local'}
         active = {row.run for row in jobs}
@@ -6391,10 +6409,7 @@ class Monitor:
             if number in owned:
                 continue
             if item['__typename'] == 'PullRequest':
-                if ((item['headRepository'] or {}).get('nameWithOwner') in aliases
-                        and any(r.branch == item['headRefName'] for r in rows)):
-                    continue
-                checks = by_head[item['headRefOid']]
+                checks = by_head.get(item['headRefOid'])
                 if checks is not None:
                     key = 'pr:' if checks else 'list:pr:'
                     items[key + str(number) + ':' + item['headRefOid']] = f"Nobody on it — PR #{number}"
@@ -6434,8 +6449,19 @@ class Monitor:
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
         known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
         result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
-        source = 'time budget'
+        proved = set()
+        source = 'Orca'
         try:
+            if leads:
+                panes = self._watch_pane_inventory(native)
+                with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                    seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
+                    proved = {p for p, r in leads.items() if _exact_role_pane(
+                        seats.get((r['run'], r['worktree']), (None,))[0], r)}
+                    handles = {t['handle'] for t in panes[1] if t.get('executionHostId') == 'local'}
+                    live_runs = [run for run, h in conn.execute(
+                        'SELECT id, coordinator_handle FROM runs WHERE legacy=0') if h in handles]
+            source = 'time budget'
             if deadline is not None and deadline - time.monotonic() < 50:
                 raise TimeoutError
             source = 'Pod'
@@ -6447,7 +6473,7 @@ class Monitor:
                         result[project] = None, {}, 'missing lead'
             if not leads:
                 return result
-            logs = _watch_standstill_logs(native, deadline=deadline)
+            logs = _watch_standstill_logs(native, deadline=deadline, live_runs=live_runs)
             if not logs['ok']:
                 source += ' ' + logs['code']
                 raise ValueError
@@ -6456,13 +6482,10 @@ class Monitor:
             cards = [card for card in Requests(self.store).rows() if card.get('epoch') == epoch
                      and card.get('kind') in ('question', 'decision') and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
             source = 'Orca'
-            panes = self._watch_pane_inventory(native)
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-                seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
                 for project, lead in leads.items():
                     run = lead['run']
-                    match = seats.get((run, lead['worktree']))
-                    if not match or not _exact_role_pane(match[0], lead):
+                    if project not in proved:
                         result[project] = None, {}, 'lead binding'
                         continue
                     try:
@@ -6474,11 +6497,16 @@ class Monitor:
                         if not repo or not SLUG.fullmatch(repo):
                             raise ValueError
                         try:
-                            github = _open_work(native, repo)
+                            from ce_pod_reads import key
+                            own = {repo, f'{c.OWNER}/{project}'}
+                            own.update(key(slug) for slug in list(own))
+                            heads = {head for slug, _, _, closed, _, head, _, last in logs['jobs']
+                                     if slug in own and not closed and head and now - last >= 3600}
+                            github = _open_work(native, repo, heads)
                         except Exception:
                             github = None
                         source = 'Pod, Orca or GitHub'
-                        items, error = self._standstill_items(native, project, repo, jobs, logs, github, panes, conn, cards, now)
+                        items, error = self._standstill_items(project, repo, jobs, logs, github, panes, conn, cards, now, seen)
                         if deadline is not None and time.monotonic() >= deadline:
                             items, error = {}, 'time budget'
                         result[project] = run, items, error
@@ -6486,7 +6514,7 @@ class Monitor:
                         result[project] = run, {}, source
         except Exception:
             for project, lead in leads.items():
-                result.setdefault(project, (lead['run'], {}, source))
+                result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
         return result
 
     def standstill_watch(self, native, watch, save, letter, now, gone, done, *, deadline):
@@ -6546,13 +6574,18 @@ class Monitor:
         affected.update(k.split(':')[1] for k in pending)
         if affected:
             fresh = self._standstill_read(native, now, deadline, seen, only=affected)
+            if director:
+                try:
+                    director = director if director == self.answer_alert_target() else None
+                except (ValueError, OSError, st.StoreError):
+                    director = None
             for p in affected & readings.keys():
-                lead, items, error = readings[p]
+                lead, items, _ = readings[p]
                 if p not in fresh or fresh[p][0] != lead:
                     readings[p] = None, {}, 'lead binding'
                     continue
                 _, current, problem = fresh[p]
-                readings[p] = lead, {k: v for k, v in current.items() if k in items}, problem or error
+                readings[p] = lead, {k: v for k, v in current.items() if k in items}, problem
         for project, (_, _, problem) in readings.items():
             prefix = 'standstill:' + project + ':'
             if not problem:
@@ -6567,7 +6600,7 @@ class Monitor:
                         or row['body'] != body or gone(row)):
                 if row.get('send'):
                     receipt = self.answer_alert_receipt(native, row, row['send'])
-                    if receipt is None:
+                    if receipt is None or not receipt and row['send'].get('disposition') == 'operation_unknown':
                         continue
                     if receipt:
                         save('rows', key, mark=key)
@@ -10345,7 +10378,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return True
             if receipt_ok is None:
                 return None
-        if pod_afk_wake and existing and send.get('disposition') == 'operation_unknown':
+        reconcile_unknown = pod_afk_wake or key.startswith('standstill:')
+        if reconcile_unknown and existing and send.get('disposition') == 'operation_unknown':
             receipt_ok = self.answer_alert_receipt(native, row, send, deadline=deadline)
             if receipt_ok is True:
                 save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
@@ -10576,7 +10610,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if code in OUTAGE or code == 'orca_contract' or outcome.get('outage') is True:
                 record_pod_afk_attempt()
                 return None
-            if pod_afk_wake and code == 'operation_unknown':
+            if reconcile_unknown and code == 'operation_unknown':
                 if self.answer_alert_receipt(native, row, send, deadline=deadline) is True:
                     save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
                     return True
