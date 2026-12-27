@@ -689,8 +689,11 @@ waiting:
 sudo omctl host orca activate apply      # asks DRAINED
 ```
 
-The admitted `dev.orca.maintain` restart loads waiting settings through its
-[existing safe-point gate](ADMIN.md#orca-maintenance).
+The admitted `dev.orca.maintain` restart loads waiting settings on its own through its
+[existing safe-point gate](ADMIN.md#orca-maintenance). When Orca is also being updated,
+`dev.orca.maintain` with action `update` activates waiting settings and starts the new Orca
+version in one stop; from an owner SSH shell, `sudo omctl host orca update apply` still
+refuses while settings are waiting.
 
 Staged Orca settings waiting for activation are not a failed release; do not activate or restart Orca while
 jobs are live.
@@ -707,23 +710,37 @@ Stop on a failed or uncertain check and record what remains open.
    stopped. Save the boot ID, installed versions, policy status, seat report, open objectives,
    Run holders, terminal inventory and blocking dispatches. Record existing discrepancies.
    Check which other services share this host before proceeding.
-2. **A1. Activate settings.** The Orca update refuses pending policy. If settings are waiting,
-   the Director first requests `dev.orca.maintain` with action `restart`. Verify Orca is ready,
-   the intended policy is active and the pending marker has cleared before proceeding.
-3. **A2. Update Orca.** Recheck the plan and target version, then request action `update`
-   through the same capability if needed. Verify the running version. For **each** Orca stop,
-   check the census before requesting it and follow [the confirmation rules](#the-confirmation-words).
-   Only j3w1 can give DRAINED for the complete current list. An earlier tap cannot cover a
-   later stop. After each stop compare owed seats, fences and Run holders with the baseline.
-   Count skipped and disconnected tabs without opening them. Recheck the freeze.
-4. **B2. Maintain the system.** The Director requests `dev.release.plan` with empty arguments.
+2. **A. Activate settings and update Orca (one stop).** From an owner shell,
+   `sudo omctl host orca update apply` refuses pending policy, so a separate
+   `sudo omctl host orca activate apply` is still needed before a shell update.
+   In a governed window, use a separate `dev.orca.maintain` with action `restart`
+   only when activating waiting settings without an Orca version update. When
+   settings are waiting and Orca is also being updated, request `dev.orca.maintain`
+   with action `update` for **one stop**: it prepares waiting settings before the
+   stop, clears the pending marker and starts the new version with them. Action
+   `update` accepts only `target` `latest` (GitHub's latest stable release, default)
+   or `reviewed` (the pin in `kit/templates/toolchain.json`), never a version number;
+   compare the installed, reviewed and latest versions right before the stop with
+   `dev.orca.status`. Before an Orca stop and before the last checks of a reboot, OS
+   saves each live coordinator's conversation once per Run (see
+   [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery)).
+   For each Orca stop, check the census before requesting it and follow
+   [the confirmation rules](#the-confirmation-words). Only j3w1 can give DRAINED for
+   the complete current list; an earlier tap cannot cover a later stop. Verify the
+   running version, active policy and cleared pending marker, compare owed seats,
+   fences and Run holders with the baseline, count skipped and disconnected tabs
+   without opening them, and recheck the freeze. Once an Orca update has been
+   accepted, update the selected Orca version (`orca`, `orca_sha256` and `orca_size`)
+   in `kit/templates/toolchain.json` to follow the installed release (matching the
+   official GitHub release asset and the accepted update status).
+3. **B2. Maintain the system.** The Director requests `dev.release.plan` with empty arguments.
    Copy `maintenance.plan_digest` from the returned data into the `plan_digest` argument of
    `dev.system.maintain`. The release digest identifies a different plan. If maintenance
    planning failed or the plan expired, obtain a fresh plan before requesting confirmation.
    Verify acceptance, package and kernel versions.
-5. **C1. Reboot.** Repeat the idle census and check for active operations, a release transaction
+4. **C1. Reboot.** Repeat the idle census and check for active operations, a release transaction
    or a package lock. Once clear, the Director requests confirmation for `dev.reboot`.
-6. **C2. Verify and close.** Confirm a new boot ID, the running kernel, Orca, Hermes and relay
+5. **C2. Verify and close.** Confirm a new boot ID, the running kernel, Orca, Hermes and relay
    health. Repeat the seat comparison and each issue's live checks. Record manual interventions
    separately from automatic recovery. Release only holds owned by this window, notify the
    coordinators and restore the previous Watch start policy when the lead closes the window.
