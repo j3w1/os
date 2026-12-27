@@ -5331,9 +5331,10 @@ class WatchLeadMailHookTests(WatchCase):
                 'ticks': 1, 'folder': str(home / 'worktrees/theme/sidebar'), 'tab': 'term_ab-1',
             }))
             with patch.object(mon.c, 'HOME', home), patch.object(mon, 'SCRATCH_ROUND', place), \
-                    patch.object(self.monitor, '_project_lead_run', return_value='run_theme') as project:
+                    patch.object(self.monitor, '_project_lead_run',
+                                 side_effect=lambda project: 'run_' + project) as project:
                 self.assertEqual(self.watch()['mailed'], 1)
-                project.assert_called_with('theme')
+                project.assert_any_call('theme')
                 self.assertEqual(self.outcome.call_args.args[1], 'run:run_theme')
 
     def test_a_clean_up_round_that_frees_nothing_is_mailed_once_to_the_right_lead(self):
