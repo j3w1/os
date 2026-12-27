@@ -338,6 +338,57 @@ class PlanApplyTests(Home):
         model = setup.plan(['os'])
         detail = {i['item']: (i['state'], i.get('detail', '')) for i in model['items']}
         self.assertEqual(detail['owner'][0], 'skipped')
+
+    def test_existing_valid_gateway_key_shows_set_when_derive_edge_skips_and_invalid_stays_skipped(self):
+        # Client config names the owner account, so derive_edge() skips with the enrol hint.
+        setup.SSH_CONFIG.write_text(f'Host gateway\n  HostName {ADDRESS}\n  User {c.OWNER}\n'
+                                    '  IdentityFile ~/.ssh/id_ed25519_example_gateway\n')
+        key_path = self.home / '.ssh/id_ed25519_example_gateway'
+        pub_path = self.home / '.ssh/id_ed25519_example_gateway.pub'
+        secret_body = 'PRIVATE-KEY-SENTINEL-MUST-NEVER-PRINT'
+        key_path.write_text(secret_body + '\n')
+        key_path.chmod(0o600)
+        pub_path.write_text(CLIENT_KEY + '\n')
+        pub_path.chmod(0o644)
+        fp = fingerprint(CLIENT_KEY)
+        recorded = setup.placement('gateway-key', 'ssh-key', key_path, fp)
+
+        # 1. Missing placement -> skipped with the enrol hint.
+        self.catalog = dict(catalog(), schema_version=3, native_placements={})
+        missing_model = setup.plan(self.registered)
+        missing_item = next(i for i in missing_model['items'] if i['item'] == 'gateway-key')
+        self.assertEqual(missing_item['state'], 'skipped')
+        self.assertIn('Enroll a dedicated gateway account', missing_item['detail'])
+
+        # 2. Existing valid placement + valid 0600 key + matching .pub fingerprint -> set, no key content shown.
+        self.catalog = dict(catalog(), schema_version=3, native_placements={'gateway-key': recorded})
+        valid_model = setup.plan(self.registered)
+        valid_item = next(i for i in valid_model['items'] if i['item'] == 'gateway-key')
+        self.assertEqual(valid_item['state'], 'set')
+        rendered = setup.render(valid_model)
+        self.assertIn(fp, rendered)
+        self.assertNotIn(secret_body, rendered)
+        self.assertNotIn('Enroll a dedicated gateway account', rendered)
+
+        # 3. Loose mode (0644) -> stays skipped with reason.
+        key_path.chmod(0o644)
+        bad_mode = next(i for i in setup.plan(self.registered)['items'] if i['item'] == 'gateway-key')
+        self.assertEqual(bad_mode['state'], 'skipped')
+        self.assertIn('0600 or 0400', bad_mode['detail'])
+        key_path.chmod(0o600)
+
+        # 4. Mismatched fingerprint -> stays skipped with reason.
+        pub_path.write_text(OTHER_KEY + '\n')
+        bad_fp = next(i for i in setup.plan(self.registered)['items'] if i['item'] == 'gateway-key')
+        self.assertEqual(bad_fp['state'], 'skipped')
+        self.assertIn('fingerprint does not match', bad_fp['detail'])
+        pub_path.write_text(CLIENT_KEY + '\n')
+
+        # 5. Missing key file -> stays skipped with reason.
+        key_path.unlink()
+        gone = next(i for i in setup.plan(self.registered)['items'] if i['item'] == 'gateway-key')
+        self.assertEqual(gone['state'], 'skipped')
+        self.assertIn('does not exist', gone['detail'])
         self.assertIn('gh auth login', detail['owner'][1])
         self.assertEqual(detail['edge'][0], 'skipped')
         self.assertIn('pin the verified key for gateway', detail['edge'][1])

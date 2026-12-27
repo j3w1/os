@@ -269,10 +269,54 @@ def policy_item(name, have, derive) -> dict:
             'have': have, 'want': want}
 
 
-def placement_item(credential, have, derive) -> dict:
+def _verify_existing_gateway_key(have) -> None:
+    """Verify an already-recorded gateway-key placement on disk (file, owner, mode 0600/0400, .pub fingerprint).
+
+    Never reads or returns private key content; raises Skip with the reason on any missing or invalid part.
+    """
+    if not isinstance(have, dict) or have.get('kind') != 'ssh-key' or not isinstance(have.get('path'), str) or not have['path']:
+        raise Skip('Enroll a dedicated gateway account and identity.')
+    path = pathlib.Path(have['path'])
+    parts = path.parts
+    if parts[:len(HOME.parts)] != HOME.parts or '..' in parts or path.parent != HOME / '.ssh':
+        raise Skip(str(path) + ' must be a dedicated key inside ~/.ssh.')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for name in parts[1:-1]:
+            nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        ffd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        raise Skip(str(path) + ' does not exist.') from None
+    except OSError as e:
+        raise Skip(str(path) + ' cannot be opened without following a link (' + type(e).__name__ + ').') from None
+    finally:
+        os.close(fd)
+    try:
+        info = os.fstat(ffd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != c.uidgid()[0] or info.st_mode & 0o077
+                or info.st_size == 0 or info.st_size > OWNER_FILE_LIMIT):
+            raise Skip(str(path) + ' must be a non-empty plain file owned by the owner with mode 0600 or 0400.')
+    finally:
+        os.close(ffd)
+    fp = key_fingerprint(owner_text(pathlib.Path(str(path) + '.pub')))
+    recorded_fp = have.get('fingerprint')
+    if not isinstance(recorded_fp, str) or recorded_fp != fp:
+        raise Skip(str(path) + '.pub fingerprint does not match the recorded gateway-key placement.')
+
+
+def placement_item(credential, have, derive, *, verify_existing=None) -> dict:
     try:
         want = derive()
     except Skip as e:
+        if verify_existing is not None and have:
+            try:
+                verify_existing(have)
+            except Skip as verify_err:
+                return {'area': 'placement', 'item': credential, 'state': 'skipped', 'have': have,
+                        'detail': str(verify_err)}
+            return {'area': 'placement', 'item': credential, 'state': 'set', 'have': have}
         return {'area': 'placement', 'item': credential, 'state': 'skipped', 'have': have, 'detail': str(e)}
     return {'area': 'placement', 'item': credential, 'state': 'set' if same_placement(have, want) else 'would-set',
             'have': have, 'want': want}
@@ -307,7 +351,8 @@ def plan(registered) -> dict:
                             lambda: catalog_placement('github-native', 'gh-hosts', GH_HOSTS)),
              placement_item('gateway-key', have.get('gateway-key'), lambda: catalog_placement(
                  'gateway-key', 'ssh-key', key_path,
-                 lambda: key_fingerprint(owner_text(pathlib.Path(str(key_path) + '.pub')))))]
+                 lambda: key_fingerprint(owner_text(pathlib.Path(str(key_path) + '.pub')))),
+                 verify_existing=_verify_existing_gateway_key)]
     return {'items': items, 'policy_exists': os.path.lexists(adm.POLICY), 'gh_login': os.path.lexists(GH_HOSTS)}
 
 
