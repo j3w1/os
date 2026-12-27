@@ -1126,6 +1126,22 @@ class CheckoutDowngradeGuardTests(ProtectedCase):
             self.assertEqual(self._run_apply('--commit', weird_commit), 0)
             apply.assert_called_once()
 
+    def test_broken_installed_release_record_refuses_without_commit_and_accepts_named_command(self):
+        (self.dest / 'release.json').write_text('{not valid json\n')
+        good_commit = self._set_checkout_version('0.6.632')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        msg = str(err.exception)
+        self.assertIn('Cannot compare installed version (malformed)', msg)
+        self.assertIn(f'sudo {self.checkout / "kit/bin/omctl"} host update apply --no-pull --commit {good_commit}', msg)
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply('--commit', good_commit), 0)
+            apply.assert_called_once()
+        self.assertIn('installed malformed, source 0.6.632', buf.getvalue())
+
     def test_install_sh_hint_names_verified_release_commit_flag(self):
         reply = subprocess.run(['bash', str(ROOT / 'install.sh')], capture_output=True, text=True)
         self.assertEqual(reply.returncode, 2)
