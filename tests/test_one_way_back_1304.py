@@ -717,6 +717,7 @@ class HandCallerTests(analysts.AnalystDesk):
         (self.attempt.parent / 'seat.lock').touch(mode=0o600)
         old_proc = dict(pid=4321, start_ticks='1111')
         old_path = self.alive(4321, 'claude', ticks='1111')
+        (old_path / 'fd').mkdir(exist_ok=True)
         self.rec['process'] = old_proc
         self.base.path.write_text(json.dumps(self.rec))
         now = [100.0]
