@@ -975,6 +975,75 @@ def _agent_child_pty_sessions(alive, sudo_links, fg_agents, fg_agent_sids) -> se
     return child_sids
 
 
+def _tty_session_details(alive, tty_sessions, proc) -> dict[int, dict]:
+    """Representative pid, command name (never argv), and folder for each live TTY session."""
+    members_by_sid: dict[int, list[tuple[int, _Row]]] = collections.defaultdict(list)
+    for pid, row in alive.items():
+        if row.tty and row.session in tty_sessions:
+            members_by_sid[row.session].append((pid, row))
+    details = {}
+    for sid in sorted(tty_sessions):
+        if sid in alive and alive[sid].session == sid and alive[sid].tty:
+            rep_pid, rep_row = sid, alive[sid]
+        else:
+            members = members_by_sid.get(sid)
+            if not members:
+                continue
+            rep_pid, rep_row = min(members, key=lambda item: (item[1].start, item[0]))
+        try:
+            folder = _clean(os.readlink(pathlib.Path(proc) / str(rep_pid) / 'cwd'), 120) or None
+        except OSError:
+            folder = None
+        details[sid] = {
+            'pid': rep_pid,
+            'comm': _clean(rep_row.comm, 32) or 'unknown',
+            'cwd': folder,
+        }
+    return details
+
+
+def _unattributed_tty_summary(cg, awake, pty_roots, read, runtime, *, limit=5) -> str:
+    """Name up to `limit` unattributed TTY sessions (pid, comm, folder) without weakening the refusal."""
+    from ce_orca_restart import _diagnostic_pty_roots
+
+    leaders = cg.get('tty_leaders')
+    if not isinstance(leaders, (set, list, tuple)) or not leaders:
+        return ''
+    known_pids: set[int] = set()
+    if pty_roots is not None:
+        known_pids = set(pty_roots.values())
+    elif awake:
+        targets = {row['handle']: row for row in awake
+                   if all(isinstance(row.get(k), str) and row[k] for k in ('tabId', 'leafId', 'worktreeId', 'ptyId'))}
+        if targets:
+            try:
+                named = read('diagnostics', 'memory', '--environment', 'local')
+                if isinstance(named, dict) and named.get('ok'):
+                    known_pids = set(_diagnostic_pty_roots(targets, named, runtime).values())
+            except Exception:
+                known_pids = set()
+        if not known_pids:
+            return ''
+    unattributed = sorted(sid for sid in leaders if sid not in known_pids)
+    if not unattributed:
+        return ''
+    details = cg.get('tty_session_details') if isinstance(cg.get('tty_session_details'), dict) else {}
+    items = []
+    for sid in unattributed[:limit]:
+        info = details.get(sid)
+        if isinstance(info, dict):
+            pid = info.get('pid', sid)
+            comm = _clean(info.get('comm'), 32) or 'unknown'
+            cwd = _clean(info.get('cwd'), 120) if info.get('cwd') else None
+            items.append(f'{pid} {comm} ({cwd})' if cwd else f'{pid} {comm} (folder unknown)')
+        else:
+            items.append(f'pid {sid}')
+    extra = len(unattributed) - len(items)
+    if extra > 0:
+        items.append(f'and {extra} more')
+    return ' Unattributed: ' + '; '.join(items) + '.'
+
+
 def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | None:
     """Service-side cgroup process/session census for exact DRAINED reconciliation.
 
@@ -1046,6 +1115,7 @@ def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | 
         'processes': processes,
         'tty_sessions': len(tty_sessions),
         'tty_leaders': tty_sessions,
+        'tty_session_details': _tty_session_details(alive, tty_sessions, proc),
         'fg_agents': fg_agents,
         'detached_agents': detached_agents,
     }
@@ -1226,8 +1296,9 @@ def drain_census(read=None, *, store=None, down=None, include_snapshot=False, in
         raise DrainCensusError('Unattributed background agent session(s) in Orca cgroup cannot be listed on the card: '
                                + ', '.join(cg['detached_agents'][:3]))
     if cg['tty_sessions'] > len(awake):
+        detail = _unattributed_tty_summary(cg, awake, pty_roots, read, runtime)
         raise DrainCensusError('Orca cgroup holds more active terminal sessions (' + str(cg['tty_sessions'])
-                               + ') than Orca listed (' + str(len(awake)) + ').')
+                               + ') than Orca listed (' + str(len(awake)) + ').' + detail)
     if cg['tty_sessions'] < len(awake):
         raise DrainCensusError('Orca listed terminals without a complete cgroup TTY census.')
     if pty_roots is not None and (len(pty_roots) != len(awake) or set(pty_roots.values()) != cg['tty_leaders']):
