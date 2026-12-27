@@ -209,6 +209,34 @@ class ConciergeTests(unittest.TestCase):
 
 
 class ReleaseHistoryTests(unittest.TestCase):
+    def test_public_release_cache_marks_failed_reads_and_stale_snapshots(self):
+        from ce_work import board, slow_inputs
+
+        commit = 'a' * 40
+        rows = [dict(version='0.6.630', commit=commit, label='Latest', date='2026-11-01',
+                     main=commit, installed=commit, disposition='released')]
+        reader = Mock(return_value=rows)
+        fresh = slow_inputs._refresh_github_source(reader, 'releases', {}, 1000)
+        reader.side_effect = OSError('offline')
+        failed = slow_inputs._refresh_github_source(reader, 'releases', fresh, 1600)
+        with tempfile.TemporaryDirectory() as tmp:
+            slow_inputs.save_atomic(pathlib.Path(tmp), {'schema': slow_inputs.SCHEMA, 'releases': failed})
+            cached, gap = slow_inputs.read_releases(slow_inputs.load(tmp), 1601)
+        self.assertEqual(cached, rows)
+        self.assertIn('refresh failed', gap)
+        current = dict(state='verified', version='0.6.630', commit=commit)
+        snapshot = {'release_rows': []}
+        status._add_os_catalog(snapshot, cached, current, gap)
+        self.assertNotIn('publication', snapshot['release_rows'][0])
+        self.assertNotIn('main ', snapshot['release_rows'][0]['title'])
+        snapshot = {'release_rows': []}
+        status._add_os_catalog(snapshot, rows, current, None)
+        stale = board._release_catalog_rows(snapshot['release_rows'], stale=True)[0]
+        self.assertIsNone(stale['dev'])
+        self.assertNotIn('publication', stale)
+        self.assertNotIn('title', stale)
+        reader.assert_called_with('releases')
+
     def test_os_merged_and_released_use_the_installed_commit_without_a_release_branch(self):
         import subprocess
         import ce_kit

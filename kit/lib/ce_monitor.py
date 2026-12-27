@@ -11697,6 +11697,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     and prev.get('checkout') == checkout
                     and prev.get('checkout_sha') == checkout_sha
                     and prev.get('checkout_commit') == checkout_commit
+                    and prev.get('release_lookup') == rel_info.get('release_lookup')
                     and isinstance(prev.get('first_seen'), (int, float)))
             first_seen = prev['first_seen'] if same else now
             watch['checkout_newer'] = {
@@ -11704,6 +11705,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 'checkout': checkout,
                 'checkout_sha': checkout_sha,
                 'checkout_commit': checkout_commit,
+                **({'release_lookup': rel_info['release_lookup']} if 'release_lookup' in rel_info else {}),
                 'detail': detail,
                 'first_seen': first_seen,
                 'seen_at': now,
@@ -11794,8 +11796,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 save('rows', old_key)
 
         short_sha = f' ({str(sha)[:12]})' if sha else ''
-        subject = f'Checkout ahead of installed release ({installed} -> {checkout})'
-        body = (f'Installed release {installed} is behind checkout {checkout}{short_sha} '
+        source = 'GitHub release' if 'release_lookup' in rec else 'checkout'
+        subject = f'{source[0].upper() + source[1:]} ahead of installed release ({installed} -> {checkout})'
+        body = (f'Installed release {installed} is behind {source} {checkout}{short_sha} '
                 f'with no active install job. '
                 f'The os lead owns installing it with the next release.')
         prior_row = watch['rows'].get(current_key)

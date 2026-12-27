@@ -267,12 +267,7 @@ def status_main(argv=None, here: pathlib.Path = INSTALLED, role: str | None = No
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     import ce_release
-    if here == INSTALLED and uses_releases():
-        kit = here
-    else:
-        src = source_root() if here == INSTALLED else here.parent
-        kit = src / 'kit' if (src / 'kit').is_dir() else here
-    m = ce_release.status_model(kit, role=role)
+    m = ce_release.status_model(here, role=role)
     code = ce_release.status_exit(m)
     if (role or m.get('role')) == 'dev':
         from ce_release_jobs import status

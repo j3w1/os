@@ -5564,6 +5564,10 @@ def _release_catalog_rows(value, *, stale, issue_titles=None):
             continue
         entry = dict(row, **{host: None for host in RELEASE_HOSTS if stale and row.get(host) == 'now'})
         entry.pop('edge', None)
+        if stale and 'prerelease' in entry:
+            # A retained snapshot cannot say which version is Latest or what main contains now.
+            for key in ('publication', 'prerelease', 'title', 'summary'):
+                entry.pop(key, None)
         if entry.get('publication') != 'published' and not (
                 entry.get('publication') == 'prepared' and entry.get('product') == 'OS' and not stale
                 and entry.get('prerelease') is True):

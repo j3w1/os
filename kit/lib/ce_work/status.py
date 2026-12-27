@@ -1003,6 +1003,8 @@ def _os_catalog(native):
     import ce_kit
     from ce_monitor import Monitor
     releases = ce_kit.release_catalog()
+    if not releases:
+        raise ValueError('No published OS release found')
     latest = None
     if any(row.get('prerelease') is False for row in releases):
         latest = _dict(ce_kit._release_api('releases/latest')).get('tag_name')
@@ -1018,7 +1020,7 @@ def _os_catalog(native):
         label = 'Pre-release' if item['prerelease'] else 'Latest' if item['tag_name'] == latest else 'Published'
         rows.append(dict(version=version, commit=commit, label=label, date=at.date().isoformat()))
     installed = ce_kit.installed_release()
-    if installed['state'] == 'ok' and rows:
+    if installed['state'] == 'ok' and _hex(installed.get('source_commit'), 40):
         main = ce_kit.release_ref('heads/main')
         live = main == installed['source_commit']
         if not live:
