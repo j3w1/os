@@ -5247,7 +5247,8 @@ _CLAUDE_STATUS = re.compile(
     rf' ctx ━+(?: 5h {_CLAUDE_QUOTA})?(?: 7d {_CLAUDE_QUOTA})?'
     r'(?: ⏱ \d+(?:m|h\d{1,2}m?))?(?: \+\d+ −\d+)?'
     r'|\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions|accept edits) on'
-    r'(?: \(shift\+tab to cycle\))?(?: · (?:← \d+ agents?|⧉ \d+))?)', re.I)
+    r'(?: \(shift\+tab to cycle\))?(?: · (?:← \d+ agents?|⧉ \d+))?'
+    r'|(?-i:⏵⏵ bypass permissions on \(shift\+tab to cycle\) · ⧉ [^\r\n]+))', re.I)
 _CODEX_SHORTCUTS = re.compile(r'← for agents · \? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?')
 _CODEX_GAUGE = (r'(?:(?:Context\s+)?\d+%\s+(?:left|used)|(?:5h|weekly)\s+\d+%\s+left'
                 r'|\d+(?:\.\d+)?[KM]?\s+window|Tasks\s+\d+/\d+)')
