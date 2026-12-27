@@ -377,7 +377,7 @@ class PermanentHoldAndDeadlineTests(ServiceCase):
         for role, proj in (('director', 'os'), ('lead', 'os'), ('lead', 'pod')):
             records.change(role, proj, lambda _r: None, create={
                 'role': role, 'project': proj, 'state': 'running', 'host': 'local',
-                'worktree': f'/w/{proj}', 'terminal': f'term_{proj}', 'run': f'run_{proj}',
+                'worktree': f'/w/{role}-{proj}', 'terminal': f'term_{role}-{proj}', 'run': f'run_{role}-{proj}',
             })
 
         def slow_recover(store, adapter, *, only=None, **_kw):
