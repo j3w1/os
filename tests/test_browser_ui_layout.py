@@ -5167,5 +5167,154 @@ class ChinaTimeChromiumTests(unittest.TestCase):
             self.assertNotRegex(text, r'\d{1,2}/\d{1,2}/\d{4}|[AP]M\b|2026', 'no long or device-zone date')
 
 
+class DocsSiteChromiumTests(unittest.TestCase):
+    def run_site_driver(self, driver):
+        import runpy
+        site = ROOT / 'site'
+        if not site.exists() and not (ROOT / '.git').exists():
+            self.skipTest('release archive without website sources')
+        build = runpy.run_path(str(site / 'build.py'))
+        html = build['render']('ab' * 20)
+        css = '\n'.join([*build['font_faces'](), (site / 'draw.css').read_text(), (site / 'phone.css').read_text()])
+        with tempfile.TemporaryDirectory() as directory:
+            index = pathlib.Path(directory) / 'index.html'
+            index.write_text(html.replace('__css__', css))
+            support.run_node_driver(driver, self.id(), index.as_uri())
+
+    def test_site_font_coverage(self):
+        """Chromium must draw every page character and printable ASCII with each embedded face."""
+        self.run_site_driver(r"""
+            import assert from 'node:assert/strict';
+            import { chromiumExecutable, loadPlaywright } from './tests/ui/harness.mjs';
+            const browser = await loadPlaywright().chromium.launch({executablePath: chromiumExecutable()});
+            try {
+                const page = await browser.newPage({offline: true});
+                await page.goto(process.argv[2]);
+                // The kit adds a forced-colors arrow only to links opening a new tab.
+                assert.equal(await page.locator('a[target="_blank"]').count(), 0);
+                await page.evaluate(async () => {
+                    const content = document.body.cloneNode(true);
+                    content.querySelectorAll('script, style, svg').forEach(el => el.remove());
+                    const ascii = Array.from({length: 95}, (_, i) => String.fromCharCode(i + 32)).join('');
+                    const chars = [...new Set(ascii + content.textContent.replace(/\s/g, ''))].join('');
+                    for (const weight of [400, 700]) {
+                        const probe = document.createElement('pre');
+                        probe.id = 'weight-' + weight;
+                        probe.textContent = chars;
+                        probe.style.font = weight + ' 16px "Hack Nerd Font"';
+                        document.body.append(probe);
+                        await document.fonts.load(probe.style.font, chars);
+                    }
+                    await document.fonts.ready;
+                });
+                const client = await page.context().newCDPSession(page);
+                await client.send('DOM.enable');
+                await client.send('CSS.enable');
+                const {root} = await client.send('DOM.getDocument');
+                const faces = new Set();
+                for (const weight of [400, 700]) {
+                    const {nodeId} = await client.send('DOM.querySelector', {
+                        nodeId: root.nodeId, selector: '#weight-' + weight
+                    });
+                    const {fonts} = await client.send('CSS.getPlatformFontsForNode', {nodeId});
+                    assert.equal(fonts.length, 1, JSON.stringify({weight, fonts}));
+                    assert.ok(fonts[0].isCustomFont, JSON.stringify({weight, fonts}));
+                    faces.add(fonts[0].postScriptName);
+                }
+                assert.equal(faces.size, 2);
+            } finally {
+                await browser.close();
+            }
+        """)
+
+    def test_site_search_without_a_lead_and_keyboard_navigation(self):
+        """Exercise the rendered search and navigation with the hosted Chromium fixture."""
+        self.run_site_driver(r"""
+                import assert from 'node:assert/strict';
+                import { chromiumExecutable, loadPlaywright } from './tests/ui/harness.mjs';
+                const browser = await loadPlaywright().chromium.launch({executablePath: chromiumExecutable()});
+                try {
+                    const page = await browser.newPage({offline: true});
+                    const errors = [];
+                    page.on('pageerror', error => errors.push(error.message));
+                    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+                        value: {writeText(text) { window.copied = text; }}
+                    }));
+                    await page.goto(process.argv[2]);
+                    // Round 7 §§1–2: only the five drawings may show earlier styles.
+                    const checkNames = async (selector, expected = true) => {
+                        const root = page.locator(selector);
+                        const text = await root.evaluate(el => {
+                            const copy = el.cloneNode(true);
+                            copy.querySelectorAll('.sample-name').forEach(mark => mark.remove());
+                            return copy.textContent;
+                        });
+                        const names = text.match(/\bos\b/g) ?? [];
+                        assert.equal(names.length > 0, expected, selector);
+                        const suffixes = root.locator('.os-name:not(.sample-name *)');
+                        assert.deepEqual(await suffixes.allTextContents(), names);
+                        assert.ok(await suffixes.evaluateAll(marks => marks.every(mark =>
+                            getComputedStyle(mark).fontWeight === '700' &&
+                            getComputedStyle(mark).textDecorationLine === 'none')));
+                        const slashes = root.locator('.os-slash:not(.sample-name *)');
+                        assert.equal(await slashes.count(), (text.match(/j3w1\/os\b/g) ?? []).length);
+                        assert.ok(await slashes.evaluateAll(marks => marks.every(mark =>
+                            mark.textContent === '/' && getComputedStyle(mark).fontWeight === '400' &&
+                            mark.nextElementSibling?.matches('.os-name'))));
+                        assert.equal(await root.evaluate(el => {
+                            const copy = el.cloneNode(true);
+                            copy.querySelectorAll('.sample-name,.os-name').forEach(mark => mark.remove());
+                            return /\bos\b/.test(copy.textContent);
+                        }), false);
+                    };
+                    const color = selector => page.evaluate(selector =>
+                        Array.from(document.styleSheets[0].cssRules)
+                            .find(rule => rule.selectorText === selector).style.color, selector);
+                    assert.equal(await color('.os-name'), 'var(--color-v5-accent)');
+                    assert.equal(await color('.os-slash'), 'var(--color-v5-heading)');
+                    await checkNames('.docs-brand');
+                    for (const key of ['start', 'fix', 'turn', 'reach', 'server', 'parts']) {
+                        await checkNames('[data-page="' + key + '"]', !['server', 'parts'].includes(key));
+                    }
+                    assert.ok((await page.title()).endsWith('j3w1/os'));
+                    await page.locator('[data-page="start"] .copy').press('Enter');
+                    assert.equal(await page.evaluate(() => window.copied), await page.locator('.paste').textContent());
+                    await page.keyboard.press('Control+k');
+                    const field = page.locator('dialog input');
+                    await field.fill('j3w1/os');
+                    await checkNames('.results');
+                    assert.ok((await page.locator('.results').textContent()).includes('j3w1/os'));
+                    // Both ends of each excerpt must fall on word boundaries in the original.
+                    for (const result of await page.locator('.results a').all()) {
+                        const key = (await result.getAttribute('href')).slice(1);
+                        const source = await page.locator('[data-page="' + key + '"] article').evaluate(el =>
+                            el.textContent.replace(/\s+/g, ' ').trim());
+                        const excerpt = (await result.locator(':scope > span').textContent()).trim();
+                        assert.ok(excerpt.includes('j3w1/os'));
+                        assert.ok((' ' + source + ' ').includes(' ' + excerpt + ' '), excerpt);
+                    }
+                    // Round 7 §7 and round 6c §9: scan all pages, including the one without a lead.
+                    for (const term of ['Fix titles', 'Example', 'absent-search-phrase']) {
+                        await field.fill(term);
+                        assert.equal(await page.locator('.results').textContent(), 'No results');
+                    }
+                    await field.fill('The parts');
+                    assert.deepEqual(await page.locator('.results a').evaluateAll(links => links.map(a => a.hash)), ['#parts']);
+                    await page.keyboard.press('Enter');
+                    await page.locator('[data-page="parts"] h1:focus').waitFor();
+                    await page.locator('[data-page="parts"] .j3-pager-prev').press('Enter');
+                    await page.locator('[data-page="server"] h1:focus').waitFor();
+                    await page.locator('[data-page="server"] .j3-pager-next').press('Enter');
+                    await page.locator('[data-page="parts"] h1:focus').waitFor();
+                    await page.locator('.docs-nav-toggle').press('Enter');
+                    await page.keyboard.press('Enter');
+                    await page.locator('[data-page="start"] h1:focus').waitFor();
+                    assert.deepEqual(errors, []);
+                } finally {
+                    await browser.close();
+                }
+            """)
+
+
 if __name__ == '__main__':
     unittest.main()
