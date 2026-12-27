@@ -3020,6 +3020,28 @@ class DrainCardTests(CardCase):
         worker['projection']['liveness']['verdict'] = 'live'
         refuses('active Orca worker has no observed live terminal')
 
+    def test_drain_census_with_sleeping_tab_accepts_null_diagnostic_pane_keys(self):
+        import ce_orca_maintenance as om
+
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+                'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
+                'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
+                'orphaned': False}
+        self.orca.terminals.append(desk)
+        real_orca = self.orca
+
+        def null_pane_orca(*words):
+            reply = real_orca(*words)
+            if words[:2] == ('diagnostics', 'memory') and reply.get('ok'):
+                for tree in reply['result']['worktrees']:
+                    for session in tree['sessions']:
+                        session['paneKey'] = None
+            return reply
+
+        census = om.drain_census(null_pane_orca, store=self.store, include_snapshot=True)
+        self.assertEqual(census['count'], 3)
+        self.assertEqual(len(census['live_handles']), 2)
+
     def test_pod_applied_hold_can_be_reconciled_after_failed_readback(self):
         import ce_orca_maintenance as om
 
