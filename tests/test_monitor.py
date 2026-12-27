@@ -11244,7 +11244,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         requests, row, window, select = self.afk_review()
         requests.claim_card(row['id'])
         fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
-        requests.bind_card(row['id'], **fixed)
+        requests.bind_card(row['id'], destination_verified=True, **fixed)
         for number in (1, 2):
             if number == 2:
                 self.assertIsNotNone(select())
@@ -11366,7 +11366,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 requests, row, window, select = self.afk_review()
                 requests.claim_card(row['id'])
                 fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
-                requests.bind_card(row['id'], **fixed)
+                requests.bind_card(row['id'], destination_verified=True, **fixed)
                 card = select()
                 if action == 'back':
                     for index, button in enumerate(('q', 'b')):
