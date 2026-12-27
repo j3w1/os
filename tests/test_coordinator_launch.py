@@ -15709,7 +15709,15 @@ esac
             (data / 'mcp' / 'server').mkdir(parents=True)
             sign_in = data / 'antigravity-oauth-token'
             sign_in.write_text('fixture', encoding='utf-8')
-            namespaces = [os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')]
+            # The fake agy reports the namespaces it runs in, as the seat itself would.
+            seen = root / 'namespaces'
+            fake_agy = root / 'agy'
+            fake_agy.write_text('#!/bin/sh\n'
+                                f'readlink /proc/self/ns/user /proc/self/ns/mnt >> "{seen}"\n'
+                                'for last; do :; done\n'
+                                'if [ "$last" = list ]; then echo "No MCP servers configured."; exit; fi\n'
+                                'while [ "$1" != --agent ]; do shift; done; echo "$2"\n', encoding='utf-8')
+            fake_agy.chmod(0o755)
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / 'status'):
@@ -15737,10 +15745,12 @@ esac
                         self.assertFalse(launch.allowed_argv([*old, *bad]))
 
                 launch._cleanup_agy_seat_dir(folder)
+                launch._preflight_coordinator_agy(wt, str(fake_agy))
             self.assertFalse(os.path.lexists(folder))
             self.assertEqual(sign_in.read_text(encoding='utf-8'), 'fixture')
             self.assertTrue((data / 'mcp' / 'server').is_dir())
-            self.assertEqual([os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')], namespaces)
+            self.assertEqual(seen.read_text(encoding='utf-8').split(),
+                             [os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')] * 2)
 
     def test_coordinator_agy_settings_disables_feedback_survey_and_accepts_running_seats_1378(self):
         """#1378: every coordinator agy start carries showFeedbackSurvey: false while pre-release running seats stay valid."""
