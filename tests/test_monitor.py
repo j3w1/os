@@ -3908,113 +3908,6 @@ class WatchIdleLeadTests(WatchCase):
     def idle_mail(self):
         return [call for call in self.outcome.call_args_list if 'lead idle with work queued' in call.args[2]]
 
-    def stalled_project(self):
-        from ce_pod_reads import Wait
-
-        coord = self.add_idle_pane({'terminal': 'term_coord', 'worktree': self.FIXTURE + '/task', 'run': 'run_coord'})
-        row, = self.orca.objectives
-        self.orca.objectives = [dataclasses.replace(row, opened='2026-01-01T00:00:00Z',
-                                                   waits=(Wait('task', 'issue', '42', self.clock() - 2000),))]
-        for patcher in (patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')),
-                        patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 12))):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return coord
-
-    def stalled_mail(self):
-        return [call for call in self.outcome.call_args_list if 'project idle' in call.args[2]]
-
-    def test_stalled_project_wakes_director_once_even_with_waits(self):
-        coord = self.stalled_project()
-        coord['stateStartedAt'] += 1000
-        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
-            self.watch(0)
-            self.assertFalse(self.stalled_mail())
-            self.watch(1)
-            self.watch()
-        self.assertEqual([call.args[1] for call in self.stalled_mail()], ['run:run_director'])
-        self.assertTrue(self.stalled_mail()[0].kwargs['wake'])
-        self.assertFalse(self.idle_mail())
-
-    def test_project_hold_worker_or_activity_before_send_prevents_wake(self):
-        coord = self.stalled_project()
-        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=False):
-            self.watch(0)
-        self.assertFalse(self.stalled_mail())
-        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
-            worker = dict(coord, paneKey='tab-worker:leaf-worker', state='working')
-            self.worktrees[-1]['agents'].append(worker)
-            self.watch()
-            self.assertFalse(self.stalled_mail())
-            self.worktrees[-1]['agents'].remove(worker)
-            deliver = self.monitor.watch_mail
-
-            def resume_before_send(native, key, row, *args, **kwargs):
-                if 'project idle' in row['subject']:
-                    coord['state'] = 'working'
-                return deliver(native, key, row, *args, **kwargs)
-
-            with patch.object(self.monitor, 'watch_mail', side_effect=resume_before_send):
-                self.watch()
-            self.assertEqual(coord['state'], 'working')
-            self.assertFalse(self.stalled_mail())
-
-    def test_project_waits_for_exact_worker_reports_and_counts_last_completion(self):
-        self.stalled_project()
-        row, = self.orca.objectives
-        self.orca.objectives = [dataclasses.replace(row, unaccepted=(
-            ('a1', 'task_first', 'ctx_first'), ('a2', 'task_second', 'ctx_second')))]
-        db = self.lead_db
-        db.executescript("""
-            CREATE TABLE dispatch_contexts(id, run_id, task_id, status);
-            CREATE TABLE worker_dispatches(dispatch_id, state);
-            CREATE TABLE messages(run_id, to_handle, type, payload, created_at);
-            INSERT INTO dispatch_contexts VALUES ('ctx_first','run_coord','task_first','completed'),
-                                                  ('ctx_second','run_coord','task_second','dispatched');
-            INSERT INTO worker_dispatches VALUES ('ctx_first','succeeded'), ('ctx_second','running');
-        """)
-
-        def report(name, when):
-            payload = dict(dispatchId='ctx_' + name, taskId='task_' + name, outcome='succeeded')
-            with db:
-                db.execute("INSERT INTO messages VALUES ('run_coord','run:run_coord','worker_done',?,?)",
-                           (json.dumps(payload), dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat()))
-
-        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
-            report('first', self.clock() - 2000)
-            self.watch(0)
-            self.assertFalse(self.stalled_mail())
-            with db:
-                db.execute("UPDATE dispatch_contexts SET status='completed'")
-                db.execute("UPDATE worker_dispatches SET state='succeeded'")
-            self.watch(0)
-            self.assertFalse(self.stalled_mail())
-            report('second', self.clock())
-            self.watch(1799)
-            self.assertFalse(self.stalled_mail())
-            self.watch(1)
-            self.assertEqual(len(self.stalled_mail()), 1)
-
-    def test_project_tracks_holder_in_another_worktree_at_send(self):
-        coord = self.stalled_project()
-        row, = self.orca.objectives
-        self.orca.objectives = [dataclasses.replace(row, worktree=self.FIXTURE + '/other-task')]
-        deliver = self.monitor.watch_mail
-
-        def before_send(native, key, mail, *args, **kwargs):
-            if 'project idle' in mail['subject']:
-                coord['state'] = 'working'
-            return deliver(native, key, mail, *args, **kwargs)
-
-        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
-            with patch.object(self.monitor, 'watch_mail', side_effect=before_send):
-                self.watch(0)
-            self.assertEqual(coord['state'], 'working')
-            self.assertFalse(self.stalled_mail())
-            coord.update(state='idle', stateStartedAt=self.clock() * 1000)
-            self.watch(1800)
-            self.assertEqual(len(self.stalled_mail()), 1)
-
     def test_last_objective_closes_without_done_mail(self):
         self.watch(0)
         self.assertEqual(self.idle_mail(), [])
@@ -11298,6 +11191,17 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertTrue(labels)
         self.assertFalse(self.late_mail())
         self.assertEqual([to for to, s in self.mails() if 'Pod AFK select' in s], ['run:run_lead'])
+
+    def test_hold_blocks_late_recording_until_lifted(self):
+        requests, row, window, select = self.afk_review()
+        self.assertIsNotNone(select())
+        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=False):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        self.assertEqual([to for to, s in self.mails() if 'Pod AFK claim' in s], ['run:run_coord'])
+        self.watch(60)
+        self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
 
     def test_afk_selection_between_scan_and_mail_cancels_escalation(self):
         requests, row, window, select = self.afk_review()

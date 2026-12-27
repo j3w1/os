@@ -6238,17 +6238,7 @@ class Monitor:
                         sent = self.watch_mail(native, key, row, save, final or idle_check_gone(row), idle_check_gone)
                     elif key.startswith('idle-lead:'):
                         def idle_lead_gone(mail):
-                            if gone(mail) or (idle_leads or {}).get(key) != mail['to']:
-                                return True
-                            if not mail.get('idle_project') or not mail.get('send'):
-                                return False
-                            current = self._read_watch_state()
-                            if not current:
-                                return True
-                            fresh = self.idle_lead_watch(
-                                native, current, save, letter, self.clock(),
-                                watch_quiet(self.store)[0], deadline=deadline, recheck=mail['idle_project'])
-                            return not fresh or fresh.get(key) != mail['to'] or gone(mail)
+                            return gone(mail) or (idle_leads or {}).get(key) != mail['to']
                         sent = self.watch_mail(native, key, row, save, final or idle_lead_gone(row), idle_lead_gone,
                                                deadline=deadline)
                     elif undelivered_card:
@@ -6346,7 +6336,7 @@ class Monitor:
             return False
         return '0::/system.slice/ce-monitor.service' in cgroup
 
-    def idle_lead_watch(self, native, watch, save, letter, now, quiet, *, deadline=None, recheck=None):
+    def idle_lead_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Queue one wake per idle period. A None result or entry leaves the relevant sends pending."""
         from ce_hermes_broker import canonical_origin_repository
         from ce_core import _open_orca_db_ro
@@ -6367,8 +6357,6 @@ class Monitor:
         leads = {}
         for role in roles:
             run, project = role.get('run'), role.get('project')
-            if recheck is not None and recheck != project:
-                continue
             if (role['role'] == 'lead' and role['state'] == 'running'
                     and not role.get('pending') and not role.get('exit_proof')
                     and isinstance(run, str) and RUN.fullmatch(run) and run not in quiet
@@ -6403,34 +6391,23 @@ class Monitor:
         for run in sorted(idle, key=lambda run: (run <= cursor, run)):
             project, incarnation, since = idle[run]
             registered = f'{c.OWNER}/{project}'
-            repository = canonical_origin_repository(project)
-            jobs = [row for row in objectives.values() if _in(row, registered) or repository and _in(row, repository)]
-            if jobs:
-                project_since = self._idle_project_since(project, jobs, observed, timed_runs.union(quiet), now)
-                if project_since is None:
-                    continue
-                ref = st.digest(['project', run, incarnation, project_since,
-                                 sorted((j.objective, j.run) for j in jobs)])[7:19]
-            elif recheck is not None or any(row.run == run for row in objectives.values()):
+            if any(row.run == run or _in(row, registered) for row in objectives.values()):
                 continue
-            else:
-                ref = st.digest([run, incarnation, since])[7:19]
+            ref = st.digest([run, incarnation, since])[7:19]
             key = f'idle-lead:{run}:{ref}'
             _, dropped = _sweep_mail_marks(key, key)
             for mark, at in list(watch['seen'].items()):
-                if (recheck is None and at < since
-                        and mark.startswith((f'idle-lead:{run}:', f'idle-lead-dropped:{run}:'))):
+                if (at < since and mark.startswith((f'idle-lead:{run}:', f'idle-lead-dropped:{run}:'))):
                     save('seen', mark)
             if key in watch['seen'] or dropped in watch['seen']:
                 continue
+            repository = canonical_origin_repository(project)
             if repository is None:
                 active[key] = None
                 continue
-            if jobs:
-                if recheck is None and has_budget():
-                    last_read = run
-                ready = self._objectives_unheld(native, repository, jobs, has_budget)
-            elif project == 'os' and queued:
+            if any(_in(row, repository) for row in objectives.values()):
+                continue
+            if project == 'os' and queued:
                 ready = True
             elif has_budget():
                 last_read = run
@@ -6442,88 +6419,14 @@ class Monitor:
                 continue
             if not ready:
                 continue
-            if jobs:
-                target = self.answer_alert_target()
-                if not target:
-                    continue
-                active[key] = target
-                if recheck is not None:
-                    continue
-                desired = letter(target[4:], 'project idle for thirty minutes',
-                                 f'{project} has open work and no active seats. Check the waits with the lead.', ref=ref)
-                desired['idle_project'] = project
-            else:
-                active[key] = 'run:' + run
-                desired = letter(run, 'lead idle with work queued',
-                                 f'{project} has ready or queued work. Check the queue and continue the next item.', ref=ref)
+            active[key] = 'run:' + run
+            desired = letter(run, 'lead idle with work queued',
+                             f'{project} has ready or queued work. Check the queue and continue the next item.', ref=ref)
             desired.update(mark=key, wake=True)
             self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
         if last_read != cursor:
             watch_change(self.store, lambda current: current.update(idle_lead_cursor=last_read), now)
         return active
-
-    def _idle_project_since(self, project, jobs, observed, blocked, now):
-        """Waits describe dependencies. Require evidence of inactivity from every live seat."""
-        from ce_core import _open_orca_db_ro
-        from ce_release_waits import STALE_WAIT_SECONDS, bound_run_panes, idle_since
-        from ce_roles_thin import placement
-
-        if any(row.waits is None or not row.run or row.run in blocked or not self._valid_project_worktree(row.worktree, project)
-               for row in jobs):
-            return None
-        paths = {row.worktree for row in jobs} | {placement('lead', project)['worktree']}
-        local = {t['handle']: t.get('worktreePath') for t in observed[1] if t.get('executionHostId') == 'local'}
-        starts = []
-        with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-            conn.execute('BEGIN')
-            seats = set()
-            for row in jobs:
-                holder = conn.execute('SELECT coordinator_handle FROM runs WHERE id=? AND legacy=0', (row.run,)).fetchone()
-                path = local.get(holder[0]) if holder else None
-                if not self._valid_project_worktree(path, project):
-                    return None
-                seats.add((row.run, path))
-                paths.add(path)
-                for _, task, dispatch in row.unaccepted:
-                    # A pending acceptance can already have a worker report. Bind it to this attempt.
-                    report = conn.execute("""
-                        SELECT m.created_at FROM dispatch_contexts d
-                        JOIN worker_dispatches w ON w.dispatch_id=d.id
-                        JOIN messages m ON m.run_id=d.run_id AND m.to_handle='run:' || d.run_id
-                        WHERE d.run_id=? AND d.task_id=? AND d.id=? AND m.type='worker_done'
-                          AND (d.status,w.state) IN (('completed','succeeded'),('failed','failed'))
-                          AND json_extract(m.payload,'$.taskId')=d.task_id
-                          AND json_extract(m.payload,'$.dispatchId')=d.id
-                          AND json_extract(m.payload,'$.outcome')=w.state
-                        ORDER BY m.created_at DESC LIMIT 1""", (row.run, task, dispatch)).fetchone()
-                    if not report:
-                        return None
-                    starts.append(c._parse_utc_timestamp(report[0]))
-            if len(bound_run_panes(seats, *observed, conn)) != len(seats):
-                return None
-        starts.extend(idle_since(agent, now) for tree in observed[0] if tree.get('path') in paths
-                      for agent in tree['agents'] if agent.get('hasLivePty'))
-        starts.extend(self._parse_iso_epoch(row.opened) for row in jobs)
-        starts.extend(wait.at for row in jobs for wait in row.waits)
-        if None in starts or now - max(starts) < STALE_WAIT_SECONDS:
-            return None
-        return max(starts)
-
-    def _objectives_unheld(self, native, repository, jobs, has_budget):
-        from ce_installed_release import _expected_owner_uid
-        from ce_pod_reads import Problem, objective_title_context
-
-        for row in jobs:
-            if not has_budget():
-                return None
-            try:
-                _, issue = objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
-                unheld = self._release_wait_issue_unheld(native, repository, issue)
-            except (OSError, ValueError, Problem):
-                return None
-            if unheld is not False:
-                return unheld
-        return False
 
     @staticmethod
     def _idle_lead_has_ready_work(native, repository):
@@ -9582,8 +9485,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if not self._afk_step_late(row, window, matched[0], phase, current):
                 return False
             from ce_admin_fam_git import repo_of
-            unheld = self._objectives_unheld(native, repo_of(card['project']), matched,
-                                             lambda: not deadline or deadline - time.monotonic() >= 54)
+            from ce_installed_release import _expected_owner_uid
+            if deadline and deadline - time.monotonic() < 54:
+                return None
+            try:
+                _, issue = pod_reads.objective_title_context(matched[0], home=c.HOME, owner_uid=_expected_owner_uid())
+                unheld = self._release_wait_issue_unheld(native, repo_of(card['project']), issue)
+            except (OSError, ValueError, pod_reads.Problem, Refusal):
+                return None
             if unheld is not True:
                 return unheld
             if row.get('afk_claim'):

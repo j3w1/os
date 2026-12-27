@@ -838,9 +838,6 @@ and when each wait began. It reads Pod, the start records, Orca's live tabs and 
 `working` when a live agent tab holds its Run or sits in its worktree, or while its start or restart is not
 confirmed yet. `unknown, CODE` names a read that failed.
 Watch flags idle seats without a known reason and unready issues on the Workboard and the lead's next wake.
-If a project has open work and its lead and coordinators have all been idle for 30 minutes,
-Watch wakes the Director once, even when Pod lists waits. Running workers, scheduled wakes and
-held work are excluded. Watch checks the project again before sending.
 
 #### Work requests
 
