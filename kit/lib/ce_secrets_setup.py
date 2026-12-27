@@ -10,7 +10,7 @@ import sys
 import uuid
 
 import ce_secrets as s
-from ce_core import require_host, run
+from ce_core import DEV_HOST, require_host, run
 
 #: The sockets vault configure enables: the broker's, and the Telegram relay's confirmation socket (PES #149).
 SOCKETS = ('ce-secrets-broker.socket', 'ce-secrets-relay.socket')
@@ -195,7 +195,7 @@ def main(argv=None):
         apply=argv[-1:]==['apply']
         a=ap.parse_args(argv[1:-1] if apply else argv[1:])
         try:
-            require_host('forge',root=True)
+            require_host(DEV_HOST,root=True)
             if os.getuid()!=0 or os.geteuid()!=0:
                 raise s.Refusal('Root required.')
             return bind_domain(a.domain,a.environments.split(','),a.writable=='yes',a.reference,apply)
@@ -208,7 +208,7 @@ def main(argv=None):
         apply=argv[-1:]==['apply']
         a=ap.parse_args(argv[1:-1] if apply else argv[1:])
         try:
-            require_host('forge',root=True)
+            require_host(DEV_HOST,root=True)
             if os.getuid()!=0 or os.geteuid()!=0:
                 raise s.Refusal('Root required.')
             return bind_password_manager(a.project_id,a.with_dev,apply)
@@ -219,7 +219,7 @@ def main(argv=None):
     ap.add_argument('bundle');ap.add_argument('action',nargs='?',choices=['apply'])
     a=ap.parse_args(argv)
     try:
-        require_host('forge',root=True)
+        require_host(DEV_HOST,root=True)
         if os.getuid()!=0 or os.geteuid()!=0:
             raise s.Refusal('Root required.')
         return configure(pathlib.Path(a.bundle),a.action=='apply')

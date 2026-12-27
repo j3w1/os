@@ -1,8 +1,8 @@
-# Orca on forge
+# Orca on the development host
 
 Orca ([stablyai/orca](https://github.com/stablyai/orca)) is the multi-agent coding server. On dev it
 runs headless as `orca-serve.service` and owns the repositories, worktrees, terminals, agents and
-provider accounts. Registered workstations (laptop-1 or laptop-2) and the phone connect as clients: this is
+provider accounts. Registered workstations and the phone connect as clients: this is
 Orca's **remote server mode**, not a second Orca on your workstation reaching dev over SSH. Never add `ce-edge`
 as an Orca SSH host; its relay needs Node and build tools, which do not belong on edge.
 
@@ -254,14 +254,14 @@ through the terminal's OSC 52 bridge to the viewer's clipboard instead of a virt
 
 ## Pair workstations
 
-Repeat these steps for each registered workstation (laptop-1 or laptop-2). Establish its separate SSH
+Repeat these steps for each registered workstation. Establish its separate SSH
 client/server access using [the workstation SSH workflow](../run/SSH.md#workstation-ssh-client-any-registered-workstation),
 retaining existing keys and aliases. SSH success does not prove Orca pairing. Pair each workstation
 to the **running dev service** with its own desktop grant; leave other grants and running work intact.
-In each remote Orca terminal, `hostname` must print `forge`; local Windows terminals
+In each remote Orca terminal, `hostname` must print the configured `machine_name`; local Windows terminals
 must print that workstation's actual hostname. Because `orca-serve.service` loads
 `/etc/ce-dev/environment` (`PATH` includes `~/.local/bin`), remote server mode on registered
-workstations (such as laptop-2) automatically discovers `agy` installed on `forge` without a
+workstations automatically discovers `agy` installed on the development host without a
 Windows-local install or extra service configuration. Verify local and remote Codex/Claude/Antigravity readiness separately with each tool's native
 version/login readback, without copying provider state or starting a second server on dev.
 Record missing local/remote proof explicitly; mocked SSH tests do not establish any of it.
@@ -272,10 +272,10 @@ omctl host orca pair desktop
 ```
 
 1. On your workstation, keep Tailscale connected.
-2. In Orca, open **Settings → Remote Orca Servers → Add Server**, name it `forge`, paste the
+2. In Orca, open **Settings → Remote Orca Servers → Add Server**, name it after the configured `machine_name`, paste the
    link and connect.
-3. Choose **Advanced → Active Server → forge**.
-4. In a remote terminal, check that `hostname` prints `forge`.
+3. Choose **Advanced → Active Server**, then the configured machine.
+4. In a remote terminal, check that `hostname` prints the configured `machine_name`.
 
 The link is shown in full because a shortened one cannot pair. Never copy it into a repository or
 report; revoke old grants with Orca's own revocation.
@@ -364,7 +364,7 @@ staging removes its bind and no longer builds or refreshes its contents.
 The check prints Orca commands to fix a lead's name or parent when the target is unambiguous.
 Apply a parent correction explicitly after reviewing it. For a chip mismatch, inspect the repository
 registration with the command shown. If the registration is correct and the client shows a different
-chip, record the Orca client version and the affected rows on laptop-1 or laptop-2 for the Orca renderer.
+chip, record the Orca client version and the affected rows on the affected workstation for the Orca renderer.
 
 
 | Orca project | Icon | Workspace | Folder |

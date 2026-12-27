@@ -3,7 +3,7 @@ import { compactTouchLayout } from './compact-layout.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ASSERTED_SCREENS, attachPageDiagnostics, chromiumExecutable,
+  ASSERTED_SCREENS, assertInformativeTooltips, attachPageDiagnostics, chromiumExecutable,
   createGuardedContext, FIXTURE_CLOCK, FIXTURE_VERSION,
   frozenClockScript, loadPlaywright, waitForPageReady,
 } from './harness.mjs';
@@ -32,6 +32,10 @@ async function open(width, height, path, exerciseClock = false, unavailable = fa
     viewport: { width, height }, colorScheme: 'dark', reducedMotion: 'reduce',
     hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
   }, { onViolation: violation => violations.push(violation) });
+  if (exerciseClock) {
+    await context.clock.install({ time: FIXTURE_CLOCK.epochMs });
+    await context.clock.pauseAt(FIXTURE_CLOCK.epochMs);
+  }
   const page = await context.newPage();
   if (unavailable) {
     await page.route('**/api/status', route => route.fulfill({
@@ -39,10 +43,15 @@ async function open(width, height, path, exerciseClock = false, unavailable = fa
     }));
   }
   const diagnostics = attachPageDiagnostics(page, { originViolations: violations });
-  if (exerciseClock) await page.clock.install({ time: FIXTURE_CLOCK.epochMs });
-  else await context.addInitScript(frozenClockScript());
+  if (!exerciseClock) await context.addInitScript(frozenClockScript());
   await page.goto(origin + path + query);
-  await waitForPageReady(page);
+  if (exerciseClock) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator('html[data-ready="1"]').waitFor();
+    await assertInformativeTooltips(page);
+  } else {
+    await waitForPageReady(page);
+  }
   return { context, page, diagnostics, touch };
 }
 
@@ -207,10 +216,7 @@ async function frameGap(gap) {
 }
 
 async function waitForStatusSettled(page) {
-  await page.waitForFunction(() => {
-    const el = document.querySelector('[data-topbar] .utb-status');
-    return Boolean(el) && el.getAttribute('aria-busy') !== 'true';
-  });
+  await page.locator('[data-topbar] .utb-status:not([aria-busy="true"])').waitFor();
 }
 
 async function behavior({ slowBoard = false } = {}) {
@@ -318,9 +324,18 @@ async function behavior({ slowBoard = false } = {}) {
     await summary.click();
     assert.match(await healthDetail.innerText(), /failing since 16:16/);
 
+    let boardTick = 1;
+    const waitForBoardTick = async () => {
+      boardTick += 1;
+      await page.locator('a.sub-tab[href="/system"] .cnt').getByText(String(boardTick), { exact: true })
+        .waitFor({ state: 'attached' });
+    };
+
     failRead = true;
     await page.clock.fastForward(30000);
     await status.getByText('Refresh failed · showing last read', { exact: true }).waitFor();
+    // Wait for refreshBoard()'s tab read to finish so boardRequest clears before the next tick.
+    await waitForBoardTick();
     assert.equal(await cards.count(), 2);
 
     // The next read keeps the current draw and focused disclosure until data arrives.
@@ -332,9 +347,10 @@ async function behavior({ slowBoard = false } = {}) {
         const settled = waitForStatusSettled(page);
         releaseBoard();
         await settled;
-        return;
+      } else {
+        await waitForStatusSettled(page);
       }
-      await waitForStatusSettled(page);
+      await waitForBoardTick();
     };
     let release;
     hold = new Promise(resolve => { release = resolve; });

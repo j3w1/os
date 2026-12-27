@@ -1,15 +1,25 @@
 """Single table of user-defined OS settings: schema, validation, loader and example renderer."""
 from __future__ import annotations
 
-import dataclasses, errno, ipaddress, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
+import dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
 from typing import Any
 
 SETTINGS_PATH = pathlib.Path('/etc/ce-dev/settings.toml')
+BROWSER_SETTINGS_PATH = pathlib.Path('/etc/ce-dev/browser.json')
+SECRETS_CATALOG_PATH = pathlib.Path('/etc/ce-dev/secrets/catalog.json')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
 MAX_BYTES = 64 * 1024
 
+INVENTED_VALUES = (
+    'forge', 'example.com', 'dev.example.com', '192.0.2.66', '192.0.2.63', '192.0.2.65',
+    '198.51.100.53', 'laptop-1', 'laptop-2', 'alex@example.com', '000000000001',
+    '000000000002', 'com.example.metaapp', 'j3w1/private-state',
+)
+
 _UNSET = object()
 _LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_FIXED_VAULT_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+_RESERVED_VAULT_DOMAINS = ('owner-recovery', 'password-manager')
 _FQDN = rf'(?:{_LABEL}\.)+[a-z]{{2,63}}'
 _USER = r'[a-z_][a-z0-9_-]{0,31}'
 _GH = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?'
@@ -17,9 +27,9 @@ _REPO = r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}'
 _P = {
     'owner': r'[A-Za-z0-9._-]{1,32}', 'user': _USER, 'label': _LABEL, 'fqdn': _FQDN,
     'locale': r'[a-z]{2}_[A-Z]{2}\.UTF-8', 'keymap': r'[a-z0-9_-]{1,32}', 'github': _GH,
-    'repo': _REPO, 'ws': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}',
+    'repo': _REPO, 'ws': rf'(?ai:{_LABEL})',
     'tz': r'[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}',
-    'login': r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}',
+    'login': r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,63}|[A-Za-z0-9][A-Za-z0-9-]{0,62})',
     'ed25519': r'ssh-ed25519 [A-Za-z0-9+/]{68}', 'tg': r'[1-9][0-9]{0,19}',
     'backup_repo': rf'{_GH}/{_REPO}', 'age': r'age1[0-9a-z]{58}',
     'branch': r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}',
@@ -57,17 +67,18 @@ class Setting:
         return f'{self.section}.{self.key}' if self.section else self.key
 
 
+_INACTIVE = ' No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version.'
 S = Setting
 SETTINGS: tuple[Setting, ...] = (
     S('', 'owner_name', 'name', 'What agents call you.', 'alex', '1-32 letters, digits, ., _, -', _P['owner'], fallback='j3w1'),
     S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, core=True, fallback='j3w1'),
     S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, core=True, fallback='/home/j3w1'),
     S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label'], core=True),
-    S('', 'time_zone', 'text', 'Local IANA time zone for schedules and timestamps.', 'UTC', 'IANA time zone', _P['tz']),
+    S('', 'time_zone', 'text', 'IANA time zone for what people and agents see only. Never changes the system clock or timers.', 'UTC', 'IANA time zone', _P['tz'], fallback='Asia/Shanghai'),
     S('', 'locale', 'text', 'System language locale.', 'en_US.UTF-8', 'UTF-8 locale', _P['locale']),
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
     S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
-    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only; must match the built-in value in this version).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
+    S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only, empty when unused).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
     S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
     S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
     S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws'], core=True),
@@ -75,23 +86,29 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'dev_lan', 'address', 'Private LAN IPv4 address of this machine.', '192.0.2.66', 'IPv4 address', core=True),
     S('', 'esxi_lan', 'address', 'Optional hypervisor management LAN IPv4 address (empty when unused).', '192.0.2.65', 'IPv4 address or empty', allow_empty=True, core=True),
     S('', 'public_ipv4', 'address', 'Optional public IPv4 address (empty without a gateway).', '198.51.100.53', 'IPv4 address or empty', allow_empty=True, core=True),
-    S('tailscale', 'login', 'text', 'The only Tailscale login allowed to open the web UI (empty when unset).', 'alex@example.com', 'email login or empty', _P['login'], allow_empty=True),
+    S('tailscale', 'login', 'text', 'Tailscale login for the web UI. Step 2a reads owner_login from /etc/ce-dev/browser-ui.json.' + _INACTIVE, 'alex@example.com', 'email, name@provider or empty', _P['login'], allow_empty=True),
     S('preview', 'address', 'address', 'Base domain where public previews appear.', 'dev.example.com', 'domain name', _P['fqdn'], core=True),
-    S('gateway', 'enabled', 'bool', 'Switch the optional ce-edge gateway on or off.', False, 'true or false'),
+    S('gateway', 'enabled', 'bool', 'This version requires the ce-edge gateway for deployment.', False, 'true or false', fallback=True),
     S('gateway', 'host', 'name', 'Hostname of the optional ce-edge gateway machine.', 'ce-edge', 'DNS label or empty', _P['label'], allow_empty=True, core=True),
     S('gateway', 'lan', 'address', 'Private LAN IPv4 address of the ce-edge gateway.', '192.0.2.63', 'IPv4 address or empty', allow_empty=True, core=True),
     S('gateway', 'ssh_user', 'name', 'SSH login name on the ce-edge gateway.', '', 'POSIX account name or empty', _P['user'], allow_empty=True),
     S('gateway', 'ssh_host_key', 'text', 'Pinned ssh-ed25519 host public key of the ce-edge gateway.', '', 'ssh-ed25519 public key or empty', _P['ed25519'], allow_empty=True),
-    S('telegram', 'enabled', 'bool', 'Enable Telegram cards and notifications.', False, 'true or false'),
-    S('telegram', 'owner_id', 'text', 'Numeric Telegram user ID allowed to interact with the bot.', '', 'positive integer string or empty', _P['tg'], allow_empty=True),
+    S('telegram', 'enabled', 'bool', 'Enable Telegram cards and notifications.' + _INACTIVE, False, 'true or false'),
+    S('telegram', 'owner_id', 'text', 'Numeric Telegram user ID allowed to interact with the bot.' + _INACTIVE, '', 'positive integer string or empty', _P['tg'], allow_empty=True),
+    S('telegram', 'digest_job', 'text', 'Active Hermes digest job ID (12 hex characters; empty disables digest handling).', '', '12 lowercase hex characters or empty', r'[0-9a-f]{12}', allow_empty=True),
+    S('telegram', 'previous_digest_job', 'text', 'Previous Hermes digest job ID (12 hex characters; empty when none).', '', '12 lowercase hex characters or empty', r'[0-9a-f]{12}', allow_empty=True),
     S('phone', 'enabled', 'bool', 'Enable the socket-activated Android test phone container.', False, 'true or false'),
     S('om_browser', 'enabled', 'bool', 'Enable the built-in OM Browser service.', True, 'true or false'),
-    S('backups', 'enabled', 'bool', 'Enable encrypted state backups.', False, 'true or false'),
-    S('backups', 'repo', 'text', 'Private GitHub repository (owner/repo) for encrypted backups.', '', 'owner/repo or empty', _P['backup_repo'], allow_empty=True),
-    S('backups', 'branch', 'name', 'Git branch used for encrypted backups.', 'main', 'git branch name', _P['branch']),
-    S('backups', 'age_recipient', 'text', 'Public age recipient (age1...) for encrypting backups.', '', 'age1 public key or empty', _P['age'], allow_empty=True),
-    S('passwords', 'enabled', 'bool', 'Enable the password manager broker.', False, 'true or false'),
-    S('passwords', 'environment', 'choice', 'Password manager environment.', 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
+    S('backups', 'enabled', 'bool', 'Enable encrypted state backups.' + _INACTIVE, False, 'true or false'),
+    S('backups', 'repo', 'text', 'Private GitHub repository (owner/repo) for encrypted backups.' + _INACTIVE, '', 'owner/repo or empty', _P['backup_repo'], allow_empty=True),
+    S('backups', 'branch', 'name', 'Git branch used for encrypted backups.' + _INACTIVE, 'main', 'git branch name', _P['branch']),
+    S('backups', 'age_recipient', 'text', 'Public age recipient (age1...) for encrypting backups.' + _INACTIVE, '', 'age1 public key or empty', _P['age'], allow_empty=True),
+    S('passwords', 'enabled', 'bool', 'Enable the password manager broker.' + _INACTIVE, False, 'true or false'),
+    S('passwords', 'environment', 'choice', 'Password manager environment.' + _INACTIVE, 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
+    S('secrets', 'main_project', 'name', 'Ordinary vault project name. Must match the existing secrets catalog.',
+      'example', 'lowercase label up to 63 characters', _LABEL),
+    S('accounts', 'doctl_context', 'name', 'DigitalOcean CLI sign-in context.',
+      'example', 'lowercase label up to 63 characters', _LABEL),
     S('disk', 'home_device', 'path', 'Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate).', '', 'absolute block device path or empty', allow_empty=True, fixed=True),
     S('disk', 'swap', 'bool', 'Whether swap is enabled (fixed at install; OS requires false).', False, 'false', fixed=True),
 )
@@ -174,6 +191,25 @@ def _check_value(spec: Setting, value: Any) -> str | None:
     return None
 
 
+def vault_domains(data: dict[str, Any]) -> tuple[str, ...]:
+    return (data['secrets']['main_project'], *_FIXED_VAULT_DOMAINS)
+
+
+def _catalog_domains() -> frozenset[str] | None:
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise SettingsError('Duplicate catalog key.')
+        return result
+
+    try:
+        catalog = protected_json_file(SECRETS_CATALOG_PATH, private=False, refusal=SettingsError, unique=unique)
+    except FileNotFoundError:
+        return None
+    domains = catalog.get('domains') if isinstance(catalog, dict) else None
+    return frozenset(domains) if isinstance(domains, dict) else frozenset()
+
+
 def _default_machine() -> dict[str, Any]:
     def user_info(user: str) -> tuple[int, str] | None:
         try:
@@ -194,21 +230,20 @@ def _default_machine() -> dict[str, Any]:
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
         'active_swaps': active_swaps,
+        'catalog_domains': _catalog_domains,
     }
 
 
 def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
-    """Temporary step-1 guard: refuse any core setting that differs from today's built-in value so no
-    un-migrated file can split identity. Step 2 removes this guard as its last act once no fixed names remain."""
+    """Keep owner identity and gateway availability fixed until step 2b."""
     built_in = fallback_values()
     errors: list[str] = []
-    for spec in SETTINGS:
-        if not spec.core:
-            continue
-        actual = data[spec.section][spec.key] if spec.section else data[spec.key]
-        expected = built_in[spec.section][spec.key] if spec.section else built_in[spec.key]
-        if actual != expected:
+    for key in ('owner_name', 'linux_user', 'home', 'github_user'):
+        spec = _BY_SECTION[''][key]
+        if data[key] != built_in[key]:
             errors.append(f'{spec.full_key} differs from the built-in value; this version cannot use it yet.')
+    if not data['gateway']['enabled']:
+        errors.append('gateway.enabled differs from the built-in value; this version cannot use it yet.')
     return errors
 
 
@@ -240,6 +275,14 @@ def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
         errors.append('disk.swap: cannot read /proc/swaps on this machine')
     elif not data['disk']['swap'] and swaps:
         errors.append(f'disk.swap: swap is false but active swap exists ({", ".join(swaps)})')
+    if read_domains := machine.get('catalog_domains'):
+        try:
+            domains = read_domains()
+        except (OSError, ValueError, RecursionError):
+            errors.append('secrets.main_project: catalog domains not checked because the catalog could not be read.')
+        else:
+            if domains is not None and domains != frozenset(vault_domains(data)):
+                errors.append('secrets.main_project: configured domains do not match the secrets catalog.')
     return errors
 
 
@@ -271,17 +314,31 @@ def validate(
     out = _validate_section(raw, _BY_SECTION[''], '', errors)
     for section in _SECTIONS:
         if section not in raw:
-            errors.append(f'Missing section: [{section}]')
+            if section in ('secrets', 'accounts'):
+                # Step 2a settings files drafted before these names were added retain their built-ins.
+                out[section] = {key: spec.default for key, spec in _BY_SECTION[section].items()}
+            else:
+                errors.append(f'Missing section: [{section}]')
         elif not isinstance(raw[section], dict):
             errors.append(f'[{section}]: expected a table')
         else:
             if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
                 errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
+    if not errors and out['secrets']['main_project'] in (*_FIXED_VAULT_DOMAINS, *_RESERVED_VAULT_DOMAINS):
+        errors.append('secrets.main_project: name is reserved for another vault project.')
     if not errors:
-        for sec, reqs in (('gateway', ('host', 'lan')), ('telegram', ('owner_id',)), ('backups', ('repo', 'age_recipient'))):
-            if out[sec]['enabled']:
-                errors.extend(f'{sec}.{r}: required when {sec}.enabled is true' for r in reqs if not out[sec][r])
+        taken = {'dev', 'edge', 'fold', 'phone', 'machine'}
+        names = [('machine_name', out['machine_name']), ('gateway.host', out['gateway']['host'])]
+        names.extend(('workstations', name) for name in out['workstations'])
+        for key, name in names:
+            if name and name.casefold() in taken:
+                errors.append(f'{key}: duplicate or reserved name {name!r}')
+            taken.add(name.casefold())
+    # Restore Telegram and backup requirements when those settings take effect.
+    if not errors and out['gateway']['enabled']:
+        errors.extend(f'gateway.{key}: required when gateway.enabled is true'
+                      for key in ('host', 'lan') if not out['gateway'][key])
     if not errors and (check_machine or check_account):
         probe = _default_machine() if machine is None else machine
         errors.extend(_check_machine(out, probe) if check_machine else _check_account(out, probe))
@@ -360,13 +417,81 @@ def load(
     return validate(parsed, check_account=check_account, check_machine=check_machine, machine=machine)
 
 
+def check_not_invented(data: dict[str, Any]) -> None:
+    """Reject public example values in deployment settings, including list entries."""
+    errors = []
+
+    def visit(table, prefix=''):
+        for key, value in table.items():
+            name = prefix + key
+            if isinstance(value, dict):
+                visit(value, name + '.')
+            elif any(item in INVENTED_VALUES for item in (value if isinstance(value, list) else [value])):
+                errors.append(f'{name}: replace the invented example value before deployment.')
+
+    visit(data)
+    if errors:
+        raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
+
+
+def _is_installed() -> bool:
+    return pathlib.Path(__file__).resolve().is_relative_to(pathlib.Path('/usr/local/lib/ce-dev'))
+
+
 def load_core() -> dict[str, Any]:
-    """Load /etc/ce-dev/settings.toml for ce_core.py, falling back only when the file does not exist.
+    """Load /etc/ce-dev/settings.toml for ce_core.py, allowing a missing file only in a checkout.
 
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
-    return load(SETTINGS_PATH, allow_missing=True, owner_uid=0, check_mode=True, check_account=True)
+    return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
+
+
+@functools.lru_cache(maxsize=1)
+def _snapshot(loader, path, installed) -> dict[str, Any]:
+    # A different loader, settings path or installation context starts a fresh snapshot.
+    return loader()
+
+
+def core_snapshot() -> dict[str, Any]:
+    return _snapshot(load_core, SETTINGS_PATH, _is_installed())
+
+
+def viewer_name() -> str:
+    return core_snapshot()['web_address']
+
+
+def display_time_zone() -> str:
+    return core_snapshot()['time_zone']
+
+
+def protected_json_file(path, *, private, refusal, unique):
+    """Pin each directory and read a bounded, root-owned regular file without following links."""
+    path = pathlib.Path(path)
+    if not path.is_absolute() or '..' in path.parts:
+        raise refusal('Unsafe configuration path.')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in path.parts[1:-1]:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            s = os.fstat(fd)
+            if s.st_uid != 0 or s.st_mode & 0o022:
+                raise refusal('Configuration directory is not protected.')
+        child = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(child, 'rb') as f:
+            s = os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or s.st_nlink != 1:
+                raise refusal('Configuration file is not protected.')
+            if private and (stat.S_IMODE(s.st_mode) != 0o600 or s.st_gid != 0):
+                raise refusal('Bootstrap permissions are unsafe.')
+            raw = f.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise refusal('Configuration exceeds size bound.')
+            return json.loads(raw, object_pairs_hook=unique)
+    finally:
+        os.close(fd)
 
 
 def _toml_value(value: Any) -> str:
@@ -384,7 +509,7 @@ def render_example() -> str:
     lines = [
         '# OS settings schema sample (invented names: alex, forge, example.com).',
         '# Generated from kit/lib/ce_settings.py. Edit that table, not this file.',
-        '# In this version, /etc/ce-dev/settings.toml must match the built-in core values until step 2 finishes.',
+        '# Only owner_name, linux_user, home and github_user must match the built-in core values until step 2b.',
         '# Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`',
         '# before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).',
         '# No password, token or private key ever goes in this file.', '',

@@ -48,7 +48,7 @@ ROUTE = dict(id=SMOKE, hostname=SMOKE, owner='team', kind='preview', target='192
              visibility='public', health_path='/', expires_at=2000000000, certificate='dev.example.com',
              dns={'mode': 'external'})
 CLOSE_PLAN = dict(operation=CLOSE, before=ROUTE, after=None, undo='route.undo')
-CLOSED = dict(changed=SMOKE, tested=['nginx', 'outside'], undo='route.undo')
+CLOSED = dict(changed=SMOKE, tested=['nginx', 'gateway'], undo='route.undo', after=None)
 OWNER = {'login': 'j3w1', 'github_id': 1000001}
 MONITOR = {'kind': 'monitor', 'peer': 'monitor', 'unit': adm.MONITOR_UNIT}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).

@@ -28,18 +28,22 @@ operation record never holds one. A row says so in two fields:
 
 CE's redaction (ce_redact) still scrubs every stored result, as a second line behind these rules.
 
-Pure data and validation: importing this module touches nothing on the machine.
+The catalogue uses deployment settings and performs no operations on its targets.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from ipaddress import IPv4Network
 from types import MappingProxyType
 
 import ce_agents
 import ce_pm_api as pmapi
 import ce_vault_api as vaultapi
+from ce_core import DEV_HOST, EDGE_HOST, _DEPLOY
 from ce_dev.registry import PINS_UNAVAILABLE
+
+TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 
 CLASSES = ('O', 'R', 'M', 'D')
 CLASS_NAMES = {'O': 'observe', 'R': 'routine repair', 'M': 'change', 'D': 'disruptive'}
@@ -50,8 +54,8 @@ FAMILIES = {
     'git': 'Git pushes',
     'T': 'Task worktrees',
     'P': 'Pod objectives',
-    'D': 'This machine (forge)',
-    'E': 'ce-edge',
+    'D': 'This machine',
+    'E': 'Gateway',
     'A': 'The administrator\'s own controls',
     'X': 'Owner-level execution',
     'R': 'Fixed OS roles',
@@ -585,7 +589,7 @@ _VAULT_FOLDERS = {'create_folders': F('bool', required=False, help='create only:
 _VAULT_DOMAIN = {'domain': F('choice', required=False, choices=vaultapi.DOMAINS,
                             help='One ordinary domain; omitted means all five. owner-recovery is excluded.')}
 _VAULT_ITEM = F('regex', pattern=vaultapi.RECOVERY_ITEM, help='Recovery item id (v + 16 hex) from secrets.recovery.')
-_VAULT_DEMO = {'target': 'example:dev:/ce-fixtures/EXAMPLE'}
+_VAULT_DEMO = {'target': vaultapi.MAIN_PROJECT + ':dev:/ce-fixtures/EXAMPLE'}
 _VAULT_NOTE = ('No values in args or ephemeral. For an owner-typed value use secrets.input; in owner.exec pipe '
                'an approved source with ... | omctl secrets set TARGET --stdin apply. Creating a key adds no '
                'alias or runtime admission to run. An unknown outcome is never retried: inspect secrets.tree and '
@@ -620,7 +624,7 @@ _EDGE_DEPS = ('Restricted gateway SSH credential with pinned host key', 'ce-edge
 
 def _observe(cid, summary, argv_note, inputs=None, *, positive=({},), negative=(({'extra': 1}, 'unknown_key'),),
              note='', profile='owner-confined', implemented='M1'):
-    return Capability(cid, 'O', summary, 'O', 'required', inputs or {}, 'this machine (forge) only',
+    return Capability(cid, 'O', summary, 'O', 'required', inputs or {}, f'this machine ({DEV_HOST}) only',
                       profile, 'read only: ' + argv_note, 'the command\'s own JSON or text, with its exit status',
                       peers=_OBSERVE, dependencies=('root-owned /usr/local/bin/omctl',), idempotency='read',
                       positive=positive, negative=negative, implemented=implemented, note=note)
@@ -886,7 +890,7 @@ CAPABILITIES = (
                negative=(({'force': True}, 'unknown_key'),), implemented='4.1.0'),
     Capability('dev.config.replace', 'D', 'Replace or retire hand-edited managed configuration files under j3w1\'s '
                'verified REPLACE confirmation card and exact attached diff.', 'M', 'required',
-               {}, 'hand-edited managed configuration files on forge', 'root',
+               {}, f'hand-edited managed configuration files on {DEV_HOST}', 'root',
                're-verify the exact reviewed unified diff and owner card, save rollback copies, and apply each '
                'listed managed-file write or retirement through the real guarded writers',
                'exact diff SHA-256 applied, rollback paths recorded, and ledger updated',
@@ -933,7 +937,7 @@ CAPABILITIES = (
                     'at the stop refuses. A drain ends panes only by stopping Orca and never parks, retires or edits '
                     'role records or receipts.'),
     Capability('dev.reboot', 'D', 'Reboot this machine.', 'D', 'required',
-               {'consequence': F('line', required=False, max=300)}, 'forge', 'root',
+               {'consequence': F('line', required=False, max=300)}, DEV_HOST, 'root',
                'systemctl reboot after the planner checked no package transaction or release runs; a running CI job '
                'or OS operation needs the consequence stated',
                'a new boot id after return', locks=('release:dev', 'pkg:dev', 'orca'), idempotency='boot-id',
@@ -944,16 +948,16 @@ CAPABILITIES = (
 
     # ---- E: restricted gateway operations ----
     Capability('edge.health', 'E', 'Edge reachability, nginx, TLS renewal, certificate expiry and a pending reboot.', 'O', 'required', {},
-               'ce-edge', 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
+               EDGE_HOST, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
                audience=('gateway-key',), dependencies=_EDGE_DEPS, idempotency='read', positive=({},),
                negative=(({'script': 'x'}, 'unknown_key'),), implemented='M2'),
-    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, 'ce-edge', 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
+    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, EDGE_HOST, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
                dependencies=_EDGE_DEPS, idempotency='read', positive=({},), negative=(({'all': 1}, 'unknown_key'),),
                implemented='M2'),
     Capability('edge.preview.remove', 'E', 'Remove one edge preview route.', 'M', 'required',
                {'id': F('preview_hostname', help='Full preview hostname including the domain.')}, 'one gateway preview', 'govx', 'route.preview.close', 'absence verified by route.list',
                audience=('gateway-key',), dependencies=_EDGE_DEPS, locks=('edge:nginx',), idempotency='record',
-               positive=({'id': 'ce-preview-smoke.dev.example.com'},), negative=(({'id': 'ce-preview-smoke'}, 'format'),), implemented='M2'),
+               positive=({'id': 'ce-preview-smoke.' + _DEPLOY['preview']['address']},), negative=(({'id': 'ce-preview-smoke'}, 'format'),), implemented='M2'),
 
     # ---- A: the administrator's own controls ----
     Capability('admin.op.cancel', 'A', 'Stop one operation: a run ends at its next safe boundary, an owner.exec unit '
@@ -1024,7 +1028,7 @@ CAPABILITIES = (
                    pattern=vaultapi.ENVIRONMENT, help='One exact recorded environment; never defaults to prod.')},
                'the five ordinary domains', 'root', 'vault.tree through the secrets broker',
                'the broker tree, including completeness, partial reasons and unresolved writes', idempotency='read',
-               positive=({}, {'domain': 'example', 'environment': 'dev'}),
+               positive=({}, {'domain': vaultapi.MAIN_PROJECT, 'environment': 'dev'}),
                negative=(({'domain': 'owner-recovery'}, 'choice'), ({'environment': '../prod'}, 'format')),
                implemented='4.6.0', note=_VAULT_NOTE),
     Capability('secrets.plan', 'X', 'Plan a create, set, delete or restore against the live vault without a value or write.',
@@ -1090,7 +1094,7 @@ CAPABILITIES = (
                {'alias': _PM_ALIAS_READ, 'account': _PM_REF},
                'one account', 'root', 'read only, through the secrets broker (pm.tree and pm.audit)',
                'the account, its pending proposal and its last 20 audit entries', idempotency='read',
-               positive=({'account': '/personal/github/j3w1/'}, {'account': '00000000-0000-4000-8000-000000000001'}),
+               positive=({'account': '/personal/github/j3w1/'}, {'account': '00000000-0000-4000-8000-000000000003'}),
                negative=(({}, 'missing'), ({'account': 'github'}, 'format')), implemented='4.5.0'),
     Capability('secrets.pm.value', 'X', 'Read one Password Manager value into your own context (the Default unless '
                'entry names a history entry); returned once in `ephemeral`, never kept.', 'O', 'required',
@@ -1138,7 +1142,7 @@ CAPABILITIES = (
                '(pm.write set when the account holds no password, else add_entry: never a Default change)',
                'the account\'s revision and the new entry; never the value', idempotency='client_ref',
                ephemeral_in={'value': _PM_VALUE},
-               positive=(_PM_DEMO, {'alias': 'password-manager', 'account': '00000000-0000-4000-8000-000000000001'}),
+               positive=(_PM_DEMO, {'alias': 'password-manager', 'account': '00000000-0000-4000-8000-000000000003'}),
                negative=((dict(_PM_DEMO, value='x'), 'ephemeral'), ({'alias': 'password-manager'}, 'missing')),
                implemented='4.5.0'),
     Capability('secrets.pm.entry.remove', 'X', 'Remove a history entry (not the Default) from an account; it stays '
@@ -1301,7 +1305,7 @@ CAPABILITIES = (
                           help='The host alone, as secrets.pm.cert.list shows it (an exception covers every port).')},
                'one account\'s certificate exceptions', 'root', 'pm.cert revoke through the secrets broker',
                'the exceptions removed and left', idempotency='source',
-               positive=(dict(_PM_DEMO, host='192.168.99.20'), dict(_PM_DEMO, host='[fd00::5]')),
+               positive=(dict(_PM_DEMO, host=str(TEST_NET_1[60])), dict(_PM_DEMO, host='[fd00::5]')),
                negative=((_PM_DEMO, 'missing'), (dict(_PM_DEMO, host='nas lan'), 'format')), implemented='4.5.1',
                notice='OS revokes this certificate exception: OM Browser warns about that host again until one is '
                       'accepted.'),
@@ -1314,7 +1318,7 @@ CAPABILITIES = (
                positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'GitHub j3w1',
                           'username': 'j3w1', 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
                          {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
-                          'origins': ['http://192.168.99.1']}),
+                          'origins': ['http://10.0.0.57']}),
                negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'missing'),
                          ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
                            'password': 'y'}, 'unknown_key'),

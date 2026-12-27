@@ -27,7 +27,7 @@ the goal, the files and what done looks like.
 
 ## Browser work
 For which browser to use and scout/scout-deep routing, see [browser Scout routing](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing).
-Owner-only pages on dev.example.com refuse agents with 403. That is a stop: report it, and do not look for another way in.
+Owner-only pages on the configured viewer refuse agents with 403. That is a stop: report it, and do not look for another way in.
 Never open a viewer or mirror on the device or browser it mirrors. Capture from fixtures. Before release, close every tab you opened on the phone or any owner device. If j3w1 is using it, send the **Done / Not now** card described in Scout routing.
 In the browser, use only MCP after `browser_guide`, and close every tab you opened before you report done (the guide names the exceptions). Read/export cookies, storage and file: pages, never key or .env files. While j3w1 controls the browser, only read.
 To sign in, call `browser_login`; never type a password into a page.

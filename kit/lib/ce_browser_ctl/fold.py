@@ -10,7 +10,7 @@ import shlex
 import uuid
 from xml.etree import ElementTree
 
-from ce_phone_cards import FOLD_PORT_HINT_TTL_S, FOLD_REPLY_NUMBERS, FOLD_SETUP_EXPIRY_S
+from ce_phone_cards import FOLD_PORT_HINT_TTL_S, FOLD_REPLY_NUMBERS, FOLD_SETUP_EXPIRY_S, PHONE_ID, phone_record
 
 from .auth import AuthRefused
 from .control import Refused, Session
@@ -298,13 +298,11 @@ class FoldSpec:
 
     @classmethod
     def from_settings(cls, rows):
-        if rows == []:
+        row = phone_record(rows)
+        if row is None:
             return None
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            raise ValueError('The phone list is empty or contains one phone record.')
-        row = rows[0]
-        if set(row) != {'id', 'address', 'port', 'password_id'} or row['id'] != 'phone':
-            raise ValueError('The phone settings require id phone, address, port and password_id.')
+        if set(row) != {'id', 'address', 'port', 'password_id'} or row['id'] != PHONE_ID:
+            raise ValueError('The phone settings require the configured id, address, port and password_id.')
         address, port, password_id = row['address'], row['port'], row['password_id']
         try:
             if (not isinstance(address, str) or ipaddress.IPv4Address(address) not in ipaddress.IPv4Network('100.64.0.0/10')
@@ -318,7 +316,7 @@ class FoldSpec:
 
 class FoldPhone(Phone):
     name = FOLD
-    state_file = 'phone-phone.json'
+    state_file = f'phone-{PHONE_ID}.json'
     optional_fields = {'ui_text': {'format'}, 'connect': {'debugging_port', 'rearm_5555'}}
 
     def __init__(self, config, auth, *, adb=None, vnc=None):
@@ -963,7 +961,7 @@ class FoldPhone(Phone):
                 await require_tailscale()
                 task = ('Send the connection port on the main Wireless debugging screen.' if port_only else
                         'Pair phone using the port and code shown in its pairing dialog.')
-                wait = await self.auth.register(kind='code', session=session, target_id='phone', loader_id=str(epoch),
+                wait = await self.auth.register(kind='code', session=session, target_id=PHONE_ID, loader_id=str(epoch),
                                                 task_label=task, account_label='OS on the phone',
                                                 service_label='phone wireless debugging', origin=self.spec.origin,
                                                 expires_in_s=FOLD_SETUP_EXPIRY_S, phone_guard=still_admitted,

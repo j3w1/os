@@ -23,7 +23,7 @@ version. A commit on `main` is **merged**. It becomes **released** on this host 
 installed commit contains it. If local history cannot prove containment, the board reports
 the comparison as not checked. A stale list cannot establish current publication status.
 
-Live tailnet link latency on the System page (for the four fixed peers `laptop-1`, `laptop-2`, `phone`, and
+Live tailnet link latency on the System page (for configured workstations, the phone, and
 `ce-edge`) is sampled inside the existing `ce-om-comms.service` collector over Tailscale's
 observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
 `/run/ce-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
@@ -89,6 +89,8 @@ before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
 
+The installer requires a valid `/etc/ce-dev/settings.toml` and checks it before applying a release.
+
 ### Check an OS release
 
 Use the OS command from an owner SSH session. The first command checks the newest
@@ -123,9 +125,11 @@ None may be writable by group or others. The existing record uses these fields.
 - The release version comes from `VERSION` and must match `RELEASE.json`. Do not add
   a version field to `source.json`.
 
-From the owner's SSH login, substitute the protected tree path for `NEW` in this command.
+From the owner's SSH login, substitute the verified protected tree path for `NEW`. Check the
+settings against the machine before applying the release. The check applies no settings.
 
 ```bash
+sudo python3 -I -B NEW/kit/lib/ce_settings.py check /etc/ce-dev/settings.toml --machine --strict-perms
 sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull
 ```
 

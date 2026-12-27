@@ -188,7 +188,7 @@ foreach ($Broad in @($false,$true)) {
 class RecoveryMetadataTests(unittest.TestCase):
     def test_exact_metadata_only(self):
         for field, value in [('endpoint', 'https://unreviewed.example'), ('project_name', 'providers'),
-                             ('path', '/ssh/../other'), ('environment', ''), ('origin', 'unknown'),
+                             ('path', '/ssh/../other'), ('environment', ''), ('origin', 'unknown host'),
                              ('key', 'KEY?overwrite=true'), ('recipient', 'ssh-ed25519 public'),
                              ('organization_id', None)]:
             with self.subTest(field=field):
@@ -200,6 +200,14 @@ class RecoveryMetadataTests(unittest.TestCase):
         target['token'] = 'synthetic nonsecret marker'
         with self.assertRaises(recovery.Refusal):
             recovery.target_metadata(target)
+
+    def test_origin_accepts_one_hostname_label(self):
+        target = dict(metadata(), origin='desk-7')
+        self.assertEqual(recovery.target_metadata(target)['origin'], 'desk-7')
+        for origin in ('desk 7', 'desk/7', 'desk.lab', '', '-desk', 'desk-', 'a' * 64):
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(recovery.Refusal, 'Origin must be one lowercase hostname label'):
+                    recovery.target_metadata(dict(target, origin=origin))
 
     def test_duplicate_and_oversized_json_refused(self):
         for data in (b'{"schema":1,"schema":2}', b'x' * (recovery.MAX_FILE + 1), b'\xff'):

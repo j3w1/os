@@ -2,7 +2,7 @@
 import argparse,errno,hashlib,json,os,pathlib,pwd,re,shutil,stat,subprocess,sys,tempfile,time,tomllib
 from ce_core import (AUTHORITY,BINDIR,CONFIG,ETC,HOME,HOSTS,INSTALLED,MANIFEST_FILE,
                      ORCA_DROPINS,ORCA_UNIT,OWNER,RELEASE_FILE,REPO,ROLLBACK,
-                     as_owner,atomic,capture,config,env_values,name,object_id,repo_roots,require_host,run,uidgid,
+                     as_owner,atomic,capture,config,env_values,name,object_id,repo_roots,run,uidgid,
                      user_dir,visible_memory_gib)
 from ce_dev.style import echo
 from ce_manage import managed_write,managed_owner_write,confirm,offer
@@ -62,9 +62,42 @@ CODEX_POLICY_BEGIN='<!-- BEGIN CE DEV STANDING ORDERS -->'
 CODEX_POLICY_END='<!-- END CE DEV STANDING ORDERS -->'
 
 
+def with_owner_rules(text):
+    """Append only root-controlled local policy, never through a link."""
+    path = ETC / 'owner-rules.md'
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP):
+            return text
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return text
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            rules = stream.read().decode('utf-8')
+    finally:
+        os.close(fd)
+    return text.rstrip() + '\n\n' + rules if rules else text
+
+
+def is_role_guide(rel):
+    path = pathlib.PurePath(rel)
+    return path.parent == pathlib.PurePath('templates/roles') and path.suffix == '.md'
+
+
+def source_text(rel, source):
+    """Render installed role guides identically for promotion and drift comparison."""
+    text = source.read_text()
+    if is_role_guide(rel):
+        return with_owner_rules(text)
+    return text
+
+
 def agent_load_set():
     """Exact source load set for providers that do not support Claude imports."""
-    return (DEST/'templates/AGENTS.md').read_text().rstrip()+'\n\n'+(DEST/'templates/PROFILES.md').read_text()
+    return with_owner_rules((DEST/'templates/AGENTS.md').read_text()).rstrip()+'\n\n'+(DEST/'templates/PROFILES.md').read_text()
 
 
 def not_installed(rel):
@@ -268,7 +301,7 @@ def _sync_source(role, *, identity_only=False):
                 elif rel.as_posix() in BINARY_ASSETS:
                     from ce_admin_store import write_atomic
                     write_atomic(target,src.read_bytes(),0o644)
-                else:atomic(target,src.read_text(),0o755 if rel.parts[0] in ('bin','orca-terminal') or src.suffix=='.sh' else 0o644)
+                else:atomic(target,source_text(rel,src),0o755 if rel.parts[0] in ('bin','orca-terminal') or src.suffix=='.sh' else 0o644)
         (stage/'docs').mkdir(exist_ok=True)
         os.chmod(stage/'docs',0o755)
         for rel,src in policies.items():
@@ -320,6 +353,22 @@ def write_completions():
     from ce_dev.completion import script
     managed_write('/usr/local/share/zsh/site-functions/_ce-dev',script('zsh'))
     managed_write('/etc/bash_completion.d/ce-dev',script('bash'))
+
+
+def settings_preflight(path=None):
+    """Validate deployment inputs without applying display preferences to the host."""
+    import ce_settings
+    data = ce_settings.load(ce_settings.SETTINGS_PATH if path is None else path,
+                            allow_missing=False, owner_uid=0,
+                            check_mode=True, check_machine=True)
+    ce_settings.check_not_invented(data)
+
+
+def require_host(host):
+    """Foundation, release and recovery share the same read-only admission checks."""
+    import ce_core
+    settings_preflight()
+    ce_core.require_host(host)
 
 
 def owner_and_mount(role, maintenance=True):
@@ -992,7 +1041,7 @@ def configure_codex_updates(path, *, seed=False):
         original, raw = _read_regular_at(dir_fd, path.name, path, require_single_link=True)
         if original is None and not seed:
             return
-        source = '# Canonical Codex configuration for forge.\n' if raw is None else raw.decode('utf-8')
+        source = '# Canonical Codex configuration.\n' if raw is None else raw.decode('utf-8')
         if seed and not source.strip():
             raise ValueError('Blank Codex source configuration; inspect/preserve managed settings first.')
         updated = codex_updates_disabled(source)
@@ -1046,7 +1095,7 @@ def dev_configure():
     # would leave the line twice in a file the kit already owns end to end.
     for f in ('.bashrc','.profile','.bash_profile','.zprofile'):append_owner(HOME/f,line,line)
     configure_shell()
-    policy=(DEST/'templates/AGENTS.md').read_text();managed_write(str(AUTHORITY),policy)
+    policy=with_owner_rules((DEST/'templates/AGENTS.md').read_text());managed_write(str(AUTHORITY),policy)
     managed_write(str(PROFILES_CARD),(DEST/'templates/PROFILES.md').read_text())
     agent_policy_references()
     claude_policy_import()
@@ -1460,7 +1509,8 @@ def changed_paths(kit=KIT, manifest=None):
     new,changed=[],[]
     sources=source_files(kit)
     for rel,src in sorted(sources.items()):
-        digest=hashlib.sha256(src.read_bytes()).hexdigest()
+        content = source_text(rel, src).encode() if is_role_guide(rel) else src.read_bytes()
+        digest=hashlib.sha256(content).hexdigest()
         if rel not in man:new.append(rel)
         elif man[rel]!=digest:changed.append(rel)
     removed=[r for r in sorted(man) if r not in INSTALLED_ONLY and not sources.get(r,kit/r).is_file()]
@@ -1743,10 +1793,13 @@ def browser_documents(templates, visible_gib=None):
     Browser's managed Chromium policy, which keeps a manifest in the profile from replacing it.
     The dev phone uses its own units and state directory. Only its on-demand socket is enabled."""
     import ce_browser
+    from ce_core import VIEWER_NAME
     docs=ce_browser.documents(templates, visible_gib)
     docs[str(NATIVE_MESSAGING_MANIFEST)]=(templates/'chromium-native-messaging-host.json').read_text()
-    docs[str(BROWSER_POLICY)]=ce_browser.instances.browser_policy(
-        (templates/'chromium-policy-ce-browser.json').read_text(), ce_browser.instances.MAIN)
+    policy=json.loads((templates/'chromium-policy-ce-browser.json').read_text())
+    policy['URLBlocklist']=[entry.replace('@WEB_ADDRESS@', VIEWER_NAME)
+                            for entry in policy['URLBlocklist'] if VIEWER_NAME or entry != '.@WEB_ADDRESS@']
+    docs[str(BROWSER_POLICY)]=ce_browser.instances.browser_policy(json.dumps(policy), ce_browser.instances.MAIN)
     for unit in ('ce-dev-phone.service', 'ce-dev-phone.socket'):
         docs['/etc/systemd/system/'+unit]=(templates/unit).read_text()
     docs['/etc/tmpfiles.d/ce-dev-phone.conf']=(templates/'ce-dev-phone.tmpfiles').read_text()

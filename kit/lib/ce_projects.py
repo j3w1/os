@@ -711,7 +711,7 @@ def main(argv=None):
         # One clone: registration if needed, the checks and the verification live there.
         import ce_project_create
         return ce_project_create.main(argv+(['apply'] if applied else []))
-    a=ap.parse_args(argv);a.apply=applied;cfg=c.config();c.require_host('forge',root=False)
+    a=ap.parse_args(argv);a.apply=applied;cfg=c.config();c.require_host(c.DEV_HOST,root=False)
     if a.action=='list':
         rows=[{'repo':r,'state':inspect_repo(r),'path':str(c.HOME/'dev'/r)} for r in cfg['repos']]
         if a.json:print(json.dumps(rows,indent=2))
@@ -719,7 +719,7 @@ def main(argv=None):
         return 0
     # Even an already-completed apply replay is an owner operation. Do not let its
     # no-op return bypass the same authority gate used by a mutating migration.
-    if a.apply:c.require_host('forge')
+    if a.apply:c.require_host(c.DEV_HOST)
     planner=migrate_plan if a.action=='migrate' else plan
     change=(planner(a.repo,a.new,cfg) if a.action=='migrate'
             else planner(a.action,a.repo,cfg,getattr(a,'new',None)))

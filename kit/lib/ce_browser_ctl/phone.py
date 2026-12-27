@@ -48,7 +48,7 @@ class PhoneRoutes:
     """Exact Android package routes and the owner's private device preferences."""
 
     targets = {NAME: ('adb',), FOLD: ('adb', 'vnc')}
-    defaults = {'com.example.metaapp': (NAME, 'adb'), 'com.whatsapp': (FOLD, 'adb')}
+    defaults = {'com.whatsapp': (FOLD, 'adb')}
 
     def __init__(self, path):
         self.path = path

@@ -1779,6 +1779,12 @@ class BrowserRestartTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(rel, 'browser_download_cap_blocks_restart', return_value=False))
+        directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.policy = directory / 'installed-policy.json'
+        self.policy.write_text('{}')
+        os.utime(self.policy, (10, 10))
+        self.policy_source = str(inst.BROWSER_POLICY)
+        self.enterContext(patch.object(inst, 'BROWSER_POLICY', self.policy))
 
     def test_controller_starting_between_stage_writes_and_promotion_stays_pending(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1925,6 +1931,48 @@ class BrowserRestartTests(unittest.TestCase):
                     facts['started_at_unix'] = base + 300
                 self.assertEqual({r['state'] for r in rel.browser_controller_restarts().values()}, {'current'})
 
+    def test_settings_only_policy_update_keeps_a_busy_controller_pending_until_restart(self):
+        main = instances.MAIN
+        unit = main.unit('-controller')
+        reports = rel.browser_controller_restarts
+        base = time.time() + 100
+        old = {'active': 'active', 'main_pid': 101, 'started_at_unix': base + 10}
+        change = rel.Change(rel.GENERATED_CONFIG, str(self.policy), 'rewrite')
+        mapping = tuple((str(self.policy) if name == self.policy_source else name, units)
+                        for name, units in rel.BROWSER_LOADED)
+
+        def reconcile_policy(*args, **kwargs):
+            self.policy.write_text('{"URLBlocklist":[".viewer.test"]}')
+            os.utime(self.policy, (base + 20, base + 20))
+            return {}
+
+        with tempfile.TemporaryDirectory() as d:
+            installed = pathlib.Path(d)
+            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+                path = installed / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('synthetic installed input')
+            with (Harness(a_plan([change])) as h, patch.object(inst, 'DEST', installed),
+                  patch.object(rel, 'BROWSER_LOADED', mapping),
+                  patch.object(rel, 'iso_now', return_value=datetime.fromtimestamp(base + 20)),
+                  patch.object(rel, '_service_facts', return_value={unit: old}),
+                  patch.object(ce_browser, 'controller_status', return_value={
+                      'source': 'socket', 'controller': {'pid': 101}, 'control': {'mode': 'manual'},
+                  }),
+                  patch.object(ce_browser, 'unit_facts', return_value={unit: old}) as facts):
+                h.mocks['reconcile_config'].side_effect = reconcile_policy
+                h.mocks['browser_controllers'].side_effect = reports
+                self.assertEqual(reports()[main.name]['state'], 'current')
+                self.assertEqual(rel.apply('dev'), 0)
+                tx = h.tx()
+                self.assertEqual(tx['services'][unit]['state'], 'deferred')
+                self.assertEqual(tx['browser_controllers'][main.name]['state'], 'pending')
+                self.assertEqual(tx['browser_controllers'][main.name]['latest_input'], str(self.policy))
+                facts.return_value = {unit: dict(old, main_pid=102, started_at_unix=base + 30)}
+                self.assertEqual(reports()[main.name]['state'], 'current')
+                self.policy.unlink()
+                self.assertEqual(reports()[main.name]['state'], 'unknown')
+
     def test_controller_inputs_use_the_existing_release_map_and_ignore_bytecode(self):
         with tempfile.TemporaryDirectory() as d, patch.object(inst, 'DEST', pathlib.Path(d)):
             root = pathlib.Path(d)
@@ -1987,6 +2035,8 @@ class BrowserRestartTests(unittest.TestCase):
         """A controller change never closes the owner's pages; a socket change restarts its socket, which the
         services' restart alone would not re-create."""
         cases = {('lib/ce_browser_ctl/server.py',): ['ce-browser-controller.service'],
+                 ('lib/ce_core.py',): ['ce-browser-controller.service', 'ce-browser-tls.service'],
+                 ('lib/ce_settings.py',): [*LAUNCHER_UNITS, 'ce-browser-tls.service'],
                  ('browser/engine/lib/pages.js', 'lib/ce_browser_ui/rfb.py'): ['ce-browser-controller.service'],
                  ('templates/ce-browser-ui.socket',): ['ce-browser-ui.socket', 'ce-browser-controller.service'],
                  ('templates/ce-browser-ui-tls.socket',): ['ce-browser-ui-tls.socket', 'ce-browser-controller.service'],
@@ -2151,6 +2201,9 @@ print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(
             modules = imported(files)
             if unit == 'ce-browser-controller.service':
                 self.assertIn('ce_browser_native', modules)
+            else:
+                self.assertIn('ce_settings', modules)
+                self.assertNotIn('ce_core', modules)
             for module in modules:
                 path = 'lib/' + module + ('.py' if (lib / (module + '.py')).is_file() else '/x.py')
                 with self.subTest(unit=unit, module=module):
@@ -3684,6 +3737,50 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 '/etc/systemd/system/ce-monitor-om.service',
             ):
                 self.assertNotIn(retired, dev_active)
+
+    def test_native_messaging_retirement_respects_existing_browser_settings(self):
+        import ce_browser_launch as launch
+        import ce_manage
+
+        legacy_host = 'com.example.previous_helper'
+        new_host = inst.NATIVE_MESSAGING_MANIFEST.stem
+        for configured, kept in ((legacy_host, True), (new_host, False), ('invalid', True), (None, False)):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as d:
+                root = pathlib.Path(d)
+                native_dir = root / 'native-messaging-hosts'
+                native_dir.mkdir()
+                legacy = native_dir / (legacy_host + '.json')
+                new = native_dir / (new_host + '.json')
+                state = root / 'install-files.json'
+                settings_file = root / 'browser.json'
+                legacy.write_text('previous manifest')
+                state.write_text(json.dumps({str(legacy): self._sha(legacy.read_bytes())}))
+                if configured == 'invalid':
+                    settings_file.write_text('{')
+                elif configured is not None:
+                    settings_file.write_text(json.dumps({'schema': 1, 'native_host': configured}))
+                read_settings = launch.read_settings
+
+                def install_new_manifest():
+                    documents = inst.browser_documents(rel.KIT / 'templates', visible_gib=16)
+                    ce_manage.managed_write(new, documents[str(new)])
+
+                with (patch.object(ce_manage, 'STATE', state),
+                      patch.object(inst, 'NATIVE_MESSAGING_HOSTS', native_dir),
+                      patch.object(inst, 'NATIVE_MESSAGING_MANIFEST', new),
+                      patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'),
+                      patch.object(inst, 'write_sudoers'),
+                      patch.object(inst, 'dev_configure', side_effect=install_new_manifest),
+                      patch.object(rel, 'generated_documents', return_value={}),
+                      patch.object(launch, 'read_settings',
+                                   side_effect=lambda _: read_settings(settings_file, trusted_uid=os.getuid()))):
+                    rel.reconcile_config('dev')
+
+                self.assertTrue(new.is_file())
+                installed = json.loads(state.read_text())
+                self.assertIn(str(new), installed)
+                self.assertEqual(legacy.exists(), kept)
+                self.assertEqual(str(legacy) in installed, kept)
 
     def test_plan_and_apply_reconcile_retired_config_on_dev(self):
         import ce_manage

@@ -63,6 +63,7 @@ import unicodedata
 import urllib.parse
 import zlib
 
+import ce_core
 import ce_evidence
 import ce_pm_api
 import ce_ws
@@ -126,7 +127,7 @@ PREVIEWS_PAGE = 'renovation/previews.html'
 USAGE_PAGE = 'renovation/usage.html'
 SYSTEM_ROUTES = {
     '/system': 'renovation/system.html',
-    **{f'/system/{node}': 'renovation/system.html' for node in ('forge', 'ce-edge', 'laptop-1', 'laptop-2', 'phone')},
+    **{f'/system/{node}': 'renovation/system.html' for node in (*KIT_MACHINES, *ce_core.WORKSTATIONS, 'phone')},
     '/system/machine': 'renovation/machine.html',
 }
 RELEASES_PAGE = 'renovation/releases.html'
@@ -546,9 +547,9 @@ def kit_machine(node) -> str | None:
 
 
 def client_class(machine, *, owner=False):
-    if machine in ('this machine', 'forge'):
+    if machine in ('this machine', ce_core.DEV_HOST):
         return 'dev'
-    if machine == 'ce-edge':
+    if ce_core.EDGE_HOST and machine == ce_core.EDGE_HOST:
         return 'edge'
     return 'tailnet-owner' if owner else 'other'
 
@@ -679,6 +680,13 @@ class Assets:
             sprite = self.files['app/ce-icons.svg'][0].decode('utf-8').replace(
                 '<svg hidden="" aria-hidden="true">', '<svg hidden="" aria-hidden="true" display="none">', 1)
             text = self.pages[RENOVATION_TEMPLATE].replace('{{sprite}}', sprite.strip()).replace('{{content}}', text.strip())
+            deployment = html.escape(json.dumps({
+                'dev': ce_core.DEV_HOST, 'edge': ce_core.EDGE_HOST, 'workstations': ce_core.WORKSTATIONS,
+                'viewer': ce_core.VIEWER_NAME, 'preview': ce_core._DEPLOY['preview']['address'],
+                'reservedLabels': ce_core.RETIRED_VIEWER_LABELS,
+                'lanExample': ce_core.DEV_LAN.rpartition('.')[0] + '.57',
+            }), quote=True)
+            text = text.replace('</head>', f'<meta name="ce-deployment" content="{deployment}">\n</head>', 1)
             if adapter := RENOVATION_ADAPTERS.get(name):
                 script = f'<script type="module" src="{{{{static}}}}app/{adapter}"></script>'
                 text = text.replace('</body>', script + '\n</body>', 1)
@@ -737,7 +745,7 @@ class Assets:
             text = text.replace('</head>', sheet + '\n</head>', 1).replace('</body>', script + '\n</body>', 1)
         text = text.replace('<link rel="icon" href="data:,">', self.icons)
         for key, value in (('static', self.prefix), ('csrf', csrf), ('login', login), ('title', instance.title),
-                           ('desktop-name', instance.title)):
+                           ('desktop-name', instance.title), ('dev-host', ce_core.DEV_HOST)):
             text = text.replace('{{' + key + '}}', html.escape(value, quote=True))
         if name == NOT_FOUND_PAGE:
             shown = missing if len(missing) <= 120 else missing[:119] + '…'
@@ -1216,8 +1224,9 @@ class App:
                     or not settings.get('self_addresses') or any(n not in settings['refused_peers'] for n in KIT_PEERS):
                 client = (request.proxy[0] if request.proxy else None) if self.transport == 'proxy' else forwarded_client(request)
                 request.client_class = client_class(self.known_machine(client, settings))
-                reason = self.settings.error or ('no owner login, origin or self_addresses in the settings, or '
-                                                 'refused_peers does not name ' + ' and '.join(KIT_PEERS))
+                reason = self.settings.error or ('no owner login, origin or self_addresses in the settings'
+                                                 + (', or refused_peers does not name ' + ' and '.join(KIT_PEERS)
+                                                    if KIT_PEERS else ''))
                 if self.warned != reason:
                     self.warned = reason
                     log.warning('ui: not configured, refusing every request: %s', reason)
@@ -1335,7 +1344,7 @@ class App:
         if whose or node['tags'] or node['login'] != login:
             refusal = self.refused(client, whose or node['name'], why='a tagged node or not the owner\'s' if not whose
                                    else None)
-            if (whose == 'forge' and self.instance == instances.MAIN and request.path == '/browser'
+            if (whose == ce_core.DEV_HOST and self.instance == instances.MAIN and request.path == '/browser'
                     and self.viewer_navigation(request, settings) and await current_self_address(client)):
                 refusal.body = SELF_VIEWER_NOTICE
             raise refusal

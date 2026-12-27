@@ -121,7 +121,9 @@ class SystemAdapterSourceTests(unittest.TestCase):
             self.assertNotIn(forbidden, text, f'system_view.py must not reference {forbidden!r}')
 
     def test_pinned_ce_ui_js_is_byte_exact(self):
-        digest = hashlib.sha256(CE_UI_JS.read_bytes()).hexdigest()
+        source = CE_UI_JS.read_bytes()
+        self.assertRegex(source, rb'window\.CEUI\s*=\s*\{[^}]*\bdeployment\b')
+        digest = hashlib.sha256(source).hexdigest()
         self.assertEqual(digest, EXACT_PINS[CE_UI_JS.relative_to(ROOT).as_posix()])
 
     def test_proof_uses_served_assets_and_never_reads_evidence(self):

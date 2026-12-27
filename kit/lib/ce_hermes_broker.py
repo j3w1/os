@@ -37,13 +37,23 @@ import time
 import sys
 import uuid
 
+import ce_core
 import ce_hermes_paths as hp
+from ce_settings import INVENTED_VALUES
 from ce_core import HOME, INSTALLED, SLUG, REPO, env_values, iso_now, pod_bin
 
 OWNER = 'j3w1'
 TASK_TIMEOUT = 900
 OWNER_UNIT_COLLECTION_SECONDS = 60
-OM_DIGEST_JOB = '000000000001'
+
+
+def _digest_id(key):
+    value = ce_core._DEPLOY['telegram'][key]
+    return '' if value in INVENTED_VALUES else value
+
+
+OM_DIGEST_JOB = _digest_id('digest_job')
+OM_PREVIOUS_DIGEST_JOB = _digest_id('previous_digest_job')
 OM_DIGEST_NAME = 'OS OM 09:00'
 OM_DIGEST_SCRIPT = 'ce-om-digest.py'
 
@@ -1033,6 +1043,8 @@ def _om_digest_schedule(jobs):
     """Read the one approved job and its scheduler-owned next run."""
     from ce_work.status import CHINA
 
+    if not OM_DIGEST_JOB:
+        return 'disabled', None
     unknown = ('unknown', None)
     if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
         return unknown
@@ -1050,7 +1062,8 @@ def _om_digest_schedule(jobs):
     if (job.get('deliver') != 'local' or schedule.get('expr') not in ('0 8,20 * * *', '0 9,21 * * *')
             or any(other is not job and other.get('enabled') is True
                    and (other.get('script') == OM_DIGEST_SCRIPT or other.get('name') == 'OS OM 21:00'
-                        or other.get('id') == '000000000002') for other in jobs)):
+                        or (OM_PREVIOUS_DIGEST_JOB and other.get('id') == OM_PREVIOUS_DIGEST_JOB))
+                   for other in jobs)):
         return unknown
     try:
         upcoming = dt.datetime.fromisoformat(job.get('next_run_at'))
@@ -1092,10 +1105,14 @@ def _read_om_digest_jobs(uid):
 
 
 def read_om_digest_job(uid, now):
+    if not OM_DIGEST_JOB:
+        return 'disabled', None
     return om_digest_slot(_read_om_digest_jobs(uid), now)
 
 
 def read_next_om_digest(uid, now):
+    if not OM_DIGEST_JOB:
+        return None
     mode, upcoming = _om_digest_schedule(_read_om_digest_jobs(uid))
     return upcoming if mode == 'local' and 0 < upcoming.timestamp() - now <= 86400 else None
 
@@ -1112,6 +1129,8 @@ def send_om_digest(req, who, peer):
     peer.check()
     now = time.time()
     mode, slot = read_om_digest_job(peer.uid, now)
+    if mode == 'disabled':
+        return {'ok': True, 'mode': mode, 'state': 'digest_disabled'}
     if slot is None:
         return {'ok': True, 'mode': mode, 'state': 'no_due_slot'}
     admin = ce_admin.Admin()

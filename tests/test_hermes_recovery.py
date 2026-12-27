@@ -935,6 +935,23 @@ class ExportScriptTests(unittest.TestCase):
 
     script = (ROOT / 'machines/windows/Export-HermesRestore.ps1').read_text()
 
+    def test_printed_export_command_names_the_configured_repository(self):
+        command = next(line for line in pr.import_steps('a' * 40, repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn('-Repository j3w1/restore-fixture', command)
+        for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
+            self.assertIn(option, command)
+        self.assertIn("-Revision " + "a" * 40, command)
+
+    def test_export_repository_guidance_keeps_the_builtin_as_a_placeholder(self):
+        fallback = hp.SETTINGS_DEFAULT['state_repo']
+        for settings in ({}, {'state_repo': fallback}):
+            with self.subTest(settings=settings), patch.object(hp, 'read_settings', lambda: settings):
+                self.assertIn('-Repository "<your state repository>"', hp.restore_repository_option())
+        with patch.object(hp, 'read_settings', side_effect=OSError):
+            self.assertIn('state_repo from /etc/ce-dev/hermes.json', hp.restore_repository_option())
+        with patch.object(hp, 'read_settings', lambda: {'state_repo': 'j3w1/restore-fixture'}):
+            self.assertIn('-Repository j3w1/restore-fixture', hp.restore_repository_option())
+
     def test_it_writes_what_dev_reads(self):
         for field in ("kind='" + pr.EXPORT_KIND + "'", 'schema=1', 'repo=$Repository', 'revision=$Revision',
                       'recipient=$Recipient', 'manifest_sha256=$ManifestSha', 'files=$Files', 'sha256=', 'bytes='):

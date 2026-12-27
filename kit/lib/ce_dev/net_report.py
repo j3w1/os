@@ -1,6 +1,7 @@
 """Headless fleet report: for terminals, cron and tests."""
 import json
 
+from ce_core import DEV_HOST
 from ce_redact import sanitize, scrub_json
 
 from . import net_machines as machines, net_probes as probes
@@ -16,7 +17,7 @@ def gather(deep=False):
     owner = bool((ctx.data or {}).get('owner'))
     machines.snapshot(fleet, owner, deep)
     # A one-shot report needs a completed answer.
-    fleet['forge'].refresh_auth()
+    fleet[DEV_HOST].refresh_auth()
     conds = machines.conditions(fleet)
     return fleet, ctx, conds, owner
 
