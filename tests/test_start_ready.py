@@ -4360,6 +4360,52 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual((code_u, res_u['state'], res_u['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_u['reason'], 'priority_unavailable')
 
+    def test_owner_weekly_failure_time_survives_prepare_refusal_finalize_and_submit(self):
+        import ce_monitor as monitor
+
+        monday = 1_797_177_610.0
+        path = self.worktrees_root / 'os' / 'issue-896'
+        tab = dict(handle='term_left', connected=False, orphaned=False, executionHostId='local',
+                   worktreePath=str(path), worktreeId=None, incarnationId=None, agentIdentity=None)
+        env, _, launcher = self._build_env(live_terminals=[tab], quota_snapshot=_healthy_quota_snap(now=monday))
+        env.now = monday
+        write = start_ready._write_state_json
+
+        def full(fd, name, data):
+            if name == start_ready.admission.WEEKLY_COUNTERS:
+                raise OSError('full')
+            return write(fd, name, data)
+
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid', worktreePath=str(path),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        with patch.object(start_ready, '_write_state_json', side_effect=full):
+            refused = start_ready.prepare_watch_start(self.lead_run, env=env)[1]
+            self.assertEqual(refused['code'], 'coordinator_tabs_unseen')
+            empty = start_ready.prepare_watch_start(self.lead_run, env=env, skip=['issue-896'])[1]
+            self.assertEqual(empty['state'], 'none')
+            finalized = start_ready.record_watch_start_failure(896, self.lead_run, 'receipt_missing', env=env)
+            submit = start_ready.submit_watch_start(896, self.lead_run, binding, 'unused', env=env)
+            with patch.object(start_ready, '_read_state_records', side_effect=OSError('no records')):
+                interrupted = start_ready.submit_watch_start(896, self.lead_run, binding, 'unused', env=env)
+        launcher.assert_not_called()
+        for reply in (refused, empty, finalized, submit, interrupted):
+            with self.subTest(reply=reply):
+                self.assertEqual(reply['weekly_error'], 'OSError')
+                self.assertEqual(reply.get('weekly_error_at'), monday)
+        with (patch.object(start_ready, 'prepare_watch_start', return_value=(3, refused)),
+              patch.object(monitor.sys, 'argv', ['-c', str(ROOT / 'kit/lib'), self.lead_run]),
+              patch.object(monitor.sys, 'path', list(monitor.sys.path)), patch('builtins.print') as printed):
+            exec(monitor.WATCH_READY_START_CODE, {})
+        wire = printed.call_args.args[0].encode()
+        native = MagicMock()
+        native.call.return_value = (0, wire, b'')
+        with (patch.object(monitor.c, 'HOME', self.root), patch('ce_admin_fam_pod.pod_state_env', return_value={}),
+              patch('ce_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/test/pod'))):
+            parsed = monitor.Monitor(store=MagicMock())._watch_ready_unit(
+                monitor.WATCH_READY_START_CODE, self.lead_run, timeout=30, native=native)
+        self.assertEqual(parsed['weekly_error_at'], monday)
+        self.assertEqual(parsed['unseen'], refused['unseen'])
+
     def test_a1_9_weekly_counter_write_oserror_surfaced_without_faking_ok_or_replaying_submit(self):
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles
