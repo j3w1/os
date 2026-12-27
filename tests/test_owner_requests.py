@@ -4635,6 +4635,56 @@ class OrphanedAnswerTests(RoleAnswerReadbackTests):
                 self.assertFalse(res['delivery'].get('final'))
                 self.assertFalse(q.is_orphaned_answer(res))
 
+    def test_director_retirement_requires_recorded_afk_review_and_gone_sender(self):
+        import ce_afk
+        import ce_roles_thin as rt
+
+        director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
+        lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
+        sender = self.native.add_terminal('term_task', incarnation='inc-task', run_id='run_task',
+                                          worktree=str(c.HOME / 'worktrees/fixture/task'))
+        row = self.requests.create(
+            thread={'project': 'fixture', 'task': 'task', 'route': 'standalone', 'host': 'local',
+                    'terminal': sender['handle'], 'incarnation': sender['incarnationId']},
+            source={'kind': 'orca', 'observed': sender, 'answer_run': 'run_task'},
+            reference='review-task', question='How should review continue?', epoch=self.epoch,
+            options=['One more round', 'Park'], recommend=0,
+            _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [], 'failed_reviews': ['a1']})
+
+        def retire(seat=director):
+            with self._allow_standing_peer():
+                return self.service.internal({
+                    'v': 1, 'op': 'owner.close', 'id': row['id'], 'reason': 'Sender gone',
+                    'sender': self._sender_attr(seat['terminal']),
+                }, WHO, self._pinned_peer())['request']
+
+        self.now += q.POD_AFK_DELAY
+        ce_afk.transition(self.store, now=self.now, source='switch', words='AFK')
+        with self.store.lock():
+            window = ce_afk.delegated_window_locked(self.store, clock=lambda: self.now)
+        card = self.requests.select_pod_afk(row['id'], revision=row['revision'], window_id=window['id'],
+                                            selector=lead['terminal'], epoch=self.epoch, check=lambda item: None)
+        self.assertIsNotNone(self.requests.claim_pod_afk(
+            row['id'], project='fixture', run='run_task', claimant='term_task', objective='task',
+            action=card['kind'], scope=None, failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+        self.native.terminals.pop('term_task')
+        with self.assertRaises(q.Refused):
+            retire()
+        # Older Watch versions stamped the matching Pod answer but left the card open.
+        self.requests.update(row['id'], lambda item: item.update(afk_recorded_at=self.now))
+        self.native.terminals['term_task'] = sender
+        with self.assertRaisesRegex(q.Refused, 'local census'):
+            retire()
+        self.native.terminals.pop('term_task')
+        with self.assertRaisesRegex(q.Refused, 'Director'):
+            retire(lead)
+        with patch.object(q, 'prove_sender_terminal_gone', return_value=None), self.assertRaisesRegex(q.Refused, 'local census'):
+            retire()
+        result = retire()
+        self.assertEqual(result['state'], 'superseded')
+        self.assertEqual(result['orphan_retirement']['exit_proof']['terminal'], 'term_task')
+        self.assertEqual(retire(), result)
+
     def test_director_retire_orphaned_answer_with_proof_and_refusals(self):
         import ce_roles_thin as rt
 
