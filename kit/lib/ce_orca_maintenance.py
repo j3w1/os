@@ -184,6 +184,7 @@ def _check_hermes_blocked(plan=None) -> str | None:
 def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None) -> dict:
     """R1 pre-card check: existing holds, implement hold, Hermes, /model drift and read-only seat startability."""
     import ce_seat_report
+    from ce_neighbour_restart import restart_blocker
     now_s, blockers, notices = (time.time() if now is None else float(now)), [], []
     try:
         paused, drained = _pod_holds()
@@ -204,6 +205,8 @@ def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None
             blockers.append({'code': 'seat_check_error', 'detail': 'Seat startability check could not be confirmed.'})
         notices.extend({'code': 'model_drifted', 'seat': i.get('seat'), 'detail': f"{i.get('seat')}: {i.get('detail') or i.get('reason')}"} for i in sr.get('model_drifted') or ())
     except Exception as e: blockers.append({'code': 'seat_check_unavailable', 'detail': _clean(str(e), 160)})
+    if not blockers and (reason := restart_blocker()):
+        blockers.append({'code': 'neighbour', 'detail': reason})
     return {'ok': not blockers, 'blockers': blockers, 'notices': notices}
 
 def check_one_tap_continuation(store, op_id: str, *, started_at: float, boot_id: str, now: float | None = None, current_boot: str | None = None) -> str | None:
@@ -310,7 +313,7 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
                                 check_never_cut=None, check_seat_idle=None,
                                 seats: list[dict] | None = None, clock=None, wait_clock=None, sleep=time.sleep,
                                 save_timeout_s: float = SAVE_WAIT_MAX_S) -> dict:
-    """Pre-reboot gate: R4 -> hold -> save <=2m -> R4/R3/never-cut; releases own holds on any refusal."""
+    """Save, finish the relay edit and check local and neighbour work. Release holds on refusal."""
     clock, wait_clock, reader = (clock or time.time), (wait_clock or time.monotonic), (read or owner_reader())
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return {'ok': False, 'code': 'r4_expired', 'reason': err}
     acquire_hold() if callable(acquire_hold) else _acquire_maint_pod_hold(store, op_id, ONE_TAP_MAX_S, clock=clock)
@@ -334,12 +337,24 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
     save_res = wait_for_seats_to_save(store, op_id=op_id, seats=seat_list, check_never_cut=nc_fn, check_seat_idle=check_seat_idle or _default_idle, clock=wait_clock, sleep=sleep, timeout_s=save_timeout_s)
     win.update(saved_runs=save_res['saved_runs'], unanswered_save_seats=save_res['unanswered'], saved_by_label={str(s['label']): str(s['run']) for s in seat_list if isinstance(s, dict) and s.get('label') and s.get('run')}); save_win()
     if not save_res['ok']: return abort('never_cut', f"Waiting for {save_res['blocker']}; nothing was rebooted.")
+    # The relay may block. Finish the edit before the census and the neighbour question.
+    # The actual restart marker and alert suppression still begin only at dispatch.
+    _emit_restart_progress(store, op_id, title='Preparing to restart dev',
+                           steps=['✅ Packages updated', '✅ Everything saved'], kind='reboot')
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return abort('r4_expired', err)
     try: live = drain_census(reader, store=store, sleep=sleep, clock=wait_clock)
     except DrainCensusError as e: return abort('drain_census_unreliable', _clean(str(e), 180))
     binding = drain_binding or {'down': False, 'runtime': live.get('runtime') if not live.get('down') else None, 'rows': sealed_rows}
     if err := drain_census_mismatch(binding, live, require_reboot_lineage=True): return abort('drain_sessions_changed', err)
     if blocker := nc_fn(): return abort('never_cut', f'Waiting for {blocker}; nothing was rebooted.')
+    from ce_neighbour_restart import restart_blocker
+    if reason := restart_blocker():
+        return abort('neighbour', reason)
+    # A stop, expiry or a new transaction during the reply invalidates an idle answer.
+    if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()):
+        return abort('r4_expired', err)
+    if blocker := nc_fn():
+        return abort('never_cut', f'Waiting for {blocker}; nothing was rebooted.')
     return {'ok': True, 'save_s': save_res['seconds'], 'unanswered_save_seats': save_res['unanswered'], 'saved_runs': save_res['saved_runs']}
 
 
@@ -834,12 +849,17 @@ def _emit_restart_progress(store, op_id: str | None, *, title: str, steps: list[
                 # Never dial the live host Telegram relay socket from a non-production/test store.
                 return False
             admin = adm_mod.Admin(store=store)
+        restart_at = rp.get('restarting_at')
+        if kind == 'reboot' and rp.get('action') == 'system' and back_by_ts is None:
+            # Estimate the return time without recording a dispatch before the last checks.
+            restart_at = time.time()
+            back_by_ts = restart_at + RESTART_SUPPRESS_MAX_S
         if (isinstance(back_by_ts, (int, float)) and not isinstance(back_by_ts, bool)
-                and isinstance(rp.get('restarting_at'), (int, float))
-                and abs((back_by_ts - rp['restarting_at']) - RESTART_SUPPRESS_MAX_S) <= 1.0
+                and isinstance(restart_at, (int, float))
+                and abs((back_by_ts - restart_at) - RESTART_SUPPRESS_MAX_S) <= 1.0
                 and isinstance(last_m := st_cur.get('last_restart_minutes'), dict)
                 and type(mins := last_m.get(rp.get('action'))) is int and mins > 0):
-            back_by_ts = rp['restarting_at'] + min(20, max(5, 2 * mins)) * 60
+            back_by_ts = restart_at + min(20, max(5, 2 * mins)) * 60
         back_by = (_china_hhmm(back_by_ts)
                    if isinstance(back_by_ts, (int, float)) and not isinstance(back_by_ts, bool) else None)
         reply = update_restart_progress(

@@ -628,6 +628,16 @@ End your own Claude background session before Orca maintenance. Hold an install 
 Never run `--system` while OS pins an older Pod than the one installed.
 
 **One-tap packages and reboot window (`dev.system.maintain` with `reboot: true`):**
+
+Before offering the card and again after saving work, just before reboot, OS asks the
+[listed neighbour](../run/MAINTAIN.md#optional-login-neighbour) whether anything is running
+that a restart would cut off (`restart_check`). Only a verified idle answer allows the restart.
+If work is running, let it finish. For an unclear answer or no reply within 15 seconds, check
+the controller, its version and the socket listed in `restart_socket`. Request a fresh window
+once the cause is clear. A late refusal releases the seats and leaves installed updates in place.
+With no neighbour list, the window works as before. Orca-only updates skip the question.
+Manual restarts from a terminal or the power controls have no such guard. Check by hand first.
+
 1. Ask for the window (`dev.system.maintain` with `reboot: true`). If the pre-card check names a blocker (unstartable seat, active maintenance hold), clear it first. Keep Orca screens on a plain shell until recovery repair is proved live.
 2. After j3w1's tap, touch nothing until the final message (or 20 minutes). If packages need no reboot, nothing is held; if a reboot is needed, the run mails `"save now"` (waiting at most 2 minutes, never cutting installs, payments or sending), verifies the sealed session rows, reboots and mails `"free, go on"` after seats return.
 3. Read the final message, then `sudo omctl tasks roles report --json`. Quote codes, not impressions.
