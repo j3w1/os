@@ -1639,7 +1639,7 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/downloads.img"', udev_rule)
         self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/.downloads.img.stage"', udev_rule)
         self.assertIn('ATTR{queue/discard_max_bytes}="0"', udev_rule)
-        self.assertIn('MemoryMax=7G', written['/etc/systemd/system/ce-browser.slice'])
+        self.assertIn('MemoryMax=9G', written['/etc/systemd/system/ce-browser.slice'])
         argvs = [c for c in calls if c[0] != 'write']
         self.assertIn(['systemd-sysusers', '/etc/sysusers.d/ce-browser.conf'], argvs)
         self.assertIn(['systemd-tmpfiles', '--create', '/etc/tmpfiles.d/ce-browser.conf'], argvs)
@@ -1929,7 +1929,7 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertNotIn('/etc/systemd/system/ce-browser.slice', docs)
         with patch.object(ce_release, 'visible_memory_gib', return_value=78.0):
             docs = ce_release.generated_documents('dev')
-        self.assertIn('MemoryMax=9G', docs['/etc/systemd/system/ce-browser.slice'])
+        self.assertIn('MemoryMax=11G', docs['/etc/systemd/system/ce-browser.slice'])
         self.assertIn('/etc/chromium/native-messaging-hosts/com.example.ce_browser.json', docs)
         import ce_browser_download_cap as cap
         self.assertIn(str(cap.MOUNT_UNIT_PATH), docs)
