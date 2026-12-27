@@ -974,12 +974,13 @@ In Claude Code, pressing Left Arrow on an empty input line or using `/bg` moves 
 conversation into the background. Role status reports `role_process_duplicate` when it
 finds both processes. To disable the Left Arrow shortcut, run
 `claude -p "/config leftArrowOpensAgents=false"` as the owner. This is a global Claude
-setting. Keep `disableAgentView` off because OS reads `claude agents --json`.
+setting.
 
-If a background copy caused the duplicate, write a handoff note first. Identify the
-background copy's ID in `claude agents --json`, then run `claude stop ID` followed by
-`claude rm ID` without force. Avoid Esc in the Claude agent list because it exits Claude
-in that tab. For recovery by adoption, exit Claude normally and leave the role tab open.
+If a background copy caused the duplicate, write a handoff note first. Keep the agent view
+enabled (`disableAgentView` off) so you can identify the copy's ID in `claude agents --json`.
+Run `claude stop ID` followed by `claude rm ID` without force. Avoid Esc in the Claude agent
+list because it exits Claude in that tab. For recovery by adoption, exit Claude normally
+and leave the role tab open.
 Get the owner's approval and follow the [tab adoption procedure](#manual-role-recovery)
 from that shell.
 Read the role status again with `omctl tasks roles director status --json` or
