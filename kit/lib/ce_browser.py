@@ -82,10 +82,13 @@ def paths():
 # ---------- generated files ----------
 
 def memory_budget(visible_gib) -> tuple:
-    """(MemoryHigh, MemoryMax) of ce-browser.slice in GiB: an eighth of the visible memory, at least 4
-    and at most 16, and 1 below that. The browser is the owner's one workstation, not a worker pool;
-    the ceiling keeps a runaway page from starving the coding workers beside it."""
-    hard = max(4, min(16, int(visible_gib // 8)))
+    """Return the selected browser's (MemoryHigh, MemoryMax) in whole GiB.
+
+    Main gets 15% of visible memory and other instances get an eighth. The hard limit
+    stays between 4 and 16 GiB to leave room for other workloads.
+    """
+    share = visible_gib * 0.15 if instances.current() == instances.MAIN else visible_gib // 8
+    hard = max(4, min(16, int(share)))
     return hard - 1, hard
 
 

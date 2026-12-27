@@ -100,6 +100,15 @@ class TemplateIsolationTests(unittest.TestCase):
                         'BindPaths=-/home/j3w1/.local/share/ce-browser -/home/j3w1/Downloads/ce-browser\n',
                         'BindPaths=-/home/j3w1/.local/share/ce-browser /home/j3w1/Downloads/ce-browser\n',
                     )
+                if name == 'ce-browser.slice':
+                    # #44 documents the main browser's new memory budget in the shared slice.
+                    expected = expected.replace(
+                        "# The limits come from the host's visible memory (ce_browser.memory_budget): MemoryMax is an eighth\n"
+                        '# of it, at least 4G and at most 16G, and MemoryHigh is 1G below that. 62.8 GiB visible: 6G and 7G.\n',
+                        '# MemoryMax is 15% of visible memory for the main browser and one eighth for other instances\n'
+                        '# (ce_browser.memory_budget). Round down to whole GiB, with a minimum of 4G and a maximum of 16G.\n'
+                        '# MemoryHigh is 1G below MemoryMax.\n',
+                    )
                 if name == 'ce-browser.tmpfiles':
                     # #335 corrects the freeze with exactly these lines: the 10-day private /tmp cleanup must never
                     # remove the X11 mountpoint folder of a unit that binds the display's sockets there.

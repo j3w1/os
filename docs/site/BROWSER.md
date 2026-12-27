@@ -127,17 +127,19 @@ browser is never charged to Hermes or to the coding workers, and an out-of-memor
 never reaches another. There are no per-agent quotas inside it. Its limits come from the host's
 visible memory when a release writes it:
 
-- `MemoryMax` is an eighth of the visible memory in whole GiB, at least 4 and at most 16;
-- `MemoryHigh` is 1 GiB below that; `TasksMax` is 8192.
+- `MemoryMax` is 15% of visible memory for the main browser and one eighth for a second instance.
+  Round down to whole GiB, with a minimum of 4 and a maximum of 16.
+- `MemoryHigh` is 1 GiB below that. `TasksMax` is 8192.
 
-With 62.8 GiB visible (the 64-GiB VM) that is 6G soft and 7G hard; with 80 GiB it is 8G and 9G. The
+With 62.8 GiB visible, the main browser gets 8 GiB soft and 9 GiB hard. A second instance gets
+6 GiB soft and 7 GiB hard. With 80 GiB visible, the main browser gets 11 GiB soft and 12 GiB hard. The
 limits are ceilings, not reservations. `OOMPolicy=continue` keeps the browser running when the kernel
 kills one renderer for memory: that tab shows as crashed.
 
 At the soft limit the kernel cannot free page memory (there is no swap), so it brakes every process in the slice:
 the session bus, the desktop and the controller stall too, and the engine may not connect. To act before that,
-`omctl host check` warns with `browser-memory:browser` from 75% of the soft limit (4.5 of
-6 GiB), counting only memory the kernel cannot free. Watch reports it 20 to 30
+`omctl host check` warns with `browser-memory:browser` from 75% of the soft limit (6 of
+8 GiB on the 62.8 GiB host), counting only memory the kernel cannot free. Watch reports it 20 to 30
 minutes after it is reached, so a browser that fills faster stalls first. Close heavy tabs in the viewer.
 
 ### The sandbox around Chromium
