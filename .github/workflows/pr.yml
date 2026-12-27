@@ -37,6 +37,10 @@ jobs:
           sys.path.insert(0, 'kit/lib')
           from ce_ci_plan import release_focus_plan
 
+          # Check ownership once, before starting any of the test jobs, including a focused run.
+          groups = runpy.run_path('tools/ci-groups.py')
+          groups['check_groups'](groups['GROUPS'], {p.stem for p in pathlib.Path('tests').glob('test_*.py')})
+
           # Compare the checked-out merge result to its base. Empty selection means all.
           result = subprocess.run(
               ['git', 'diff', '--no-renames', '--name-only', '-z', os.environ['BASE'], 'HEAD'],
