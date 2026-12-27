@@ -519,6 +519,160 @@ class OrcaReposTests(unittest.TestCase):
             ce_orca.repos_plan()
 
 
+class ClaudeCheckoutTrustTests(unittest.TestCase):
+    def setUp(self):
+        import ce_core as core
+        import ce_project_create as projects
+        self.projects = projects
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.checkout = support.git_repo(self.home / 'dev/demo', home=self.home)
+        self.key = str(self.checkout)
+        remote = projects.remote_name('demo')
+        support.git(self.checkout, 'remote', 'add', 'origin', 'https://github.com/' + remote + '.git')
+        self.file = self.home / '.local/state/claude/.claude.json'
+        self.file.parent.mkdir(parents=True)
+        self.file.write_bytes(b'{"theme": "dark"}\n')
+        self.file.chmod(0o600)
+        self.added = False
+
+        def native(args):
+            if args[:2] == ['repo', 'list']:
+                return {'repos': [{'path': self.key}] if self.added else []}
+            if args == ['repo', 'add', '--path', self.key]:
+                self.added = True
+                return {}
+            if args == ['project', 'setups']:
+                return {'setups': []}
+            self.fail(args)
+
+        for module in (core, orca):
+            self.enterContext(patch.object(module, 'HOME', self.home))
+            self.enterContext(patch.object(module, 'config', return_value={'repos': ['demo']}))
+        self.enterContext(patch.object(os, 'geteuid', return_value=os.getuid() or 1000))
+        self.enterContext(patch.object(orca, '_orca_json', side_effect=native))
+        self.github = self.enterContext(patch.object(core, 'capture', return_value=(
+            0, json.dumps({'nameWithOwner': remote}))))
+        # Only the Claude readback delay. Git's subprocess timeout uses the shared clock too.
+        self.delay = self.enterContext(patch.object(orca, 'time')).sleep
+
+    def test_only_a_new_add_splices_one_member_and_preserves_other_bytes(self):
+        before = ('{\r\n  "memo": "{projects}", "projects": {"elsewhere": {"count": 2}, ' +
+                  json.dumps(self.key) + ' : {"cost": 1.00, "extra": ["a"]}}, "theme": "dark"\r\n}').encode()
+        self.file.write_bytes(before)
+        orca.repos_plan()
+        self.assertEqual(self.file.read_bytes(), before)
+        orca.repos_apply()
+        self.assertTrue(self.added)
+        after = self.file.read_bytes()
+        self.assertEqual(after.count(b'"hasTrustDialogAccepted"'), 1)
+        self.assertIs(json.loads(after)['projects'][self.key]['hasTrustDialogAccepted'], True)
+        self.assertEqual(after.replace(b'"hasTrustDialogAccepted":true,', b''), before)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        saved = self.file.stat().st_ino
+        orca.repos_apply()
+        self.assertEqual((self.file.stat().st_ino, self.file.read_bytes()), (saved, after))
+        self.delay.assert_called_once()
+
+    def test_only_exact_registered_checkout_is_trusted(self):
+        orca.repos_apply()
+        self.assertEqual(json.loads(self.file.read_bytes())['projects'],
+                         {self.key: {'hasTrustDialogAccepted': True}})
+        self.assertFalse((self.home / '.local/state/codex/config.toml').exists())
+
+    def test_foreign_or_unverified_owner_never_changes_claude(self):
+        before = self.file.read_bytes()
+        for reply in ((1, ''), (0, '{"nameWithOwner":"other/demo"}')):
+            self.added = False
+            self.github.return_value = reply
+            orca.repos_apply()
+            self.assertEqual(self.file.read_bytes(), before)
+        self.github.assert_called()
+        self.delay.assert_not_called()
+
+    def test_refusal_malformed_state_and_missing_file_stay_untouched(self):
+        for before in (json.dumps({'projects': {self.key: {'hasTrustDialogAccepted': False}}}).encode(),
+                       b'{"projects":{},"projects":{}}', b'{"projects":null}', b'bad', b''):
+            self.added = False
+            self.file.write_bytes(before)
+            original = self.file.stat().st_ino
+            orca.repos_apply()
+            self.assertEqual((self.file.stat().st_ino, self.file.read_bytes()), (original, before))
+        self.added = False
+        self.file.unlink()
+        orca.repos_apply()
+        self.assertFalse(self.file.exists())
+        self.delay.assert_not_called()
+
+    def test_competing_save_before_replace_is_not_overwritten(self):
+        import ce_admin_store
+        write = ce_admin_store.write_atomic
+        refusal = json.dumps({'projects': {self.key: {'hasTrustDialogAccepted': False}}, 'new': 1}).encode()
+
+        def compete(path, data, *args, **kwargs):
+            self.file.write_bytes(refusal)
+            return write(path, data, *args, **kwargs)
+
+        with patch.object(ce_admin_store, 'write_atomic', side_effect=compete) as writes:
+            orca.repos_apply()
+        self.assertEqual(self.file.read_bytes(), refusal)
+        self.assertTrue(self.added)
+        writes.assert_called_once()
+
+    def test_readback_retries_from_the_latest_save_once(self):
+        def save(seconds):
+            self.assertGreaterEqual(seconds, 2)
+            if self.delay.call_count == 1:
+                self.file.write_bytes(b'{"projects":{}, "new":  1.00}\n')
+        self.delay.side_effect = save
+        orca.repos_apply()
+        self.assertEqual(self.delay.call_count, 2)
+        after = self.file.read_bytes()
+        self.assertIn(b'"new":  1.00', after)
+        self.assertIs(json.loads(after)['projects'][self.key]['hasTrustDialogAccepted'], True)
+
+    def test_readback_respects_a_new_refusal_without_retrying(self):
+        refusal = json.dumps({'projects': {self.key: {'hasTrustDialogAccepted': False}}}).encode()
+        self.delay.side_effect = lambda _: self.file.write_bytes(refusal)
+        result = orca.repos_apply()
+        self.delay.assert_called_once()
+        self.assertEqual(self.file.read_bytes(), refusal)
+        self.assertIn(self.key, result['claude_notices'])
+
+    def test_settings_link_and_already_listed_repository_are_untouched(self):
+        outside = self.home / 'other.json'
+        self.file.rename(outside)
+        self.file.symlink_to(outside)
+        original = outside.read_bytes()
+        orca.repos_apply()
+        self.assertTrue(self.file.is_symlink())
+        self.assertEqual(outside.read_bytes(), original)
+        self.file.unlink()
+        outside.rename(self.file)
+        orca.repos_apply()
+        self.assertEqual(self.file.read_bytes(), original)
+        self.delay.assert_not_called()
+
+    def test_lost_twice_reports_one_plain_sentence_on_create_and_direct_apply(self):
+        import ce_admin_store
+        lost = b'{"owner": "last save"}\n'
+        self.delay.side_effect = lambda _: self.file.write_bytes(lost)
+        for via_create in (True, False):
+            self.added = False
+            self.delay.reset_mock()
+            with patch.object(ce_admin_store, 'write_atomic', wraps=ce_admin_store.write_atomic) as writes:
+                if via_create:
+                    message = self.projects.orca_sync('demo')
+                else:
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(orca.repos(apply=True), 0)
+                    message = out.getvalue()
+            self.assertEqual(writes.call_count, 2)
+            self.assertEqual(self.delay.call_count, 2)
+            self.assertEqual(self.file.read_bytes(), lost)
+            self.assertEqual(message.count('Claude will ask once at the first start.'), 1)
+            self.assertTrue(self.added)
+
+
 class UnknownMarkerAndIndexTests(unittest.TestCase):
     """#322/#323 completion-12 (A12-05, A12-08): an unreadable marker or index is unknown, never absent."""
 
