@@ -11229,6 +11229,35 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.watch(60)
         self.assertEqual(len(self.late_mail()), 1)
 
+    def test_late_wake_survives_final_read_timeout_then_temporary_hold(self):
+        self.afk_review()
+        self.watch(0)
+        call = self.orca.call
+        labels, timeouts = [], []
+
+        def read(argv, **kwargs):
+            if argv[:3] != ['gh', 'issue', 'view']:
+                return call(argv, **kwargs)
+            if not timeouts and any((mail.get('afk_meta') or {}).get('late') and mail.get('send')
+                                    for mail in self.record()['rows'].values()):
+                timeouts.append(True)
+                raise TimeoutError('final issue read')
+            return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
+
+        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+              patch.object(self.orca, 'call', side_effect=read),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=False)):
+            self.watch(600)
+            self.assertTrue(timeouts)
+            self.assertFalse(self.late_mail())
+            labels.append({'name': 'on-hold:j3w1'})
+            self.watch(60)
+            self.assertFalse(self.late_mail())
+            labels.clear()
+            self.watch(60)
+            self.watch(60)
+        self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'])
+
     def test_afk_selection_between_scan_and_mail_cancels_escalation(self):
         requests, row, window, select = self.afk_review()
         self.watch(0)
