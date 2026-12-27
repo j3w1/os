@@ -713,20 +713,170 @@ database. The ordinary interactive maintenance command retains its full `pacman 
 
 ## When omctl itself is broken
 
-On dev after Docker retirement, use `install.sh` from a reviewed post-retirement release.
-The script verifies and repairs from its own directory, regardless of the checkout selected for
-ordinary updates.
+Use the owner's SSH login on dev. Stop other updates first. Read these steps from a trusted
+copy of the guide, such as the reviewed release on another device. Never paste commands
+from a writable checkout into a root shell. No network or working installation is needed.
+
+### Use a saved release first
+
+Open a clean root shell with `sudo /usr/bin/env -i HOME=/root PATH=/usr/bin:/usr/local/bin /usr/bin/bash --noprofile --norc`.
+Copy the whole block below once. It lists usable releases and defines `repair_os` for this
+shell only. It runs only system tools until it has checked the entire selected release.
+
+<details>
+<summary>Copy this block to check the saved releases</summary>
 
 ```bash
-sudo bash ~/dev/os/install.sh dev recovery
-sudo omctl host update apply --commit FULL_COMMIT
+cd / && umask 022
+repair_os() {
+  /usr/bin/python3 -ISB - "$@" <<'PY'
+import fcntl, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, time
+from pathlib import Path
+
+base = Path('/var/lib/ce-dev/release-src')
+states = ['installed', 'verified', 'installed-with-warnings']
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+def protected(path, kind=stat.S_ISDIR):
+    st = path.lstat()
+    require(kind(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
+            f'Unsafe owner, permissions or type: {path}')
+
+def check(tree, record):
+    protected(tree)
+    files = set()
+    def fail(error):
+        raise error
+    for root, dirs, names in os.walk(tree, onerror=fail):
+        for name in dirs:
+            protected(Path(root, name))
+        for name in names:
+            path = Path(root, name)
+            rel = path.relative_to(tree).as_posix()
+            if rel == 'CLAUDE.md' and path.is_symlink():
+                require(path.lstat().st_uid == 0 and os.readlink(path) == 'AGENTS.md', 'Bad rules link')
+                continue
+            protected(path, stat.S_ISREG)
+            files.add(rel)
+    require({'install.sh', 'SHA256SUMS', 'RELEASE.json', 'VERSION', 'AGENTS.md'} <= files
+            and (tree/'CLAUDE.md').is_symlink(), 'Incomplete release')
+    raw = (tree/'SHA256SUMS').read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if record.get('origin') == 'github-release' or 'manifest_digest' in record:
+        require(record.get('manifest_digest') == digest, 'Changed manifest')
+    lines = raw.decode().splitlines()
+    listed = {line[66:] for line in lines if re.fullmatch(r'[0-9a-f]{64}  .+', line)}
+    require(len(listed) == len(lines) and listed == files - {'SHA256SUMS'}, 'Unexpected file list')
+    subprocess.run(['/usr/bin/sha256sum', '--strict', '--quiet', '-c', 'SHA256SUMS'], cwd=tree, check=True)
+    meta = json.loads((tree/'RELEASE.json').read_bytes())
+    version = (tree/'VERSION').read_text().strip()
+    require(meta == dict(schema_version=1, version=version, commit=record['commit'], tree=record['source_tree'])
+            and type(meta['schema_version']) is int
+            and re.fullmatch(r'0\.6\.[0-9]+', version) and record.get('version', version) == version
+            and re.fullmatch('[0-9a-f]{40}', meta['tree']), 'Release identity mismatch')
+    return version, digest, len(listed)
+
+def saved(folder):
+    protected(folder)
+    source = folder/'source.json'
+    protected(source, stat.S_ISREG)
+    r = json.loads(source.read_bytes())
+    require(type(r['schema_version']) is int and r['schema_version'] == 1
+            and r['state'] in states and r['path'] == str(folder/'tree')
+            and re.fullmatch('[0-9a-f]{40}', r['commit']) and folder.name.startswith(r['commit'][:12] + '-'),
+            'Unusable release record')
+    version, _, _ = check(folder/'tree', r)
+    return (states.index(r['state']), -int(folder.name.split('-')[1]),
+            f"{folder.name}  {version}  {r['commit']}  {r['state']}")
+
+for parent in reversed(base.parents):
+    protected(parent)
+base.mkdir(exist_ok=True)
+protected(base)
+args = sys.argv[1:]
+pattern = r'[0-9a-f]{12}-[0-9]+'
+if not args:
+    copies = []
+    for path in base.iterdir():
+        if re.fullmatch(pattern, path.name):
+            try:
+                copies.append(saved(path))
+            except Exception as error:
+                print('Skipped', path.name, error, file=sys.stderr)
+    for _, _, line in sorted(copies):
+        print(line)
+    sys.exit()
+if len(args) == 4:
+    archive, sha, commit, version = args
+    require(re.fullmatch('[0-9a-f]{40}', commit) and re.fullmatch(r'0\.6\.[0-9]+', version), 'Bad release')
+    limit = 128 * 1024 * 1024
+    with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
+        require(stat.S_ISREG(os.fstat(file.fileno()).st_mode), 'Expected a regular archive')
+        data = file.read(limit + 1)
+    require(len(data) <= limit, 'Archive too large')
+    require(hashlib.sha256(data).hexdigest() == sha, 'Archive checksum mismatch')
+    folder = base / (commit[:12] + '-' + str(time.time_ns()))
+    folder.mkdir(mode=0o700)
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+        tar.extractall(folder, filter='data')
+    tree = folder/'tree'
+    (folder/('os-' + version)).rename(tree)
+    meta = json.loads((tree/'RELEASE.json').read_bytes())
+    r = dict(schema_version=1, commit=commit, version=version, source_tree=meta['tree'], path=str(tree),
+             origin='manual-archive', archive_sha256=sha, subject='Offline repair', checkout=None,
+             state='verified', reason=None)
+    _, r['manifest_digest'], r['files'] = check(tree, r)
+    (folder/'source.json').write_text(json.dumps(r) + '\n')
+else:
+    require(len(args) == 1 and re.fullmatch(pattern, args[0]), 'Expected a saved folder name')
+    folder = base/args[0]
+protected(folder)
+lock = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+print(saved(folder)[2], flush=True)
+subprocess.run(['/usr/bin/bash', str(folder/'tree/install.sh'), 'dev', 'recovery', '--yes'], check=True)
+subprocess.run(['/usr/local/bin/omctl', 'host', 'update', 'integrity'], check=True)
+PY
+}
+repair_os
 ```
 
-Recovery reinstalls the kit and reports a pending or unknown controller restart.
+</details>
 
-Use `install.sh` for fresh-machine bootstrap or to repair a broken omctl. Direct root execution
-of older checkout scripts is outside the supported update and recovery boundary. Those scripts run
-their own code and predate the Docker-free source check.
+The columns are folder name, version, full commit and state. Prefer the first good release.
+The list puts installed copies first, then verified copies, then installs with warnings,
+newest first in each group. If an update caused the break, choose the preceding known good
+release. Replace `FOLDER` with its first column. Running the next block approves replacing
+the kit source (`INSTALL`). It repeats the checks, repairs the command and checks integrity.
+
+```bash
+repair_os FOLDER
+```
+
+### If no usable copy remains
+
+Cleanup can remove the installed copy. In the same shell, use a local Cut archive and the
+SHA-256 saved independently from the **attested build** for the reviewed tag and full commit.
+You can read the asset digest on the [release page](https://github.com/j3w1/os/releases)
+from another device after checking the build proof as in [manual upgrades](#first-switch-and-manual-upgrades).
+Stop if you cannot establish that match. A checksum beside the download is insufficient.
+
+Replace the four arguments with the absolute path to a regular archive, the 64 lowercase digest digits,
+the full commit and the version without `v`. This approves the same repair. It checks the
+exact bytes in memory before unpacking them in a new root-only folder, then applies the same
+file checks. It leaves the protected copy and its manual archive record for future use.
+
+```bash
+repair_os /PATH/TO/ARCHIVE SHA256 FULL_COMMIT VERSION
+```
+
+After either repair, require a passing integrity check and type `exit`. On failure, keep the
+evidence and stop. Recovery reports pending or unknown controller restarts. For a damaged
+lane journal return to its instructions now. Otherwise, once the machine is stable, use
+[ordinary release installation](#install-a-verified-release-on-os) for reconciliation.
 
 ## Roll back
 
@@ -942,10 +1092,9 @@ steps without deleting the journal or inventing missing identity fields:
    record's id, and its prior/candidate identities against the installed and retained kits before
    using its recorded recovery command. If the live kit or command aliases cannot be established
    safely, use
-   [the control-plane repair procedure](#when-omctl-itself-is-broken) from a separately reviewed,
-   valid release checkout: `sudo bash ~/dev/os/install.sh dev recovery`. That repair
-   verifies and reinstalls the selected source and aliases without reading the lane journal;
-   retain both kits and resolve any runtime effects separately. Do not run the ordinary update yet.
+   [the offline repair procedure](#when-omctl-itself-is-broken) through the integrity check.
+   That repair verifies and reinstalls the selected source and aliases without reading the lane journal.
+   Retain both kits and resolve any runtime effects separately. Do not run the ordinary update yet.
 3. Confirm `sudo omctl host update integrity` succeeds. Only after the live kit and any
    interrupted restore are manually resolved, retain the unusable journal with this dated move,
    then retry the update. Confirm the move actually happened: `--no-clobber` never overwrites an

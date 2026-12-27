@@ -20,9 +20,9 @@ means stop and look**: never run the next stage to see whether the problem clear
 ```bash
 archinstall                                                 # on the Arch ISO (step 2)
 # Copy, fill in and validate settings.toml as shown in step 4 before running install.sh.
-sudo bash install.sh dev preflight                           # the right machine? (step 4)
-sudo bash install.sh dev home /dev/sdb                       # format /home, then reboot (step 5)
-sudo bash install.sh dev foundation --yes                    # packages, kit, tools, Orca (step 6)
+sudo bash /root/ce-bootstrap/os/install.sh dev preflight         # the right machine? (step 4)
+sudo bash /root/ce-bootstrap/os/install.sh dev home /dev/sdb     # format /home, then reboot (step 5)
+sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes  # packages, kit, tools, Orca (step 6)
 sudo omctl link access dev plan                          # key-only SSH, firewall (step 7)
 omctl host rebuild status                                # what is left, at any point
 ```

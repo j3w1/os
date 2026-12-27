@@ -991,6 +991,110 @@ def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], 
     return expected, '\n'.join(lines) + '\n'
 
 
+def _trial_offline_repair(dexec, archive: pathlib.Path, version: str, commit: str) -> None:
+    """Exercise the guide inside the disposable host, with no network or working omctl."""
+    # Use the guide shipped in the candidate. Only the documented placeholders are filled in.
+    script = r"""
+base=/var/lib/ce-dev/release-src
+entry=/usr/local/bin/omctl
+guide=/opt/release-trial/new/os-$version/docs/run/MAINTAIN.md
+python3 -ISB - "$guide" <<'PY'
+import pathlib, re, sys
+section = pathlib.Path(sys.argv[1]).read_text().split('## When omctl itself is broken\n', 1)[1].split('\n## ', 1)[0]
+setup, saved, archive = re.findall(r'^```bash\n(.*?)^```$', section, re.M | re.S)
+for name, block in [('setup', setup), ('saved', saved), ('archive', archive)]:
+    for key in ('FOLDER', '/PATH/TO/ARCHIVE', 'SHA256', 'FULL_COMMIT', 'VERSION') if name != 'setup' else ():
+        block = block.replace(key, '"$' + key.split('/')[-1] + '"')
+    pathlib.Path('/root', name).write_text(block)
+PY
+
+break_command() {
+    rm -- "$entry" /usr/local/lib/ce-dev/bin/omctl
+    test ! -e "$entry"
+}
+refuse() {
+    if source "$1" >/root/refusal 2>&1; then
+        echo "Repair accepted $2" >&2
+        exit 1
+    fi
+    grep -F -- "$2" /root/refusal || { cat /root/refusal >&2; exit 1; }
+    test ! -e "$entry"
+    test ! -e /root/ran-installer
+}
+ARCHIVE=$1 FULL_COMMIT=$2 VERSION=$version
+break_command
+source /root/setup
+SHA256=$(printf '%064d' 0)
+refuse /root/archive 'Archive checksum mismatch'
+test -z "$(ls -A "$base")"
+SHA256=$3
+source /root/archive
+"$entry" host update integrity | grep -F PASS
+
+# Confirm the resulting installed identity and run the updater's own acceptance and cleanup.
+python3 -IB - "$FULL_COMMIT" "$ARCHIVE" "$VERSION" <<'PY'
+import pathlib, sys, time
+sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
+import ce_kit as kit, ce_protected_tree as pt
+commit, archive, version = sys.argv[1:]
+manual, = kit.PROTECTED.iterdir()
+tree = manual / 'tree'
+record = kit.protected_identity(tree)
+assert record['origin'] == 'manual-archive' and record['commit'] == commit
+assert kit.release_matches(record, kit.installed_release())
+kit._require_protected_cut(tree, record)
+assert kit.verify_tree(tree)[0]
+# A later normal install leaves a verified Cut tree, then marks it installed.
+now = time.time_ns()
+for i in range(kit.KEEP_TREES):
+    folder = kit.PROTECTED / (commit[:12] + '-' + str(now + i))
+    folder.mkdir()
+    target = folder / 'tree'
+    pt.unpack_archive(pathlib.Path(archive), target, 'os-' + version)
+    target.chmod(0o755)
+    count, digest = pt.verify_manifest_tree(target)
+    kit._save(folder, dict(record, origin='github-release', path=str(target), files=count,
+                           manifest_digest=digest, state='installed'))
+assert kit.prune(kit.PROTECTED, now_ns=now + kit.PRUNE_AFTER_S * 10**9 + 1) == [manual.name]
+PY
+
+break_command
+source /root/setup > /root/copies
+read -r FOLDER listed_version listed_commit state < /root/copies
+test "$listed_version $listed_commit $state" = "$VERSION $FULL_COMMIT installed"
+copy=$base/$FOLDER
+chmod g+w "$copy/tree"
+refuse /root/saved 'Unsafe owner'
+chmod g-w "$copy/tree"
+chmod o+w "$copy/tree/install.sh"
+refuse /root/saved 'Unsafe owner'
+chmod o-w "$copy/tree/install.sh"
+mv "$copy/source.json" "$copy/original"
+python3 -ISB - "$copy" <<'PY'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+record = json.loads((folder/'original').read_bytes())
+record['commit'] = record['commit'][:12] + '0' * 28
+(folder/'source.json').write_text(json.dumps(record))
+PY
+refuse /root/saved 'Release identity mismatch'
+mv "$copy/original" "$copy/source.json"
+touch "$copy/tree/unlisted"
+refuse /root/saved 'Unexpected file list'
+rm "$copy/tree/unlisted"
+mv "$copy/tree/install.sh" "$copy/original"
+printf 'touch /root/ran-installer\n' > "$copy/tree/install.sh"
+refuse /root/saved 'sha256sum'
+mv "$copy/original" "$copy/tree/install.sh"
+source /root/saved
+"$entry" host update integrity | grep -F PASS
+"""
+    dexec(['unshare', '--net', 'env', '-i', 'HOME=/root', 'PATH=/usr/bin:/usr/local/bin',
+           'version=' + version, '/usr/bin/bash', '--noprofile', '--norc', '-euo', 'pipefail',
+           '-c', script, 'trial', '/opt/release-trial/' + archive.name, commit,
+           hashlib.sha256(archive.read_bytes()).hexdigest()])
+
+
 def run_trial(
     archive_path: pathlib.Path,
     *,
@@ -1235,7 +1339,9 @@ print(json.dumps({
             raise ReleaseError(f'Negative control damaged installed VERSION: got {after_ver!r}, expected {version!r}.')
         dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
 
+        _trial_offline_repair(dexec, archive_path, version, commit)
         return {
+            'offline_repair': 'saved copy and local archive passed',
             'mode': mode,
             'image': image,
             'pid1': pid1,
