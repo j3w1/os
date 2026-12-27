@@ -45,7 +45,8 @@ GROUPS = {
         test_analysts_return_1304 test_claude_link test_closed_tab_1370 test_codex_clipboard
         test_codex_gemini_analysts_1305 test_coordinator_launch test_coordinator_recovery_1166
         test_coordinators_return_1304 test_fallback_drill test_gemini_return_1304 test_lead_tasks test_monitor
-        test_one_coordinator_tab_1304 test_one_run_one_seat_1304 test_one_tap_1303 test_one_way_back_1304
+        test_neighbour_restart test_one_coordinator_tab_1304 test_one_run_one_seat_1304 test_one_tap_1303
+        test_one_way_back_1304
         test_orca test_orca_agents_survive_1325 test_orca_maintenance test_orca_names test_orca_projects
         test_orca_sidebar test_orca_update test_orca_window test_owner_pts test_pod_reads test_project_contract
         test_project_create test_project_git test_project_migrate test_projects test_restart_replays_1304

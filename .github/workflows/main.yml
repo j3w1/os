@@ -30,6 +30,8 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Timing comparison only. Restore the merge checkout before review.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - &python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -45,10 +47,7 @@ jobs:
       - run: bash tests/run.sh static
 
   tests:
-    name: &subject >-
-      ${{ inputs.modules && 'Affected modules' ||
-      fromJSON('[null,"Layout & theme","Pages & panels","Dashboard & system","Phone & viewer",
-      "Browser engine & routes","Watch, seats & host","Telegram, cards & settings","Install, Windows & tools"]')[matrix.part] }}
+    name: Tests ${{ matrix.part }} of ${{ strategy.job-total }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -72,11 +71,11 @@ jobs:
           cp kit/browser/engine/{package.json,package-lock.json} "$RUNNER_TEMP/engine/"
           npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
       - *dependencies
-      - name: Run the selected tests, including the engine suite in its assigned group
+      - name: Run the selected tests, including the engine suite in its assigned shard
         timeout-minutes: 18
         env:
           PART: ${{ matrix.part }}
-          SUBJECT: *subject
+          PARTS: ${{ strategy.job-total }}
           MODULES: ${{ inputs.modules }}
           CE_BROWSER_ENGINE_REQUIRED: '1'
           CE_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
@@ -89,12 +88,11 @@ jobs:
           runner.hide_installed()
           # Save timings for short modules too. The test plan and limits stay unchanged.
           runner.KEEP_TEST_TIMES = 0
-          groups = importlib.import_module('ci-groups')
-          groups.check_groups(groups.GROUPS, runner.modules())
-          part = os.environ['PART']
-          modules = os.environ['MODULES'] or ','.join(groups.GROUPS[os.environ['SUBJECT']])
+          part, count = os.environ['PART'], os.environ['PARTS']
+          modules = os.environ['MODULES']
+          selection = ['--only', modules] if modules else ['--shard', f'{part}/{count}']
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
-          sys.exit(runner.main(['--only', modules, '--jobs', '4', '--timings-out', report]))
+          sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
       - name: Show failures, skips and the ten slowest tests
         if: ${{ !cancelled() }}
@@ -124,9 +122,51 @@ jobs:
       - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: timings-${{ github.run_id }}-${{ github.sha }}-*
+          pattern: timings-${{ github.run_id }}-${{ github.sha }}-*-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reports
-      - run: python3 tools/ci-groups.py inventory
+          merge-multiple: true
+      - run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'reports'
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'inventory'
+          out.mkdir(parents=True, exist_ok=True)
+          modules, units, times = set(), set(), {}
+          planned_all, started_all, skipped_rows = [], [], []
+          for index in range(1, 9):
+              row = json.loads((root / f'tests-{index}.json').read_text())
+              if not row['ok'] or row['shard'] != f'{index}/8' or row['units'] != row['planned_units']:
+                  raise SystemExit(f'Incomplete shard {index}')
+              if units.intersection(row['units']) or set(times).intersection(row['tests']):
+                  raise SystemExit(f'Duplicate test or unit on shard {index}')
+              units.update(row['units'])
+              times.update(row['tests'])
+              modules.update(row['modules'])
+              planned_all.extend(row.get('planned_tests') or ())
+              started_all.extend(row.get('started_tests') or ())
+              skipped_rows.extend(row.get('skipped_tests') or ())
+          expected = {p.stem for p in pathlib.Path('tests').glob('test_*.py')}
+          if modules != expected:
+              raise SystemExit(f'Test inventory mismatch {sorted(modules ^ expected)}')
+          skipped_ids = [item['id'] for item in skipped_rows]
+          for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
+              if len(ids) != len(set(ids)):
+                  raise SystemExit(f'Duplicate {label} test IDs in inventory')
+          whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
+          subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
+          started_set = set(started_all)
+          if started_set | whole_skipped != set(planned_all):
+              raise SystemExit('Planned vs started/skipped test inventory mismatch')
+          if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
+              raise SystemExit('Skipped subtest parent missing from started tests')
+          ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
+          (out / 'tests-ran.txt').write_text('\n'.join(ran_ids) + '\n')
+          (out / 'tests-planned.txt').write_text('\n'.join(sorted(planned_all)) + '\n')
+          (out / 'tests-skipped.json').write_text(
+              json.dumps(sorted(skipped_rows, key=lambda r: r['id']), indent=2) + '\n')
+          (out / 'test-times.json').write_text(json.dumps({k: times[k] for k in sorted(times)}, indent=2) + '\n')
+          print(f'{len(modules)} modules, {len(units)} units, {len(planned_all)} planned, {len(ran_ids)} ran, {len(skipped_ids)} skipped')
+          PY
       - name: Save combined test list and timings
         id: inventory
         continue-on-error: true
