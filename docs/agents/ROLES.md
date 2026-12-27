@@ -642,7 +642,11 @@ A standalone Orca restart, reboot and system maintenance each require a confirma
 ### Director maintenance
 
 End your own Claude background session before Orca maintenance. Hold an install that restarts the Telegram relay or Hermes until Hermes is idle, using the gateway state to check.
-Never run `--system` while OS pins an older Pod than the one installed.
+Fresh-machine setup and `--missing` install Pod when absent. System maintenance
+(`--system`) leaves the Pod installation alone. After a Pod update, the OS lead
+moves the Pod selection in `kit/templates/toolchain.json` to the verified published
+commit, version and bundle digest. The next OS release install updates the machine
+lock when the installed Pod bundle matches that selection.
 
 **One-tap packages and reboot window (`dev.system.maintain` with `reboot: true`):**
 

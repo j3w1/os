@@ -170,7 +170,7 @@ class CountdownCorrections(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("input until `control.resume`", doc)
 
 
-class ExpiredTransportCorrections(BP.PresenceSocketTests):
+class ExpiredTransportCorrections(BP.PresenceSocketCase):
     async def test_tick_expiry_policy_closes_transport_and_new_authenticated_handle_recovers(self):
         cookie, _ = await self.session()
         _, ws = await self.websocket('/ws/presence', cookie=cookie)

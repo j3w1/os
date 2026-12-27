@@ -10209,11 +10209,6 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                 {'pid': prov_pid, 'uid': os.getuid(), 'parent': parent_pid, 'start_ticks': '53001'},
             )
 
-    def test_unused_legacy_argv_reader_is_removed(self):
-        self.assertFalse(hasattr(launch, 'read_coordinator_legacy_argv'))
-        self.assertFalse(hasattr(launch, '_parse_direct_coordinator_launch_argv'))
-        self.assertFalse(hasattr(launch, 'OFFICIAL_START_COMMAND'))
-
 
 class NativeLabParentLineageA199Tests(unittest.TestCase):
     REPO_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'

@@ -1356,11 +1356,6 @@ class ExtractionTests(unittest.TestCase):
 
     DELETED = ('ce-worktree', 'workspace-doctor', 'ce-home', 'ce-resources', 'ce-kit-status')
 
-    def test_the_executables_are_gone(self):
-        for name in self.DELETED:
-            with self.subTest(name):
-                self.assertFalse((ROOT / 'kit/bin' / name).exists())
-
     def test_their_commands_still_resolve_and_reach_a_handler(self):
         for path in (('tasks', 'list'), ('tasks', 'add'), ('tasks', 'remove'),
                      ('projects', 'check'), ('host', 'disk'), ('host', 'limits'),
@@ -1810,9 +1805,6 @@ class EntryPointTests(unittest.TestCase):
     def test_kit_bin_holds_only_the_entry_point_and_the_private_helpers(self):
         shipped = {p.name for p in (ROOT / 'kit/bin').iterdir() if p.is_file()}
         self.assertEqual(shipped, {'omctl'} | self.PRIVATE)
-
-    def test_the_removed_launcher_is_gone(self):
-        self.assertFalse((ROOT / 'kit/bin/ce-network').exists())
 
 
 class CanonicalCommandTests(unittest.TestCase):

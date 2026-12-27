@@ -104,7 +104,7 @@ class OldWorkerRowTests(CoordinatorDesk):
             ['term_worker-now'], [{'handle': 'term_worker-old', 'worktree_id': 'wt-1', 'run': 'run_worker0001'}]))
 
 
-class OwnSleepingTabTests(CoordinatorDesk):
+class SleepingTabCase(CoordinatorDesk):
     """R1.3: the coordinator's own old tab goes first. No close, no start."""
 
     def setUp(self):
@@ -133,6 +133,8 @@ class OwnSleepingTabTests(CoordinatorDesk):
         desk.agents = []
         return tab
 
+
+class OwnSleepingTabTests(SleepingTabCase):
     def order(self):
         return [words[1] for words in self.desk.calls if words[0] == 'terminal' and words[1] in ('close', 'create')]
 
