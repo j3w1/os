@@ -2286,7 +2286,7 @@ class PrioritySweepTests(MonitorCase):
                         result = self.sweep()
 
                 line, = [row for row in log.getvalue().splitlines() if ' seconds: ' in row]      # one a round (#1293)
-                self.assertRegex(line, re.escape(result['sweep']) + r' seconds: watch=\d+ start=\d+ restart=\d+ empty-queue=\d+ '
+                self.assertRegex(line, re.escape(result['sweep']) + r' seconds: watch=\d+ start=\d+ restart=\d+ '
                                  r'queues=\d+ checks=\d+ notices=\d+ quota=\d+ seat-search=\d+ upkeep=\d+$')
                 self.assertNotEqual(result['sweep'], first_sweep)
                 self.assertEqual(self.state()['last_sweep']['id'], result['sweep'])
@@ -6787,7 +6787,7 @@ class WatchWakeTests(WatchCase):
         record = self.record()
         self.assertEqual((list(record['rows']), list(record['seen'])), (['wake:later'], ['wake:done:1']))
         self.assertNotIn('pending_late_ci_alarms', record)
-        self.assertEqual(record['late_ci_wakes']['items'], [entry])          # the Workboard list stays
+        self.assertNotIn('late_ci_wakes', record)
         self.assertFalse((self.store.root / 'watch.json.unreadable').exists())
 
     def test_four_wakes_for_finished_runs_do_not_block_a_new_wake_but_unfinished_ones_do(self):
@@ -6817,9 +6817,8 @@ class WatchWakeTests(WatchCase):
         bodies = [call.args[3] for call in self.outcome.call_args_list if call.args[3].startswith('CI run ')]
         self.assertEqual(sorted(body.split()[2] for body in bodies), ['901', '902', '903', '904', '905'])
 
-    def test_late_completed_ci_wake_mails_no_lead_and_appears_on_workboard(self):
-        """#1268, #1293: a completed CI wake older than 15m appears on Workboard; nobody gets a second mail about it."""
-        from ce_work import board as board_mod, status as status_mod
+    def test_late_completed_ci_wake_mails_no_lead(self):
+        """#1268, #1293: an older completed CI wake still sends exactly one mail to its requester."""
         now = self.clock()
         late_at = mon.iso(now - 20 * 60)
         fresh_at = mon.iso(now - 2 * 60)
@@ -6851,16 +6850,6 @@ class WatchWakeTests(WatchCase):
         lead_mails = [m for m in sent_to if m[0] == 'run:run_theme_lead']
         self.assertEqual(lead_mails, [])
         self.assertFalse(any(m[0] == 'run:run_pod_lead' for m in sent_to), 'fresh CI wake sends no late alarm')
-
-        wdoc = json.loads((self.store.root / 'watch.json').read_text())
-        self.assertEqual(len(wdoc['late_ci_wakes']['items']), 1)
-        sources = status_mod.Sources(admin=Mock(store=self.store))
-        wb_rows = board_mod._late_ci_wake_rows(sources, self.clock())
-        self.assertEqual(len(wb_rows), 1)
-        self.assertEqual(wb_rows[0]['repo'], 'theme')
-        self.assertIn('9101', wb_rows[0]['title'])
-        self.assertIn('20m before Watch observed it', wb_rows[0]['next'])
-        self.assertNotIn('delivered', wb_rows[0]['next'])
 
     def test_failed_or_omitted_batch_ci_wakes_get_durable_direct_view_turns(self):
         """#1268 a1.1: failed gh run list and omitted batch runs get durable, fair direct-view turns."""
@@ -6983,9 +6972,8 @@ class WatchWakeTests(WatchCase):
         self.assertLessEqual(send_order[0][2], mon.WATCH_READ_S)
 
     def test_late_ci_wake_mails_no_returning_lead_ages_past_15m_and_uses_admitted_project(self):
-        """#1268 a1.3, a1.4, a2.3, a2.4, a2.5: no late mail when the lead returns, aged delivery wording, and strict canonical ownership."""
+        """#1268 a1.3, a1.4, a2.3, a2.4, a2.5: no late mail when the lead returns, even after a delayed retry."""
         import ce_hermes_broker as hb
-        from ce_work import board as board_mod, status as status_mod
         now = self.clock()
         late_at = mon.iso(now - 20 * 60)
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/new-origin'):
@@ -7014,7 +7002,7 @@ class WatchWakeTests(WatchCase):
                 patch.object(hb, 'canonical_origin_repository', return_value='j3w1/different-origin'):
             self.assertIsNone(mon._resolve_wake_project('j3w1/old-name'))
 
-        # a2.4: aging sending wake first observed at 2m old, stays in sending until 17m old -> Workboard says delivery still unconfirmed.
+        # a2.4: a wake that takes 17 minutes to deliver still goes only to the requester.
         self.setUp()
         now = self.clock()
         fresh_at = mon.iso(now - 2 * 60)
@@ -7033,17 +7021,10 @@ class WatchWakeTests(WatchCase):
             aged = self.watch(after=15 * 60)  # now 17m old!
         self.assertEqual(aged['mailed'], 1, 'only the requester wake')
         self.assertFalse(any(call.args[1] == 'run:run_fixture_lead' for call in self.outcome.call_args_list))
-        sources = status_mod.Sources(admin=Mock(store=self.store))
-        wb_rows = board_mod._late_ci_wake_rows(sources, self.clock())
-        self.assertEqual(len(wb_rows), 1)
-        self.assertIn('was delayed by 17m', wb_rows[0]['next'])
-        self.assertNotIn('still unconfirmed', wb_rows[0]['next'])
-        self.assertNotIn('before Watch observed it', wb_rows[0]['next'])
 
     def test_a3_regressions_receipt_budget_7d_boundary_reruns_admission_age_origin_unreadable_and_lead_retarget(self):
         """#1268 a3.1-a3.7: bounded receipt reads, 7d boundary, consecutive attempts, admission age, unreadable origin, lead retarget."""
         import ce_hermes_broker as hb
-        from ce_work import board as board_mod, status as status_mod
 
         # a3.6: one matching checkout + one unreadable (None) checkout -> unresolved (None).
         with patch.object(c, 'config', return_value={'repos': ['repo-ok', 'repo-unreadable']}), \
@@ -7101,7 +7082,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(s2['mailed'], 0)
         self.assertNotIn('run:run_theme_lead', [call.args[1] for call in self.outcome.call_args_list])
 
-        # a3.4: consecutive late attempt 2 on same wake key while attempt 1 Workboard row is still visible.
+        # a3.4: a second attempt on the same wake key preserves the first attempt's mark.
         self.setUp()
         now = self.clock()
         wdoc = {
@@ -7116,14 +7097,6 @@ class WatchWakeTests(WatchCase):
                 },
             },
             'seen': {'wake:rerun1:1': now - 1800, 'late-ci-wake:rerun1:1': now - 1800},
-            'late_ci_wakes': {
-                'epoch': self.epoch, 'observed_at': now - 600,
-                'items': [{
-                    'key': 'wake:rerun1', 'ci_run': '7301', 'repository': 'j3w1/theme', 'project': 'theme',
-                    'run': 'run_coord', 'completed_at': now - 2400, 'observed_at': now - 600,
-                    'delay_s': 1800.0, 'attempt': 1, 'reason': 'observation',
-                }],
-            },
         }
         (self.store.root / 'watch.json').write_text(json.dumps(wdoc))
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_att2_ok'}
@@ -7131,10 +7104,7 @@ class WatchWakeTests(WatchCase):
                           side_effect=lambda p: 'run_theme_lead' if p == 'theme' else None):
             r_att2 = self.watch(after=0)
         self.assertEqual(r_att2['mailed'], 1, 'attempt 2 requester wake')
-        sources = status_mod.Sources(admin=Mock(store=self.store))
-        wb_rows = board_mod._late_ci_wake_rows(sources, self.clock())
-        self.assertEqual(len(wb_rows), 2, 'both attempt 1 and attempt 2 appear on Workboard')
-        self.assertEqual(len({r['id'] for r in wb_rows}), 2, 'attempt 1 and attempt 2 have distinct Workboard IDs (a4.6)')
+        self.assertEqual(set(self.record()['seen']), {'wake:rerun1:1', 'wake:rerun1:2'})
 
         # a3.5 & a4.7: competing fresh wake admitted through real schedule_wake must not starve an older direct wake.
         self.setUp()
@@ -7304,7 +7274,7 @@ class WatchWakeTests(WatchCase):
                 'repository': f'{c.OWNER}/os', 'objective': 'issue-999',
                 'reasons': ['overlap'], 'detail': 'issue-999 — shared work',
             }}
-            return {}, by_mark, set(), set(), set()
+            return by_mark, set()
 
         def slow_pane_watch(*args, **kwargs):
             elapsed[0] += 45.0
@@ -7481,8 +7451,6 @@ class WatchWakeTests(WatchCase):
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 r_late_gh = self.watch(after=0)
             self.assertEqual(r_late_gh['mailed'], 1, 'only the CI wake is mailed (a6.3 gh read)')
-            w_gh = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertTrue(w_gh.get('late_ci_wakes', {}).get('items'), 'Workboard late_ci_wakes recorded')
 
         # a6.3 (case B): Sweep + GitHub read at 899s, wall clock advances +4s during send_to_run delivery -> 903s > 900s.
         self.setUp()
@@ -7507,7 +7475,6 @@ class WatchWakeTests(WatchCase):
                 r_late_deliv = self.watch(after=0)
             self.assertEqual(r_late_deliv['mailed'], 1, 'delivery crossing 900s mails only the CI wake (a6.3)')
             w_deliv = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertTrue(w_deliv.get('late_ci_wakes', {}).get('items'), 'Workboard late_ci_wakes recorded')
             self.assertNotIn('late-ci-wake:' + key.removeprefix('wake:') + ':1', w_deliv['seen'])
 
     def test_a7_regressions_stop_during_role_read_budget_during_gone_and_atomic_late_settlement(self):
@@ -7612,7 +7579,7 @@ class WatchWakeTests(WatchCase):
                 r_no_false = self.watch(after=0)
             self.assertEqual(r_no_false['mailed'], 1, 'no false late lead alarm when delivery confirmed at 899s (a7.3)')
             w_nf = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w_nf)
+            self.assertIn(key + ':1', w_nf['seen'])
 
         # a7.3 (case B): Verified delivery at 903s, ENOSPC on settlement write -> row preserved, next sweep commits atomically.
         self.setUp()
@@ -7631,7 +7598,7 @@ class WatchWakeTests(WatchCase):
 
             def fail_settle_enospc(path, data, mode=0o600, before_replace=None):
                 if (not enospc_once['raised'] and str(path).endswith('watch.json')
-                        and (key + ':1') in json.loads(data).get('seen', {}) and b'"late_ci_wakes"' in data):
+                        and (key + ':1') in json.loads(data).get('seen', {})):
                     enospc_once['raised'] = True
                     raise OSError(errno.ENOSPC, 'No space left on device')
                 return real_write_atomic(path, data, mode, before_replace=before_replace)
@@ -7646,11 +7613,11 @@ class WatchWakeTests(WatchCase):
                     patch.object(st, 'write_atomic', side_effect=fail_settle_enospc), \
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 self.watch(after=0)
-            self.assertTrue(enospc_once['raised'], 'settlement write attempted atomic late_ci_wakes + fired mark')
+            self.assertTrue(enospc_once['raised'], 'settlement write attempted the fired mark')
             w_mid = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn(key, w_mid['rows'], 'ENOSPC left row intact instead of dropping without late state')
             self.assertNotIn(key + ':1', w_mid['seen'])
-            # Next sweep succeeds and atomically commits fired mark + Workboard.
+            # Next sweep settles the same wake and records the fired mark.
             self.outcome.reset_mock()
             self.outcome.side_effect = None
             self.outcome.return_value = {'state': 'verified', 'message': 'msg_9404_retry'}
@@ -7659,7 +7626,6 @@ class WatchWakeTests(WatchCase):
             self.assertGreaterEqual(r_rec['mailed'], 1)
             w_rec = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn(key + ':1', w_rec['seen'])
-            self.assertTrue(w_rec.get('late_ci_wakes', {}).get('items'))
             self.assertNotIn('late-ci-wake:' + key.removeprefix('wake:') + ':1', w_rec['seen'])
 
     def test_a8_regressions_locked_state_fence_no_rollback_write_and_on_time_replay_settlement(self):
@@ -7765,7 +7731,7 @@ class WatchWakeTests(WatchCase):
             self.assertNotIn('wake-dropped:' + key.removeprefix('wake:') + ':1', w_9502_next['seen'])
 
         # a8.3: On-time delivery at 899s + ENOSPC on settlement write -> Sweep 2 at 903s reconciles receipt with original
-        # 899s delivery timestamp BEFORE aging, settling cleanly with ZERO false late alarm and ZERO Workboard entry.
+        # same delivery identity, settling cleanly without a second wake.
         self.setUp()
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress', run=9503, of='9503', attempt=1)
@@ -7822,12 +7788,10 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(r_9503['mailed'], 1, 'only the on-time CI wake settled; zero false late lead alarm (a8.3)')
             w_9503 = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn(key + ':1', w_9503['seen'])
-            self.assertNotIn('late_ci_wakes', w_9503, 'no false Workboard entry for on-time delivery (a8.3)')
-            self.assertNotIn('pending_late_ci_alarms', w_9503)
 
     def test_a9_regressions_deferred_retry_first_send_receipt_ts_and_overdue_terminal_refusal(self):
         """#1268 a9.5, a9.6, a9.7: budget-deferred/failed-settlement retry does not false-age, first-send receipt
-        created_at=899s returned at 903s does not false-alarm, and overdue terminal refusal records the late wake on Workboard."""
+        an on-time receipt and a delayed refusal keep their own delivery marks."""
         import errno
         import ce_hermes_broker as hb
 
@@ -7866,8 +7830,7 @@ class WatchWakeTests(WatchCase):
                     st.admission_budget(int((base_mono + 49.0) * 1_000_000_000)):
                 self.watch(after=4)
             w_def = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w_def, 'budget-deferred existing retry must not false-age (a9.5)')
-            self.assertNotIn('pending_late_ci_alarms', w_def)
+            self.assertIn(key, w_def['rows'])
 
             # Sweep 3 at 905s with exact 899s receipt AND another ENOSPC on settlement -> still zero false alarm!
             real_orca = self.orca.orca
@@ -7891,7 +7854,7 @@ class WatchWakeTests(WatchCase):
                 self.watch(after=2)
             self.outcome.side_effect = None
             w_fail2 = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w_fail2, 'on-time receipt suppresses false aging even on ENOSPC (a9.5)')
+            self.assertIn(key, w_fail2['rows'])
 
         # a9.6: First send returns verified at 903s whose receipt created_at=899s -> zero false alarm.
         self.setUp()
@@ -7934,10 +7897,10 @@ class WatchWakeTests(WatchCase):
             self.outcome.side_effect = None
             self.assertEqual(r_first['mailed'], 1, 'first send with created_at=899s must not false-alarm (a9.6)')
             w_first = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w_first)
+            self.assertIn(key + ':1', w_first['seen'])
 
         # a9.7: Wake left sending at 899s reaches 903s undelivered and is removed by terminal run_not_found refusal ->
-        # atomically commits the Workboard entry alongside wake-dropped:.
+        # commits the dropped mark without a second mail.
         self.setUp()
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress', run=9603, of='9603', attempt=1)
@@ -7952,7 +7915,7 @@ class WatchWakeTests(WatchCase):
             self.outcome.return_value = {'state': 'uncertain'}
             with patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 self.watch(after=0)
-            # Sweep 2 at 903s: terminal run_not_found refusal drops wake -> must record it on Workboard.
+            # Sweep 2 at 903s: terminal run_not_found refusal drops the wake.
             self.outcome.reset_mock()
 
             def rnf_then_lead(native, to_run, *args, **kwargs):
@@ -7966,7 +7929,6 @@ class WatchWakeTests(WatchCase):
             self.outcome.side_effect = None
             w_rnf = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn('wake-dropped:' + key.removeprefix('wake:') + ':1', w_rnf['seen'])
-            self.assertTrue(w_rnf.get('late_ci_wakes', {}).get('items'), 'overdue refusal recorded on Workboard (a9.7)')
             self.assertNotIn('late-ci-wake:' + key.removeprefix('wake:') + ':1', w_rnf['seen'])
             self.assertEqual(r_rnf['mailed'], 0)
 
@@ -8013,7 +7975,7 @@ class WatchWakeTests(WatchCase):
                 r1 = self.watch(after=0)
             self.outcome.side_effect = None
             self.assertEqual(r1['mailed'], 1, 'timestampless receipt must not trigger false late alarm (a10.1)')
-            self.assertNotIn('late_ci_wakes', json.loads((self.store.root / 'watch.json').read_text()))
+            self.assertIn(key + ':1', self.record()['seen'])
 
         # a10.2: Verified send returns at +899s, settlement write crosses +900s AND fails with ENOSPC -> zero false alarm.
         self.setUp()
@@ -8040,8 +8002,7 @@ class WatchWakeTests(WatchCase):
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 self.watch(after=0)
             w2 = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w2, 'on-time confirmation suppresses same-sweep aging on ENOSPC (a10.2)')
-            self.assertNotIn('pending_late_ci_alarms', w2)
+            self.assertIn(key, w2['rows'])
 
         # a10.3: Exhausted retry row (reads == WATCH_TRIES) whose final request-show runs out of budget -> no false alarm.
         self.setUp()
@@ -8077,7 +8038,6 @@ class WatchWakeTests(WatchCase):
                 self.watch(after=4)
             w3_after = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn(key, w3_after['rows'], 'budget-deferred final receipt retained row')
-            self.assertNotIn('late_ci_wakes', w3_after, 'budget-deferred final receipt must not false-age (a10.3)')
 
         # a10.4 / a11.2: Cutoff crossed before os.replace commits (inside _pre_send_fence) -> ZERO send/reads written
         # to disk even with ENOSPC armed, and a FRESH Monitor over the same store does NOT write wake-dropped: on run_not_found!
@@ -8125,7 +8085,7 @@ class WatchWakeTests(WatchCase):
             w4_next = json.loads((self.store.root / 'watch.json').read_text())
             self.assertNotIn('wake-dropped:' + key.removeprefix('wake:') + ':1', w4_next['seen'])
 
-        # a11.3: Receiptless verified reply at +903s whose request-show runs out of budget sets pending_reconcile -> no false alarm.
+        # a11.3: Receiptless verified reply at +903s whose request-show runs out of budget retains the row.
         self.setUp()
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress', run=9706, of='9706', attempt=1)
@@ -8159,8 +8119,7 @@ class WatchWakeTests(WatchCase):
                 self.watch(after=0)
             self.outcome.side_effect = None
             w6 = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w6, 'budget-deferred receiptless lookup must not false-age (a11.3)')
-            self.assertNotIn('pending_late_ci_alarms', w6)
+            self.assertIn(key, w6['rows'])
 
     def test_a12_real_role_lock_post_save_deadline_eio_and_receiptless_timeout(self):
         import errno
@@ -8266,7 +8225,7 @@ class WatchWakeTests(WatchCase):
             self.assertFalse(any(k.startswith('wake-dropped:') for k in w4_after['seen']),
                              'fresh Monitor after dir-fsync EIO must not write phantom wake-dropped: (a12.4)')
 
-        # a12.5: Receiptless verified reply whose 6s request-show times out while phase deadline still has >1.5s left sets pending_reconcile.
+        # a12.5: Receiptless verified reply whose 6s request-show times out while the phase still has time left retains the row.
         self.setUp()
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress', run=9805, of='9805', attempt=1)
@@ -8300,8 +8259,7 @@ class WatchWakeTests(WatchCase):
                 self.watch(after=0)
             self.outcome.side_effect = None
             w5 = json.loads((self.store.root / 'watch.json').read_text())
-            self.assertNotIn('late_ci_wakes', w5, '6s receiptless timeout with phase budget left must not false-age (a12.5)')
-            self.assertNotIn('pending_late_ci_alarms', w5)
+            self.assertEqual(len(w5['rows']), 1)
 
     def test_a13_post_save_atomic_stop_admission_expiry_and_double_fsync_eio(self):
         import ce_hermes_broker as hb
@@ -8401,7 +8359,7 @@ class WatchWakeTests(WatchCase):
                              'unsent wake rolled back on admission expiry (a13.3)')
 
         # a14.2: Non-deadline exception inside post-save fence (before send_to_run) rolls back unsent reads charge
-        # and sets pending_reconcile for an existing ci_wake row so same-sweep aging does not emit a false late alarm.
+        # and preserves the existing wake for retry.
         self.setUp()
         RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=_lead_row('run_a142lead0001'))
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -8444,11 +8402,9 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.outcome.call_count, 0, 'post-save OSError must skip send_to_run (a14.2)')
             w4_2 = json.loads((self.store.root / 'watch.json').read_text())
             self.assertEqual(w4_2['rows'][key4]['reads'], 1, 'unsent reads charge rolled back on post-save OSError (a14.2)')
-            self.assertNotIn('late_ci_wakes', w4_2, 'pending_reconcile suppresses false late alarm on post-save OSError (a14.2)')
-            self.assertNotIn('pending_late_ci_alarms', w4_2)
 
             # a15.1: Pre-send OSError (inside _pre_send_fence) and non-OSError (store.state() ControlStateError)
-            # on the same existing ci_wake row past 15m also set pending_reconcile and suppress false late alarms.
+            # on the same existing delivery also retain the original read count.
             real_write_atomic = st.write_atomic
             pre_os_raised = [False]
 
@@ -8468,8 +8424,6 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.outcome.call_count, 0)
             w4_3 = json.loads((self.store.root / 'watch.json').read_text())
             self.assertEqual(w4_3['rows'][key4]['reads'], 1)
-            self.assertNotIn('late_ci_wakes', w4_3, 'pre-send OSError must suppress false late alarm (a15.1)')
-            self.assertNotIn('pending_late_ci_alarms', w4_3)
 
             pre_ctrl_raised = [False]
             real_state = self.store.state
@@ -8491,8 +8445,6 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.outcome.call_count, 0)
             w4_4 = json.loads((self.store.root / 'watch.json').read_text())
             self.assertEqual(w4_4['rows'][key4]['reads'], 1)
-            self.assertNotIn('late_ci_wakes', w4_4, 'pre-send ControlStateError must suppress false late alarm (a15.1)')
-            self.assertNotIn('pending_late_ci_alarms', w4_4)
 
     def test_github_read_that_fails_outright_costs_no_mail_its_turn(self):
         import ce_hermes_broker as hb
@@ -15679,23 +15631,17 @@ class WatchLeadWakeTests(WatchCase):
         context = {'rows': {(repo, row.objective): row}, 'installed': {}}
         overlap = {'repository': repo, 'objective': 'overlap-1', 'reasons': ['overlap'],
                    'detail': "#1065 and #1066 both change 'shared.py'"}
-        unready = {'repository': repo, 'objective': 'unready-950', 'reasons': ['unready'],
-                   'detail': '#950 Unlabelled work — Unready without reason'}
         self.outcome.return_value = {'state': 'verified', 'message': 'message-1'}
         with (patch.object(self.monitor, 'release_wait_watch', return_value=(context, {})),
-              patch.object(self.monitor, '_idle_wait_observation',
-                           return_value={(repo, row.objective): self.clock()}),
-              patch.object(self.monitor, '_overlap_wait_entries', return_value=[overlap]),
-              patch.object(self.monitor, '_unready_wait_entries', return_value=[unready])):
+              patch.object(self.monitor, '_overlap_wait_entries', return_value=[overlap])):
             for _ in range(2):
                 self.wake('term_dclead', at=mon.iso(self.clock() + 600))
                 self.assertEqual(self.watch(600)['mailed'], 1)
         first, second = self.sent_bodies()
         self.assertNotIn('issue-1065 — Idle without reason', first[2])
         self.assertIn(overlap['detail'], first[2])
-        self.assertNotIn(unready['detail'], first[2])
         self.assertNotIn('Stale waits', second[2])
-        self.assertEqual(len(self.record()['stale_waits']['items']), 3)
+        self.assertEqual(self.record()['stale_waits']['items'], [overlap])
 
     def test_duplicate_finding_goes_only_to_the_leads_next_wake(self):
         finding = {'repository': 'j3w1/os', 'objective': 'duplicate-case',
@@ -17748,45 +17694,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertEqual(results[0]['reasons'], ['unbound_duplicate'])
         self.assertIn('term_extra', results[0]['detail'])
 
-    def test_idle_inventory_omits_the_holder_with_an_unanswered_question(self):
-        import sqlite3
-        from ce_pod_reads import Row
-        from ce_release_waits import idle_coordinators
-
-        row = Row('issue-1065', 'j3w1/os', worktree='/work/task', run='run_coord')
-        worktrees = [{'hostId': 'local', 'path': '/work/task', 'worktreeId': 'wt1', 'agents': [
-            {'paneKey': 'tab:pane', 'hasLivePty': True, 'state': 'done', 'stateStartedAt': (T0 - 30) * 1000},
-        ]}]
-        terminals = [{'executionHostId': 'local', 'handle': 'term_coord', 'worktreeId': 'wt1',
-                      'worktreePath': '/work/task', 'connected': True, 'orphaned': False,
-                      'tabId': 'tab', 'leafId': 'pane', 'incarnationId': 'inc1'}]
-        conn = sqlite3.connect(':memory:')
-        self.addCleanup(conn.close)
-        conn.row_factory = sqlite3.Row
-        conn.executescript("""
-            CREATE TABLE runs(id, coordinator_handle, coordinator_pane_key, legacy);
-            CREATE TABLE run_coordinator_handles(run_id, terminal_handle);
-            CREATE TABLE messages(id, from_handle, type, reply_to);
-            INSERT INTO runs VALUES ('run_coord', 'term_coord', 'tab:pane', 0);
-            INSERT INTO run_coordinator_handles VALUES ('run_coord', 'term_old');
-            INSERT INTO messages VALUES ('question', 'term_old', 'question', NULL);
-        """)
-        self.assertEqual(idle_coordinators([row], worktrees, terminals, conn, now=T0, blocked_runs=set()), {})
-        conn.execute("INSERT INTO messages VALUES ('answer', 'term_lead', 'status', 'question')")
-        self.assertEqual(idle_coordinators([row], worktrees, terminals, conn, now=T0, blocked_runs=set()),
-                         {(row.repository, row.objective): T0 - 30})
-
-        conn.execute('ALTER TABLE messages ADD COLUMN to_handle')
-        conn.execute("UPDATE messages SET to_handle = 'run:run_lead' WHERE id = 'question'")
-        opts = dict(now=T0, blocked_runs=set(), lead_run='run_lead')
-        # The shared projection still considers a held ask open even though a reply exists.
-        held = [{'id': 'ask_held', 'sender_run': 'run_coord', 'state': 'held'}]
-        self.assertEqual(idle_coordinators([row], worktrees, terminals, conn, lead_asks=held, **opts), {})
-        self.assertEqual(idle_coordinators([row], worktrees, terminals, conn, lead_asks=[], **opts),
-                         {(row.repository, row.objective): T0 - 30})
-        conn.execute("INSERT INTO messages VALUES ('other', 'term_coord', 'question', NULL, 'run:run_director')")
-        self.assertEqual(idle_coordinators([row], worktrees, terminals, conn, lead_asks=[], **opts), {})
-
     def test_a_wait_that_names_a_live_release_or_commit_wakes_its_seat_once(self):
         """#1293 c5: recorded after the install, or older than it, or a commit; a later install does not repeat the wake."""
         from ce_pod_reads import Row, Wait
@@ -17828,7 +17735,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     with (patch.object(monitor, '_dev_release_for_waits', return_value=(
                               {'version': version, 'source_commit': 'a' * 40}, at)),
                           patch.object(monitor, '_release_wait_recipient', return_value=True),
-                          patch.object(monitor, '_idle_wait_observation', return_value={}),
+                          patch.object(monitor, '_duplicate_tabs', return_value=[]),
                           patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
                         context, _ = monitor.release_wait_watch(native, watch, save, letter, now, set())
                         for key, row in list(watch['rows'].items()):
@@ -18208,18 +18115,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                   release_landed=lambda *_: False),
                     [{'repository': repo, 'objective': 'issue-1177', 'reasons': ['candidate', 'unreadable']}],
                 )
-
-    def test_unready_episode_is_dated_once_until_the_issue_becomes_ready(self):
-        from ce_release_waits import unready_episodes
-
-        item = {'objective': 'unready-950', 'reasons': ['unready']}
-        opened = unready_episodes([], [item], T0)
-        self.assertEqual(unready_episodes(opened, [item], T0 + 10), opened)
-        closed = unready_episodes(opened, [], T0 + 20)
-        self.assertEqual(unready_episodes(closed, [item], T0 + 30), [
-            {'issue': 'unready-950', 'since': T0, 'ended': T0 + 20},
-            {'issue': 'unready-950', 'since': T0 + 30},
-        ])
 
     def test_stale_evidence_includes_quiet_and_runless_repo_key_objectives(self):
         from ce_pod_reads import Row, Wait
@@ -18634,7 +18529,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': epoch}
 
             with (patch.object(monitor, '_release_wait_recipient', return_value=True),
-                  patch.object(monitor, '_idle_wait_observation', return_value={}),
+                  patch.object(monitor, '_duplicate_tabs', return_value=[]),
                   patch('ce_pod_reads.objective_title_context',
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1])))):
                 # Before the installed commit contains the merge: nobody wakes; unproved waits report why.
@@ -18769,215 +18664,6 @@ class NetworkAlertFormatTests(MonitorCase):
             self.monitor.enqueue(state, report, text_html=bad_old)
         self.assertEqual(len(state['outbox']), 1, 'warnings never refuse or drop an alert')
         self.assertIn('docs/agents/HERMES.md#network-alert', err.getvalue())
-
-
-class WatchEmptyQueueAndWeeklyCounters1070Tests(MonitorCase):
-    """#1070 R1/R2/R3: proved-empty episodes, lead wake with lost-receipt safety, durable weekly counters."""
-
-    def _make_mon(self, tmp):
-        store = st.Store(pathlib.Path(tmp) / 'admin', pathlib.Path(tmp) / 'anchor')
-        store.init()
-        store.update_state(lambda s: s.update(mode='normal', setup={'completed': True}))
-        clock_box = [1796788800.0]  # 2026-12-09 12:00 CST (2026-W50)
-        m = mon.Monitor(
-            root=pathlib.Path(tmp) / 'monitor', store=store,
-            collectors={}, relay=self.relay, admin=lambda: self.admin,
-            who=lambda: WHO, systemctl=self.systemctl, clock=lambda: clock_box[0],
-        )
-        return m, store, clock_box
-
-    def test_1070_c1_empty_episode_lifecycle_non_empty_resets_lost_receipt_and_nothing_left(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            ev_root = pathlib.Path(tmp) / 'evidence'
-            plan_dir = ev_root / 'os' / 'analysts' / 'my-plan'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\n'
-                'Unfiled: PES-2 queue state, PES-3 weekly counters\n',
-                encoding='utf-8',
-            )
-            # Seed #1065 unready-without-reason item in watch.json.
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [],
-                'items': [{'repository': 'j3w1/os', 'objective': 'unready-940',
-                           'reasons': ['unready'], 'detail': '#940 Unready item — Unready without reason'}],
-            }), clock[0])
-
-            sent_mails = []
-            send_mode = ['ok']
-            req_show_state = ['completed']
-            last_sent_record = {}
-
-            from ce_admin_fam_pod import SERVICE_SENDER
-
-            def fake_orca(*argv, **_kw):
-                if argv[:2] == ('orchestration', 'send'):
-                    rid = argv[argv.index('--retry-request') + 1] if '--retry-request' in argv else 'req-1'
-                    subj = argv[argv.index('--subject') + 1]
-                    body = argv[argv.index('--body') + 1]
-                    to = argv[argv.index('--to') + 1]
-                    last_sent_record[rid] = {
-                        'from_handle': SERVICE_SENDER, 'to_handle': to, 'subject': subj, 'body': body,
-                        'id': 'msg_' + rid[:8], 'run_id': to.removeprefix('run:'),
-                    }
-                    sent_mails.append((to, subj, body))
-                    if send_mode[0] == 'lost_receipt':
-                        return {'ok': False, 'code': 'orca_unavailable', 'message': 'timeout'}
-                    return {'ok': True, 'result': {'message': dict(last_sent_record[rid])}}
-                if argv[:2] == ('orchestration', 'request-show'):
-                    rid = argv[argv.index('--request') + 1]
-                    if req_show_state[0] == 'completed' and rid in last_sent_record:
-                        return {'ok': True, 'result': {'requestId': rid, 'state': 'completed',
-                                                       'method': 'orchestration.send',
-                                                       'receipt': {'message': dict(last_sent_record[rid])}}}
-                    return {'ok': True, 'result': {'requestId': rid, 'state': 'absent'}}
-                return {'ok': True, 'result': {}}
-
-            native = Mock()
-            native.orca.side_effect = fake_orca
-
-            def run_pass(start_res, restart_res, *, queue_probe=None):
-                with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                        patch.object(m, '_watch_queue_state', return_value=queue_probe or {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty', 'eligible': 0, 'working': 0}):
-                    return m._watch_empty_queue_pass(clock[0], epoch, start_res, restart_res, native=native)
-
-            none_res = {'ok': True, 'state': 'none'}
-
-            # 1. Single empty pass -> streak 1, NOT open, no wake.
-            r1 = run_pass(none_res, none_res)
-            self.assertEqual((r1['state'], r1['consecutive_empty'], r1['episode_open']), ('empty', 1, False))
-            self.assertEqual(len(sent_mails), 0)
-
-            # 2. Intervening held / unavailable / restart resets consecutive_empty before 2 passes!
-            for bad_state, start_r, rest_r, probe in (
-                ('held', {'ok': False, 'code': 'host_memory_low'}, none_res, None),
-                ('unavailable', {'ok': False, 'code': 'github_unavailable'}, none_res, None),
-                ('restart', none_res, {'ok': True, 'state': 'restarted', 'objective': 'issue-1'}, None),
-                ('held', none_res, none_res, {'ok': True, 'queue_state': 'held', 'reason': 'host_memory_low', 'eligible': 0, 'working': 12}),
-            ):
-                clock[0] += 300
-                rb = run_pass(start_r, rest_r, queue_probe=probe)
-                self.assertEqual(rb['state'], bad_state)
-                self.assertEqual(rb['consecutive_empty'], 0)
-                self.assertFalse(rb['episode_open'])
-                clock[0] += 300
-                r_one = run_pass(none_res, none_res)
-                self.assertEqual(r_one['consecutive_empty'], 1)
-                self.assertFalse(r_one['episode_open'])
-            self.assertEqual(len(sent_mails), 0)
-
-            # 3. Second consecutive qualifying empty pass -> opens episode + wakes lead ONCE with Unfiled + unready!
-            #    Refresh stale_waits observation timestamp (simulating current Watch sweep), then
-            #    simulate LOST RECEIPT on the first send attempt!
-            clock[0] += 300
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [],
-                'items': [{'repository': 'j3w1/os', 'objective': 'unready-940',
-                           'reasons': ['unready'], 'detail': '#940 Unready item — Unready without reason'}],
-            }), clock[0])
-            send_mode[0] = 'lost_receipt'
-            r2 = run_pass(none_res, none_res)
-            self.assertEqual((r2['state'], r2['consecutive_empty'], r2['episode_open']), ('empty', 2, True))
-            self.assertEqual(len(sent_mails), 1)
-            self.assertIn('PES-2 queue state', sent_mails[0][2])
-            self.assertIn('Unready item', sent_mails[0][2])
-
-            # 4a. If request-show reports 'absent' (send never landed), Watch retries cleanly!
-            send_mode[0] = 'lost_receipt'
-            req_show_state[0] = 'absent'
-            clock[0] += 300
-            r3_retry = run_pass(none_res, none_res)
-            self.assertTrue(r3_retry['episode_open'])
-            self.assertEqual(len(sent_mails), 2, 'Absent lost receipt must retry cleanly')
-
-            # 4b. When request-show reports 'completed', Watch confirms once -> NO double-wake!
-            send_mode[0] = 'ok'
-            req_show_state[0] = 'completed'
-            clock[0] += 300
-            r3 = run_pass(none_res, none_res)
-            self.assertTrue(r3['episode_open'])
-            self.assertEqual(len(sent_mails), 2, 'Lost receipt reconciled as completed must NEVER double-wake')
-
-            # 5. New work during open episode closes/resets it and journals empty-episode duration!
-            clock[0] += 600
-            r_work = run_pass({'ok': True, 'state': 'started', 'issue': 999}, none_res)
-            self.assertEqual(r_work['state'], 'started')
-            self.assertFalse(r_work['episode_open'])
-            self.assertEqual(r_work['consecutive_empty'], 0)
-            watch_doc = mon.watch_change(store, lambda w: w, clock[0])
-            wk = watch_doc['weekly_counters']['weeks']
-            week_key = next(iter(wk))
-            self.assertEqual(wk[week_key]['empty_episodes']['count'], 1)
-            self.assertGreaterEqual(wk[week_key]['empty_episodes']['seconds'], 1200.0)
-
-            # 6. Empty queue with NOTHING left (no Unfiled:, no unready, complete plan read):
-            #    records nothing_left=True, status_text='nothing left to start', NO lead wake!
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-            clock[0] += 300
-            run_pass(none_res, none_res)
-            clock[0] += 300
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [], 'items': [],
-            }), clock[0])
-            mails_before = len(sent_mails)
-            r_nothing = run_pass(none_res, none_res)
-            self.assertTrue(r_nothing['episode_open'])
-            self.assertTrue(r_nothing['nothing_left'])
-            self.assertEqual(r_nothing['status_text'], 'nothing left to start')
-            self.assertEqual(len(sent_mails), mails_before, 'Nothing left must send NO lead wake')
-
-    def test_1070_c2_weekly_counters_survive_restart_week_boundary_and_fifth_report(self):
-        import ce_release_waits as rw
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            t_w1 = clock[0]
-
-            # Track idle and unready episodes cleanly via ce_release_waits.
-            items_w1 = [
-                {'repository': 'j3w1/os', 'objective': 'issue-101', 'reasons': ['idle'], 'since': t_w1 - 120},
-                {'repository': 'j3w1/os', 'objective': 'unready-201', 'reasons': ['unready'],
-                 'detail': '#201 Needs ready — Unready without reason'},
-            ]
-            idle_hist = rw.idle_episodes([], items_w1, t_w1)
-            unready_hist = rw.unready_episodes([], items_w1, t_w1)
-            self.assertEqual(len(idle_hist), 1)
-            self.assertEqual(len(unready_hist), 1)
-
-            # Record week 1 counters in watch.json via Monitor helper.
-            m._record_watch_weekly_episodes(store, idle_new=1, unready_new=1, now=t_w1)
-
-            # Simulate restart (fresh Monitor on same store) and cross China ISO week boundary (+7d).
-            t_w2 = t_w1 + 7 * 86400
-            m2 = mon.Monitor(
-                root=pathlib.Path(tmp) / 'monitor', store=store,
-                collectors={}, relay=self.relay, admin=lambda: self.admin,
-                who=lambda: WHO, systemctl=self.systemctl, clock=lambda: t_w2,
-            )
-            m2._record_watch_weekly_episodes(store, idle_new=2, unready_new=0, now=t_w2)
-
-            watch_doc = mon.watch_change(store, lambda w: w, t_w2)
-            weeks = watch_doc['weekly_counters']['weeks']
-            import ce_delivery_admission as admission
-            w1_key = admission.china_iso_week(t_w1)
-            w2_key = admission.china_iso_week(t_w2)
-            self.assertNotEqual(w1_key, w2_key)
-            self.assertEqual(weeks[w1_key]['idle_episodes'], 1)
-            self.assertEqual(weeks[w1_key]['unready_episodes'], 1)
-            self.assertEqual(weeks[w2_key]['idle_episodes'], 2)
-            self.assertEqual(weeks[w2_key]['unready_episodes'], 0)
-
 
 
 class NeonRefusalFormatCaptureTests(unittest.TestCase):
@@ -19238,221 +18924,6 @@ class BatchA5MonitorRegressionTests(MonitorCase):
         )
         return m, store, clock
 
-    def test_a5_8_empty_queue_marks_retained_across_passes_and_restart_without_unreadable_aside(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a58'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\n'
-                'Unfiled: PES-1 follow-up item\n',
-                encoding='utf-8',
-            )
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [], 'items': [],
-            }), clock[0])
-
-            sent_mails = []
-
-            def fake_orca(*argv, **_kw):
-                if argv[:2] == ('orchestration', 'send'):
-                    rid = argv[argv.index('--retry-request') + 1] if '--retry-request' in argv else 'req-1'
-                    subj = argv[argv.index('--subject') + 1]
-                    body = argv[argv.index('--body') + 1]
-                    to = argv[argv.index('--to') + 1]
-                    sent_mails.append((to, subj, body))
-                    return {'ok': True, 'result': {'message': {
-                        'from_handle': SERVICE_SENDER, 'to_handle': to, 'subject': subj, 'body': body,
-                        'id': 'msg_' + rid[:8], 'run_id': to.removeprefix('run:'),
-                    }}}
-                return {'ok': True, 'result': {}}
-
-            native = Mock()
-            native.orca.side_effect = fake_orca
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-
-            counts = []
-            for idx in range(4):
-                runner = m
-                if idx == 3:
-                    # Simulate restart with fresh Monitor reading persisted watch.json.
-                    runner = mon.Monitor(
-                        root=pathlib.Path(tmp) / 'monitor', store=store, collectors={}, relay=self.relay,
-                        admin=lambda: self.admin, who=lambda: WHO, systemctl=self.systemctl,
-                        clock=lambda: clock[0],
-                    )
-                with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch.object(runner, '_dev_os_lead_run', return_value='run_lead'), \
-                        patch.object(runner, '_watch_queue_state', return_value=probe):
-                    runner._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-                counts.append(len(sent_mails))
-                clock[0] += 300
-
-            self.assertEqual(counts, [0, 1, 1, 1])
-            self.assertFalse((store.root / 'watch.json.unreadable').exists())
-
-            # Both empty-queue and empty-queue-dropped marks must be retained by watch_change.
-            mon.watch_change(store, lambda w: w['seen'].update({
-                'empty-queue:ep-check': clock[0],
-                'empty-queue-dropped:ep-check-drop': clock[0],
-            }), clock[0])
-            after = mon.watch_change(store, lambda w: w, clock[0] + 60)
-            self.assertIn('empty-queue:ep-check', after['seen'])
-            self.assertIn('empty-queue-dropped:ep-check-drop', after['seen'])
-            self.assertFalse((store.root / 'watch.json.unreadable').exists())
-
-    def test_a5_9_failed_skipped_or_truncated_unready_read_never_stamps_fresh_or_nothing_left(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            repo = 'j3w1/os'
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a59'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-
-            def run_episode_passes():
-                out = None
-                for _ in range(2):
-                    clock[0] += 300
-                    with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                            patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                            patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                            patch.object(m, '_watch_queue_state', return_value=probe):
-                        out = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=Mock())
-                return out
-
-            # 1. Two failed _unready_wait_entries reads + real sweep write -> unready must NOT be complete / nothing_left!
-            fail_native = Mock()
-            fail_native.call.return_value = (1, b'', b'github unavailable')
-            for _ in range(2):
-                clock[0] += 60
-                watch_before = mon.watch_change(store, lambda w: w, clock[0])
-                unready_rows = m._unready_wait_entries(fail_native, watch_before, clock[0], repo)
-                self.assertEqual(unready_rows, [])
-                self.assertFalse(getattr(unready_rows, 'complete', True))
-                m._save_stale_waits_record(
-                    store, watch_before, clock[0], epoch, repo,
-                    items=list(unready_rows),
-                    unready_complete=getattr(unready_rows, 'complete', False),
-                    unready_observed_at=getattr(unready_rows, 'observed_at', None),
-                )
-            res_fail = run_episode_passes()
-            self.assertFalse(res_fail['unready']['complete'])
-            self.assertEqual(res_fail['unready']['status'], 'unknown')
-            self.assertFalse(res_fail['nothing_left'])
-            self.assertNotEqual(res_fail['status_text'], 'nothing left to start')
-
-            # 2. Truncated unready read (>128 entries) -> incomplete, never nothing_left!
-            trunc_payload = json.dumps({
-                'ok': True,
-                'unready': [{'number': i + 1, 'title': f'#{i + 1} Item', 'blocker': None} for i in range(130)],
-            }).encode()
-            trunc_native = Mock()
-            trunc_native.call.return_value = (0, trunc_payload, b'')
-            clock[0] += 60
-            watch_before = mon.watch_change(store, lambda w: w, clock[0])
-            trunc_rows = m._unready_wait_entries(trunc_native, watch_before, clock[0], repo)
-            self.assertFalse(getattr(trunc_rows, 'complete', True))
-
-            # 3. Skipped unready read (no 'installed' in release_waits) -> unready_complete False!
-            clock[0] += 60
-            watch_before = mon.watch_change(store, lambda w: w, clock[0])
-            m._save_stale_waits_record(
-                store, watch_before, clock[0], epoch, repo,
-                items=[], unready_complete=False, unready_observed_at=None,
-            )
-            res_skip = run_episode_passes()
-            self.assertFalse(res_skip['unready']['complete'])
-            self.assertFalse(res_skip['nothing_left'])
-
-            # 4. Successful complete empty unready read -> complete, none, nothing left to start!
-            ok_native = Mock()
-            ok_native.call.return_value = (0, json.dumps({'ok': True, 'unready': []}).encode(), b'')
-            clock[0] += 60
-            watch_before = mon.watch_change(store, lambda w: w, clock[0])
-            ok_rows = m._unready_wait_entries(ok_native, watch_before, clock[0], repo)
-            self.assertTrue(getattr(ok_rows, 'complete', False))
-            m._save_stale_waits_record(
-                store, watch_before, clock[0], epoch, repo,
-                items=list(ok_rows),
-                unready_complete=getattr(ok_rows, 'complete', False),
-                unready_observed_at=getattr(ok_rows, 'observed_at', None),
-            )
-            res_ok = run_episode_passes()
-            self.assertTrue(res_ok['unready']['complete'])
-            self.assertEqual(res_ok['unready']['status'], 'none')
-            self.assertTrue(res_ok['nothing_left'])
-            self.assertEqual(res_ok['status_text'], 'nothing left to start')
-
-    def test_adv_1_empty_queue_wake_body_bounded_by_utf8_bytes_with_omitted_summary(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            # Create many open plans with large multibyte UTF-8 Unfiled entries (> 40 KiB total).
-            for idx in range(45):
-                pdir = pathlib.Path(tmp) / f'evidence/os/analysts/plan-big-{idx:02d}'
-                pdir.mkdir(parents=True)
-                items = ', '.join(f'PES-{idx}-{j} 中文说明—' + ('x' * 120) for j in range(6))
-                (pdir / 'PLAN.md').write_text(
-                    f'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#{100 + idx}\n'
-                    f'Unfiled: {items}\n',
-                    encoding='utf-8',
-                )
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [], 'items': [],
-            }), clock[0])
-
-            sent_bodies = []
-
-            def fake_orca(*argv, **_kw):
-                if argv[:2] == ('orchestration', 'send'):
-                    body = argv[argv.index('--body') + 1]
-                    sent_bodies.append(body)
-                    return {'ok': True, 'result': {'message': {
-                        'from_handle': SERVICE_SENDER, 'to_handle': 'run:run_lead',
-                        'subject': argv[argv.index('--subject') + 1], 'body': body,
-                        'id': 'msg_big', 'run_id': 'run_lead',
-                    }}}
-                return {'ok': True, 'result': {}}
-
-            native = Mock()
-            native.orca.side_effect = fake_orca
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-
-            for _ in range(2):
-                with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                        patch.object(m, '_watch_queue_state', return_value=probe):
-                    m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-                clock[0] += 300
-
-            self.assertEqual(len(sent_bodies), 1)
-            body_bytes = sent_bodies[0].encode('utf-8')
-            self.assertLessEqual(len(body_bytes), mon.EMPTY_QUEUE_WAKE_BODY_MAX_BYTES)
-            self.assertIn('omitted', sent_bodies[0].lower())
-
-
-
     def test_1070_prepared_refusal_non_start_classifications(self):
         import ce_start_ready as sr
 
@@ -19702,244 +19173,6 @@ class BatchA7MonitorRegressionTests(MonitorCase):
 
     _make_mon = BatchA5MonitorRegressionTests._make_mon
 
-    def test_a7_5_monitor_watch_retains_open_empty_queue_and_dropped_marks_past_eight_days(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a75'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\n'
-                'Unfiled: PES-1 follow-up item\n',
-                encoding='utf-8',
-            )
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_observed_at': clock[0], 'unready_complete': True,
-                'epoch': epoch, 'notified': [], 'items': [],
-            }), clock[0])
-
-            sent_mails = []
-
-            def fake_orca(*argv, **_kw):
-                if argv[:2] == ('orchestration', 'send'):
-                    rid = argv[argv.index('--retry-request') + 1] if '--retry-request' in argv else 'req-1'
-                    subj = argv[argv.index('--subject') + 1]
-                    body = argv[argv.index('--body') + 1]
-                    to = argv[argv.index('--to') + 1]
-                    sent_mails.append((to, subj, body))
-                    return {'ok': True, 'result': {'message': {
-                        'from_handle': SERVICE_SENDER, 'to_handle': to, 'subject': subj, 'body': body,
-                        'id': 'msg_' + rid[:8], 'run_id': to.removeprefix('run:'),
-                    }}}
-                return {'ok': True, 'result': {}}
-
-            native = Mock()
-            native.orca.side_effect = fake_orca
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-
-            # Open episode with 2 empty passes -> 1 confirmed wake sent.
-            for _ in range(2):
-                with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                        patch.object(m, '_watch_queue_state', return_value=probe):
-                    eq = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-                clock[0] += 300
-            self.assertTrue(eq['episode_open'])
-            wake_key = eq['wake_key']
-            self.assertEqual(len(sent_mails), 1)
-            dropped_key = 'empty-queue-dropped:' + wake_key.removeprefix('empty-queue:')
-            # Also seed a dropped mark for the same open episode to verify both confirmed and dropped marks survive >8d.
-            mon.watch_change(store, lambda w: w['seen'].__setitem__(dropped_key, clock[0] - 600), clock[0])
-
-            # Advance clock 9 days while episode stays open and run real Monitor.watch!
-            clock[0] += 9 * 86400
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, 'release_wait_watch', return_value=(None, None)), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-
-            watch_after = mon.watch_change(store, lambda w: w, clock[0])
-            self.assertIn(wake_key, watch_after['seen'], 'Confirmed open-episode mark must NOT be pruned at 9 days')
-            self.assertIn(dropped_key, watch_after['seen'], 'Dropped open-episode mark must NOT be pruned at 9 days')
-
-            # Next empty pass MUST NOT issue a second send for the same open episode ID!
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe):
-                m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-            self.assertEqual(len(sent_mails), 1, 'Open episode must never send a second wake after 8+ days')
-
-            # Once episode closes (new work starts), old marks past 8 days ARE pruned cleanly.
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'):
-                eq_closed = m._watch_empty_queue_pass(
-                    clock[0] + 60, epoch, {'ok': True, 'state': 'started', 'issue': 1}, none_res, native=native,
-                )
-            self.assertFalse(eq_closed['episode_open'])
-            clock[0] += 120
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, 'release_wait_watch', return_value=(None, None)), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-            watch_pruned = mon.watch_change(store, lambda w: w, clock[0])
-            self.assertNotIn(wake_key, watch_pruned['seen'])
-            self.assertNotIn(dropped_key, watch_pruned['seen'])
-
-    def test_a7_6_unavailable_dev_release_invalidates_cached_unready_completion_for_empty_queue(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a76'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-
-            # Sweep 1: successful complete empty unready observation + empty pass #1.
-            installed = {'version': '5.0.437', 'source_commit': 'a' * 40}
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=(installed, clock[0] - 60)), \
-                    patch.object(m, '_release_wait_rows', return_value={}), \
-                    patch.object(m, '_stale_waits', return_value=[]), \
-                    patch.object(m, '_overlap_wait_entries', return_value=[]), \
-                    patch.object(m, '_unready_wait_entries', return_value=mon._ObservedWaitEntries([], complete=True, observed_at=clock[0])), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe):
-                eq1 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-            self.assertEqual(eq1['status_text'], 'empty_pending')
-
-            # Sweep 2 (5 minutes later): unavailable dev release makes release_wait_watch return (None, None)!
-            clock[0] += 300
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=None), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe):
-                eq2 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-            self.assertFalse(eq2['unready']['complete'], 'Skipped release_wait_watch must invalidate prior unready_complete')
-            self.assertEqual(eq2['unready']['status'], 'unknown')
-            self.assertFalse(eq2['nothing_left'])
-            self.assertNotEqual(eq2['status_text'], 'nothing left to start')
-
-    def test_a7_7_incomplete_or_truncated_stale_wait_observation_preserves_open_unready_episodes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            repo = 'j3w1/os'
-            item_42 = {
-                'repository': repo,
-                'objective': 'unready-42',
-                'reasons': ['unready'],
-                'detail': '#42 Missing ready reason — Unready without reason',
-            }
-
-            # 1. Complete observation opens episode for unready-42 (count = 1).
-            w1 = mon.watch_change(store, lambda w: w, clock[0])
-            rec1, _, _, _, new1 = m._save_stale_waits_record(
-                store, w1, clock[0], epoch, repo,
-                items=[item_42], unready_complete=True, unready_observed_at=clock[0],
-            )
-            self.assertEqual(new1, 1)
-            self.assertEqual(len(rec1['unready_episodes']), 1)
-            self.assertNotIn('ended', rec1['unready_episodes'][0])
-
-            # 2. Incomplete empty observation MUST preserve the open episode (never end it!).
-            clock[0] += 300
-            w2 = mon.watch_change(store, lambda w: w, clock[0])
-            rec2, _, _, _, new2 = m._save_stale_waits_record(
-                store, w2, clock[0], epoch, repo,
-                items=[], unready_complete=False, unready_observed_at=None,
-            )
-            self.assertEqual(new2, 0)
-            self.assertEqual(len(rec2['unready_episodes']), 1)
-            self.assertNotIn('ended', rec2['unready_episodes'][0])
-
-            # 3. Complete observation with same unready-42 MUST NOT double-count a 2nd episode!
-            clock[0] += 300
-            w3 = mon.watch_change(store, lambda w: w, clock[0])
-            rec3, _, _, _, new3 = m._save_stale_waits_record(
-                store, w3, clock[0], epoch, repo,
-                items=[item_42], unready_complete=True, unready_observed_at=clock[0],
-            )
-            self.assertEqual(new3, 0, 'Same unready issue must not be counted as a second new episode')
-            self.assertEqual(len(rec3['unready_episodes']), 1)
-            self.assertNotIn('ended', rec3['unready_episodes'][0])
-
-            # 4. Truncated observation (>128 items cutting off unready-42) ALSO preserves open unready-42!
-            clock[0] += 300
-            w4 = mon.watch_change(store, lambda w: w, clock[0])
-            filler = [
-                {'repository': repo, 'objective': f'stale-{i}', 'reasons': ['stale']}
-                for i in range(128)
-            ]
-            rec4, _, _, _, new4 = m._save_stale_waits_record(
-                store, w4, clock[0], epoch, repo,
-                items=[*filler, item_42], unready_complete=True, unready_observed_at=clock[0],
-            )
-            self.assertEqual(new4, 0)
-            ep42 = [ep for ep in rec4['unready_episodes'] if ep['issue'] == 'unready-42']
-            self.assertEqual(len(ep42), 1)
-            self.assertNotIn('ended', ep42[0])
-
-            # 5. Complete empty observation proves absence and closes unready-42 cleanly.
-            clock[0] += 300
-            w5 = mon.watch_change(store, lambda w: w, clock[0])
-            rec5, _, _, _, new5 = m._save_stale_waits_record(
-                store, w5, clock[0], epoch, repo,
-                items=[], unready_complete=True, unready_observed_at=clock[0],
-            )
-            self.assertEqual(new5, 0)
-            self.assertEqual(len(rec5['unready_episodes']), 1)
-            self.assertEqual(rec5['unready_episodes'][0]['ended'], clock[0])
-
     def test_a7_9_monitor_watch_start_ready_records_pre_submit_failure_once_in_delivery_weekly_counters(self):
         import ce_coordinator_launch as launch
         import ce_delivery_admission as admission
@@ -20102,206 +19335,6 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                 {'replacement_binding_mismatch': 1, 'watch_start_context_changed': 1},
             )
 
-    def test_a9_4_invalidation_oserror_does_not_leave_stale_unready_completion_for_nothing_left(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a94'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-            none_res = {'ok': True, 'state': 'none'}
-            probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                     'eligible': 0, 'working': 0}
-            installed = {'version': '5.0.438', 'source_commit': 'a' * 40, 'source_tree': 'b' * 40}
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-
-            # Sweep 1: complete empty unready observation + first empty pass.
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=(installed, clock[0] - 60)), \
-                    patch.object(m, '_release_wait_rows', return_value={}), \
-                    patch.object(m, '_stale_waits', return_value=[]), \
-                    patch.object(m, '_overlap_wait_entries', return_value=[]), \
-                    patch.object(m, '_unready_wait_entries', return_value=mon._ObservedWaitEntries([], complete=True, observed_at=clock[0])), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe):
-                eq1 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-            self.assertEqual(eq1['status_text'], 'empty_pending')
-
-            # Sweep 2: unavailable dev release AND writing invalidation raises OSError!
-            clock[0] += 300
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=None), \
-                    patch.object(m, '_invalidate_stale_waits_unready', side_effect=OSError('disk full')), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                with self.assertRaises(OSError):
-                    m.watch(clock[0])
-
-            # Even if the caller ignores the error or runs on a fresh Monitor bound to current sweep ts,
-            # stale unready completion from Sweep 1 MUST NOT yield 'nothing left to start'!
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe):
-                eq2 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-            self.assertFalse(eq2['unready']['complete'])
-            self.assertEqual(eq2['unready']['status'], 'unknown')
-            self.assertFalse(eq2['nothing_left'])
-            self.assertNotEqual(eq2['status_text'], 'nothing left to start')
-
-            fresh_m = mon.Monitor(
-                root=pathlib.Path(tmp) / 'monitor', store=store, collectors={}, relay=self.relay,
-                admin=lambda: self.admin, who=lambda: WHO, systemctl=self.systemctl, clock=lambda: clock[0],
-            )
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(fresh_m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(fresh_m, '_watch_queue_state', return_value=probe):
-                eq2_fresh = fresh_m._watch_empty_queue_pass(
-                    clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0],
-                )
-            self.assertFalse(eq2_fresh['unready']['complete'])
-            self.assertFalse(eq2_fresh['nothing_left'])
-
-    def test_a9_5_episode_overflow_preserves_existing_open_identities_and_flags_bounded_accounting(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            repo = 'j3w1/os'
-
-            # 1. Seed 1 open episode + 128 closed episodes -> evicts closed FIRST, keeps open unready-0!
-            prev_eps = [{'issue': 'unready-0', 'since': clock[0] - 5000}] + [
-                {'issue': f'unready-closed-{i}', 'since': clock[0] - 4000 + i, 'ended': clock[0] - 3000 + i}
-                for i in range(128)
-            ]
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0] - 60, 'epoch': epoch, 'items': [], 'notified': [],
-                'unready_episodes': prev_eps,
-            }), clock[0])
-            w1 = mon.watch_change(store, lambda w: w, clock[0])
-            item0 = {'repository': repo, 'objective': 'unready-0', 'reasons': ['unready'], 'detail': '#0'}
-            rec1, _, _, _, new1 = m._save_stale_waits_record(
-                store, w1, clock[0], epoch, repo,
-                items=[item0], unready_complete=True, unready_observed_at=clock[0],
-            )
-            self.assertEqual(new1, 0, 'Existing open unready-0 must not be evicted by closed episodes')
-            self.assertIn('unready-0', {ep['issue'] for ep in rec1['unready_episodes'] if 'ended' not in ep})
-            self.assertFalse(rec1.get('unready_episodes_bounded'))
-
-            # 2. Simultaneous overflow (>128 open unready episodes): preserves existing open identities,
-            #    flags unready_episodes_bounded=True, and NEVER double-counts unready-0 on the next pass!
-            clock[0] += 300
-            w2 = mon.watch_change(store, lambda w: w, clock[0])
-            overflow_items = [item0] + [
-                {'repository': repo, 'objective': f'unready-new-{i:03d}', 'reasons': ['unready'], 'detail': f'#{i}'}
-                for i in range(130)
-            ]
-            rec2, _, _, _, new2 = m._save_stale_waits_record(
-                store, w2, clock[0], epoch, repo,
-                items=overflow_items, unready_complete=False, unready_observed_at=None,
-            )
-            self.assertTrue(rec2.get('unready_episodes_bounded'))
-            self.assertEqual(len(rec2['unready_episodes']), 128)
-            self.assertIn('unready-0', {ep['issue'] for ep in rec2['unready_episodes'] if 'ended' not in ep})
-            self.assertEqual(new2, 127)
-
-            # Next pass with the same overflow items MUST report 0 new episodes (no eviction churn!).
-            clock[0] += 300
-            w3 = mon.watch_change(store, lambda w: w, clock[0])
-            rec3, _, _, _, new3 = m._save_stale_waits_record(
-                store, w3, clock[0], epoch, repo,
-                items=overflow_items, unready_complete=False, unready_observed_at=None,
-            )
-            self.assertEqual(new3, 0, 'Overflowing open set must not evict & double-count existing open identities')
-            self.assertTrue(rec3.get('unready_episodes_bounded'))
-
-    def test_a9_6_idle_wait_orca_oserror_preserves_open_idle_episodes_without_reopening(self):
-        import ce_pod_reads as pod_reads
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            repo = 'j3w1/os'
-            wt = pathlib.Path(tmp) / 'worktrees/os/issue-42'
-            wt.mkdir(parents=True)
-            row = pod_reads.Row(
-                objective='issue-42', repository=repo, worktree=str(wt),
-                branch='agent/issue-42', run='run_idle42', pr=None, target='train',
-                opened=clock[0] - 3600, unaccepted=0, waits=(), problem=None,
-            )
-            idle_item = {'repository': repo, 'objective': 'issue-42', 'reasons': ['idle'], 'since': clock[0] - 600}
-
-            # 1. Complete idle observation opens episode for issue-42 (count = 1).
-            w1 = mon.watch_change(store, lambda w: w, clock[0])
-            rec1, _, _, new_idle1, _ = m._save_stale_waits_record(
-                store, w1, clock[0], epoch, repo,
-                items=[idle_item], unready_complete=True, unready_observed_at=clock[0], idle_complete=True,
-            )
-            self.assertEqual(new_idle1, 1)
-            self.assertEqual(len(rec1['idle_episodes']), 1)
-            self.assertNotIn('ended', rec1['idle_episodes'][0])
-
-            # 2. Orca read OSError in _idle_wait_observation -> idle_complete=False, MUST keep issue-42 OPEN!
-            clock[0] += 300
-            failing_native = Mock()
-            failing_native.orca.side_effect = OSError('orca socket down')
-            ctx = {'rows': {(repo, 'issue-42'): row}, 'installed': {'version': '5.0.438', 'source_commit': 'a' * 40},
-                   'dev_at': clock[0] - 1000, 'edge_at': None, 'shipped': frozenset(), 'quiet': set()}
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)):
-                items2 = m._stale_waits(failing_native, mon.watch_change(store, lambda w: w, clock[0]), ctx, clock[0], epoch)
-            self.assertIs(ctx.get('idle_complete'), False)
-            w2 = mon.watch_change(store, lambda w: w, clock[0])
-            rec2, _, _, new_idle2, _ = m._save_stale_waits_record(
-                store, w2, clock[0], epoch, repo,
-                items=items2, unready_complete=True, unready_observed_at=clock[0],
-                idle_complete=bool(ctx.get('idle_complete', True)),
-            )
-            self.assertEqual(new_idle2, 0)
-            self.assertEqual(len(rec2['idle_episodes']), 1)
-            self.assertNotIn('ended', rec2['idle_episodes'][0], 'Orca OSError must not close open idle episode')
-
-            # 3. Orca recovers and still observes issue-42 idle -> MUST NOT reopen/double-count!
-            clock[0] += 300
-            w3 = mon.watch_change(store, lambda w: w, clock[0])
-            rec3, _, _, new_idle3, _ = m._save_stale_waits_record(
-                store, w3, clock[0], epoch, repo,
-                items=[idle_item], unready_complete=True, unready_observed_at=clock[0], idle_complete=True,
-            )
-            self.assertEqual(new_idle3, 0, 'Recovered idle observation must not double-count preserved episode')
-            self.assertEqual(len(rec3['idle_episodes']), 1)
-            self.assertNotIn('ended', rec3['idle_episodes'][0])
-
-            # 4. Complete observation with no idle items proves absence and closes issue-42 cleanly.
-            clock[0] += 300
-            w4 = mon.watch_change(store, lambda w: w, clock[0])
-            rec4, _, _, new_idle4, _ = m._save_stale_waits_record(
-                store, w4, clock[0], epoch, repo,
-                items=[], unready_complete=True, unready_observed_at=clock[0], idle_complete=True,
-            )
-            self.assertEqual(new_idle4, 0)
-            self.assertEqual(rec4['idle_episodes'][0]['ended'], clock[0])
-
     def test_a9_7_watch_start_ready_finalizes_once_on_pre_submit_store_oserror_and_never_double_counts_ambiguous_submit(self):
         import ce_coordinator_launch as launch
         import ce_delivery_admission as admission
@@ -20444,179 +19477,6 @@ class BatchA7MonitorRegressionTests(MonitorCase):
 
             self.assertEqual(len(calls2), 2, 'Submit must be attempted once and never finalized with --fail')
 
-    def test_a1_6_a1_13_eligible_work_refused_by_memory_hold_closes_empty_episode_and_journals_duration(self):
-        import ce_delivery_admission as admission
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            # Seed complete unready observation + clean analysts dir so 2 empty passes open a nothing_left episode.
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a16'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_complete': True, 'unready_observed_at': clock[0],
-                'epoch': epoch, 'items': [], 'notified': [],
-            }), clock[0])
-
-            empty_journal_calls = []
-
-            def fake_unit(code, *args, timeout=30, **_kw):
-                if code == mon.WATCH_QUEUE_STATE_CODE and args and args[0] == '--empty-episode':
-                    empty_journal_calls.append(args)
-                    return {'ok': True, 'recorded': True}
-                raise AssertionError((code, args))
-
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe), \
-                    patch.object(m, '_watch_ready_unit', side_effect=fake_unit):
-                eq1 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertEqual(eq1['status_text'], 'empty_pending')
-                clock[0] += 300
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq2 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertTrue(eq2['episode_open'])
-                self.assertEqual(eq2['status_text'], 'nothing left to start')
-
-                # Pass 3 (t+600): Ready work arrives, but start-ready refuses on host_memory_low with eligible=1!
-                # Empty episode MUST close (recording 300s duration in weekly_counters AND journaling to #1058)!
-                clock[0] += 300
-                refused_start = {'ok': False, 'code': 'host_memory_low', 'eligible': 1}
-                eq3 = m._watch_empty_queue_pass(clock[0], epoch, refused_start, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertFalse(eq3['episode_open'], f'Eligible refused work must close empty episode: {eq3}')
-                self.assertEqual(eq3['consecutive_empty'], 0)
-                self.assertEqual(len(empty_journal_calls), 1, 'Closed empty episode must be journaled via --empty-episode')
-                self.assertEqual(empty_journal_calls[0][3], 'proved_empty')
-
-                wdoc = json.loads((store.root / 'watch.json').read_text())
-                self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['empty_episodes']['count'], 1)
-                self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['empty_episodes']['seconds'], 300.0)
-
-                # Pass 4 (t+900): Single empty pass after closure MUST start a fresh pending streak (count=1), not stay open!
-                clock[0] += 300
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq4 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertFalse(eq4['episode_open'])
-                self.assertEqual(eq4['consecutive_empty'], 1)
-                self.assertEqual(eq4['status_text'], 'empty_pending')
-
-    def test_a1_7_empty_queue_store_oserror_breaks_streak_and_records_gap_even_when_unpersisted(self):
-        import ce_delivery_admission as admission
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_complete': True, 'unready_observed_at': clock[0],
-                'epoch': epoch, 'items': [], 'notified': [],
-            }), clock[0])
-
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe):
-                # Sweep 1: first empty pass -> streak == 1.
-                eq1 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertEqual(eq1['consecutive_empty'], 1)
-
-                # Sweep 2: watch_change fails with OSError while recording unavailable -> _empty_queue_broken_at set!
-                clock[0] += 300
-                with patch.object(mon, 'watch_change', side_effect=OSError('disk full')):
-                    m._record_empty_queue_unavailable(clock[0], epoch, 'OSError')
-                self.assertIsNotNone(m._empty_queue_broken_at)
-
-                # Sweep 3: next empty pass MUST NOT confirm 2-in-a-row! Streak resets to 1 and gap is recorded!
-                clock[0] += 300
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq3 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertEqual(eq3['consecutive_empty'], 1)
-                self.assertFalse(eq3['nothing_left'])
-                self.assertEqual(eq3['status_text'], 'empty_pending')
-                wdoc = json.loads((store.root / 'watch.json').read_text())
-                self.assertGreaterEqual(wdoc['weekly_counters']['weeks'][wk]['gaps'], 1)
-
-    def test_a1_8_incomplete_or_truncated_watch_inventory_records_weekly_gap_never_complete(self):
-        import ce_delivery_admission as admission
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            installed = {'version': '5.0.438', 'source_commit': 'a' * 40, 'source_tree': 'b' * 40}
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-
-            # Case 1: unready_complete=False in Monitor.watch -> records weekly gap!
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=(installed, clock[0] - 60)), \
-                    patch.object(m, '_release_wait_rows', return_value={}), \
-                    patch.object(m, '_stale_waits', return_value=[]), \
-                    patch.object(m, '_overlap_wait_entries', return_value=[]), \
-                    patch.object(m, '_unready_wait_entries', return_value=mon._ObservedWaitEntries([], complete=False, observed_at=None)), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-
-            wdoc1 = json.loads((store.root / 'watch.json').read_text())
-            gaps1 = wdoc1['weekly_counters']['weeks'][wk]['gaps']
-            self.assertGreaterEqual(gaps1, 1, 'Incomplete unready inventory must record a weekly gap')
-
-            # Case 2: skipped release_wait_watch (_dev_release_for_waits returns None) -> _invalidate_stale_waits_unready records gap!
-            clock[0] += 300
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, 'director_launch_watch', return_value=None), \
-                    patch.object(m, 'lead_mail_hook_watch', return_value=None), \
-                    patch.object(m, 'lead_asks_watch', return_value=(None, None)), \
-                    patch.object(m, 'unknown_wakes'), \
-                    patch.object(m, 'overdue_answer_alerts', return_value=0), \
-                    patch.object(m, '_dev_release_for_waits', return_value=None), \
-                    patch.object(m, 'undelivered_owner_card_checks', return_value=set()), \
-                    patch('ce_admin_fam_pod.Native', return_value=native):
-                m.watch(clock[0])
-
-            wdoc2 = json.loads((store.root / 'watch.json').read_text())
-            self.assertGreater(wdoc2['weekly_counters']['weeks'][wk]['gaps'], gaps1)
-
-            # Verify unified weekly view marks this week as coverage='gap' (never 'complete').
-            view = admission.build_weekly_view(
-                start_ready_counters=None, watch_counters=wdoc2['weekly_counters'], stale_waits=None,
-                now=clock[0] + 8 * 86400, num_weeks=2,
-            )
-            by_wk = {r['week']: r for r in view['weeks']}
-            self.assertEqual(by_wk[wk]['coverage'], 'gap')
-
     def test_a1_9_monitor_marks_watch_accounting_gap_on_weekly_write_error_without_replaying_submit(self):
         import ce_coordinator_launch as launch
         import ce_delivery_admission as admission
@@ -20675,244 +19535,43 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                 'weekly_recorded': False, 'weekly_error': 'OSError',
             })
 
-    def test_a2_6_restart_failure_with_open_empty_episode_probes_eligibility_and_keeps_restart_outcome(self):
+    def test_early_watch_failure_counts_once_in_the_week_it_happened(self):
         import ce_delivery_admission as admission
 
         with tempfile.TemporaryDirectory() as tmp:
             m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-            plan_dir = pathlib.Path(tmp) / 'evidence/os/analysts/plan-a26'
-            plan_dir.mkdir(parents=True)
-            (plan_dir / 'PLAN.md').write_text(
-                'Workboard: 2 / advising\nDispatcher: run:run_lead\nTouches: os#100\nUnfiled: none\n',
-                encoding='utf-8',
-            )
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_complete': True, 'unready_observed_at': clock[0],
-                'epoch': epoch, 'items': [], 'notified': [],
-            }), clock[0])
-
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe), \
-                    patch.object(m, '_watch_ready_unit', return_value={'ok': True, 'recorded': True}):
-                m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                clock[0] += 300
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq2 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertTrue(eq2['episode_open'])
-
-            # Pass 3: start returned state=none (restart won tie) AND restart failed on host_memory_low!
-            # Watch MUST keep actual restart outcome ('held' / 'host_memory_low') AND probe eligibility to close episode!
-            clock[0] += 300
-            probe_elig = {'ok': True, 'queue_state': 'held', 'reason': 'host_memory_low',
-                          'eligible': 1, 'working': 0}
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=probe_elig) as q_probe, \
-                    patch.object(m, '_watch_ready_unit', return_value={'ok': True, 'recorded': True}):
-                eq3 = m._watch_empty_queue_pass(
-                    clock[0], epoch,
-                    {'ok': True, 'state': 'none', 'queue_state': 'restart', 'reason': 'restart_won'},
-                    {'ok': False, 'code': 'host_memory_low'},
-                    native=native, unready_sweep_ts=clock[0],
-                )
-            q_probe.assert_called_once()
-            self.assertEqual(eq3['state'], 'held')
-            self.assertEqual(eq3['reason'], 'host_memory_low')
-            self.assertFalse(eq3['episode_open'], 'Open empty episode must close when eligible work exists on restart failure')
-            wdoc = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['empty_episodes']['count'], 1)
-
-    def test_a2_7_a2_8_early_sweep_failure_breaks_streak_across_restart_and_persisted_gap_not_double_counted(self):
-        import ce_delivery_admission as admission
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # Start Sunday 2026-12-13 23:50 CST (Week 50, 10 min before Monday Week 51!)
-            # 2026-12-13 23:50 CST = 2026-12-13 15:50 UTC = 1797177000
-            sun_ts = 1_797_177_000.0
-            wk_sun = admission.china_iso_week(sun_ts)
-            mon_ts = sun_ts + 900.0  # Monday 00:05 CST (Week 51)
-            wk_mon = admission.china_iso_week(mon_ts)
-            self.assertNotEqual(wk_sun, wk_mon)
-
-            m, store, clock = self._make_mon(tmp)
-            clock[0] = sun_ts
-            epoch = store.state()['epoch']
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            # Part A (a2.7): Empty pass 1 -> initial store.state() OSError in Monitor.sweep ->
-            #   brand-new Monitor instance runs recovery in Week 51 -> streak breaks (1, not 2),
-            #   1 gap recorded in Week 50 (failed week), 0 gaps in Week 51!
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe):
-                eq1 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native)
-            self.assertEqual(eq1['consecutive_empty'], 1)
-
-            clock[0] = sun_ts + 300.0  # Still Week 50 (23:55 CST)
+            clock[0] = 1_797_177_300.0  # Sunday 23:55 in China
+            before = admission.china_iso_week(clock[0])
             with patch.object(store, 'state', side_effect=OSError('store unreadable')):
                 with self.assertRaises(OSError):
                     m.sweep()
 
-            # Simulate service restart (brand-new Monitor reading persisted state.json).
-            clock[0] = mon_ts  # Week 51 (00:05 CST)
-            m2 = mon.Monitor(
-                root=pathlib.Path(tmp) / 'monitor', store=store, collectors={},
-                relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-                systemctl=self.systemctl, clock=lambda: clock[0],
-            )
-            saved_state = m2.load()
-            pending_gaps = saved_state.get('empty_queue_pending_gaps', {})
-            self.assertIsInstance(pending_gaps, dict)
-            self.assertEqual(len(pending_gaps), 1)
-            batch_weeks = next(iter(pending_gaps.values()))
-            self.assertEqual(batch_weeks[wk_sun]['count'], 1)
-            self.assertEqual(batch_weeks[wk_sun]['first_at'], sun_ts + 300.0)
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m2, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m2, '_watch_queue_state', return_value=empty_probe):
-                eq_after = m2._watch_empty_queue_pass(
-                    clock[0], epoch, none_res, none_res, native=native,
-                    pending_gaps=pending_gaps,
-                )
-            self.assertEqual(eq_after['consecutive_empty'], 1, 'Early sweep OSError must break empty streak across restart')
-            self.assertFalse(eq_after['episode_open'])
-            wdoc = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk_sun]['gaps'], 1)
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk_mon]['gaps'], 0)
+            clock[0] += 600
+            after = admission.china_iso_week(clock[0])
+            self.assertNotEqual(before, after)
+            restarted = mon.Monitor(root=pathlib.Path(tmp) / 'monitor', store=store, collectors={},
+                                    relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
+                                    systemctl=self.systemctl, clock=lambda: clock[0])
+            restarted._record_watch_pass(clock[0])
+            restarted._record_watch_pass(clock[0] + 300)
+            weeks = st.read_json(store.root / 'watch.json')['weekly_counters']['weeks']
+            self.assertEqual((weeks[before]['passes'], weeks[before]['gaps']), (1, 1))
+            self.assertEqual((weeks[after]['passes'], weeks[after]['gaps']), (2, 0))
 
-            # Part B (a2.8): Persisted unavailable pass in Week 50 followed by healthy recovery in Week 51 ->
-            #   MUST add exactly 1 gap in Week 50 and 0 gaps in Week 51 (NO double-counting!).
-            persisted = m2._record_empty_queue_unavailable(sun_ts + 420.0, epoch, 'OSError')
-            self.assertTrue(persisted)
-            wdoc_mid = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc_mid['weekly_counters']['weeks'][wk_sun]['gaps'], 2)
-
-            clock[0] = mon_ts + 300.0
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m2, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m2, '_watch_queue_state', return_value=empty_probe):
-                m2._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, break_streak=True)
-            wdoc_final = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc_final['weekly_counters']['weeks'][wk_sun]['gaps'], 2, 'Persisted gap must not double-count')
-            self.assertEqual(wdoc_final['weekly_counters']['weeks'][wk_mon]['gaps'], 0, 'New healthy week must remain gap-free')
-
-    def test_a2_9_atomic_stale_waits_and_weekly_counters_on_write_oserror(self):
-        import ce_delivery_admission as admission
-
+    def test_failed_stale_record_write_preserves_prior_overlap_and_weekly_totals(self):
         with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
+            monitor, store, clock = self._make_mon(tmp)
+            monitor._record_watch_pass(clock[0], gap=True)
+            watch = st.read_json(store.root / 'watch.json')
             epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            repo = 'j3w1/os'
-            w0 = mon.watch_change(store, lambda w: w, clock[0])
-
-            # 1. Incomplete save commits BOTH stale_waits AND weekly_counters gap in ONE watch_change call!
-            real_wc = mon.watch_change
-            wc_calls = [0]
-
-            def counted_wc(*a, **kw):
-                wc_calls[0] += 1
-                return real_wc(*a, **kw)
-
-            with patch.object(mon, 'watch_change', side_effect=counted_wc):
-                m._save_stale_waits_record(
-                    store, w0, clock[0], epoch, repo,
-                    items=[{'repository': repo, 'objective': 'unready-99', 'reasons': ['unready'], 'detail': '#99'}],
-                    unready_complete=False, unready_observed_at=None, idle_complete=True,
-                )
-            self.assertEqual(wc_calls[0], 1, 'stale_waits and weekly_counters must commit atomically in one watch_change')
-            wdoc = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['gaps'], 1)
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['unready_episodes'], 1)
-
-            # 2. If that single watch_change raises OSError, NEITHER stale_waits NOR episode identities are half-saved!
-            clock[0] += 300
+            overlap = dict(repository='j3w1/os', objective='overlap-1', reasons=['overlap'], detail='Shared')
+            monitor._save_stale_waits_record(store, watch, clock[0], epoch, [overlap])
+            original = copy.deepcopy(watch)
             with patch.object(mon, 'watch_change', side_effect=OSError('disk full')):
                 with self.assertRaises(OSError):
-                    m._save_stale_waits_record(
-                        store, w0, clock[0], epoch, repo,
-                        items=[{'repository': repo, 'objective': 'unready-100', 'reasons': ['unready'], 'detail': '#100'}],
-                        unready_complete=False, unready_observed_at=None, idle_complete=True,
-                    )
-            wdoc2 = json.loads((store.root / 'watch.json').read_text())
-            ep_ids = [ep['issue'] for ep in wdoc2['stale_waits'].get('unready_episodes', [])]
-            self.assertNotIn('unready-100', ep_ids)
-            self.assertEqual(wdoc2['weekly_counters']['weeks'][wk]['unready_episodes'], 1)
-
-    def test_a2_10_failed_empty_episode_journal_retains_pending_entry_and_retries_on_next_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_complete': True, 'unready_observed_at': clock[0],
-                'epoch': epoch, 'items': [], 'notified': [],
-            }), clock[0])
-
-            # Open empty episode.
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe):
-                m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                clock[0] += 300
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq2 = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertTrue(eq2['episode_open'])
-
-            # Close episode while --empty-episode fails -> retained in pending_empty_journal!
-            clock[0] += 300
-            attempts = []
-
-            def flaky_unit(code, *args, timeout=30, **_kw):
-                attempts.append(args)
-                if len(attempts) == 1:
-                    return {'ok': False, 'code': 'empty_episode_journal_failed'}
-                return {'ok': True, 'recorded': True}
-
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_ready_unit', side_effect=flaky_unit):
-                eq3 = m._watch_empty_queue_pass(
-                    clock[0], epoch, {'ok': False, 'code': 'host_memory_low', 'eligible': 1}, none_res, native=native,
-                )
-                self.assertFalse(eq3['episode_open'])
-                self.assertEqual(len(eq3.get('pending_empty_journal', [])), 1)
-
-                # Next pass retries and delivers pending journal entry, clearing pending_empty_journal!
-                clock[0] += 300
-                eq4 = m._watch_empty_queue_pass(
-                    clock[0], epoch, {'ok': False, 'code': 'host_memory_low', 'eligible': 1}, none_res, native=native,
-                )
-                self.assertEqual(len(attempts), 2)
-                self.assertNotIn('pending_empty_journal', eq4)
+                    monitor._save_stale_waits_record(store, watch, clock[0] + 300, epoch, [])
+            self.assertEqual(watch, original)
+            self.assertEqual(st.read_json(store.root / 'watch.json'), original)
 
     def test_a3_3_seventeen_sweep_failures_spanning_week_boundary_preserve_sunday_and_monday_gaps(self):
         import ce_delivery_admission as admission
@@ -20940,181 +19599,18 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                     with self.assertRaises(OSError):
                         m.sweep()
 
-            # Recovery on a fresh Monitor at Mon 01:20 CST (17 * 5min later).
+            # Failed observations are recorded directly, without a later replay pass.
             clock[0] = sun_2355 + 17 * 300.0
-            m2 = mon.Monitor(
-                root=pathlib.Path(tmp) / 'monitor', store=store, collectors={},
-                relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-                systemctl=self.systemctl, clock=lambda: clock[0],
-            )
-            saved_pending = m2.load().get('empty_queue_pending_gaps', {})
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m2, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m2, '_watch_queue_state', return_value=empty_probe):
-                m2._watch_empty_queue_pass(
-                    clock[0], epoch, none_res, none_res, native=native, pending_gaps=saved_pending,
-                )
-
             wdoc = json.loads((store.root / 'watch.json').read_text())
             self.assertEqual(wdoc['weekly_counters']['weeks'][wk_sun]['gaps'], 1, 'Sunday week must retain its failed observation')
             self.assertEqual(wdoc['weekly_counters']['weeks'][wk_mon]['gaps'], 16, 'Monday week must retain all 16 failed observations')
             # Verify build_weekly_view marks Sunday week as 'gap' (NEVER 'complete')!
             view = admission.build_weekly_view(
-                start_ready_counters=None, watch_counters=wdoc['weekly_counters'], stale_waits=None,
+                start_ready_counters=None, watch_counters=wdoc['weekly_counters'],
                 now=clock[0], num_weeks=2,
             )
             by_wk = {r['week']: r for r in view['weeks']}
             self.assertEqual(by_wk[wk_sun]['coverage'], 'gap')
-
-    def test_a3_4_interrupted_recovery_does_not_replay_pending_gap_or_falsely_break_streak(self):
-        import ce_delivery_admission as admission
-
-        with tempfile.TemporaryDirectory() as tmp:
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            # Observation 1: store.state() OSError saves pending gap in state.json.
-            with patch.object(store, 'state', side_effect=OSError('transient store error')):
-                with self.assertRaises(OSError):
-                    m.sweep()
-            stale_pending = m.load().get('empty_queue_pending_gaps', {})
-            self.assertTrue(stale_pending)
-
-            # Observation 2: healthy empty recovery commits watch.json (with applied_empty_gaps watermark),
-            #   but simulate crash before state.json removes empty_queue_pending_gaps!
-            clock[0] += 300.0
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe):
-                eq_rec = m._watch_empty_queue_pass(
-                    clock[0], epoch, none_res, none_res, native=native, pending_gaps=stale_pending,
-                )
-            self.assertEqual(eq_rec['consecutive_empty'], 1)
-
-            # Observation 3: fresh Monitor loads the STALE state.json (still carrying stale_pending!) and runs healthy empty pass.
-            #   MUST NOT double-count the already-applied gap AND MUST NOT break the empty streak (advances to 2)!
-            clock[0] += 300.0
-            m2 = mon.Monitor(
-                root=pathlib.Path(tmp) / 'monitor', store=store, collectors={},
-                relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-                systemctl=self.systemctl, clock=lambda: clock[0],
-            )
-            with patch.object(mon.c, 'HOME', pathlib.Path(tmp)), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m2, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m2, '_watch_queue_state', return_value=empty_probe):
-                eq_next = m2._watch_empty_queue_pass(
-                    clock[0], epoch, none_res, none_res, native=native, pending_gaps=stale_pending,
-                )
-            self.assertEqual(eq_next['consecutive_empty'], 2, 'Already-applied gap must not falsely break streak on replay')
-            self.assertTrue(eq_next['episode_open'])
-            wdoc = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['passes'], 3, '3 observations must yield 3 passes, not 4')
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['gaps'], 1, '1 failure must yield 1 gap, not 2')
-
-    def test_a3_5_empty_episode_closure_commits_watch_before_delivering_journal_preventing_duplicate_rows(self):
-        import ce_delivery_admission as admission
-        import ce_start_ready as sr
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            state_dir = root / 'sr-state'
-            m, store, clock = self._make_mon(tmp)
-            epoch = store.state()['epoch']
-            wk = admission.china_iso_week(clock[0])
-            native = Mock()
-            native.orca.return_value = {'ok': True, 'result': {}}
-            none_res = {'ok': True, 'state': 'none'}
-            empty_probe = {'ok': True, 'queue_state': 'empty', 'reason': 'proved_empty',
-                           'eligible': 0, 'working': 0}
-
-            mon.watch_change(store, lambda w: w.update(stale_waits={
-                'observed_at': clock[0], 'unready_complete': True, 'unready_observed_at': clock[0],
-                'epoch': epoch, 'items': [], 'notified': [],
-            }), clock[0])
-
-            # Open empty episode at t0 + 300.
-            with patch.object(mon.c, 'HOME', root), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_queue_state', return_value=empty_probe):
-                m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                clock[0] += 300.0
-                opened_ts = clock[0]
-                mon.watch_change(store, lambda w: w['stale_waits'].update(
-                    observed_at=clock[0], unready_observed_at=clock[0],
-                ), clock[0])
-                eq_open = m._watch_empty_queue_pass(clock[0], epoch, none_res, none_res, native=native, unready_sweep_ts=clock[0])
-                self.assertTrue(eq_open['episode_open'])
-
-            # Pass 3 (t0 + 600): Inject OSError on the Phase 1 closure watch_change write!
-            #   Journal unit MUST NOT be called when Watch closure fails to commit!
-            clock[0] += 300.0
-            journal_calls = []
-            sr_env = sr.StartReadyEnv(
-                state_dir=state_dir, owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True,
-            )
-
-            def real_journal_unit(code, *args, timeout=30, **_kw):
-                journal_calls.append(args)
-                self.assertEqual(args[0], '--empty-episode')
-                return sr.record_watch_empty_episode(float(args[1]), float(args[2]), args[3], env=sr_env)
-
-            real_wc = mon.watch_change
-            wc_count = [0]
-
-            def fail_closure_write(*a, **kw):
-                wc_count[0] += 1
-                if wc_count[0] == 2:  # 1st call reads prev watch, 2nd call writes closure
-                    raise OSError('disk full on closure commit')
-                return real_wc(*a, **kw)
-
-            with patch.object(mon.c, 'HOME', root), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_ready_unit', side_effect=real_journal_unit), \
-                    patch.object(mon, 'watch_change', side_effect=fail_closure_write):
-                with self.assertRaises(OSError):
-                    m._watch_empty_queue_pass(
-                        clock[0], epoch, {'ok': True, 'state': 'started', 'issue': 1}, none_res, native=native,
-                    )
-            self.assertEqual(journal_calls, [], 'Journal must NEVER receive closure before Watch commits it')
-            self.assertFalse((state_dir / admission.JOURNAL).exists())
-
-            # Pass 4 (t0 + 900): Closure succeeds -> commits 600s episode and journals EXACTLY ONE 600s row!
-            clock[0] += 300.0
-            with patch.object(mon.c, 'HOME', root), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(m, '_dev_os_lead_run', return_value='run_lead'), \
-                    patch.object(m, '_watch_ready_unit', side_effect=real_journal_unit):
-                eq_closed = m._watch_empty_queue_pass(
-                    clock[0], epoch, {'ok': True, 'state': 'started', 'issue': 1}, none_res, native=native,
-                )
-            self.assertFalse(eq_closed['episode_open'])
-            self.assertNotIn('pending_empty_journal', eq_closed)
-            self.assertEqual(len(journal_calls), 1)
-            j_rows = json.loads((state_dir / admission.JOURNAL).read_text())
-            self.assertEqual(len(j_rows), 1, f'Expected exactly one journal row, got {j_rows}')
-            self.assertEqual(j_rows[0]['first_at'], opened_ts)
-            self.assertEqual(j_rows[0]['blocked_seconds'], 600.0)
-            wdoc = json.loads((store.root / 'watch.json').read_text())
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['empty_episodes']['count'], 1)
-            self.assertEqual(wdoc['weekly_counters']['weeks'][wk]['empty_episodes']['seconds'], 600.0)
-
-
 
 class WatchRefusalAndBlockedSeatTests(WatchCase):
     """#1124 / #1334: survey/modal-blocked seats wake their lead; refused-worker watch removed (Orca reports)."""

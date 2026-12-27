@@ -24,9 +24,7 @@ STALE_REASONS = {
     'designer': 'Met designer wait', 'issue': 'Met issue wait',
     'undelivered': 'Owner card not delivered', 'unverified': 'Owner answer unverified',
     'candidate': 'Release candidate waiting over 2h',
-    'idle': 'Idle without reason', 'overlap': 'Shared paths',
-    'unready': 'Unready without reason',
-    'install_blocker': 'Awaiting installed release evidence',
+    'overlap': 'Shared paths',
     'unreadable': 'Unreadable wait value',
     'parked_overdue': 'Parked for more than three days',
     'unbound_duplicate': 'Unbound duplicate coordinator tab',
@@ -400,16 +398,14 @@ def accepted_candidates(queue, now):
                  and _bounded_epoch(row.get('arrived_at')) and row['arrived_at'] <= now)
 
 
-def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None,
+def stale_entries(rows, now, *, met_at, owner_warning, candidates, include_untyped=True,
                   candidates_complete=False, release_landed=None, unknown_commits=(), unknown_issues=()):
     """Emit one entry per open objective with all proven stale reasons."""
     entries = []
     for row in sorted(rows, key=lambda row: (row.repository, row.objective)):
         reasons = set()
-        if idle is None and not row.waits:
+        if include_untyped and not row.waits:
             reasons.add('untyped')
-        elif idle is not None and (row.repository, row.objective) in idle:
-            reasons.add('idle')
         arrived = candidates.get((row.repository, row.objective))
         for wait in row.waits:
             target = release_target(wait.value, row.repository) if wait.type == 'release' else None
@@ -429,7 +425,6 @@ def stale_entries(rows, now, *, met_at, owner_warning, candidates, idle=None,
             entries.append({
                 'repository': row.repository, 'objective': row.objective,
                 'reasons': [reason for reason in STALE_REASONS if reason in reasons],
-                **({'since': idle[row.repository, row.objective]} if 'idle' in reasons else {}),
             })
     return entries
 
@@ -453,96 +448,20 @@ def read_stale_entries(value, now):
                 or (repo, objective) in valid):
             return []
         detail = item.get('detail')
-        since = item.get('since')
-        has_detail = any(reason in reasons for reason in ('overlap', 'unready', 'install_blocker', 'unbound_duplicate'))
-        if (has_detail and (not isinstance(detail, str) or not detail or len(detail) > 320
-                           or any(not ch.isprintable() for ch in detail))
-                or ('idle' in reasons and (not _bounded_epoch(since) or since > now))):
+        if any(reason in reasons for reason in ('overlap', 'unbound_duplicate')) and (
+                not isinstance(detail, str) or not detail or len(detail) > 320
+                or any(not ch.isprintable() for ch in detail)):
             return []
         valid[repo, objective] = {
             'repository': repo, 'objective': objective,
             'reasons': [reason for reason in STALE_REASONS if reason in reasons],
-            **({'detail': detail} if has_detail else {}),
-            **({'since': since} if 'idle' in reasons else {}),
+            **({'detail': detail} if 'overlap' in reasons or 'unbound_duplicate' in reasons else {}),
         }
     return list(valid.values())
 
 
 def stale_entry_detail(item):
     return item.get('detail') or ', '.join(STALE_REASONS[reason] for reason in item['reasons'])
-
-
-class _BoundedEpisodeList(list):
-    """Bounded episode history list carrying whether open episodes overflowed the configured cap."""
-
-    __slots__ = ('bounded',)
-
-    def __init__(self, items=(), *, bounded=False):
-        super().__init__(items)
-        self.bounded = bool(bounded)
-
-
-def _bound_episodes(history, limit=128):
-    """Bound episode history to `limit`, evicting oldest closed entries first and preserving existing open identities."""
-    if len(history) <= limit:
-        return _BoundedEpisodeList(history, bounded=False)
-    closed = [ep for ep in history if 'ended' in ep]
-    opened = [ep for ep in history if 'ended' not in ep]
-    if len(opened) <= limit:
-        drop_closed = len(closed) - (limit - len(opened))
-        kept = []
-        skipped = 0
-        for ep in history:
-            if 'ended' in ep and skipped < drop_closed:
-                skipped += 1
-                continue
-            kept.append(ep)
-        return _BoundedEpisodeList(kept, bounded=False)
-    # More than `limit` simultaneously open episodes: keep the earliest/existing open identities
-    # (`opened[:limit]`) so existing open identities are never evicted and re-counted on the next pass.
-    return _BoundedEpisodeList(opened[:limit], bounded=True)
-
-
-def _update_episodes(previous, current, now, *, valid_prev, key_fn, make_entry, limit=128):
-    """Maintain a bounded dated history of open/closed episodes keyed by `key_fn`."""
-    history = [dict(ep) for ep in previous if isinstance(ep, dict) and valid_prev(ep) and _bounded_epoch(ep.get('since'))]
-    for ep in history:
-        if 'ended' not in ep and key_fn(ep) not in current:
-            ep['ended'] = now
-    known = {key_fn(ep) for ep in history if 'ended' not in ep}
-    for key, since in sorted(current.items()):
-        if key not in known:
-            history.append(make_entry(key, since))
-    return _bound_episodes(history, limit=limit)
-
-
-def unready_episodes(previous, items, now):
-    """Keep a bounded history of unready episodes in Watch's existing report."""
-    current = {item['objective']: now for item in items if 'unready' in (item.get('reasons') or ())}
-    return _update_episodes(
-        previous, current, now,
-        valid_prev=lambda ep: isinstance(ep.get('issue'), str),
-        key_fn=lambda ep: ep['issue'],
-        make_entry=lambda issue, since: {'issue': issue, 'since': since},
-    )
-
-
-def idle_episodes(previous, items, now):
-    """Keep a bounded dated history of idle-without-reason episodes in Watch's existing report."""
-    current = {}
-    for item in items:
-        if not isinstance(item, dict) or 'idle' not in (item.get('reasons') or ()):
-            continue
-        repo, obj = item.get('repository'), item.get('objective')
-        if isinstance(repo, str) and isinstance(obj, str):
-            since = item.get('since')
-            current[(repo, obj)] = since if _bounded_epoch(since) and since <= now else now
-    return _update_episodes(
-        previous, current, now,
-        valid_prev=lambda ep: isinstance(ep.get('objective'), str),
-        key_fn=lambda ep: (ep.get('repository') or 'j3w1/os', ep['objective']),
-        make_entry=lambda key, since: {'repository': key[0], 'objective': key[1], 'since': since},
-    )
 
 
 def bound_run_panes(seats, worktrees, terminals, conn):
@@ -582,52 +501,6 @@ def bound_coordinators(rows, worktrees, terminals, conn, *, blocked_runs):
     bound = bound_run_panes(seats, worktrees, terminals, conn)
     return {(row.repository, row.objective): bound[row.run, row.worktree]
             for row in rows if (row.run, row.worktree) in bound}
-
-
-def idle_since(agent, now):
-    since = agent.get('stateStartedAt')
-    if (agent.get('state') in ('idle', 'done') and type(since) in (float, int)
-            and _bounded_epoch(since / 1000) and since / 1000 <= now):
-        return since / 1000
-    return None
-
-
-def idle_coordinators(rows, worktrees, terminals, conn, *, now, blocked_runs, bound=None, lead_asks=None,
-                      lead_run=None):
-    """Prove idle state and rule out outgoing questions and handovers."""
-    if bound is None:
-        bound = bound_coordinators(rows, worktrees, terminals, conn, blocked_runs=blocked_runs)
-    idle = {}
-    for row in rows:
-        identity = (row.repository, row.objective)
-        if identity not in bound:
-            continue
-        terminal, agent = bound[identity]
-        since = idle_since(agent, now)
-        if since is None:
-            continue
-        other_mailbox, args = '', ()
-        if lead_run and lead_asks is not None and row.repository == 'j3w1/os':
-            if waits_on_lead(row.run, lead_asks):
-                continue
-            other_mailbox, args = ' AND item.to_handle IS NOT ?', ('run:' + lead_run,)
-        open_mail = conn.execute(
-            "SELECT 1 FROM messages AS item WHERE (item.from_handle = ? OR item.from_handle IN "
-            "(SELECT terminal_handle FROM run_coordinator_handles WHERE run_id = ?)) AND "
-            "(item.type = 'merge_ready' OR (item.type = 'question'" + other_mailbox + " AND NOT EXISTS "
-            "(SELECT 1 FROM messages AS reply WHERE reply.reply_to = item.id))) LIMIT 1",
-            (terminal['handle'], row.run, *args),
-        ).fetchone()
-        if open_mail is None:
-            idle[row.repository, row.objective] = since
-    return idle
-
-
-def waits_on_lead(run, lead_asks):
-    return bool(run) and any(
-        ask['sender_run'] == run and ask['state'] in ('open', 'held')
-        for ask in lead_asks
-    )
 
 
 def unbound_duplicates(rows, bound, worktrees, terminals, conn):

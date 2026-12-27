@@ -1414,48 +1414,6 @@ def _recovery_row(read, gaps):
             'Orca recovery records ' + ', '.join(recovery or ()))
 
 
-def _empty_queue_row(read, now):
-    """Render Watch's proved empty-queue episode state on the Workboard (`nothing left to start` when proved)."""
-    from ce_release_waits import STALE_REPORT_AGE
-
-    try:
-        report = read('empty_queue')
-    except (KeyError, OSError, ValueError, TypeError, st.StoreError):
-        return None
-    if not isinstance(report, dict) or report.get('state') != 'empty' or report.get('episode_open') is not True:
-        return None
-    observed_at = report.get('observed_at')
-    if type(observed_at) not in (int, float) or not 0 <= now - observed_at <= STALE_REPORT_AGE:
-        return None
-    if report.get('nothing_left') is True:
-        next_text = 'nothing left to start'
-    else:
-        parts = []
-        unfiled = report.get('unfiled') if isinstance(report.get('unfiled'), dict) else {}
-        unready = report.get('unready') if isinstance(report.get('unready'), dict) else {}
-        if unfiled.get('status') == 'unknown':
-            parts.append('Unfiled: unknown')
-        elif unfiled.get('items'):
-            parts.append(f"Unfiled: {len(unfiled['items'])} plan(s)")
-        if unready.get('status') == 'unknown':
-            parts.append('Unready: unknown')
-        elif unready.get('items'):
-            parts.append(f"Unready: {len(unready['items'])} issue(s)")
-        next_text = '; '.join(parts) if parts else 'Free slots with empty ready queue'
-    return {
-        'id': 'watch-empty-queue',
-        'lane': 'paused',
-        'repo': 'os',
-        'number': None,
-        'url': '',
-        'title': 'Free slots, empty queue',
-        'who': 'Repository lead',
-        'next': next_text,
-        'empty_queue_state': 'empty',
-        'nothing_left': bool(report.get('nothing_left')),
-    }
-
-
 def _weekly_delivery_view(read, now):
     """Build the Workboard's weekly delivery counters view from durable Watch and start-ready stores."""
     import ce_delivery_admission as admission
@@ -1477,55 +1435,6 @@ def _stale_wait_rows(read, now):
         'title': 'Overlapping work' if 'overlap' in item['reasons'] else 'Unbound duplicate',
         'who': 'Repository lead', 'next': stale_entry_detail(item),
     } for item in read_stale_entries(report, now) if item['reasons'] in (['overlap'], ['unbound_duplicate'])]
-
-
-def _late_ci_wake_rows(read, now):
-    """Render Watch's late completed CI wakes (>15m delay) as Workboard rows."""
-    try:
-        report = read('late_ci_wakes')
-    except (KeyError, OSError, ValueError, TypeError, st.StoreError):
-        return []
-    if not isinstance(report, dict):
-        return []
-    items = report.get('items')
-    if not isinstance(items, list):
-        return []
-    rows = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        ci_run = item.get('ci_run')
-        repository = item.get('repository')
-        waiting_run = item.get('run')
-        observed_at = item.get('observed_at')
-        delay_s = item.get('delay_s')
-        if (not isinstance(ci_run, str) or not ci_run
-                or not isinstance(repository, str) or not repository
-                or not isinstance(waiting_run, str) or not waiting_run
-                or type(observed_at) not in (int, float)
-                or type(delay_s) not in (int, float)):
-            continue
-        if not 0 <= now - observed_at <= 3600:
-            continue
-        project = item.get('project')
-        repo_name = project if isinstance(project, str) and project else _repo(repository)
-        delay_min = max(15, int(delay_s // 60))
-        att = item.get('attempt', 1)
-        if item.get('reason') == 'delivery_delay':
-            next_text = f'CI run {ci_run} delivery to {waiting_run} was delayed by {delay_min}m'
-        else:
-            next_text = f'CI run {ci_run} completed {delay_min}m before Watch observed it for {waiting_run}'
-        rows.append({
-            'id': 'watch-late-ci-wake:' + st.digest([repository, ci_run, waiting_run, str(att)])[7:39],
-            'lane': 'paused',
-            'repo': repo_name,
-            'number': None,
-            'url': '',
-            'title': f'Late CI wake · run {ci_run}',
-            'who': f'{repo_name} lead',
-            'next': next_text,
-        })
-    return rows
 
 
 FOLLOW_UP_ROW_PREFIX = 'owed-follow-up:'
@@ -7220,9 +7129,6 @@ def view(admin, *, now, part='board', initial=False, tab_observation=False, nati
     if recovery:
         work.append(recovery)
     work.extend(_stale_wait_rows(read, now))
-    work.extend(_late_ci_wake_rows(read, now))
-    if empty_row := _empty_queue_row(read, now):
-        work.append(empty_row)
     work.extend(_owed_follow_up_rows(admin, now, base, last_follow_up_threads))
     agents = _list(found.get('agents'))
     if part == 'board':

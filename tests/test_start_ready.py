@@ -674,10 +674,6 @@ class StartReadyFilterTests(unittest.TestCase):
             row = {'number': number, 'labels': ('ready', label), 'blocker': None, 'priority': 'later'}
             self.assertIsNotNone(start_ready.watch_start_blocker(row, {}, set(), env))
             self.assertIsNone(start_ready._watch_unresolved_reason(row, {}, set(), env))
-        # Unready-work scan skips wait:* and on-hold:* issues.
-        unready, incomplete = start_ready._unready_issues_with_completeness(env)
-        self.assertFalse(incomplete)
-        self.assertEqual(unready, [])
         # Priority ageing skips wait:* and on-hold:* issues before reading comments or events.
         for label in ('wait:date', 'wait:upstream', 'wait:event', 'on-hold:other'):
             issue_doc = _gh_issue(1102, 'Waiting', ['ready', label])
@@ -1734,38 +1730,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             with self.subTest(expected=expected), patch('ce_priority.read_issue', return_value=bad_row):
                 with self.assertRaisesRegex(ValueError, expected):
                     ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}")
-
-    def test_unready_observation_excludes_held_blocked_ready_and_seated_issues(self):
-        import sqlite3
-
-        issues = []
-        for number, labels, nodes in (
-            (940, [], []), (941, ['ready'], []), (942, ['on-hold:j3w1'], []),
-            (943, [], [{'number': 939, 'state': 'OPEN'}]), (944, [], []), (945, [], []),
-            (946, [], []), (947, ['parked'], []),
-        ):
-            issue = _gh_issue(number, 'SEAL: Programme' if number == 946 else 'Issue name', labels)
-            issue['blockedBy'] = {'nodes': nodes, 'totalCount': len(nodes)}
-            issues.append(issue)
-        _write_pod_log(self.objectives_dir, 'issue-944', _issue_log_entry('issue-944', 944))
-        handle = 'term_12345678-1234-1234-1234-123456789abc'
-        database = self.root / 'orchestration.db'
-        conn = sqlite3.connect(database)
-        try:
-            conn.execute('CREATE TABLE runs (objective, coordinator_handle, legacy)')
-            conn.execute('INSERT INTO runs VALUES (?, ?, 0)', ('Deliver #945', handle))
-            conn.commit()
-        finally:
-            conn.close()
-        env, calls, _ = self._build_env(
-            gh_issues=issues, pod_objectives=[_pod_row('issue-944')], orca_db=database,
-            worktrees=[{'path': str(self.worktrees_root / 'os' / 'legacy'),
-                        'displayName': 'Legacy seat', 'hostId': 'local',
-                        'agents': [{'address': handle, 'hasLivePty': True}]}],
-        )
-        result = start_ready.observe_ready_issue_numbers(env=env, unready_only=True)
-        self.assertEqual(result, {'ok': True, 'unready': [{'number': 940, 'title': '#940 Issue name'}]})
-        self.assertFalse(any(args[:3] == ['orca', 'orchestration', 'run-list'] for args in calls))
 
     def test_watch_prepares_the_oldest_issue_at_the_highest_level(self):
         issues = [
@@ -3880,75 +3844,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertEqual(refused['code'], 'root_forbidden')
 
-    def test_observe_ready_issue_numbers_uses_pod_command_owner_env_and_fails_closed(self):
-        import ce_hermes_broker as hb
-        from ce_admin_fam_pod import ORCA
-
-        with tempfile.TemporaryDirectory() as tmp:
-            pod_state_dir = pathlib.Path(tmp) / 'pod-state'
-            objectives_dir = pod_state_dir / 'objectives'
-            _write_pod_log(objectives_dir, 'issue-880', _issue_log_entry('issue-880', 880))
-            gh_payload = json.dumps([
-                _gh_issue(879, 'Eligible issue', ['ready']),
-                _gh_issue(880, 'Tracked issue', ['ready']),
-                _gh_issue(881, 'Held issue', ['ready', 'on-hold:j3w1']),
-            ])
-            pod_payload = json.dumps({'schema': pod_reads.SCHEMA, 'objectives': [_pod_row('issue-880')]})
-            seen_cmds = []
-
-            def fake_run(cmd, **kwargs):
-                seen_cmds.append((list(cmd), kwargs.get('timeout')))
-                if cmd[:3] == ['gh', 'issue', 'list']:
-                    return subprocess.CompletedProcess(cmd, 0, gh_payload, '')
-                if cmd == hb.pod_command('status', '--all', '--json'):
-                    return subprocess.CompletedProcess(cmd, 0, pod_payload, '')
-                if cmd[:3] == [ORCA, 'worktree', 'ps']:
-                    return subprocess.CompletedProcess(cmd, *_worktree_reply())
-                self.fail(f'Unexpected subprocess command: {cmd}')
-
-            with patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state_dir)}, clear=False), \
-                    patch.object(start_ready.subprocess, 'run', side_effect=fake_run):
-                res = start_ready.observe_ready_issue_numbers(timeout=15.0)
-
-            self.assertEqual(res, {'ok': True, 'issues': [879]})
-            self.assertEqual(len(seen_cmds), 3)
-            self.assertEqual(seen_cmds[0][0][:3], ['gh', 'issue', 'list'])
-            self.assertEqual(seen_cmds[1][0], hb.pod_command('status', '--all', '--json'))
-            for _, t in seen_cmds:
-                self.assertGreater(t, 0)
-                self.assertLessEqual(t, 15.0)
-
-            # Inaccessible / missing objective log fails closed (never empty).
-            log_path = objectives_dir / pod_reads.key('j3w1/os') / 'issue-880.jsonl'
-            log_path.unlink()
-            with patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state_dir)}, clear=False), \
-                    patch.object(start_ready.subprocess, 'run', side_effect=fake_run):
-                missing_res = start_ready.observe_ready_issue_numbers(timeout=15.0)
-            self.assertEqual(missing_res, {'ok': False, 'code': 'pod_log_unreadable'})
-
-            # Root effective UID is refused even in the observation helper.
-            env_root = start_ready.StartReadyEnv(
-                pod_objectives_dir=objectives_dir,
-                run_cmd=lambda args, timeout=30: (0, '[]', ''),
-                owner_uid=os.getuid(),
-                euid=0,
-            )
-            self.assertEqual(
-                start_ready.observe_ready_issue_numbers(env=env_root),
-                {'ok': False, 'code': 'root_forbidden'},
-            )
-
-            # Exhausted / non-positive timeout fails closed before launching subprocesses.
-            with patch.object(start_ready.subprocess, 'run', side_effect=AssertionError('must not run')):
-                self.assertEqual(
-                    start_ready.observe_ready_issue_numbers(timeout=0.0),
-                    {'ok': False, 'code': 'watch_read_budget_exhausted'},
-                )
-                self.assertEqual(
-                    start_ready.observe_ready_issue_numbers(timeout=-1.0),
-                    {'ok': False, 'code': 'watch_read_budget_exhausted'},
-                )
-
     def test_1070_watch_non_start_states_proved_empty_held_restart_unavailable_and_weekly_counters(self):
         gib = start_ready.admission.GIB
         # 1. Empty queue with proved slots, proved admission, and verified lead Run -> 'empty'.
@@ -4020,22 +3915,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertNotEqual(w1_key, w2_key)
         self.assertGreaterEqual(counters['weeks'][w1_key]['never_started']['by_reason'].get('host_memory_low', 0), 1)
         self.assertGreaterEqual(counters['weeks'][w2_key]['never_started']['by_reason'].get('host_memory_low', 0), 1)
-
-        # 6. evaluate_watch_queue_state (post-restart read-only probe) and bounded empty-episode journal helper.
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_empty)
-        self.assertEqual(probe['queue_state'], 'empty')
-        journal_rows = start_ready.admission.record_empty_episode_journal(
-            [], opened_at=week1_ts, closed_at=week1_ts + 420.0, policy=start_ready._POLICY, reason='proved_empty',
-        )
-        self.assertEqual(len(journal_rows), 1)
-        self.assertEqual(journal_rows[0]['category'], 'empty_queue')
-        self.assertEqual(journal_rows[0]['duration_seconds'], 420.0)
-        self.assertEqual(journal_rows[0]['reason'], 'proved_empty')
-        bounded = start_ready.admission.record_empty_episode_journal(
-            journal_rows * start_ready.admission.JOURNAL_LIMIT,
-            opened_at=week2_ts, closed_at=week2_ts + 60.0, policy=start_ready._POLICY, reason='proved_empty',
-        )
-        self.assertEqual(len(bounded), start_ready.admission.JOURNAL_LIMIT)
 
     def test_calibrated_pressure_enforcement_recovery_and_dry_run_read_only(self):
         gib = start_ready.admission.GIB
@@ -4132,10 +4011,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['queue_state'], 'unavailable')
         self.assertEqual(res['reason'], 'priority_unavailable')
 
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_prio)
-        self.assertEqual(probe['queue_state'], 'unavailable')
-        self.assertEqual(probe['reason'], 'priority_unavailable')
-
         counters = start_ready.admission.read_weekly_counters_file(
             self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
         )
@@ -4152,8 +4027,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_d, res_d = start_ready.prepare_watch_start(self.lead_run, env=env_deps, include_queue_state=True)
         self.assertEqual(code_d, 0)
         self.assertEqual(res_d['queue_state'], 'unavailable')
-        probe_d = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_deps)
-        self.assertEqual(probe_d['queue_state'], 'unavailable')
+        after = start_ready.admission.read_weekly_counters_file(
+            self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
+        )
+        self.assertEqual(after['weeks'][wk]['gaps'], counters['weeks'][wk]['gaps'] + 1)
+        self.assertEqual(after['weeks'][wk]['never_started']['total'], 0)
 
         # 3. Unreadable blocker state -> unavailable (NEVER empty!), while a closed blocker is eligible.
         bad_state = _gh_issue(932, 'Unreadable blocker state', ['ready'])
@@ -4163,8 +4041,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_i, res_i = start_ready.prepare_watch_start(self.lead_run, env=env_inst, include_queue_state=True)
         self.assertEqual(code_i, 0)
         self.assertEqual(res_i['queue_state'], 'unavailable')
-        probe_i = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_inst)
-        self.assertEqual(probe_i['queue_state'], 'unavailable')
 
         closed_dep = _gh_issue(934, 'Closed dep is eligible', ['ready'])
         closed_dep['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 500, 'state': 'CLOSED'}]}
@@ -4187,10 +4063,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(res['code'], 'pod_implement_held')
         self.assertEqual(res['queue_state'], 'held')
-
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_held)
-        self.assertEqual(probe['queue_state'], 'held')
-        self.assertEqual(probe['reason'], 'pod_implement_held')
 
         counters = start_ready.admission.read_weekly_counters_file(
             self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
@@ -4428,10 +4300,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         env_fresh.now = ts
         with patch('ce_work_overlap.open_task_paths', side_effect=OSError('git worktree list failed')):
             code_p, res_p = start_ready.prepare_watch_start(self.lead_run, env=env_fresh, include_queue_state=True)
-            q_state = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_fresh)
         self.assertEqual((code_p, res_p['state'], res_p['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_p['reason'], 'overlap_check_unavailable')
-        self.assertEqual((q_state['queue_state'], q_state['reason']), ('unavailable', 'overlap_check_unavailable'))
 
         # 2. Prepared offer with valid Touches when open_task_paths fails -> also unavailable (never empty)!
         path = self._write_record(960, state='unknown')
@@ -4449,10 +4319,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         env_prep.now = ts + 60
         with patch('ce_work_overlap.open_task_paths', side_effect=ValueError('git status failed')):
             code_pp, res_pp = start_ready.prepare_watch_start(self.lead_run, env=env_prep, include_queue_state=True)
-            q_pp = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_prep)
         self.assertEqual((code_pp, res_pp['state'], res_pp['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_pp['reason'], 'overlap_check_unavailable')
-        self.assertEqual((q_pp['queue_state'], q_pp['reason']), ('unavailable', 'overlap_check_unavailable'))
 
     def test_a1_4_prepared_pane_paused_route_or_conflicting_priority_never_reports_proved_empty(self):
         ts = 1_796_788_800.0
@@ -4478,10 +4346,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_held.now = ts
         code_h, res_h = start_ready.prepare_watch_start(self.lead_run, env=env_held, include_queue_state=True)
-        q_h = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_held)
         self.assertEqual((code_h, res_h['state'], res_h['queue_state']), (0, 'none', 'held'))
         self.assertEqual(res_h['reason'], 'prepared_route_held')
-        self.assertEqual((q_h['queue_state'], q_h['reason']), ('held', 'prepared_route_held'))
 
         # 2. Live prepared pane whose issue has conflicting priority labels -> queue_state='unavailable', NEVER 'empty'!
         env_pri, _, _ = self._build_env(
@@ -4491,35 +4357,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_pri.now = ts + 60
         code_u, res_u = start_ready.prepare_watch_start(self.lead_run, env=env_pri, include_queue_state=True)
-        q_u = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_pri)
         self.assertEqual((code_u, res_u['state'], res_u['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_u['reason'], 'priority_unavailable')
-        self.assertEqual((q_u['queue_state'], q_u['reason']), ('unavailable', 'priority_unavailable'))
-
-    def test_a1_5_unready_issue_with_partial_blocked_by_marks_observation_incomplete(self):
-        ts = 1_796_788_800.0
-        partial_unready = _gh_issue(962, 'Unready with truncated blockedBy', [])
-        partial_unready['blockedBy'] = {'totalCount': 1, 'nodes': []}
-        env, _, _ = self._build_env(
-            gh_issues=[partial_unready], quota_snapshot=_healthy_quota_snap(now=ts),
-        )
-        env.now = ts
-        obs = start_ready.observe_ready_issue_numbers(env=env, unready_only=True)
-        self.assertTrue(obs['ok'])
-        self.assertEqual(obs['unready'], [])
-        self.assertTrue(obs.get('incomplete'), f'Truncated blockedBy on unready issue must set incomplete=True: {obs}')
-
-        # Clean unready issue with complete blockedBy -> incomplete=False.
-        clean_unready = _gh_issue(963, 'Clean unready', [])
-        clean_unready['blockedBy'] = {'totalCount': 0, 'nodes': []}
-        env_ok, _, _ = self._build_env(
-            gh_issues=[clean_unready], quota_snapshot=_healthy_quota_snap(now=ts + 60),
-        )
-        env_ok.now = ts + 60
-        obs_ok = start_ready.observe_ready_issue_numbers(env=env_ok, unready_only=True)
-        self.assertTrue(obs_ok['ok'])
-        self.assertFalse(obs_ok.get('incomplete'))
-        self.assertEqual([item['number'] for item in obs_ok['unready']], [963])
 
     def test_a1_9_weekly_counter_write_oserror_surfaced_without_faking_ok_or_replaying_submit(self):
         import ce_coordinator_launch as launch
@@ -4669,10 +4508,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_conf.now = ts + 60
         code_c, res_c = start_ready.prepare_watch_start(self.lead_run, env=env_conf, include_queue_state=True)
-        q_c = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_conf)
         self.assertEqual((code_c, res_c['state'], res_c['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_c['reason'], 'priority_unavailable')
-        self.assertEqual((q_c['queue_state'], q_c['reason']), ('unavailable', 'priority_unavailable'))
         j = json.loads((self.state_dir / start_ready.admission.JOURNAL).read_text())
         self.assertTrue(any(r['candidate'] == 970 and r['active'] is True for r in j), j)
 
