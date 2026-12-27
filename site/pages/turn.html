@@ -1,0 +1,47 @@
+<header class="docs-page-head">
+<ol class="road" role="list" aria-label="Road">
+<li>{{ask}}<span>Ask</span></li>
+<li>{{build}}<span>Build</span></li>
+<li class="on" aria-current="step">{{check}}<span>Check</span></li>
+<li>{{live}}<span>Go live</span></li></ol>
+<p class="road-here">you are here · <b>Check</b></p>
+<h1 tabindex="-1">Whose turn is it?</h1>
+<p class="docs-lead">Open the Workboard and find the row.</p>
+<div class="docs-contents-menu"><button class="contents" aria-haspopup="dialog">{{contents}} Contents</button></div>
+</header>
+
+<article class="docs-prose j3-prose">
+<p class="intro">While the <span class="os-name">os</span> turns red, its row says:</p>
+<div class="draw pins" data-j3-cmp="Drawing">
+<div class="board"><span class="task-title">{{row}}<span>Make our name red and bold</span></span> <span class="os-name">os</span> <b class="review">{{check}}In review</b>{{branch-17}}<span>reviewer</span><span>14:32</span></div>
+<dl>
+<div class="label at0">
+<dt>Who </dt> <dd>the reviewer has it now</dd></div>
+<div class="label at1">
+<dt>Why </dt> <dd>the coordinator made it bold and asked again</dd></div>
+<div class="label at2">
+<dt>Since </dt> <dd>14:32</dd></div>
+<div class="label at3">
+<dt>Next </dt> <dd>passed, or sent back</dd></div></dl><svg class="joins" aria-hidden="true"></svg></div>
+<h2 tabindex="-1">What the word tells you</h2>
+<dl class="draw states" data-j3-cmp="Drawing">
+<div>
+<dt>{{run}}Working</dt><dd>leave it</dd></div>
+<div>
+<dt>{{check}}In review</dt><dd>leave it</dd></div>
+<div>
+<dt>{{wait}}Queued</dt><dd>it waits for its turn or for other work</dd></div>
+<div>
+<dt>{{alert}}Waiting on you</dt><dd>the page Steps shows the card or the step</dd></div></dl>
+<h2 tabindex="-1" data-name="When they stop and ask you">When they stop and ask you</h2>
+<ul>
+  <li>before a merge, if you kept that for yourself</li>
+  <li>before new spending or a production deploy</li>
+  <li>before they delete another job's unfinished work, or post in public beyond what you approved</li>
+  <li>when reviews keep failing</li>
+  <li>when a sign-in needs a code only you can give</li>
+</ul>
+<h2 tabindex="-1">And when nothing moves?</h2>
+<p><a href="#parts" data-term="Watch">Watch</a> looks for silence. When a coordinator stands still for ten minutes and nothing explains it, its lead gets a notice.</p>
+<aside class="j3-prose j3-callout j3-callout--warning" data-j3-cmp="J3Callout" data-kind="warning"><strong class="j3-callout-title" tabindex="-1" data-section="">{{alert}} One word to be careful with</strong>
+<p>A card may ask for <code>DRAINED</code>: every session on the list may stop now. If one of them has to finish, do not confirm. Open no new one until it is over.</p></aside></article>

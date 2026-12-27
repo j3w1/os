@@ -729,6 +729,16 @@ class PolicyHomeTests(unittest.TestCase):
 
 
 class GuidanceScanTests(unittest.TestCase):
+    def test_a_retired_command_in_site_text_fails_the_scan(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = support.git_repo(pathlib.Path(directory), {
+                'site/pages/example.html': '<p>Run <code>ce-kit status</code>.</p>',
+            })
+            with patch.object(GUIDANCE, 'ROOT', root), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(GUIDANCE.main(), 1)
+            self.assertIn('site/pages/example.html:1: ce-kit is retired', output.getvalue())
+
     def test_each_forbidden_form_is_detected(self):
         cases = ['sudo omctl host update apply --apply',
                  'omctl tasks add PROJECT TASK --apply',
@@ -2199,6 +2209,122 @@ class LinkTests(unittest.TestCase):
 
     LINK = re.compile(r'\]\(([^)\s]+)\)')
     HISTORICAL = {'CHANGELOG.md', 'SHA256SUMS'}
+
+    def test_site_pages_and_links(self):
+        """Render the actual HTML without needing npm or a network in the docs job."""
+        import runpy
+        site = ROOT / 'site'
+        if not site.exists() and not (ROOT / '.git').exists():
+            self.skipTest('release archive without website sources')
+        build = runpy.run_path(str(site / 'build.py'))
+        commit = 'ab' * 20
+        html = build['render'](commit)
+        pages = ElementTree.fromstring(re.search(r'<main .*?</main>', html, re.S)[0])
+        # Round 7 §§2–4,7: the name change replaces the old story and its labels.
+        self.assertNotRegex(''.join(pages.itertext()), r'(?i)fix titles|\bexample\b')
+        # Round 6 content brief (Start): 170 words, excluding only the prompt to paste.
+        # Round 6b content brief (The parts): 550 words across the 17 entries and headings.
+        limits = dict(start=170, fix=300, turn=200, reach=230, server=230, parts=550)
+        self.assertEqual([page.get('data-page') for page in pages], list(limits))
+        by_name = {page.get('data-page'): page for page in pages}
+        for page, (name, limit) in zip(pages, limits.items()):
+            with self.subTest(page=name):
+                self.assertIn(commit, ''.join(page.find('footer').itertext()))
+                article = page.find('article')
+                road = page.find("header/ol[@class='road']")
+                if name == 'start':
+                    self.assertIsNone(road)
+                    prompt, = article.findall(".//pre/code[@class='paste']")
+                    # Round 7 §1: the slash and suffix are styled without breaking the URL.
+                    slash, word = prompt
+                    self.assertEqual((slash.tag, slash.attrib, slash.text, len(slash)),
+                                     ('span', {'class': 'os-slash'}, '/', 0))
+                    self.assertEqual((word.tag, word.attrib, word.text, len(word)),
+                                     ('span', {'class': 'os-name'}, 'os', 0))
+                    plain = ''.join(prompt.itertext())
+                    self.assertEqual(len(plain.splitlines()), 1)
+                    self.assertIn('https://github.com/j3w1/os.', plain)
+                    prompt.clear()
+                else:
+                    self.assertEqual([li.findtext('span') for li in road.findall('li')],
+                                     ['Ask', 'Build', 'Check', 'Go live'])
+                    self.assertEqual(''.join(page.find('header').itertext()).count('you are here'), 1)
+                # Round 7 §2: exclude only the five drawings in the seven-step relay.
+                drawings = article.findall(".//span[@class='sample-name']")
+                self.assertEqual(len(drawings), 5 if name == 'fix' else 0)
+                for drawing in drawings:
+                    self.assertEqual(drawing.get('aria-hidden'), 'true')
+                    self.assertEqual(''.join(drawing.itertext()), 'j3w1/os')
+                    self.assertEqual(drawing.findtext("span[@class='os-slash']"), '/')
+                    drawing.clear()
+                if name == 'fix':
+                    self.assertEqual(len(article.findall(".//div[@class='draw relay']/ol/li")), 7)
+                if name == 'turn':
+                    self.assertEqual(article.findtext(".//span[@class='task-title']/span"), 'Make our name red and bold')
+                if name == 'server':
+                    self.assertEqual(article.findtext("p[@class='intro']"), 'It answers with two versions:')
+                leads = page.findall("header/p[@class='docs-lead']")
+                self.assertEqual(len(leads), 0 if name == 'parts' else 1)
+                parts = [page.find('header/h1'), *leads, article]
+                # The final digit of a version is highlighted inside the number.
+                for version in article.findall(".//dl[@class='draw diff']/div/dd"):
+                    if version.find('strong') is not None:
+                        version.text = ''.join(version.itertext())
+                        version.remove(version.find('strong'))
+                words = ' '.join(text for part in parts for text in part.itertext())
+                count = len(re.findall(r"[A-Za-z0-9][\w'.…:-]*", words))
+                self.assertLessEqual(count, limit, name)
+
+        targets = set(ReadmeHTML(html).links)
+        self.assertTrue({'#' + name for name in limits} <= targets)
+        guides = set()
+        for target in targets:
+            if target.startswith('#'):
+                self.assertIn(target[1:], limits)
+                continue
+            prefix = 'https://github.com/j3w1/os/blob/main/'
+            self.assertTrue(target.startswith(prefix), target)
+            path, _, anchor = target[len(prefix):].partition('#')
+            self.assertTrue((ROOT / path).is_file(), target)
+            if anchor:
+                headings = re.findall(r'^#+ (.+)$', (ROOT / path).read_text(), re.M)
+                self.assertIn(anchor, [h.lower().replace(' ', '-') for h in headings])
+            guides.add(target[len(prefix):])
+        self.assertEqual(guides, {'docs/build/REBUILD.md', 'docs/run/MAINTAIN.md#install-a-release-on-dev',
+                                  'docs/run/MAINTAIN.md#roll-back', 'docs/reference/COMMANDS.md',
+                                  'settings.example.toml'})
+        terms = {el.get('data-name') for el in pages.iter('dt') if 'data-name' in el.attrib}
+        sources = json.loads((site / 'sources.json').read_text())
+        self.assertLessEqual(set(sources.pop('owner_reasons')), terms)
+        self.assertEqual(set(sources), set(limits))
+        self.assertLessEqual(terms, sources['parts'].keys())
+        for name, facts in sources.items():
+            self.assertTrue(facts, name)
+            for fact, paths in facts.items():
+                self.assertTrue(paths, fact)
+                for path in paths:
+                    self.assertTrue((ROOT / path).is_file(), path)
+        stations = by_name['start'].findall(".//ol[@class='draw stations']/li/a")
+        self.assertEqual([(''.join(a.find('b').itertext()), a.get('href'), a.get('data-term')) for a in stations],
+                         [('Ask', '#fix', None), ('Build', '#fix', 'Coordinator'),
+                          ('Check', '#fix', 'Reviewer'), ('Go live', '#server', None)])
+        decision = by_name['start'].find('header/p/a')
+        self.assertEqual((decision.text, decision.get('href'), decision.get('data-term')),
+                         ('the big decisions', '#turn', 'When they stop and ask you'))
+        for link in pages.findall('.//a[@data-term]'):
+            term = link.get('data-term')
+            if link in stations:
+                destination, tag = 'fix', 'li'
+            elif link is decision:
+                destination, tag = 'turn', 'h2'
+            else:
+                destination, tag = 'parts', 'dt'
+            self.assertEqual(link.get('href'), '#' + destination)
+            matches = [el for el in by_name[destination].iter(tag) if el.get('data-name') == term]
+            self.assertEqual(len(matches), 1, term)
+            self.assertEqual(matches[0].get('tabindex'), '-1')
+            if destination == 'parts':
+                self.assertEqual(link.text, term)
 
     @staticmethod
     def resolves(path, target, installed_sources):

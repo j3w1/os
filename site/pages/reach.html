@@ -1,0 +1,47 @@
+<header class="docs-page-head">
+<ol class="road" role="list" aria-label="Road">
+<li>{{ask}}<span>Ask</span></li>
+<li>{{build}}<span>Build</span></li>
+<li class="on" aria-current="step">{{check}}<span>Check</span></li>
+<li>{{live}}<span>Go live</span></li></ol>
+<p class="road-here">you are here · <b>Check</b></p>
+<h1 tabindex="-1">What can reach what?</h1>
+<p class="docs-lead">Two addresses can look alike and let in very different people.</p>
+<div class="docs-contents-menu"><button class="contents" aria-haspopup="dialog">{{contents}} Contents</button></div>
+</header>
+
+<article class="docs-prose j3-prose">
+<div class="draw doors" data-j3-cmp="Drawing">
+<section>
+<h3>Look at your own work</h3>
+<ol>
+<li>{{phone-18}}
+<div>Your own phone</div></li>
+<li>{{net-18}}
+<div>Your private network, Tailscale</div></li>
+<li>{{lock-18}}
+<div>j3w1<span class="os-slash">/</span><span class="os-name">os</span> checks: your account, your device</div></li>
+<li class="entry"><svg aria-hidden="true" class="ink door" width="160" height="98" viewBox="0 0 160 98" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 81H154M48 81V8H108V81M54 81V14H102V81M54 81H102M34 92H86M94 92H115M19 87H39M123 87H146M58 18H98V77H58ZM90 49H94V52H90ZM68 44H85V57H68ZM71 44V39A5.5 5.5 0 0 1 82 39V44M76.5 48V53"/></svg>
+<div><b>Workboard</b> · only you</div></li></ol></section>
+<section>
+<h3>Show a preview to someone</h3>
+<ol>
+<li>{{file-18}}
+<div>A preview file that was reviewed</div></li>
+<li>{{terminal-18}}
+<div>
+<div class="j3-code j3-code--wrapped" data-j3-cmp="J3Code"><pre><code><span class="j3-code-line">omctl preview plan FILE</span></code></pre></div>checks the file and changes nothing</div></li>
+<li class="warn">
+<aside class="j3-prose j3-callout j3-callout--warning" data-j3-cmp="J3Callout" data-kind="warning"><strong class="j3-callout-title" tabindex="-1" data-section="">{{alert}} The next step makes it public.</strong>
+<p>No password. It ends by itself, after 1 hour to 7 days. It needs a gateway, a second machine.</p></aside></li>
+<li>{{terminal-18}}
+<div>
+<div class="j3-code j3-code--wrapped" data-j3-cmp="J3Code"><pre><code><span class="j3-code-line">omctl preview apply FILE</span></code></pre></div></div></li>
+<li class="entry"><svg aria-hidden="true" class="ink door" width="160" height="98" viewBox="0 0 160 98" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 81H154M48 81V8H108V81M54 81V14H102V81M54 81H102M34 92H86M94 92H115M19 87H39M123 87H146M102 14L138 3V94L102 81ZM128 48H131V51H128ZM58 48H95M89 42L95 48L89 54M58 39H74L88 25M79 25H88V34M58 57H74L88 71M79 71H88V62"/></svg>
+<div><b>The address</b> · anyone who has it</div></li></ol></section></div>
+<p>Use invented data in a preview. A stranger may see it.</p>
+<h2 tabindex="-1">What the agents can reach</h2>
+<p>Agents in <a href="#parts" data-term="Orca">Orca</a> work with your rights. They can change anything on this server, even the safety settings. Rules and records guide them; they are not a wall. So give the server nothing that must never be touched.</p>
+<p>A worker you start with <code>omctl agents run apply PROJECT TOOL</code> is different: it can write only to one project and a few approved tool folders, and cannot become administrator.</p>
+<h2 tabindex="-1">And your passwords?</h2>
+<p>The <a href="#parts" data-term="Password Manager">Password Manager</a> keeps them on the server. Agents can read, use and change them, and one they read can stay in their session history. j3w1<span class="os-slash">/</span><span class="os-name">os</span> keeps one thing for you: which saved password is an account's main one. You confirm that.</p></article>
