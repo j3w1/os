@@ -418,14 +418,16 @@ def mark_backed_up(repo, commit):
              'backup.json is unchanged.')
         return
     st = store()
-    current = live_facts(st)
     # A verified retry belongs in the audit even when only a newer snapshot can update the count.
     try:
-        if facts.get('store_sha256') and current.get('store_sha256') == facts['store_sha256']:
-            write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'), repo=repo)
-        else:
-            echo('The verified snapshot differs from the live store. Keeping the current backup count.')
-    except (OSError, Refused) as e:
+        # A restore can replace the bytes without changing the store id or generation.
+        with st.locked():
+            current = live_facts(st)
+            if facts.get('store_sha256') and current.get('store_sha256') == facts['store_sha256']:
+                write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'), repo=repo)
+            else:
+                echo('The verified snapshot differs from the live store. Keeping the current backup count.')
+    except (OSError, Refused, s.Coded) as e:
         raise ValueError(BRANCH + ' holds ' + commit[:12] + ' and it was read back, but ' + str(st.folder / pms.BACKUP)
                          + ' could not be written (' + type(e).__name__ + '), so status does not count it yet. Run '
                          + COMMAND + ' apply again: it reads the commit back and writes it.') from None
@@ -1176,6 +1178,7 @@ def place_live(unpacked, shown, repo) -> int:
                     + '); nothing was restored. Run the import again.')
             if live_problem(now):
                 raise Refused('The live store cannot be replaced now: ' + live_problem(now) + '. Nothing was restored.')
+            facts = published(repo, m)
             folder = store_folder(st, create=True)
             previous = read_live_raw(st)
             if previous is not None:
@@ -1194,6 +1197,14 @@ def place_live(unpacked, shown, repo) -> int:
                                  'previous store was put back' + (' and is also kept in ' + str(rollback)
                                                                   if rollback else '') + '.') from None
             previous = None
+            try:
+                write_backed_up(st, m['store_id'], m['generation'], facts.get('commit'), facts.get('sha256'), repo=repo)
+            except (OSError, Refused) as e:
+                # Clear the old receipt before another writer can install a new one.
+                with contextlib.suppress(OSError):
+                    os.unlink(st.folder / pms.BACKUP)
+                echo('! ' + str(st.folder / pms.BACKUP) + ' could not be written (' + type(e).__name__
+                     + '): status counts this store as never backed up until the next ' + COMMAND + ' apply.')
     except s.Coded as e:
         raise Refused('The broker\'s write lock or state folder refused the restore (' + e.code + '); nothing was '
                       'restored.') from None
@@ -1204,15 +1215,6 @@ def place_live(unpacked, shown, repo) -> int:
             record({'kind': 'restore', 'result': 'failed', 'reason': type(e).__name__,
                     'rollback': str(rollback) if rollback else None})
         raise
-    facts = published(repo, m)
-    try:
-        write_backed_up(st, m['store_id'], m['generation'], facts.get('commit'), facts.get('sha256'), repo=repo)
-    except (OSError, Refused) as e:
-        # Never a stale count: without backup.json the store reads as never backed up until the next backup.
-        with contextlib.suppress(OSError):
-            os.unlink(st.folder / pms.BACKUP)
-        echo('! ' + str(st.folder / pms.BACKUP) + ' could not be written (' + type(e).__name__ + '): status counts '
-             'this store as never backed up until the next ' + COMMAND + ' apply.')
     for partition in pms.PARTITIONS:
         st.audit({'at': utc(), 'principal': None, 'mode': 'backup', 'op': 'pm.backup', 'action': 'restore',
                   'partition': partition, 'outcome': 'ok'}, stream='changes')

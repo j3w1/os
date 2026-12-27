@@ -10,6 +10,34 @@ from unittest.mock import patch
 import test_browser_ui_layout as layout
 
 
+@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+class BackupStatusTests(unittest.TestCase):
+    def test_restore_count_and_warning_until_verified_backup(self):
+        scenario = """
+import { $, click, done, sleep, text } from './dom.mjs';
+const warning = 'Changes counted from restore. No verified backup at this destination.';
+let backup = { pending_changes: 0, backup_warning: warning };
+globalThis.__answer = async (call) => call.path === '/api/pm/tree'
+  ? { ok: true, tree: { ...TREE, backup } } : { ok: true };
+await import('./static/ce-passwords.js'); await sleep(30);
+const restored = text($('notices'));
+backup = { pending_changes: 1, backup_warning: warning };
+await click($('refresh'));
+const changed = text($('notices'));
+backup = { pending_changes: 0 };
+await click($('refresh'));
+done({ restored, changed, verified: text($('notices')), warning });
+"""
+        with patch.dict(layout.SCENARIOS, {'restore-count': scenario}):
+            out = layout.PageScriptTests.run_page(self, 'restore-count')
+        self.assertIn('0 changes', out['restored'])
+        self.assertIn('1 change', out['changed'])
+        self.assertIn(out['warning'], out['restored'])
+        self.assertIn(out['warning'], out['changed'])
+        self.assertIn('Local store', out['verified'])
+        self.assertNotIn(out['warning'], out['verified'])
+
+
 LEGACY_PROPOSALS = """
 import { $, calls, click, done, sleep, text } from './dom.mjs';
 const intervals = [];
