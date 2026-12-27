@@ -438,6 +438,11 @@ def is_installer_file(path: str) -> bool:
     return False
 
 
+def pr_recovery_required(paths: set[str] | None) -> bool:
+    """Only skip recovery for a known, nonempty diff outside the installer list."""
+    return not paths or any(is_installer_file(path) for path in paths)
+
+
 def detect_installer_changes(
     *,
     prev_tag: str,

@@ -739,26 +739,15 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
     def test_pr_selects_recovery_on_installer_changes_and_unreadable_diff(self):
         plan = self._load_workflow('pr.yml')['jobs']['plan']
         script = next(s['run'] for s in plan['steps'] if s.get('id') == 'select')
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = pathlib.Path(tmp)
-            _git(repo, 'init', '-q')
-            for directory in ('tools', 'kit'):
-                (repo / directory).symlink_to(ROOT / directory)
-            _git(repo, 'commit', '--allow-empty', '-qm', 'base')
-            output = repo / 'output'
-            for path, base, expected in [('README.md', 'HEAD^', 'false'),
-                                         ('settings.example.toml', 'HEAD^', 'true'),
-                                         ('.github/workflows/pr.yml', 'HEAD^', 'true'),
-                                         ('other.md', SHA_B, 'true')]:
-                with self.subTest(path=path):
-                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
-                    (repo / path).touch()
-                    _git(repo, 'add', path)
-                    _git(repo, 'commit', '-qm', 'change')
-                    output.write_text('')
-                    subprocess.run(['bash', '-e', '-c', script], cwd=repo, check=True,
-                                   env=dict(os.environ, BASE=base, GITHUB_OUTPUT=str(output)))
-                    self.assertIn('recovery=' + expected, output.read_text().splitlines())
+        self.assertIn("['pr_recovery_required'](paths)", script)
+        self.assertEqual(plan['outputs']['recovery'], '${{ steps.select.outputs.recovery }}')
+        self.assertFalse(build_release.pr_recovery_required({'README.md'}))
+        self.assertTrue(build_release.pr_recovery_required(None))
+        self.assertTrue(build_release.pr_recovery_required(set()))
+        for path in ('install.sh', 'settings.example.toml', 'kit/lib/ce_settings.py',
+                     'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
+            with self.subTest(path=path):
+                self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
 
     def test_pr_gate_requires_the_selected_trial_and_existing_checks(self):
         jobs = self._load_workflow('pr.yml')['jobs']

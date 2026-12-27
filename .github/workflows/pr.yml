@@ -40,9 +40,8 @@ jobs:
           result = subprocess.run(
               ['git', 'diff', '--no-renames', '--name-only', '-z', os.environ['BASE'], 'HEAD'],
               capture_output=True)
-          paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else set()
-          is_installer_file = runpy.run_path('tools/build-release.py')['is_installer_file']
-          recovery = not paths or any(map(is_installer_file, paths))
+          paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else None
+          recovery = runpy.run_path('tools/build-release.py')['pr_recovery_required'](paths)
           modules = []
           if paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in paths):
               plan = release_focus_plan(pathlib.Path('.'), paths, narrow=True)
