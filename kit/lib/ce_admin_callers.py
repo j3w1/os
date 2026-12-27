@@ -694,6 +694,63 @@ def _source(admin, row, cap):
     raise Refused('WorkRecords handover sources were retired in R3.')
 
 
+_OP_SHOW_LIST_ROOTS = ('work_result', 'role_result', 'maintenance', 'pod', 'quota_result')
+
+
+def _reply_bytes(result) -> int:
+    return len((json.dumps({'ok': True, 'result': result}) + '\n').encode())
+
+
+def _iter_result_lists(value, prefix):
+    if isinstance(value, list):
+        yield prefix, value
+        for i, item in enumerate(value):
+            yield from _iter_result_lists(item, f'{prefix}[{i}]')
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _iter_result_lists(v, f'{prefix}.{k}')
+
+
+def _fit_operation_reply(reply: dict, op_id: str, *, limit: int | None = None) -> dict:
+    """Shorten only lists inside payload sub-fields when an operation.show reply exceeds the peer limit.
+
+    Never alters top-level state, error, message, or next_step; records omitted counts and how to read the full record."""
+    import ce_admin
+    budget = ce_admin.REPLY_LIMIT if limit is None else int(limit)
+    if _reply_bytes(reply) <= budget:
+        return reply
+    out = copy.deepcopy(reply)
+    shortened: dict[str, tuple[int, int]] = {}
+    for _ in range(64):
+        if _reply_bytes(out) <= budget:
+            break
+        candidates = []
+        for root in _OP_SHOW_LIST_ROOTS:
+            if root in out:
+                for path, lst in _iter_result_lists(out[root], root):
+                    if lst:
+                        candidates.append((len(json.dumps(lst).encode()), path, lst))
+        if not candidates:
+            break
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _, path, lst = candidates[0]
+        orig_len = shortened[path][0] if path in shortened else len(lst)
+        del lst[len(lst) // 2:]
+        shortened[path] = (orig_len, orig_len - len(lst))
+        total_omitted = sum(omitted for _, omitted in shortened.values())
+        out['truncated'] = True
+        out['omitted_items'] = total_omitted
+        out['truncated_lists'] = [
+            {'path': p, 'kept': orig - omitted, 'omitted': omitted, 'total': orig}
+            for p, (orig, omitted) in sorted(shortened.items())
+        ]
+        out['full_record_hint'] = (
+            f'Shortened {total_omitted} list item(s) to fit the reply limit; '
+            f'read the full record on the host with: sudo omctl host admin show {op_id} --json'
+        )
+    return out
+
+
 def _read(admin, op):
     """Historical result-only view: never re-enter a family front or replay a native effect."""
     reply = admin.duplicate(op)
@@ -1150,7 +1207,7 @@ def operation_internal(admin, req, who, peer=None, *, flow=None):
         if ((old.get('verified_caller') or {}).get('caller') != binding and not card_proposer(admin, old, binding)
                 and not switch_successor(admin, old, binding)):
             raise Refused('That operation belongs to another exact caller; no result was returned.')
-        return {'ok': True, 'result': _read(admin, old)}
+        return {'ok': True, 'result': _fit_operation_reply(_read(admin, old), old['id'])}
     admin.refresh_policy()
     with st.refusal_field('capability'):
         if not isinstance(req['capability'], str):
