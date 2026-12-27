@@ -158,7 +158,7 @@ a473bc2b64185fc8692a36fd1af4c490c0c968e1cc47313fe57cdf4ade6b19fe  kit/browser/ui
 3210c9f128dad59875fa06faebd7d5099f52401f9e07e783ecced1d61b1ede38  kit/browser/ui/static/ce-browser.css
 76cdcd0ae22e42d302c21bdaf1ba4c3a7c7c0cd772c7dfb0c3e1a0e6ea2f5699  kit/browser/ui/static/ce-browser.js
 569a1f66859e89cc10ae91128959f7892616fd061f8dd939eb311736b6c6f30a  kit/browser/ui/static/ce-dashboard.css
-487b7710ecec22a075603f72b95697826beae03aed0fc94651dd8679cdbd8d9b  kit/browser/ui/static/ce-dashboard.js
+166e937eb2ae7a4ff7273de316c72ee7014b032969a1ef02e2bd1b8411c8c8dc  kit/browser/ui/static/ce-dashboard.js
 bc14a412e4439f545b6c03e6ff933e78ede7647c14c8f79799b40bd9fecd2dda  kit/browser/ui/static/ce-files.js
 0a2e9258f0c48a3d1fdf0cc4ff6fa5e0cd186087cc1917dfd540181cf5e92efd  kit/browser/ui/static/ce-font.css
 24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346  kit/browser/ui/static/ce-icons.svg
@@ -836,7 +836,7 @@ fe58221f84eed527731e1dbbb7ac6ca65adea2a471c0ad92e0eaf2a564c2dacc  tests/ui/align
 d0ae007829f198ed8aa59e8ce06b0cfc9eb098db7fe002d5a47e332c4f2ad615  tests/ui/align-check.mjs
 987d5083eddef98980387b0a402411de7f21bfb7bbe974925970c5aa9ca3de31  tests/ui/board-fixture.mjs
 d4f0cc8308ff48278942d4e518b4d57d5d46d036daeca052742509aab037fa35  tests/ui/compact-layout.mjs
-8f94889d8de72bc6b0e96ae27e6a56af7c1238ea6f52251540e4dbd046d5eb68  tests/ui/dashboard.mjs
+89e26ec2046425640bc336f94720aa7a9788cadd673ccfaad14c7bab9933934d  tests/ui/dashboard.mjs
 7bad85dc9fc984c039bdf38293c27a47822373327a899842c2ab39459e89e894  tests/ui/escape-calls.json
 98069ea20551d30d30a5b0a10eba42735eb08fd13a82edf644470018e41bc706  tests/ui/escape-check-v3.2.14.mjs
 f374f6f83500f511c5393429e91c1779d19ff2e1af2bab7130b1b8a547dad21e  tests/ui/escape-check.mjs
