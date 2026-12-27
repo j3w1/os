@@ -211,6 +211,15 @@ jobs:
             --archive "$RUNNER_TEMP/prev/os-${PREV_VERSION}.tar.gz" \
             --expected-version "$PREV_VERSION" \
             --expected-commit "$PREV_SHA"
+      - &prepare-runner
+        name: Require a swap-free runner for recovery
+        run: |
+          set -euo pipefail
+          sudo swapoff -a || { echo "::error::Could not disable runner swap"; exit 1; }
+          if ! awk '{print} NR == 1 && $1 == "Filename" {header=1} END {exit !(header && NR == 1)}' /proc/swaps; then
+            echo "::error::Recovery requires a readable /proc/swaps with only the header"
+            exit 1
+          fi
       - name: Run Update in a container (previous release to new release + negative control)
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
@@ -257,6 +266,7 @@ jobs:
             echo "::error::Archive digest mismatch: expected ${EXPECTED_SHA256}, got ${actual}."
             exit 1
           fi
+      - *prepare-runner
       - name: Run Recovery install in a container (fresh recovery install + negative control)
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
