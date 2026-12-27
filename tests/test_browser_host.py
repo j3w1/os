@@ -229,15 +229,16 @@ class TemplateTests(unittest.TestCase):
                 self.assertEqual(hard, expected_hard)
                 self.assertLess(high, hard)
 
-    def test_the_slice_rule_is_an_eighth_of_visible_memory_between_4_and_16_gib(self):
-        self.assertEqual(B.memory_budget(62.8), (6, 7))
-        self.assertEqual(B.memory_budget(78.0), (8, 9))
+    def test_the_main_slice_rule_is_15_percent_of_visible_memory_between_4_and_16_gib(self):
+        self.assertEqual(B.memory_budget(62.8), (8, 9))
+        self.assertEqual(B.memory_budget(78.0), (10, 11))
         self.assertEqual(B.memory_budget(8.0), (3, 4))
         self.assertEqual(B.memory_budget(500.0), (15, 16))
         text = B.documents(TEMPLATES, 62.8)['/etc/systemd/system/ce-browser.slice']
-        for line in ('MemoryAccounting=yes', 'TasksAccounting=yes', 'MemoryHigh=6G', 'MemoryMax=7G'):
+        for line in ('MemoryAccounting=yes', 'TasksAccounting=yes', 'MemoryHigh=8G', 'MemoryMax=9G'):
             self.assertIn(line, text)
-        self.assertIn('62.8 GiB visible: 6G and 7G', text, 'the rule is written where the slice is')
+        self.assertIn('15% of visible memory for the main browser and one eighth for other instances',
+                      text, 'the rule is written where the slice is')
 
     def test_every_unit_runs_as_the_owner_in_the_browser_slice_without_new_privileges(self):
         refusals = ' '.join(str(c) for c in sorted(L.REFUSALS))
