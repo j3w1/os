@@ -74,8 +74,9 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
             if bucket == 'rows' and row is not None:
                 watch['rows'][key] = row
                 queued.append((key, row))
-            if mark is not None:
-                watch['seen'][mark] = NOW
+            mark_names = [mark] if isinstance(mark, str) else list(mark or ())
+            for name in mark_names:
+                watch['seen'][name] = NOW
 
         with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': True, 'rows': role_rows}), \
              patch.object(self.monitor, '_director_mail_runs', return_value=(director_run, director_run)):
