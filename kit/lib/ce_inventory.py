@@ -478,7 +478,6 @@ NONINSTALLED_PATHS = (
     'tests/test_browser_facade.py',
     'tests/test_browser_host.py',
     'tests/test_browser_instances.py',
-    'tests/test_browser_internal_page.py',
     'tests/test_browser_launch.py',
     'tests/test_browser_login.py',
     'tests/test_browser_mcp_adapter.py',

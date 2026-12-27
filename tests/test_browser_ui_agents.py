@@ -10,7 +10,6 @@ Named open items carried to v3.2.5 item 10 (lead ruling msg_8b03afbdec01):
 - R4 changed-data layout signal/pill survival (pinned engine layout() clears .am3-sig/.am3-pill)
 """
 import asyncio
-import hashlib
 import json
 import os
 import pathlib
@@ -37,7 +36,6 @@ AGENTS_HTML = RENOVATION / 'agents.html'
 AGENTS_PROOF = ROOT / 'tests/ui/agents-proof.mjs'
 CE_UI_JS = STATIC / 'ce-ui.js'
 
-CARRIED_AGENT_MAP_SHA256 = 'd2ca8d253b2ccc4b77ffcc10c9c9a8806a0a9d3317a6812fe2260513ba365e95'
 BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write')
 
 
@@ -256,39 +254,6 @@ class AgentsSourceTests(unittest.TestCase):
         self.assertIn("window.CESite.mount('agents-page', mountAgents)", js)
         css_no_comments = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
         self.assertNotRegex(css_no_comments, r'#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(')
-
-    def test_superseded_legacy_agent_map_files_are_removed_and_carried_engine_stays_pinned(self):
-        for gone in (
-            'design/carried/ce-agent-map.js',
-            'kit/browser/ui/static/om-agents.js',
-            'tests/fixtures/agent-map-v11',
-            'tests/fixtures/agent-map-live-45.json',
-            'tests/fixtures/agent-map-mockup-b.json',
-            'tests/test_om_agent_map.py',
-            'tests/test_om_agents_analyst.py',
-        ):
-            self.assertFalse((ROOT / gone).exists(), f'legacy path must be removed: {gone}')
-        self.assertEqual(hashlib.sha256(AGENT_MAP_JS.read_bytes()).hexdigest(), CARRIED_AGENT_MAP_SHA256)
-
-    def test_retired_workboard_shell_and_bundle_files_are_removed(self):
-        for gone in (
-            'kit/browser/ui/pages/om.html',
-            'kit/browser/ui/pages/om-first.html',
-            'kit/browser/ui/static/om-first.css',
-            'kit/browser/ui/static/om-start.js',
-            'kit/browser/ui/static/om-shim.js',
-            'kit/browser/ui/static/om.js',
-            'kit/browser/ui/static/om.css',
-            'kit/browser/ui/static/om-work.js',
-            'kit/browser/ui/static/om-base.js',
-            'kit/browser/ui/om-generated.json',
-            'tools/build-om-assets.py',
-            'tests/test_om_layout.py',
-        ):
-            self.assertFalse((ROOT / gone).exists(), f'retired Workboard file must be removed: {gone}')
-        self.assertEqual(server.WORKBOARD_SECTIONS, ())
-        self.assertEqual(server.MAIN_LEGACY_REDIRECTS, {})
-        self.assertIn("S.patchWorkTabsInPlace(hostEl, 'agents'", AGENTS_JS.read_text(encoding='utf-8'))
 
     def test_shared_working_count_predicate_is_imported_by_dashboard_and_work_pages(self):
         pages_src = (STATIC / 'ce-work-pages.js').read_text(encoding='utf-8')

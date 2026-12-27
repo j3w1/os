@@ -536,7 +536,7 @@ class PhonePresenceTests(Base):
                 self.assertEqual(phone.control.mode, 'agents', 'Explicit Browser Resume still delegates to the dev phone.')
 
 
-class PresenceSocketTests(U.Harness):
+class PresenceSocketCase(U.Harness):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.control = Control(self.tmp / 'presence.json')
@@ -549,6 +549,8 @@ class PresenceSocketTests(U.Harness):
             return {'epoch': self.control.epoch, 'owner_has_control': self.control.owner_input()}
         self.facade.viewer_open, self.facade.viewer_close, self.facade.viewer_report = opened, closed, report
 
+
+class PresenceSocketTests(PresenceSocketCase):
     async def test_presence_has_the_existing_login_cookie_origin_and_node_boundary(self):
         cookie, _ = await self.session()
         for kwargs in ({'cookie': ''}, {'cookie': cookie, 'origin': 'https://elsewhere.test'},

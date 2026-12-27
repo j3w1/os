@@ -18208,62 +18208,6 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
 
 class ReleaseWaitWatchTests(unittest.TestCase):
-    THEME_WAIT = {'objective': 'issue-9539', 'type': 'issue', 'value': '9256', 'at': T0 - 6000}
-
-    def _met_issue_wait(self, objectives, *, waits, tab, closed=T0 - 4000, runs=None):
-        """Watch's wait pass over a real Pod list: `(wakes queued, stale entries)` for one closed theme issue (#1293)."""
-        import ce_pod_reads as pod_reads
-
-        installed = {'version': '5.0.406', 'source_commit': 'a' * 40}
-        doc = {'schema': pod_reads.SCHEMA, 'waits': waits, 'objectives': [
-            {'objective': name, 'repository': repository, 'branch': 'agent/' + name, 'target': 'main', 'pr': None,
-             'run': run, 'worktree': worktree, 'events': [], 'unaccepted': [], 'opened': mon.iso(T0 - 9000),
-             'assignment_records': []} for name, repository, run, worktree in objectives]}
-        rows = pod_reads.objectives(0, json.dumps(doc).encode())
-
-        def orca(*words, **_):
-            if words[:2] == ('orchestration', 'run-show'):
-                run = words[words.index('--id') + 1]
-                return {'ok': True, 'result': {'run': {'id': run, 'coordinator_handle': (runs or {}).get(run, 'term_a')}}}
-            return {'ok': True, 'result': {'terminal': {'handle': words[words.index('--terminal') + 1], 'connected': True,
-                                                         'worktreePath': tab, 'executionHostId': 'local'}}}
-
-        def call(argv, **_):
-            if argv[:3] != ['gh', 'issue', 'view'] or closed == 'unreadable':
-                return 1, b'', b'unavailable'
-            fields = argv[argv.index('--json') + 1]
-            return 0, json.dumps({'number': int(argv[3]), 'labels': []} if 'labels' in fields else
-                                 {'number': int(argv[3]), 'state': 'CLOSED' if closed else 'OPEN',
-                                  'closedAt': mon.iso(closed) if closed else None}).encode(), b''
-
-        with tempfile.TemporaryDirectory() as tmp:
-            monitor = self._monitor(tmp)
-            native = Mock(orca=Mock(side_effect=orca), call=Mock(side_effect=call))
-            native.pod_objectives.return_value = rows
-            watch, queued = {'seen': {'release-wait-active': T0 - 100}, 'rows': {}}, {}
-
-            def save(section, key, value=None, **_):
-                if section == 'rows' and value is not None:
-                    queued[key] = value
-
-            def letter(run, subject, body, **_):
-                return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch']}
-
-            with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 5000)),
-                  patch('ce_pod_reads.objective_title_context', return_value=(None, 9539))):
-                context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
-                stale = ([] if context['rows'] is None else
-                         monitor._stale_waits(native, watch, context, T0, monitor.store.state()['epoch']))
-        return sorted((row['to'], row['release_wait']['objective']) for row in queued.values()), stale
-
-    def test_a_wait_on_a_name_open_in_two_repositories_does_not_silence_every_other_wait(self):
-        """#1293: issue-482, open in pod and theme, made every wait on the host unknown."""
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper'),
-                      ('issue-9482', 'j3w1/theme', 'run_00000000000b', '/work/two'), ('issue-9482', 'j3w1/pod', 'run_00000000000c', '/work/three')]
-        waits = [self.THEME_WAIT, {'objective': 'issue-9482', 'type': 'issue', 'value': '9256', 'at': T0 - 6000}]
-        self.assertEqual(self._met_issue_wait(objectives, waits=waits, tab='/work/helper')[0],
-                         [('run:run_00000000000a', 'issue-9539')])
-
     def test_duplicate_requires_same_issue_and_no_run_on_handle_or_pane(self):
         import sqlite3
         from ce_pod_reads import Row

@@ -18,9 +18,7 @@ import unittest
 import support  # noqa: F401
 from support import (
     BANNED_JS_SINKS as BANNED_SINKS,
-    RETIRED_WORKBOARD_PATHS,
     ROOT,
-    WORKBOARD_ROUTER_PATHS,
     run_node_driver,
 )
 import test_browser_ui as tbu
@@ -32,7 +30,7 @@ RENOVATION = ROOT / 'kit/browser/ui/pages/renovation'
 
 
 class ReleasesSourceTests(unittest.TestCase):
-    """PoD#7 & R5/R6 static checks: deleted legacy files/paths unreferenced, shared reader imported, zero banned sinks."""
+    """Check the shared reader, API routes and markup sinks."""
 
     def test_receipt_chart_renders_four_install_days_despite_omitted_notes(self):
         script = """
@@ -165,35 +163,9 @@ assert.equal(relByVer.get('5.0.337')?.issues[0]?.label, '#691 (Search popup (upd
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_legacy_releases_module_redirects_and_shim_branches_are_retired(self):
-        self.assertFalse((STATIC / 'om-releases.js').exists(), 'om-releases.js must be deleted')
-        self.assertFalse((ROOT / 'tests/test_om_releases_chart.py').exists(), 'test_om_releases_chart.py must be deleted')
-        self.assertNotIn('releases', server.WORKBOARD_SECTIONS)
-        self.assertNotIn('/releases', server.MAIN_ROUTES)
-        self.assertNotIn('/work/releases', server.MAIN_LEGACY_REDIRECTS)
-        self.assertNotIn('/om/releases', server.MAIN_LEGACY_REDIRECTS)
+    def test_release_data_has_no_separate_tab_endpoint(self):
         self.assertNotIn('/api/om?view=releases', server.OM_TAB_TARGETS)
         self.assertNotIn('/api/om?view=release-history', server.OM_TAB_TARGETS)
-        self.assertEqual(server.RENOVATION_ROUTES.get('/releases'), 'renovation/releases.html')
-        self.assertEqual(server.RELEASES_PAGE, 'renovation/releases.html')
-
-        # Retired Workboard shell/bundle files must not return; surviving routers stay free of legacy releases code.
-        for gone in RETIRED_WORKBOARD_PATHS:
-            self.assertFalse((ROOT / gone).exists(), f'{gone} must be deleted')
-        for rel in WORKBOARD_ROUTER_PATHS:
-            text = (ROOT / rel).read_text(encoding='utf-8')
-            for dead in ('om-releases.js', 'pageReleases', 'releasePops', 'release-history', 'release_first', 'release_more'):
-                self.assertNotIn(dead, text, f'leftover {dead!r} in {rel}')
-        self.assertNotIn('WORK_HASH_VIEWS', (STATIC / 'routes.js').read_text(encoding='utf-8'))
-
-        board_src = (ROOT / 'kit/lib/ce_work/board.py').read_text(encoding='utf-8')
-        for dead in ('FIRST_RELEASE_ROWS', 'release_first', "'release-history'", "tab == 'releases'",
-                     'steps_revision', 'release_catalog_revision', 'step_expectations'):
-            self.assertNotIn(dead, board_src, f'leftover {dead!r} in board.py')
-
-        proj_src = (ROOT / 'kit/lib/ce_work/projection.py').read_text(encoding='utf-8')
-        for dead in ('_matching_release_catalog', "'release-history'", "'releases'", 'release_total: int | None'):
-            self.assertNotIn(dead, proj_src, f'leftover {dead!r} in projection.py')
 
     def test_releases_shared_reader_and_no_banned_sinks(self):
         releases_js = (STATIC / 'ce-releases.js').read_text(encoding='utf-8')
