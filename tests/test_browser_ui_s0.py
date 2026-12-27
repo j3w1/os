@@ -311,6 +311,18 @@ class RouteTests(tbu.Harness):
                 self.assertEqual(status, 200)
         self.assertTrue({'/', '/browser', '/phone'} <= (set(server.MAIN_ROUTES) | set(server.RENOVATION_ROUTES)))
 
+class WorkboardTimeoutTests(unittest.TestCase):
+    def test_workboard_timeout_reports_both_output_streams_and_last_step(self):
+        timeout = subprocess.TimeoutExpired(
+            'node', 180, output=b'fixture stdout\n', stderr=b'fixture stderr\n411x793 /previews: popup ready\n',
+        )
+        proof = ChromiumProofTests('test_workboard_tabs_match_one_snapshot_on_all_routes')
+        with patch(__name__ + '.chromium_reason', return_value=(ROOT, None)), \
+                patch('subprocess.run', side_effect=timeout):
+            with self.assertRaisesRegex(AssertionError, r'(?s)180.*fixture stdout.*fixture stderr.*411x793 /previews: popup ready'):
+                proof.test_workboard_tabs_match_one_snapshot_on_all_routes()
+
+
 @unittest.skipUnless(chromium_reason()[0] is not None, chromium_reason()[1] or '')
 class ChromiumProofTests(unittest.TestCase):
     def test_workboard_tabs_match_one_snapshot_on_all_routes(self):
