@@ -57,6 +57,296 @@ def verified_coordinator_parent(test):
     return patch.object(launch, '_ensure_coordinator_lead_parent', new=lambda *args, **kwargs: None)(test)
 
 
+class CodexFolderTrustTests(unittest.TestCase):
+    def setUp(self):
+        import ce_core as c
+        import ce_project_create as projects
+        import ce_roles_thin as roles
+
+        self.roles = roles
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = support.git_repo(self.home / 'dev/os', home=self.home)
+        self.remote = projects.remote_name('os')
+        support.git(self.root, 'remote', 'add', 'origin', 'git@github.com:' + self.remote + '.git')
+        self.task = self.home / 'worktrees/os/task-1304'
+        self.lead = self.task.parent / 'lead'
+        for folder in (self.task, self.lead):
+            support.git(self.root, 'worktree', 'add', '--detach', str(folder))
+        self.source = self.home / '.local/state/codex/config.toml'
+        self.runtime = self.home / '.config/orca/codex-runtime-home/home/config.toml'
+        for file in (self.source, self.runtime):
+            file.parent.mkdir(parents=True)
+            file.write_text('# owner settings\n')
+        self.enterContext(patch.object(c, 'HOME', self.home))
+        self.enterContext(patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())))
+        self.enterContext(patch.object(c, 'config', return_value={'repos': ['os']}))
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.runtime.parent)))
+        self.github = self.enterContext(patch.object(c, 'capture', return_value=(
+            0, json.dumps({'nameWithOwner': self.remote}))))
+        self.route = dict(agent='codex', model='gpt-6.2-sol', effort='medium')
+        self.exe = '/usr/bin/codex'
+
+    def coordinator(self):
+        with patch('pathlib.Path.cwd', return_value=self.task), opened_coordinator_tab(), \
+                patch.object(self.roles, 'agent_executable', return_value=self.exe), patch('os.execve') as execute:
+            self.assertIsNone(launch.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'medium']))
+        return execute.call_args.args[1]
+
+    def standing(self, folder, role='lead', resume=False):
+        row = dict(self.roles.placement(role, 'os'), worktree=str(folder), requested_route=self.route,
+                   effective_route=self.route)
+        if resume:
+            row['session_reuse'] = dict(mode='resumed', session='11111111-2222-3333-4444-555555555555')
+        with patch.object(self.roles, 'agent_executable', return_value=self.exe):
+            command = shlex.split(self.roles._role_launch_command(row))
+        return command[command.index(self.exe):]
+
+    @staticmethod
+    def grants(argv):
+        import tomllib
+        return [tomllib.loads(value)['projects'] for index, value in enumerate(argv)
+                if index and argv[index - 1] == '--config' and value.startswith('projects=')]
+
+    def test_launch_commands_grant_only_the_verified_folder_without_writing(self):
+        before = {file: (file.stat().st_ino, file.read_bytes()) for file in (self.source, self.runtime)}
+        for folder, argv in ((self.task, self.coordinator()), (self.lead, self.standing(self.lead)),
+                             (self.root, self.standing(self.root)), (self.lead, self.standing(self.lead, resume=True))):
+            with self.subTest(folder=folder, argv=argv):
+                self.assertEqual(self.grants(argv), [{str(folder): {'trust_level': 'trusted'}}])
+                self.assertIn('mcp_servers.ce-browser.enabled=false', argv)
+                self.assertIn('model_reasoning_effort="medium"', argv)
+        self.assertEqual(before, {file: (file.stat().st_ino, file.read_bytes()) for file in before})
+        self.assertFalse(self.grants(self.standing(self.root, 'director')))
+
+    def test_existing_refusals_in_either_home_or_checkout_block_the_override(self):
+        for file in (self.source, self.runtime):
+            for folder in (self.root, self.task):
+                raw = f"[projects.'{folder}']\ntrust_level='untrusted'\n"
+                file.write_text(raw)
+                self.assertFalse(self.grants(self.coordinator()))
+                self.assertEqual(file.read_text(), raw)
+            file.write_text('projects = [')
+            self.assertFalse(self.grants(self.coordinator()))
+            file.write_text('# restored\n')
+        self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+        self.assertFalse(self.grants(self.standing(self.lead)))
+        self.assertTrue(self.grants(self.coordinator()))
+
+    def test_foreign_or_unknown_owner_and_unregistered_repo_get_no_grant(self):
+        for answer in ((1, ''), (0, '{}'), (0, '{"nameWithOwner":"someone-else/os"}')):
+            self.github.return_value = answer
+            self.assertFalse(self.grants(self.coordinator()))
+        self.github.return_value = 0, json.dumps({'nameWithOwner': self.remote})
+        with patch('ce_core.config', return_value={'repos': []}):
+            self.assertFalse(self.grants(self.standing(self.lead)))
+        support.git(self.root, 'remote', 'set-url', 'origin', 'https://github.com/other/os.git')
+        self.assertFalse(self.grants(self.coordinator()))
+        self.assertFalse(self.grants(self.standing(self.lead)))
+
+    def test_outside_or_unlinked_folders_cannot_borrow_an_own_checkout(self):
+        for path in (self.home / 'Downloads/os', self.home / 'reference/os', self.task.parent,
+                     self.home / 'dev', self.home / '.local/share/ce-dev-analysts'):
+            path.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(self.grants(self.standing(path)))
+        link = self.task.parent / 'alias'
+        link.symlink_to(self.task)
+        self.assertFalse(self.grants(self.standing(link)))
+        (self.task / '.git').write_bytes((self.lead / '.git').read_bytes())
+        self.assertFalse(self.grants(self.coordinator()))
+
+    def test_origin_changed_during_github_lookup_does_not_grant_trust(self):
+        def new_origin(args, **kwargs):
+            self.assertEqual(args[-5:], ['repo', 'view', self.remote, '--json', 'nameWithOwner'])
+            support.git(self.root, 'remote', 'set-url', 'origin', 'https://github.com/other/os.git')
+            return 0, json.dumps({'nameWithOwner': self.remote})
+
+        self.github.side_effect = new_origin
+        self.assertFalse(self.grants(self.coordinator()))
+        self.github.assert_called_once()
+
+    def test_custom_active_codex_home_and_ambiguous_origin(self):
+        active = self.home / 'another-profile'
+        active.mkdir()
+        (active / 'config.toml').write_text(f"[projects.'{self.task}']\ntrust_level='untrusted'\n")
+        with patch.dict(os.environ, CODEX_HOME=str(active)):
+            self.assertFalse(self.grants(self.coordinator()))
+        support.git(self.root, 'config', '--add', 'remote.origin.url', 'https://github.com/other/os.git')
+        self.assertFalse(self.grants(self.coordinator()))
+
+    def test_readback_accepts_old_argv_and_only_the_exact_new_grant(self):
+        argv = self.coordinator()
+        self.assertTrue(launch.allowed_argv(argv, worktree=self.task))
+        self.assertFalse(launch.allowed_argv(argv, worktree=self.lead))
+        self.assertTrue(launch.allowed_argv(argv[:-2]))
+        lead = self.standing(self.lead, resume=True)
+        with self.assertRaises(self.roles.RoleProblem):
+            self.roles._rebind_invocation('lead', 'codex', lead)
+        for args in (lead, lead[:-2]):
+            session, _ = self.roles._rebind_invocation('lead', 'codex', args, worktree=str(self.lead))
+            self.assertEqual(session, lead[2])
+        for extra in (argv[-2:], lead[-2:] * 2, ['--config', 'projects={}']):
+            with self.assertRaises(self.roles.RoleProblem):
+                self.roles._rebind_invocation('lead', 'codex', lead[:-2] + extra, worktree=str(self.lead))
+
+    def test_recovery_proves_fresh_and_resumed_coordinator_with_exact_trust_and_mcp(self):
+        from types import SimpleNamespace
+        session = '11111111-2222-3333-4444-555555555555'
+        seat = SimpleNamespace(worktree=self.task, session=session, route=self.route, runtime='runtime')
+        pane = dict(handle='term_fresh', worktreePath=str(self.task), agentIdentity='codex',
+                    tabId='tab', leafId='leaf', incarnationId='inc', worktreeId='wt', ptyId='pty',
+                    executionHostId='local', connected=True, orphaned=False)
+        adapter = Mock()
+        adapter.orca.return_value = dict(ok=True, _meta={'runtimeId': seat.runtime}, result={
+            'terminal': dict(handle=pane['handle'], tail=['›', 'gpt-6.2-sol medium · ' + session])})
+        process = {'pid': 123, 'start_ticks': '456'}
+        fresh = self.coordinator()
+        other = self.standing(self.lead)[-2:]
+        for argv in (fresh, [fresh[0], 'resume', session, *fresh[1:]]):
+            with self.subTest(argv=argv), patch.object(launch, '_live_coordinator_session', return_value=session), \
+                    patch.object(self.roles, '_reopened_provider') as reopened:
+                def prove(args):
+                    reopened.return_value = process, args
+                    return launch._prove_coordinator_process(adapter, seat, pane, fenced=True, proc=self.home)
+                self.assertEqual(prove(argv), process)
+                self.assertEqual(prove(argv[:-2]), process)
+                for bad in (argv[:-2] + other, argv + argv[-2:], argv[:-4] + argv[-2:]):
+                    with self.assertRaises(self.roles.RoleProblem):
+                        prove(bad)
+                    self.assertFalse(launch.allowed_argv(bad, worktree=self.task))
+
+    def test_no_grant_after_refusal_saved_while_publishing_launch_receipt(self):
+        for file in (self.runtime, self.source):
+            def save(*args, **kwargs):
+                file.write_text(f"[projects.'{self.task}']\ntrust_level='untrusted'\n")
+                return self.home / 'receipt', b'{}'
+
+            with self.subTest(file=file), patch('pathlib.Path.cwd', return_value=self.task), \
+                    opened_coordinator_tab(), patch.object(launch, 'record_coordinator_launch', side_effect=save), \
+                    patch.object(self.roles, 'agent_executable', return_value=self.exe), patch('os.execve') as execute:
+                self.assertIsNone(launch.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'medium']))
+                self.assertFalse(self.grants(execute.call_args.args[1]))
+                file.write_text('# restored\n')
+
+    def test_lead_checks_refusal_after_outgoing_seat_exits(self):
+        roles = self.roles
+        place = roles.placement('lead', 'os')
+        old = dict(place, host='local', terminal='term_old', run='run_saved', boot_id='prior',
+                   requested_route=self.route, effective_route=self.route)
+        adapter = Mock()
+        adapter.orca.return_value = {}  # Stop after capturing the requested create, without a live pane.
+
+        def exit_seat(*args, **kwargs):
+            self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+            return {'kind': 'terminal_close'}
+
+        with patch.object(roles, '_retained_run', return_value=('runtime', ('term_old', 1))), \
+                patch.object(roles, '_RoleLaunch'), patch.object(roles, '_switch_exit', side_effect=exit_seat), \
+                patch.object(roles, 'agent_executable', return_value=self.exe):
+            with self.assertRaises(roles.RoleProblem) as held:
+                roles._launch_role('switch', 'lead', 'os', Mock(), adapter, old, place, self.route)
+            self.assertEqual(held.exception.code, 'role_create_unverified')
+        args = adapter.orca.call_args.args
+        self.assertEqual(args[:2], ('terminal', 'create'))
+        command = shlex.split(args[args.index('--command') + 1])
+        self.assertIn(self.exe, command)
+        self.assertFalse(self.grants(command))
+
+    def test_lead_dispatch_checks_the_final_creation_guard(self):
+        roles = self.roles
+        place = roles.placement('lead', 'os')
+        adapter = Mock()
+
+        @contextlib.contextmanager
+        def guard():
+            self.runtime.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+            yield
+
+        with patch.object(roles, 'agent_executable', return_value=self.exe):
+            draft, words = roles._role_launch_spec('start', 'lead', None, place, self.route)
+            for barrier, expected in ((None, [{str(self.lead): {'trust_level': 'trusted'}}]), (guard, [])):
+                roles._local_role_call(adapter, *words, write=True, guard=barrier, launch=draft)
+                args = adapter.orca.call_args.args
+                command = shlex.split(args[args.index('--command') + 1])
+                self.assertEqual(self.grants(command), expected)
+                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+
+
+    def test_wrapped_lead_create_reads_trust_after_each_write_check(self):
+        from types import SimpleNamespace
+        from ce_admin import Refusal
+        roles = self.roles
+        native = Mock(return_value={})
+        events = []
+
+        def last_check():
+            events.append('last')
+            self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+
+        inner = roles.writes_checked(SimpleNamespace(orca=native), last_check)
+        outer = roles.writes_checked(inner, lambda: events.append('outer'))
+        with patch.object(roles, 'agent_executable', return_value=self.exe):
+            draft, words = roles._role_launch_spec('start', 'lead', None, roles.placement('lead', 'os'), self.route)
+            roles._local_role_call(outer, *words, write=True, launch=draft)
+            self.assertEqual(events, ['outer', 'last'])
+            native.assert_called_once()
+            args = native.call_args.args
+            command = shlex.split(args[args.index('--command') + 1])
+            self.assertFalse(self.grants(command))
+            self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+            # ce_orca_resume._effect_check raises ce_admin.Refusal when boot recovery loses authority.
+            denied = roles.writes_checked(inner, Mock(side_effect=Refusal('stopped', 'Boot resume fenced.')))
+            self.github.reset_mock()
+            before = self.source.read_bytes()
+            with self.assertRaises(Refusal):
+                roles._local_role_call(denied, *words, write=True, launch=draft)
+            native.assert_called_once()
+            failed = roles.writes_checked(inner, Mock(side_effect=OSError('unavailable')))
+            self.assertEqual(roles._local_role_call(failed, *words, write=True, launch=draft), {})
+            native.assert_called_once()
+            self.github.assert_not_called()
+            self.assertEqual(self.source.read_bytes(), before)
+
+    def test_recovered_lead_shell_honors_refusal_during_last_write_check(self):
+        from types import SimpleNamespace
+        roles = self.roles
+        session = '11111111-2222-3333-4444-555555555555'
+        record = roles._role_launch_record('start', None, roles.placement('lead', 'os'), self.route,
+                                           session, 'a' * 32)
+        record.update(terminal='term_old', run='run_saved')
+        pane = dict(handle='term_old', incarnationId='inc', ptyId='pty', tabId='tab', leafId='leaf',
+                    worktreePath=str(self.lead), agentIdentity='shell')
+        shell = dict(pid=123, session=123, start_ticks='456')
+        native = Mock(return_value={})
+        adapter = SimpleNamespace(orca=native)
+        with patch.object(roles, 'settled_standing_role', return_value=True), \
+                patch.object(roles, '_bring_back_session', return_value=session), \
+                patch.object(roles, 'recovery_inventory', return_value=([], 'runtime')), \
+                patch.object(roles, '_RoleLaunch'), patch.object(roles, '_finish_role_fence'), \
+                patch('ce_orca_resume.check_no_restored_role_session'), \
+                patch.object(roles, '_fence_pane', return_value=pane), \
+                patch.object(roles, 'require_idle_shell', return_value=shell), \
+                patch.object(roles, '_is_trusted_shell', return_value=True), \
+                patch.object(roles, '_read_bounded_nul_words', return_value=['shell']), \
+                patch.object(roles, '_prove_session_absent', return_value=True), \
+                patch.object(roles, 'agent_executable', return_value=self.exe):
+            for refuse in (False, True):
+                def last_check():
+                    if refuse:
+                        self.runtime.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+
+                check = Mock(side_effect=last_check)
+                native.reset_mock()
+                roles.fence_in_place_standing_role(Mock(), adapter, record, effect_check=check, proc=self.home)
+                check.assert_called_once()
+                native.assert_called_once()
+                args = native.call_args.args
+                self.assertEqual(args[:2], ('terminal', 'send'))
+                command = shlex.split(args[args.index('--text') + 1])
+                self.assertEqual(command[0], 'exec')
+                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+                self.assertEqual(self.grants(command), [] if refuse else [{str(self.lead): {'trust_level': 'trusted'}}])
+
+
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):
         worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')

@@ -1225,6 +1225,25 @@ class PublicGuardTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     gh_args(self.gh, name.split() + ['demo/trial'])
 
+    def test_public_pr_ready_allows_only_a_number_and_supported_options(self):
+        from ce_privacy_gh import gh_args, Refused
+        self.configure()
+        with patch.dict(os.environ, self.env):
+            for command in ('pr ready 42', 'pr ready 42 --undo',
+                            'pr ready 42 --undo --repo=demo/trial', 'pr ready'):
+                with self.subTest(command=command):
+                    args = command.split()
+                    exec_env = {}
+                    self.assertEqual(gh_args(self.gh, args, exec_env), args)
+                    self.assertEqual(exec_env.get('GH_PROMPT_DISABLED'), '1')
+            for command in ('pr ready 42 --invented', 'pr ready 42 --help',
+                            'pr ready 42 --body text', 'pr ready 42 --body-file input.txt',
+                            'pr ready 42 43', 'pr ready branch',
+                            'pr ready https://github.com/demo/trial/pull/42',
+                            'pr unknown-command 42', 'pr lock 42'):
+                with self.subTest(command=command), self.assertRaises(Refused):
+                    gh_args(self.gh, command.split())
+
     def test_public_copy_and_workflow_actions_are_not_reads(self):
         from ce_privacy_gh import gh_args, Refused
         self.fake_gh('case "$*" in *repos/demo/private*) echo private;; *) echo public;; esac')

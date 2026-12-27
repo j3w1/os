@@ -32,7 +32,7 @@ import ce_context
 import ce_core as c
 import ce_projects as projects
 
-GITHUB_OWNER=c.OWNER
+GITHUB_OWNER=c.GITHUB_USER
 VISIBILITIES=('private','public')
 INITIALIZE=('readme','empty')
 PLANNED,COMPLETE,FAILED='planned','complete','failed'
@@ -92,9 +92,69 @@ def _url(repo):
 
 
 def origin_matches(url,repo):
-    """True for the HTTPS or SSH spelling of github.com/j3w1/REPO, nothing looser."""
+    """True for the configured owner's GitHub HTTPS or SSH spelling, nothing looser."""
     tail=re.escape(remote_name(repo))+r'(?:\.git)?/?\Z'
     return bool(re.match(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'+tail,url.strip()))
+
+
+def owned_project_folder(repo, folder):
+    """Prove the registered checkout and, for a task, both sides of its Git link."""
+    import pathlib
+    from ce_manage import read_regular_stable
+
+    def read(path, limit=4096):
+        return read_regular_stable(path, max_bytes=limit, require_single_link=True)[1]
+
+    def linked():
+        if not cloned(root) or root.resolve(strict=True) != root or folder.resolve(strict=True) != folder:
+            return False
+        if folder == root:
+            return True
+        if folder.parent != c.HOME/'worktrees'/repo or not c.SLUG.fullmatch(folder.name):
+            return False
+        marker = folder/'.git'
+        line = read(marker)
+        if not line or not line.startswith(b'gitdir: '):
+            return False
+        admin = pathlib.Path(os.fsdecode(line[8:].removesuffix(b'\n')))
+        return (admin.parent == root/'.git/worktrees' and admin.name not in ('.', '..')
+                and read(admin/'commondir') == b'../..\n'
+                and read(admin/'gitdir') == os.fsencode(marker) + b'\n'
+                and bool(read(admin/'HEAD')))
+
+    try:
+        if not isinstance(repo, str) or not c.REPO.fullmatch(repo):
+            return False
+        root, folder = root_of(repo), pathlib.Path(folder)
+        if not linked() or repo not in c.config()['repos']:
+            return False
+        config = root/'.git/config'
+        raw = read(config, 256 * 1024)
+        if not raw:
+            return False
+        # Parse only the captured file. No checkout commands, hooks or includes.
+        parsed = subprocess.run(['/usr/bin/git', 'config', '--file', '-', '--no-includes', '--null', '--list'],
+                                input=raw, capture_output=True, cwd=c.HOME, timeout=5,
+                                env={'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'})
+        if parsed.returncode:
+            return False
+        entries = [line.partition('\n') for line in parsed.stdout.decode().split('\0') if line]
+        if any(key.startswith(('include.', 'includeif.', 'url.')) or key in ('core.worktree', 'extensions.worktreeconfig')
+               for key, _, _ in entries):
+            return False
+        origins = [value for key, _, value in entries if key == 'remote.origin.url']
+        if len(origins) != 1 or origins[0] != origins[0].strip() or not origin_matches(origins[0], repo):
+            return False
+        # A transferred repository can still resolve at the old URL. Standing launches
+        # can be prepared by root, so use the owner's GitHub identity in either case.
+        cmd = ['env', 'GH_HOST=github.com', 'GH_PROMPT_DISABLED=1',
+               'gh', 'repo', 'view', remote_name(repo), '--json', 'nameWithOwner']
+        status, output = c.capture(c.as_owner(cmd), timeout=5, stdin=subprocess.DEVNULL)
+        remote = json.loads(output) if not status else None
+        return (isinstance(remote, dict) and remote.get('nameWithOwner') == remote_name(repo)
+                and linked() and read(config, 256 * 1024) == raw and repo in c.config()['repos'])
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+        return False
 
 
 # ---------- read-only probes ----------
@@ -513,7 +573,8 @@ def orca_sync(repo):
         return 'Orca: '+ORCA_OWED+' is owed ('+_clean(exc,lines=1,limit=160)+').'
     path=str(root_of(repo))
     if path in plan.get('added',[]):
-        return 'Orca: added '+path+'.'
+        notice = plan.get('claude_notices', {}).get(path)
+        return 'Orca: added '+path+'.'+(' '+notice if notice else '')
     return 'Orca: already lists '+path+'.' if path not in plan.get('add',[]) else 'Orca: '+ORCA_OWED+' is owed.'
 
 

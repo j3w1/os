@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   FIXTURE_CLOCK, FIXTURE_VERSION, FIXTURES_DIR, REPO_ROOT, STATIC_DIR,
   assertReleaseSeriesColours, attachPageDiagnostics, chromiumExecutable, createGuardedContext,
@@ -1814,26 +1815,36 @@ async function checkLifecycle(browser) {
       await assertDashboard(page, pageUrl);
       assert.match(await page.locator('[data-recent-answers]').textContent(), new RegExp(secretAnswer));
 
-      // Dispatch pagehide -> private answer text immediately removed from DOM
-      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+      // Suppress the dashboard's visibility-gated periodic reads during the restore.
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
       assert.doesNotMatch(await page.locator('body').textContent(), new RegExp(secretAnswer));
 
       // Hold answers on pageshow restore -> history must stay cleared until fresh admitted answers complete
-      let releaseRestoreAnswers;
-      const holdRestore = new Promise(r => { releaseRestoreAnswers = r; });
-      answersHandler = (_url, reply) => { holdRestore.then(() => reply()); };
+      const restoreAnswersHeld = Promise.withResolvers();
+      const holdRestore = Promise.withResolvers();
+      answersHandler = (_url, reply) => {
+        holdRestore.promise.then(() => reply());
+        restoreAnswersHeld.resolve();
+      };
       apiRequests.length = 0;
       // The reauthorizing notice is already present from pagehide.
       await Promise.all([
         page.waitForResponse(response => response.url() === origin + '/api/om?view=board&fresh=1'
           && response.request().method() === 'GET'),
+        Promise.race([
+          restoreAnswersHeld.promise,
+          delay(5000, undefined, { ref: false }).then(() => assert.fail('Restore answers request did not reach the fixture')),
+        ]),
         page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))),
       ]);
       await page.waitForFunction(() => document.querySelector('[data-recent-answers]')?.textContent.includes('Reauthorizing'));
       assert.doesNotMatch(await page.locator('body').textContent(), new RegExp(secretAnswer));
       assert.ok(apiRequests.includes('/api/om?view=board&fresh=1'), 'pageshow restore must request fresh=1');
       answersHandler = null;
-      releaseRestoreAnswers();
+      holdRestore.resolve();
       await page.waitForFunction(txt => document.querySelector('[data-recent-answers]')?.textContent.includes(txt), secretAnswer);
       const unexpected = diagnostics.all().filter(d => !/net::ERR_ABORTED/.test(d));
       assert.deepEqual(unexpected, []);
