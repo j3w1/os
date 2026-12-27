@@ -7547,7 +7547,8 @@ def now_page(page, now):
         build['release_history'] = history
     if isinstance(build.get('release_rows'), list):
         catalog = build['release_rows']
-        base_fields = ('product', 'version', 'date', 'publication', 'dev')
+        # Expiry needs the GitHub marker even for a published release (prerelease=False).
+        base_fields = ('product', 'version', 'date', 'publication', 'prerelease', 'dev')
         detail_fields = ('at', 'title', 'issues', 'issue_names')
         detail_row_indices = _dashboard_detail_indices(catalog, ce_only=True, limit=5)
         projected_rows = []

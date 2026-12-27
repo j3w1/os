@@ -576,11 +576,15 @@ def render_status(m, style=None) -> str:
     role = m.get('role', 'dev')
     relation = r.get('relation') or 'unknown'
     relation = 'matches the release archive (SHA256SUMS)' if relation == 'matches-release-archive' else relation
+    label = r['source_state'].lower().replace('_', ' ')
+    if 'release_lookup' in r:
+        label = {'CHECKOUT_NEWER': 'newer release available', 'CHECKOUT_OLDER': 'installed version is newer',
+                 'CHECKOUT_DIVERGED': 'release commit differs', 'UNKNOWN': 'not checked'}.get(r['source_state'], label)
     lines = ['OS UPDATE STATUS', '', 'Release',
              _row('Role', ROLE_HOSTS.get(role, role)),
              _row('GitHub release' if 'release_lookup' in r else 'Checkout',
                   str(r['checkout'] or r.get('release_lookup') or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
-             _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + r['source_state'].lower().replace('_', ' ') + ')')),
+             _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + label + ')')),
              _row('Integrity', r['integrity'].lower() + ('; ' + '; '.join(r['failures'][:3]) if r['failures'] else '')),
              _row('Record', str(r.get('installed_state') or 'unknown')
                   + (' @ ' + r['installed_commit'][:12] if r.get('installed_commit') else '')

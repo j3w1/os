@@ -209,6 +209,39 @@ class ConciergeTests(unittest.TestCase):
 
 
 class ReleaseHistoryTests(unittest.TestCase):
+    def test_expired_board_and_now_drop_current_github_release_claims(self):
+        from ce_work import board, projection
+
+        start = 1_800_000_000
+        commit = 'a' * 40
+        current = dict(state='verified', version='0.6.630', commit=commit)
+        path = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'om.json'
+        for label, publication, disposition in (('Latest', 'published', 'released'),
+                                                ('Pre-release', 'prepared', 'merged')):
+            with self.subTest(label=label):
+                row = dict(version=current['version'], date='2026-11-01', commit=commit, label=label,
+                           installed=commit, main=commit if disposition == 'released' else 'b' * 40,
+                           disposition=disposition)
+                build = {'stale': False, 'release_rows': []}
+                status._add_os_catalog(build, [row], current, None)
+                build['release_rows'] = board._release_catalog_rows(build['release_rows'], stale=False)
+                page = dict(work=[], agents=[], steps=[], releases=[], build=[build])
+                projection._atomic_publish(path, dict(schema=projection.SCHEMA, generated_at=start,
+                                                       max_age_s=60, board=page, now=board.now_page(page, start)))
+                fresh = projection.read_published(path, now=start + 60)
+                expired = projection.read_published(path, now=start + 61)
+                for view in ('board', 'now'):
+                    before = fresh[view]['build'][0]['release_rows'][0]
+                    self.assertEqual(before['publication'], publication)
+                    self.assertIn(label, before['title'])
+                    self.assertIn(disposition, before['title'])
+                    self.assertEqual(before['dev'], 'now')
+                    after = expired[view]['build'][0]['release_rows'][0]
+                    self.assertEqual(after['version'], current['version'])
+                    self.assertIsNone(after['dev'])
+                    for field in ('publication', 'prerelease', 'title', 'summary'):
+                        self.assertNotIn(field, after)
+
     def test_public_release_cache_marks_failed_reads_and_stale_snapshots(self):
         from ce_work import board, slow_inputs
 

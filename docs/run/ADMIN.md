@@ -2074,8 +2074,8 @@ During each monitor service sweep, Watch can start one eligible ready issue and 
 refused coordinator using the reserved coordinator tier, the standing lead's protected Run, and the same
 start-ready gates and lock. Starts skip issues with active reservations, open objectives, live coordinators or
 existing task worktrees. A ready issue can start once GitHub confirms that all its blockers are closed.
-An open blocker or incomplete dependency information still prevents a start. If a later step requires
-the code to be installed, record a separate `release:#N` wait for that step.
+An open blocker or incomplete dependency information still prevents a start. If a later step of
+an OS objective requires an OS issue's code to be installed, record a separate `release:#N` wait for that step.
 A coordinator may hold objectives of several worktrees: while the holder of an objective's Run is a connected local tab
 running an agent, that objective counts as active wherever the tab sits. If Orca's tab list is unreadable, the holder is
 unknown and nothing starts. Watch reads the chosen seat again right before it reserves the restart.
