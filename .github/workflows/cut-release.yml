@@ -126,8 +126,7 @@ jobs:
             --allow-noop \
             --wait-seconds 480 \
             --summary-out "$GITHUB_STEP_SUMMARY" \
-            --github-output "$GITHUB_OUTPUT" \
-            "${extra[@]}"
+            --github-output "$GITHUB_OUTPUT" "${extra[@]}"
       # GitHub signs the dispatch commit, regardless of the ref checked out by the build.
       - name: Require the selected commit to match GitHub's build proof
         id: check_provenance
