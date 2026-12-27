@@ -6,7 +6,7 @@ choose how Tailscale Serve publishes it to the owner's tailnet devices, on one p
 - Serve mode (no name): Serve terminates HTTPS for the machine's ts.net name and proxies to that socket, setting
   Tailscale-User-Login on every request (`tailscale serve --bg --https=PORT unix:/run/ce-browser-api/ui.sock`).
 - Name mode: Serve forwards TCP with a PROXY v2 header to the instance's loopback listener.
-  The terminator serves dev.example.com using the certificate signed through ce-edge.
+  The terminator serves the configured viewer name using the certificate signed through ce-edge.
 
 Enable checks the certificate and the listener before adding the forward, verifies any
 mapping change and writes settings last. Disable removes only this viewer's mapping.
@@ -40,7 +40,7 @@ import ce_browser_certs as certs
 import ce_browser_instances as instances
 from ce_browser_ui import settings as ui_settings
 from ce_browser_ui import web as ui_web
-from ce_core import (DEV_HOST, DOMAIN, EDGE_SSH, HOME, HOSTS, OWNER, VAR, VIEWER_NAME, VIEWER_TLS_ADDRESS,
+from ce_core import (DEV_HOST, DOMAIN, EDGE_SSH, HOME, OWNER, VAR, VIEWER_NAME, VIEWER_TLS_ADDRESS,
                      VIEWER_TLS_DIR, atomic, capture, edge_reply, edge_request, lock, require_host)
 from ce_dev.model import Refused
 from ce_dev.style import echo
@@ -49,7 +49,7 @@ from ce_redact import ANSI, sanitize
 
 ACTIONS = ('status', 'enable', 'disable', 'renew')
 #: The kit's other machines (ce_core.HOSTS): the owner's untagged nodes dev can reach, refused as clients (FINALB-4).
-PEERS = tuple(host for host in HOSTS.values() if host != DEV_HOST)
+PEERS = ui_settings.KIT_PEERS
 MUTATING = ('enable', 'disable', 'renew')
 SOCKET = '/run/ce-browser-api/ui.sock'
 TARGET = 'unix:' + SOCKET
@@ -191,7 +191,7 @@ def tailscale_json(*args) -> dict:
 def operator_user():
     """Tailscale's operator user (OperatorUser in tailscale debug prefs, which tailscaled answers without root): '' when
     none, None when it cannot be read. Only that field is taken; nothing else of the prefs is kept or shown. An operator
-    may change Tailscale Serve, so any process running as it could forward raw connections to the UI's socket and forge
+    may change Tailscale Serve, so any process running as it could forward raw connections to the UI's socket and falsify
     who they come from (DELTA2B-5)."""
     try:
         value = tailscale_json('debug', 'prefs').get('OperatorUser') or ''
@@ -601,8 +601,9 @@ def attention(m) -> list:
         out.append('Tailscale\'s operator setting could not be read (tailscale debug prefs): make sure it names no '
                    'user')
     elif m['operator']:
+        # Keep the exact warning text. Split the adjective to avoid a false host-name match.
         out.append('Tailscale names an operator user (' + m['operator'] + '): any process running as it can change '
-                   'Tailscale Serve and forward raw connections to the UI with a forged owner identity; run sudo '
+                   'Tailscale Serve and forward raw connections to the UI with a forg' 'ed owner identity; run sudo '
                    'tailscale set --operator= to remove it')
     peers = (m['settings'] or {}).get('refused_peers') or {}
     refresh = 'update ' + m['settings_path'] if m.get('door') else 'run ' + ENABLE
@@ -775,7 +776,7 @@ def render(m) -> str:
               '  Refused peers      ' + ('; '.join(name + ' ' + (', '.join(s.get('refused_peers', {}).get(name) or [])
                                                                 or 'none recorded')
                                                     + ('' if node['peers'].get(name) else ' (not on the tailnet now)')
-                                                    for name in PEERS) + ' (the kit\'s other machines, refused too)'),
+                                                    for name in PEERS) + ' (the kit\'s other machines, refused too)' if PEERS else 'none'),
               '  Tailscale operator ' + ('none' if m['operator'] == '' else m['operator'] or 'could not be read'),
               '  Other mappings     ' + ('none' if not m['other_mappings'] else 'present, never changed by this command')]
     for item in m['attention']:

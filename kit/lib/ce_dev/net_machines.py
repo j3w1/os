@@ -4,7 +4,7 @@ Pure logic plus probe calls, shared with status rendering.
 """
 import threading, time
 
-from ce_core import WORKSTATIONS, local_time
+from ce_core import DEV_HOST, EDGE_HOST, WORKSTATIONS, local_time
 from . import net_probes as probes
 
 UP, DEGRADED, DOWN, RECONNECTING, NOT_TESTED = 'UP', 'DEGRADED', 'DOWN', 'RECONNECTING', 'NOT_TESTED'
@@ -87,8 +87,8 @@ class Machine:
 
 def fleet():
     return {
-        'forge': Machine('forge', 'local', 'agents, builds, canaries, previews'),
-        'ce-edge': Machine('ce-edge', 'ssh', 'nginx / TLS / ingress'),
+        DEV_HOST: Machine(DEV_HOST, 'local', 'agents, builds, canaries, previews'),
+        EDGE_HOST: Machine(EDGE_HOST, 'ssh', 'nginx / TLS / ingress'),
         **{name.lower(): Machine(name.lower(), 'client', 'registered owner workstation over the tailnet')
            for name in WORKSTATIONS},
     }
@@ -102,7 +102,7 @@ def snapshot(machines, owner_context, deep=False, sudo=None):
     ts = probes.tailscale()
     peers = (ts.data or {}).get('peers', {}) if ts.level == probes.OK else {}
 
-    dev = machines['forge']
+    dev = machines[DEV_HOST]
     fresh = {'context': probes.context(sudo), 'tailscale': ts, 'doctor': probes.doctor(),
                   'projects-check': probes.projects_check(deep), 'projects': probes.projects(),
                   'tasks': probes.tasks(),
@@ -118,15 +118,15 @@ def snapshot(machines, owner_context, deep=False, sudo=None):
     # Authentication is refreshed independently. A fleet sweep reads the last
     # publication and never waits on provider calls or the auth lock.
     if dev.link.record(True):
-        events.append(('forge', dev.link.state, ''))
+        events.append((DEV_HOST, dev.link.state, ''))
 
-    edge = machines['ce-edge']
+    edge = machines[EDGE_HOST]
     if edge.link.due():
         p = probes.edge_checks()
         edge.probes['edge'] = p
         link_up = p.level != probes.FAIL or (p.data or {}).get('link') == 'up'
         if edge.link.record(link_up, p.summary, refused=p.level == probes.NA):
-            events.append(('ce-edge', edge.link.state, p.summary))
+            events.append((EDGE_HOST, edge.link.state, p.summary))
 
     for name, workstation in machines.items():
         if workstation.kind != 'client' or not workstation.link.due():
@@ -142,30 +142,30 @@ def snapshot(machines, owner_context, deep=False, sudo=None):
 def conditions(machines):
     """Flatten a snapshot into fleet conditions."""
     out = []
-    dev = machines['forge']
+    dev = machines[DEV_HOST]
     auth = dev.probes.get('auth')
     if auth is not None and auth.level in (probes.WARN, probes.FAIL) and \
             (any(probes.auth_attention(row) for row in auth.rows) if auth.rows else True):
-        out.append({'id': 'auth-unhealthy', 'machine': 'forge', 'detail': auth.summary})
+        out.append({'id': 'auth-unhealthy', 'machine': DEV_HOST, 'detail': auth.summary})
     orca = dev.probes.get('orca')
     if orca is not None and orca.data and orca.data.get('inspected'):
         active = orca.data.get('service', {}).get('ActiveState')
         errors = orca.data.get('errors', [])
         if active != 'active' and not errors:
-            out.append({'id': 'orca-inactive', 'machine': 'forge', 'detail': f'orca-serve {active}, policy clean'})
+            out.append({'id': 'orca-inactive', 'machine': DEV_HOST, 'detail': f'orca-serve {active}, policy clean'})
         if errors and active != 'active':
-            out.append({'id': 'orca-drift-stopped', 'machine': 'forge', 'detail': '; '.join(errors)[:300]})
+            out.append({'id': 'orca-drift-stopped', 'machine': DEV_HOST, 'detail': '; '.join(errors)[:300]})
         if errors and active == 'active':
-            out.append({'id': 'orca-drift-running', 'machine': 'forge', 'detail': '; '.join(errors)[:300]})
+            out.append({'id': 'orca-drift-running', 'machine': DEV_HOST, 'detail': '; '.join(errors)[:300]})
         pend = orca.data.get('pending_activation')
         if pend:
-            out.append({'id': 'orca-pending-activation', 'machine': 'forge',
+            out.append({'id': 'orca-pending-activation', 'machine': DEV_HOST,
                         'detail': 'staged ' + local_time(pend.get('staged_at')) + ' (generation ' + str(pend.get('generation')) + ')'})
         for w in orca.data.get('workspace_roots') or []:
             # Only raise this when content is actually stranded: an unused local default
             # says nothing about where a remote client creates worktrees.
             if not w['usable'] and w.get('in_use'):
-                out.append({'id': 'orca-workspace-unwritable', 'machine': 'forge',
+                out.append({'id': 'orca-workspace-unwritable', 'machine': DEV_HOST,
                             'detail': w['path'] + ' (' + w['source'] + ')'})
     pv = dev.probes.get('previews')
     if pv is not None and pv.data:
@@ -174,44 +174,44 @@ def conditions(machines):
             for d in pv.data.get(scope, []):
                 try:
                     if utc_parse(d['expires_at']) <= iso_now():
-                        out.append({'id': f'preview-expired-{scope}', 'machine': 'forge',
+                        out.append({'id': f'preview-expired-{scope}', 'machine': DEV_HOST,
                                     'detail': d.get('id', '?')})
                         break
                 except (KeyError, ValueError):
                     pass
-    edge = machines['ce-edge'].probes.get('edge')
+    edge = machines[EDGE_HOST].probes.get('edge')
     if edge is not None and edge.data and edge.data.get('link') == 'up':
         checks = edge.data.get('checks', {})
         for timer, cid in (('tls-renewal', 'edge-timer-tls'), ('expiry', 'gateway-timer-expiry')):
             if checks.get(timer) not in (None, '0'):
-                out.append({'id': cid, 'machine': 'ce-edge', 'detail': 'gateway ' + timer + ' inactive'})
+                out.append({'id': cid, 'machine': EDGE_HOST, 'detail': 'gateway ' + timer + ' inactive'})
         if checks.get('nginx-active') not in (None, '0'):
-            out.append({'id': 'edge-nginx-down', 'machine': 'ce-edge', 'detail': 'nginx not active'})
+            out.append({'id': 'edge-nginx-down', 'machine': EDGE_HOST, 'detail': 'nginx not active'})
     wd = dev.probes.get('projects-check')
     if wd is not None and isinstance(wd.data, dict):
         for f in wd.data.get('findings', []):
             if f['status'] == 'FAIL' and f['domain'] in ('layout', 'authority'):
-                out.append({'id': 'workspace-violation', 'machine': 'forge',
+                out.append({'id': 'workspace-violation', 'machine': DEV_HOST,
                             'detail': f"{f['id']}: {str(f['detail'])[:200]}"})
             elif f['id'] == 'orca-workspace-policy' and f['status'] == 'DRIFT':
-                out.append({'id': 'workspace-policy-drift', 'machine': 'forge',
+                out.append({'id': 'workspace-policy-drift', 'machine': DEV_HOST,
                             'detail': str(f['detail'])[:200]})
             elif f['id'] == 'orca-invariant-policy' and f['status'] == 'FAIL':
-                out.append({'id': 'workspace-policy-drift', 'machine': 'forge',
+                out.append({'id': 'workspace-policy-drift', 'machine': DEV_HOST,
                             'detail': str(f['detail'])[:200]})
     ws = dev.probes.get('projects')
     if ws is not None and ws.data:
         for r in ws.data:
             if r['state'] == 'MISSING':
-                out.append({'id': 'workspace-missing-dir', 'machine': 'forge', 'detail': r['repo']})
+                out.append({'id': 'workspace-missing-dir', 'machine': DEV_HOST, 'detail': r['repo']})
             elif 'REFUSED' in r['state'] or r['state'] == 'NONEMPTY / NOT GIT':
-                out.append({'id': 'workspace-irregular', 'machine': 'forge',
+                out.append({'id': 'workspace-irregular', 'machine': DEV_HOST,
                             'detail': f"{r['repo']}: {r['state']}"})
     life = dev.probes.get('lifecycle')
     if life is not None and isinstance(life.data, dict) and life.data.get('release'):
         if life.data['release'].get('integrity') == 'FAIL':
-            out.append({'id': 'kit-drift', 'machine': 'forge', 'detail': '; '.join(life.data['release'].get('failures') or [])[:200] or life.summary})
+            out.append({'id': 'kit-drift', 'machine': DEV_HOST, 'detail': '; '.join(life.data['release'].get('failures') or [])[:200] or life.summary})
     dnsp = dev.probes.get('dns')
     if dnsp is not None and dnsp.level == probes.FAIL:
-        out.append({'id': 'dns-unhealthy', 'machine': 'forge', 'detail': dnsp.summary})
+        out.append({'id': 'dns-unhealthy', 'machine': DEV_HOST, 'detail': dnsp.summary})
     return out

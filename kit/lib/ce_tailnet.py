@@ -157,7 +157,7 @@ def status(probe=False):
             result['workstation_pings'][workstation] = {
                 'status': 'PASS' if rc == 0 else 'NOT_TESTED',
                 'rtt_ms': float(rtts[-1]) if rtts else None, 'output': out[-1200:]}
-            if workstation.lower() == 'laptop-1':
+            if workstation == WORKSTATIONS[0]:
                 # Existing readers may still consume this legacy field.
                 result['workstation_ping'] = result['workstation_pings'][workstation]
             probed = True

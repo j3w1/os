@@ -633,7 +633,7 @@
   };
   const moreDestinations = page => {
     const primary = [
-      { key: 'system', label: 'System', icon: 'sys', href: '/system/forge' },
+      { key: 'system', label: 'System', icon: 'sys', href: '/system/' + C.deployment.dev },
       { key: 'previews', label: 'Previews', icon: 'prev', href: '/previews' },
       { key: 'files', label: 'Files', icon: 'file', href: '/files' },
       { key: 'passwords', label: 'Passwords', icon: 'key', href: '/passwords/sign-ins' },

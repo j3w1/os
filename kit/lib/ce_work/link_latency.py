@@ -7,7 +7,7 @@ Design invariants:
 - Observation-only Tailscale LocalAPI over `/run/tailscale/tailscaled.sock`:
   only `GET /localapi/v0/status` and `POST /localapi/v0/ping?ip=<validated>&type=disco`
   (Tailscale 1.104.7 probe endpoint; no PermitWrite check, no settings mutation).
-- Exactly four server-owned peer identities (`laptop-1`, `laptop-2`, `fold`, `edge`) resolved
+- Server-owned peer identities (registered workstations, phone and gateway) resolved
   through `ce_browser_ui.system_view.resolve_tailscale_peer_targets` and validated
   phone settings. No client or browser can supply addresses, sizes, RPC names, or
   other probe parameters.
@@ -35,6 +35,7 @@ from urllib.parse import quote as _uri_quote
 
 import ce_peer
 from ce_browser_ui import system_view
+from ce_core import EDGE_HOST, WORKSTATIONS
 from ce_work import projection as proj
 
 LINK_SOCKET_PATH = proj.PUBLISH_DIR / 'link-latency.sock'
@@ -44,11 +45,14 @@ MAIN_CONTROLLER_NNP = 1
 
 PEER_ORDER = system_view.LINK_PEER_KEYS
 PEER_LABELS = dict(system_view.LINK_PEER_LABELS)
+# The System view owns the wire keys. Only their display names follow inventory.
+_WORKSTATION_KEYS = [key for key in PEER_ORDER if key not in ('fold', 'edge')]
+PEER_LABELS.update(zip(_WORKSTATION_KEYS, WORKSTATIONS))
+PEER_LABELS['edge'] = EDGE_HOST
 LINK_NAMES = {
-    'laptop-1': 'laptop-1 ↔ dev',
-    'laptop-2': 'laptop-2 ↔ dev',
+    **{key: f'{PEER_LABELS[key]} ↔ dev' for key in _WORKSTATION_KEYS},
     'fold': 'phone ↔ dev',
-    'edge': 'dev ↔ ce-edge',
+    'edge': f'dev ↔ {EDGE_HOST}',
 }
 
 TICK_INTERVAL_S = 2.0

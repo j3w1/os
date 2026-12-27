@@ -233,6 +233,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             shown = status._digest_display(future.timestamp() - 3600)
         self.assertEqual(shown, {'next_at': future.isoformat()})
 
+    @patch.multiple('ce_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_display_needs_all_digest_parts_and_a_verified_future_hermes_slot(self):
         import datetime as dt
         import ce_hermes_broker as broker
@@ -256,6 +257,12 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         with patch.object(broker, '_read_om_digest_jobs', return_value=[job]):
             self.assertEqual(broker.read_next_om_digest(1, now).isoformat(), job['next_run_at'])
             self.assertIsNone(broker.read_next_om_digest(1, now + 86400))
+            with patch.object(broker, 'OM_DIGEST_JOB', '333333333333'):
+                self.assertEqual(broker.om_digest_slot([job], now), ('unknown', None))
+                self.assertIsNone(broker.read_next_om_digest(1, now))
+            with patch.object(broker, 'OM_DIGEST_JOB', ''):
+                self.assertEqual(broker.om_digest_slot([job], now), ('disabled', None))
+                self.assertIsNone(broker.read_next_om_digest(1, now))
 
     def test_installed_script_returns_only_local_status_after_cutover(self):
         script = helper()
@@ -473,15 +480,16 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             self.assertNotIn(f'/steps/over-{idx}"', overflow)
             self.assertNotIn(f'for fixture {idx} ', over_text)
 
+    @patch.multiple('ce_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_fixed_job_and_china_slot_are_derived_from_the_installed_schedule(self):
         import datetime as dt
         from ce_hermes_broker import om_digest_slot
 
-        job = {'id': '000000000001', 'name': 'OS OM 09:00', 'enabled': True, 'state': 'scheduled',
+        job = {'id': '111111111111', 'name': 'OS OM 09:00', 'enabled': True, 'state': 'scheduled',
                'no_agent': True, 'script': 'ce-om-digest.py', 'deliver': 'local',
                'schedule': {'kind': 'cron', 'expr': '0 8,20 * * *'},
                'next_run_at': '2026-11-20T08:00:00-05:00'}
-        earlier = dict(job, id='000000000002', name='OS OM 21:00', deliver='telegram')
+        earlier = dict(job, id='222222222222', name='OS OM 21:00', deliver='telegram')
         morning = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
         evening = morning.replace(hour=21)
 

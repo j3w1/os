@@ -4,7 +4,7 @@ omctl projects orca-default PATH   compares Orca's own default worktree folder
 (settings.workspaceDir) with PATH. It never changes it: Orca accepts that only from its Settings.
 """
 import argparse,ipaddress,json,os,pathlib,stat,subprocess,sys,time
-from ce_core import (HOME,ORCA_DROPINS,ORCA_ROOT,ORCA_UNIT,ROLLBACK,VAR,atomic,boot_id,capture,config,
+from ce_core import (DEV_HOST, HOME,ORCA_DROPINS,ORCA_ROOT,ORCA_UNIT,ROLLBACK,VAR,atomic,boot_id,capture,config,
                      inspectable,iso_now,local_time,require_host,run,uidgid,user_dir,take_apply,lock)
 from ce_dev.style import echo
 from ce_policy import RETIRED_ORCA_DROPINS,orca_dropins,orca_runtime_violations,orca_workspace_root_ok,unit_properties
@@ -407,7 +407,7 @@ def _active_profile():
 
 def set_workspace_default(target,profile=None):
     """Whether Orca's own default worktree folder is `target`. Refuses when it is not: OS cannot set it."""
-    require_host('forge')
+    require_host(DEV_HOST)
     target=str(target)
     if not pathlib.Path(target).is_absolute() or '..' in pathlib.Path(target).parts:
         raise ValueError('Refusing a non-absolute or traversing workspace root: '+target)
@@ -661,7 +661,7 @@ def stage():
 
 def _stage():
     """Install new Orca policy without interrupting the running invocation."""
-    require_host('forge')
+    require_host(DEV_HOST)
     _guard('workspace_policy_reconcile')
     gen=write_policy()
     atomic(PENDING,json.dumps({'schema_version':1,'staged_at':iso_now().isoformat(),
@@ -691,7 +691,7 @@ def reconcile(apply=False, *, _pre_stop=False, _unattended=False):
         echo('Generate trusted-owner Orca policy and remove the three legacy confinement drop-ins.')
         echo('Credentials and project data are preserved.')
         return
-    require_host('forge')
+    require_host(DEV_HOST)
     if capture(['systemctl','is-active',ORCA_UNIT])[0]==0 and not _pre_stop:
         result=retire_stale_pending()
         if result['status']=='retired':
@@ -1039,7 +1039,7 @@ def main(argv=None):
     ap.add_argument('--profile',help='profile id, when more than one Orca profile exists')
     argv,applied=take_apply(argv)
     if argv[:1]==['orca-default']:ap.prog='omctl projects'    # its registered home, so errors name it
-    a=ap.parse_args(argv);a.apply=applied;require_host('forge',root=False)
+    a=ap.parse_args(argv);a.apply=applied;require_host(DEV_HOST,root=False)
     if a.mobile:
         if a.action!='pair' or a.target is not None or a.apply or a.json or a.profile is not None:
             ap.error('--mobile is only valid with pair, without a target, apply, --json or profile arguments')
@@ -1052,7 +1052,7 @@ def main(argv=None):
     if a.action=='retire-resume':
         if a.target is None or a.profile is not None or a.json:
             ap.error('retire-resume requires a window ID and accepts only the apply suffix')
-        require_host('forge')
+        require_host(DEV_HOST)
         from ce_orca_resume import retire_manifest
         result = retire_manifest(a.target, apply=a.apply)
         echo(f'Orca resume manifest {a.target}: {result}.')
@@ -1118,13 +1118,13 @@ def main(argv=None):
         ready=latest_ready();p=ready.get('pairing',{})
         if not p.get('available'):raise ValueError('Pairing is not available in this invocation.')
         if p.get('scope')!='runtime':raise ValueError('Service is in mobile pairing mode. Use omctl host orca pair-complete apply first.')
-        echo('Your registered workstation: Settings → Remote Orca Servers → Add Server → forge\n'+p['url']);return 0
+        echo(f'Your registered workstation: Settings → Remote Orca Servers → Add Server → {DEV_HOST}\n'+p['url']);return 0
     if a.action=='resume-owed':
         if not a.apply:echo('PLAN ONLY: resume-owed brings back the seats that are not back: the Director, the leads, then '
                             'Analysts and coordinators. It closes only the proved dead old tab of the seat it starts, '
                             'settles sealed maintenance windows and their manifests, and reports BACK/FRESH/HELD. '
                             'Captured seats stay held for manual recovery until verified. Repeat with apply at the end.');return 0
-        require_host('forge')
+        require_host(DEV_HOST)
         import ce_stage_d
         ce_stage_d.assert_no_hold('host.orca.resume-owed')
         import ce_orca_restart
@@ -1182,7 +1182,7 @@ def main(argv=None):
         echo('Nothing staged: no pending Orca policy activation. The service was not touched.');return 0
     if not a.apply:
         echo('PLAN ONLY: '+a.action+'. Repeat with apply at the end. Once running under KillMode=process, Orca stop/restart keeps live agents running; under the old KillMode (mixed), it ends live terminals and agents.');return 0
-    require_host('forge')
+    require_host(DEV_HOST)
     if a.action in ('stop','restart','activate','pair','pair-complete'):owner_admin()
     import ce_stage_d
     ce_stage_d.assert_no_hold('host.orca.' + a.action)

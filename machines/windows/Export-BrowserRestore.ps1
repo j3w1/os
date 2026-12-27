@@ -1,7 +1,7 @@
 #requires -Version 7.2
-<# Re-encrypt one backup for `restore --import` on forge: OM Browser's (#137, -Store browser, the default)
+<# Re-encrypt one backup for `restore --import` on the server: OM Browser's (#137, -Store browser, the default)
    or the Password Manager store's (#149, -Store password-manager).
-   The backup comes from j3w1/private-state, branch ce-browser or ce-password-manager (the newest, or -Payload
+   The backup comes from your state repository, branch ce-browser or ce-password-manager (the newest, or -Payload
    NAME), or from a file (-Backup), such as one written by `omctl host browser backup DEST`. Your recovery
    identity stays here: the backup is decrypted with it in memory and re-encrypted at once to the transport
    recipient dev printed (sudo omctl host browser restore --import-prepare, or sudo omctl secrets backup
@@ -14,7 +14,7 @@ param(
     [Parameter(Mandatory)][string]$Out,
     [Parameter(ParameterSetName='File',Mandatory)][string]$Backup,
     [Parameter(ParameterSetName='Repository')][string]$Payload='',
-    [Parameter(ParameterSetName='Repository')][string]$Repository='j3w1/private-state',
+    [Parameter(ParameterSetName='Repository',Mandatory)][string]$Repository,
     [Parameter(ParameterSetName='Repository')][string]$Url='',
     [ValidateSet('browser','password-manager',IgnoreCase=$false)][string]$Store='browser',
     [switch]$Apply
@@ -36,8 +36,10 @@ if ($Store -ceq 'password-manager') {
 $PayloadName='^\d{8}T\d{6}Z(-\d+)?\.tar\.zst\.age$'
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 if ($Payload -and $Payload -cnotmatch $PayloadName) {throw 'Payload must be a backup name restore printed, such as 20261014T120000Z.tar.zst.age.'}
-if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
-if (-not $Url) {$Url="https://github.com/$Repository.git"}
+if ($PSCmdlet.ParameterSetName -eq 'Repository') {
+    if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
+    if (-not $Url) {$Url="https://github.com/$Repository.git"}
+}
 $Age=(Get-Command age -ErrorAction Stop).Source
 $Paths=@($Identity,$Out)
 if ($Backup) {$Paths+=$Backup}
@@ -138,7 +140,7 @@ try {
     $Done=$true
     Write-Host "Re-encrypted $From"
     Write-Host "IMPORT SHA-256: $Digest"
-    Write-Host "Copy it to forge (scp `"$OutFull`" forge:Downloads/$ImportName), then run there:"
+    Write-Host "Copy it to the server (scp `"$OutFull`" <server>:Downloads/$ImportName), then run there:"
     Write-Host "  $ImportCommand --import ~/Downloads/$ImportName --target scratch"
     Write-Host 'It prints the same SHA-256; compare them.'
 }

@@ -806,6 +806,20 @@ class CommandReferenceTests(unittest.TestCase):
         self.assertEqual(REFERENCE.main.__module__ and REFERENCE.updated(REFERENCE.DOC.read_text()),
                          REFERENCE.DOC.read_text(), 'run tools/render-command-reference.py')
 
+    def test_reference_examples_do_not_follow_the_configured_domain(self):
+        import ce_core
+        from ce_dev import cli
+
+        domain = 'deployment.test'
+        committed = REFERENCE.DOC.read_bytes()
+        spec = registry.by_path(('tasks', 'add'))
+        with patch.object(ce_core, 'DOMAIN', domain):
+            generated = REFERENCE.updated(committed.decode('utf-8'))
+            runtime = cli.help_data(spec.path, spec, registry.DEV)
+        self.assertEqual(generated.encode('utf-8'), committed)
+        self.assertNotIn(domain, generated)
+        self.assertIn(f'omctl tasks add {domain} CE-0102', runtime['examples'])
+
     def test_the_block_is_derived_from_the_registry(self):
         block = REFERENCE.render()
         for spec in registry.REGISTRY:
@@ -1209,7 +1223,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_orders_for_every_agent(self):
         core = ' '.join((ROOT / self.CORE).read_text().split())
         for rule in ('Show j3w1 short China times (19:02, Wed 19:02, Nov 3), never UTC/ISO.',
-                     'j3w1 uses laptop-1 and laptop-2; machine-facing work must work from both, never hardcode one.',
+                     'Machine-facing work must support all configured workstations. Never hardcode one.',
                      "Browser and phone work, in any browser including Orca's, goes to a scout or scout-deep "
                      "worker (rules: docs/site/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
                      'Never push reserved role branches (e.g. orca/ce-lead) to GitHub.'):
@@ -1240,7 +1254,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_director_orders(self):
         text = ' '.join((ROOT / 'kit/templates/roles/director.md').read_text().split())
         for rule in ('File the Smallest fix first. Offer extras to j3w1 only as optional.',
-                     'After every Workboard update j3w1 asked for, give https://dev.example.com/.',
+                     'After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                      'Before `run-use` after any restart, check your role status and `ps` of your parent',
                      'A typed role resume whose outcome is `unknown` may have worked: read the role record',
                      'Run long host commands in the background, never under a short timeout.',

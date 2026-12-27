@@ -20,7 +20,7 @@ import socket
 
 import ce_projects
 from ce_agent import ACCEPTANCE, EXPECTED_TEST_CHECKS, source_hashes
-from ce_core import (CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
+from ce_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
                      iso_now, name, local_time, records, utc_parse)
 from ce_firewall import table as firewall_table, violations as firewall_violations
 from ce_tailnet import INGRESS
@@ -374,7 +374,7 @@ def check_rows(*, monitor=False, full=False, auth=False, edge=False):
         if inspectable(rc,out): test(ok,check,detail,bad)
         else: add('NOT_TESTED',check,'Not inspectable from this context (no sudo/system bus); run in an owner shell.')
     if not monitor:
-        test(socket.gethostname().split('.')[0]=='forge','identity',socket.gethostname())
+        test(socket.gethostname().split('.')[0]==DEV_HOST,'identity',socket.gethostname())
         test('lts' in os.uname().release,'lts-kernel',os.uname().release)
         rc,o=capture(privileged(['bootctl','is-installed'])); probe(rc,o,rc==0,'efi-loader-installed',o or ('yes' if rc==0 else 'not verified'))
     for p in ('/','/boot','/home','/tmp'):
@@ -397,7 +397,7 @@ def check_rows(*, monitor=False, full=False, auth=False, edge=False):
     add('WARN' if mem['MemAvailable']<4*1024**2 else 'PASS','memory',
         f"{mem['MemAvailable']/1024**2:.1f} GiB available / {mem['MemTotal']/1024**2:.1f} GiB total")
     if not monitor:
-        test(os.cpu_count()==24,'cpu-allocation',f'{os.cpu_count()} logical CPUs visible; load {os.getloadavg()}')
+        test(os.cpu_count()==DEV_VCPU,'cpu-allocation',f'{os.cpu_count()} logical CPUs visible; load {os.getloadavg()}')
         ram_gib=mem['MemTotal']/1024**2
         test((60<=ram_gib<=66) or (75<=ram_gib<=81),'ram-allocation',
              f'{ram_gib:.1f} GiB visible; expected ~64 GiB now or ~80 GiB after expansion')
