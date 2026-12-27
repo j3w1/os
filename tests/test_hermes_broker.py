@@ -1596,6 +1596,15 @@ class CanonicalOriginTests(unittest.TestCase):
                 (self.home / 'dev/demo-old/.git/config').write_text('[remote "origin"]\n\turl = ' + url + '\n')
                 self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
 
+    def test_configured_github_namespace_is_independent_of_linux_owner(self):
+        self.checkout(config=self.ORIGIN.replace('github.com/j3w1/', 'github.com/octo-ops/'))
+        with patch.object(b, 'OWNER', 'alex'), patch.object(b, 'GITHUB_USER', 'octo-ops', create=True):
+            self.assertIsNone(self.problem('octo-ops/demo-old'))
+            self.assertEqual(b.canonical_origin_repository('demo-old'), 'octo-ops/demo-new')
+            self.assertIsNone(self.problem('octo-ops/demo-new'))
+            self.assertEqual(self.problem('alex/demo-old'), 'pod_repository_mismatch')
+            self.assertEqual(self.problem('j3w1/demo-old'), 'pod_repository_mismatch')
+
     URL = '\turl = https://github.com/j3w1/demo-new.git\n'
     # Each refused: Git rejects it, reads it differently, or it is a form the strict reader does not take.
     DOUBTS = (ORIGIN + '[include]\n\tpath = ../elsewhere\n',
