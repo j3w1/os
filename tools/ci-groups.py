@@ -92,14 +92,19 @@ def check_groups(groups, expected):
                          f'{sorted(extra | repeated)}')
 
 
-def reports(root, run, sha, groups):
+def reports(root, run, sha, groups, attempts=None):
     """A partial rerun replaces only the parts that ran again. Never fall back on failure."""
     for part, (subject, modules) in enumerate(groups.items(), 1):
-        folders = root.glob(f'timings-{run}-{sha}-{part}-*')
-        latest = max(folders, key=lambda folder: int(folder.name.rsplit('-', 1)[1]), default=None)
-        if latest is None:
+        prefix = f'timings-{run}-{sha}-{part}-'
+        downloaded = (int(folder.name.removeprefix(prefix)) for folder in root.glob(prefix + '*'))
+        # A rerun may only announce the parts it repeated. Never look below
+        # either the job's attempt number or the highest downloaded attempt.
+        announced = int((attempts or {}).get(f'part{part}', 0))
+        newest = max(announced, max(downloaded, default=0))
+        report = root / f'{prefix}{newest}' / f'tests-{part}.json'
+        if not report.is_file():
             raise SystemExit(f'Missing report for {subject}')
-        row = json.loads((latest / f'tests-{part}.json').read_text())
+        row = json.loads(report.read_text())
         if (row['ok'] is not True or row['shard'] != '1/1' or row['units'] != row['planned_units']
                 or len(row['units']) != len(set(row['units'])) or set(row['modules']) != set(modules)
                 or {tid.partition('.')[0] for tid in row['planned_tests']} != set(modules)):
@@ -128,12 +133,12 @@ def summary(row, output=None):
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)
 
 
-def inventory(root, out, expected):
+def inventory(root, out, expected, attempts=None):
     check_groups(GROUPS, expected)
     out.mkdir(parents=True, exist_ok=True)
     modules, units, times = set(), set(), {}
     planned_all, started_all, skipped_rows = [], [], []
-    for row in reports(root, os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_SHA'], GROUPS):
+    for row in reports(root, os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_SHA'], GROUPS, attempts):
         if units.intersection(row['units']) or set(times).intersection(row['tests']):
             raise SystemExit('Duplicate test or unit across groups')
         units.update(row['units'])
@@ -168,7 +173,10 @@ def main():
     if sys.argv[1] == 'inventory':
         temp = pathlib.Path(os.environ['RUNNER_TEMP'])
         expected = {p.stem for p in pathlib.Path('tests').glob('test_*.py')}
-        return inventory(temp / 'reports', temp / 'inventory', expected)
+        attempts = json.loads(os.environ['TEST_ATTEMPTS'])
+        if not attempts:
+            raise SystemExit('Missing test job attempt numbers')
+        return inventory(temp / 'reports', temp / 'inventory', expected, attempts)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
         summary(json.loads(pathlib.Path(sys.argv[1]).read_text()), out)
 

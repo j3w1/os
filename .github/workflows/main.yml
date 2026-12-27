@@ -51,6 +51,17 @@ jobs:
       "Browser engine & routes","Watch, seats & host","Telegram, cards & settings","Install, Windows & tools"]')[matrix.part] }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    # Each matrix job sets only its own key. A missing download must not make
+    # an earlier green upload look current.
+    outputs:
+      part1: ${{ matrix.part == 1 && github.run_attempt || '' }}
+      part2: ${{ matrix.part == 2 && github.run_attempt || '' }}
+      part3: ${{ matrix.part == 3 && github.run_attempt || '' }}
+      part4: ${{ matrix.part == 4 && github.run_attempt || '' }}
+      part5: ${{ matrix.part == 5 && github.run_attempt || '' }}
+      part6: ${{ matrix.part == 6 && github.run_attempt || '' }}
+      part7: ${{ matrix.part == 7 && github.run_attempt || '' }}
+      part8: ${{ matrix.part == 8 && github.run_attempt || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +137,8 @@ jobs:
           pattern: timings-${{ github.run_id }}-${{ github.sha }}-*
           path: ${{ runner.temp }}/reports
       - run: python3 tools/ci-groups.py inventory
+        env:
+          TEST_ATTEMPTS: ${{ toJSON(needs.tests.outputs) }}
       - name: Save combined test list and timings
         id: inventory
         continue-on-error: true

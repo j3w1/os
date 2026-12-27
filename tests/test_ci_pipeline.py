@@ -37,6 +37,40 @@ def timings(modules, tests=None, tree=TREE, shard='1/1', ok=True, ran=None, jobs
 class HostedGroupsTests(unittest.TestCase):
     def setUp(self):
         self.ci = tool('ci-groups')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.reports = pathlib.Path(directory.name)
+
+    def save_attempt(self, part, attempt, module, ok=True, run=42, sha=TREE):
+        row = json.loads(timings({module: 1}, ok=ok))
+        row.update(planned_units=[module], planned_tests=[module + '.T.test_ok'],
+                   started_tests=[module + '.T.test_ok'], skipped_tests=[])
+        folder = self.reports / f'timings-{run}-{sha}-{part}-{attempt}'
+        folder.mkdir()
+        (folder / f'tests-{part}.json').write_text(json.dumps(row))
+
+    def read_attempts(self, attempts):
+        groups = {'First': ['test_a'], 'Second': ['test_b']}
+        return list(self.ci.reports(self.reports, 42, TREE, groups, attempts))
+
+    def test_rerun_replaces_only_the_part_that_ran_again(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b', ok=False)
+        self.save_attempt(2, 2, 'test_b')
+        self.assertEqual([row['ok'] for row in self.read_attempts({'part2': '2'})], [True, True])
+
+    def test_missing_newest_upload_cannot_reuse_an_older_success(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b')
+        with self.assertRaisesRegex(SystemExit, 'Missing report for Second'):
+            self.read_attempts({'part1': '1', 'part2': '2'})
+
+    def test_failed_rerun_cannot_reuse_an_older_success(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b')
+        self.save_attempt(2, 2, 'test_b', ok=False)
+        with self.assertRaisesRegex(SystemExit, 'Incomplete or incorrect test group: Second'):
+            self.read_attempts({'part1': '1', 'part2': '2'})
 
     def test_summary_names_failures_first_and_limits_timings(self):
         row = dict(failed_units=['test_bad', 'test_crash'], failed_tests={'test_bad': ['test_bad.T.test_x']},
@@ -72,17 +106,10 @@ class HostedGroupsTests(unittest.TestCase):
             self.ci.check_groups({'first': ['test_a'], 'second': ['test_a']}, ['test_a'])
 
     def test_inventory_uses_latest_attempt_per_group_only_in_this_run_and_commit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            groups = {'First': ['test_a'], 'Second': ['test_b']}
-
-            def upload(part, attempt, module, ok=True, run=42, sha=TREE):
-                folder = root / f'timings-{run}-{sha}-{part}-{attempt}'
-                folder.mkdir()
-                row = json.loads(timings({module: 1}, ok=ok))
-                row.update(planned_units=[module], planned_tests=[module + '.T.test_ok'],
-                           started_tests=[module + '.T.test_ok'], skipped_tests=[])
-                (folder / f'tests-{part}.json').write_text(json.dumps(row))
+        groups = {'First': ['test_a'], 'Second': ['test_b']}
+        with patch.object(self.ci, 'GROUPS', groups):
+            root = self.reports
+            upload = self.save_attempt
 
             def read():
                 return list(self.ci.reports(root, 42, TREE, groups))
@@ -98,7 +125,7 @@ class HostedGroupsTests(unittest.TestCase):
             upload(2, 9, 'test_b')
             self.assertEqual(len(read()), 2)
             out = root / 'inventory'
-            with patch.object(self.ci, 'GROUPS', groups), patch.dict(os.environ, GITHUB_RUN_ID='42', GITHUB_SHA=TREE):
+            with patch.dict(os.environ, GITHUB_RUN_ID='42', GITHUB_SHA=TREE):
                 self.ci.inventory(root, out, {'test_a', 'test_b'})
                 self.assertEqual((out / 'tests-ran.txt').read_text(), 'test_a.T.test_ok\ntest_b.T.test_ok\n')
                 self.assertEqual((out / 'tests-ran.txt').read_bytes(), (out / 'tests-planned.txt').read_bytes())

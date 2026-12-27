@@ -1020,7 +1020,9 @@ Each test job summarizes failures, skips and its ten slowest tests. Public annot
 name up to ten failures per job with the exception type and test line when available.
 Details such as the exception message stay in the job log. The full inventory
 uses the newest report for each group in that run and commit, including when only failed
-jobs rerun. Cut requires all ten jobs to finish successfully on the same Main run.
+jobs rerun. Each group reports its attempt number separately so a missing report
+cannot be replaced by an older success. Cut requires all ten jobs to finish
+successfully on the same Main run.
 
 For changes matching `INSTALLER_FILE_PATTERNS` in `tools/build-release.py`, PR checks build
 the proposed merge as a disposable archive and require a recovery install in an Arch Linux
