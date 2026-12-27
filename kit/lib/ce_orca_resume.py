@@ -146,9 +146,27 @@ def save(manifest: dict, *, root=None) -> None:
     st.write_atomic(path, raw, mode=0o600)
 
 
-def withdraw(ident: str) -> None:
-    """Remove what a reboot saved when that reboot was refused: a version before `reboot_from` would read it."""
-    _path(ident).unlink(missing_ok=True)
+def withdraw(operation: str) -> None:
+    """Remove what this reboot operation saved once it is refused: a version before `reboot_from` would read it.
+
+    Found by its operation, so a record whose writer failed after publishing it goes as well."""
+    root = root_folder()
+    for path in sorted(root.glob('win-*.json')):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):     # Another record's fault is not ours.
+            manifest = load(path.stem, root=root)
+            if 'reboot_from' in manifest and manifest.get('operation') == operation:
+                path.unlink(missing_ok=True)
+
+
+def _reboot_happened(manifest: dict) -> bool:
+    """What a reboot saved says nothing until both boots are known and differ: its seats may still run."""
+    if 'reboot_from' not in manifest:
+        return True
+    try:
+        now = st.boot_id()
+    except OSError:
+        return False
+    return bool(now and manifest['reboot_from']) and now != manifest['reboot_from']
 
 
 def _manifests(root) -> list[dict]:
@@ -162,10 +180,7 @@ def _manifests(root) -> list[dict]:
         os.close(directory)
     if len(names) > 1000:
         raise Hold('recovery_inventory_limit')
-    found = [load(name[:-5], root=root) for name in names]
-    # What a reboot saved says nothing until that reboot has happened: its seats still run.
-    return [manifest for manifest in found
-            if 'reboot_from' not in manifest or manifest['reboot_from'] != st.boot_id()]
+    return [manifest for name in names if _reboot_happened(manifest := load(name[:-5], root=root))]
 
 
 def _manual_hold(item: dict) -> bool:
@@ -516,16 +531,16 @@ def recovery_unknown(window: dict, root=None):
     )
 
 
-def capture_coordinators(native, *, diagnostics=None):
+def capture_coordinators(native, *, diagnostics=None, reboot=False):
     """What the coming stop's manifest seals about live seats: {terminal: each open objective's Coordinator, Run, session}.
 
     Director and leads need nothing sealed; they come back from their role records. When `diagnostics` (a dict) is
-    supplied, it records why nothing was captured."""
+    supplied, it records why nothing was captured. A `reboot` also refuses a launch record that is not clearly the seat's."""
     import ce_coordinator_launch as launch
 
     found = None if diagnostics is None else diagnostics.setdefault('coordinators', {})
     try:
-        captured = launch.sealed_coordinator_evidence(native, diagnostics=found)
+        captured = launch.sealed_coordinator_evidence(native, diagnostics=found, **({'strict': True} if reboot else {}))
         if found is not None and not found:
             if captured:
                 found.update(status='ok', captured=len(captured))
@@ -543,6 +558,8 @@ def capture(window: dict | None, intent: dict, *, native=None, root=None, lead_s
     """Seal a minimal maintenance-window manifest at the authorized stop boundary."""
     if window is None:
         return None
+    if intent.get('effect') == 'reboot' and not intent.get('boot_id'):
+        raise Hold('reboot_boot_unknown')       # Nothing could tell later whether that reboot has happened.
     root = pathlib.Path(root or root_folder())
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = _directory(root)

@@ -1319,13 +1319,19 @@ def write_settled_record(handle: dict, fields: dict) -> pathlib.Path:
     return pathlib.Path(handle['path'][:-len('intent.json')] + 'settled.json')
 
 
+def _reboot_only(event) -> bool:
+    """What a reboot recorded before it: no Orca stop that a start could close. Its manifest is judged by itself."""
+    return (not event['bad'] and event['intent'].get('effect') == 'reboot'
+            and event['stopped'] is None and event['after'] is None)
+
+
 def ready_owed():
     """Skip readiness when the existing stop history and recovery manifests are settled."""
     events = _events(ROOT)
     if not events:
         return False
     for event in events:
-        if closed_window_times(event) is None and not _retired_window(event):
+        if closed_window_times(event) is None and not _retired_window(event) and not _reboot_only(event):
             break
     else:
         import ce_orca_resume

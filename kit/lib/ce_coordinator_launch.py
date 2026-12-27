@@ -14486,14 +14486,15 @@ def _live_coordinator_session(adapter, runtime, pane, route, *, proc):
     return seen.pop()
 
 
-def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnostics=None) -> dict:
+def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnostics=None, strict=False) -> dict:
     """What each open objective's live coordinator is now, for the manifest of a coming restart: {its terminal: entry}.
 
     An entry joins the objective Pod has open, the live pane its Run names, that pane's own launch receipt and the one
     conversation its provider proves. Receipts from before they named a session have no other proof once Orca restarts.
     One Run is one entry, however many jobs it holds, for the job and folder that the recovery will name it by.
     This only reads, and a coordinator without the whole join is left out. While it runs, `diagnostics` names every
-    seat as not read, so a read that is cut off still says whom it left out."""
+    seat as not read, so a read that is cut off still says whom it left out. With several jobs, or when `strict`, a launch
+    record of a job that the Run does not hold, or a second live tab that may claim the Run, leaves the seat out."""
     import collections
 
     import ce_core as c
@@ -14576,17 +14577,24 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             if (pane is None or pane['handle'] in workers['by_handle'] or pane.get('connected') is not True
                     or pane.get('orphaned') is True or pane.get('executionHostId') != 'local'
                     or pane.get('worktreePath') != str(worktree)):
-                record_skip(row, 'pane_unavailable')
+                # Without a live tab there is nothing to save. Any other mismatch may hide a coordinator that runs.
+                beside = any(tab.get('connected') is not False and tab.get('worktreePath') == str(worktree)
+                             and tab.get('agentIdentity') and handle not in workers['by_handle']
+                             for handle, tab in tabs.items())
+                absent = (pane is None or pane.get('connected') is False) and not beside
+                record_skip(row, 'pane_unavailable' if absent or run['state'] == 'ended' else 'pane_unverified')
                 continue
             receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run,
                                                 run_holder=pane['handle'])
-            # With several jobs the launch record must name one of them, and no other tab may claim the Run, unless Orca
-            # says that it is not live. The records of tabs that are gone stay behind after every return.
-            if len(jobs) > 1:
+            # A tab counts as live unless Orca says that it is not. The records of tabs that are gone stay behind after
+            # every return, so they decide nothing. A single job's old record may name no job at all.
+            if strict or len(jobs) > 1:
+                names = {job.objective for job in jobs}
                 others = {coordinator_status_path(folder, handle) for folder in folders for handle, tab in tabs.items()
                           if handle != pane['handle'] and tab.get('connected') is not False}
-                if receipt.get('objective') not in {job.objective for job in jobs} or any(
-                        path in others and (not _valid_coordinator_record(record) or record.get('run') == row.run)
+                if receipt.get('objective') not in (names if len(jobs) > 1 else names | {None}) or any(
+                        path in others and (not _valid_coordinator_record(record) or record.get('run') == row.run
+                                            or record.get('run') is None and record.get('objective') in names | {None})
                         for folder in folders for path, record in _coordinator_receipts(folder, '.coordinator')):
                     record_skip(row, 'launch_record_unproved')
                     continue

@@ -1322,6 +1322,7 @@ class RebootTests(RebootCase):
             with patch.object(c, 'boot_id', return_value='boot-a'):
                 self.running(store, 'github.issue.comment')
             with patch.object(dev, '_reboot_store', return_value=store), \
+                    patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]), \
                     patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
                 with self.assertRaises(ex.StepError) as e:
                     dev.reboot(self.step('dev.reboot', {}, rec_facts))

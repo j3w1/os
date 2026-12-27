@@ -127,6 +127,13 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.desk.panes.pop('term_twin-1')      # The record of a tab that is gone stays behind after every return.
         self.assertEqual(self.saved(), [(OLD, 'issue-1166', str(self.worktree), SESSION)])
 
+    def test_a_second_live_start_for_one_of_the_jobs_that_never_got_the_run_saves_neither(self):
+        self.seated()
+        self.job('job-two')
+        self.desk.pane('term_twin-1', str(self.worktree), tabId='tab2', leafId='leaf2')
+        self.live_receipt('term_twin-1', objective='job-two')
+        self.assertEqual(self.saved(), [])
+
     def test_a_launch_record_of_a_folder_that_no_job_names_is_not_saved(self):
         self.seated()
         self.moved('job-folder')

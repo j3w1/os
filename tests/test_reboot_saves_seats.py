@@ -5,12 +5,14 @@ import support  # noqa: F401  (the suite's guard comes before any kit module)
 import json
 import os
 import subprocess
+import time
 import unittest
 from unittest.mock import patch
 
 import ce_admin_exec as ex
 import ce_admin_fam_dev as dev
 import ce_admin_store as st
+import ce_coordinator_launch as cl
 import ce_core as c
 import ce_orca_maintenance as om
 import ce_orca_resume as resume
@@ -19,7 +21,7 @@ import ce_peer
 import ce_pod_reads as pod_reads
 from test_coordinator_recovery_1166 import CLAUDE, OLD, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv
 
-REAL_MANIFESTS = resume._manifests
+REAL_MANIFESTS, REAL_TIME, REAL_WRITE = resume._manifests, time.time, st.write_atomic
 BEFORE, AFTER = 'boot-before', 'boot-after'
 
 
@@ -33,6 +35,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.op = self.store.create({'capability': 'dev.reboot', 'args': {}, 'epoch': 1, 'state': 'running',
                                      'source': {'kind': 'owner-card'}, 'initiator': {'kind': 'owner-card'}})['id']
         self.dispatched, self.exit = [], 0
+        self.never_cut, self.neighbour, self.busy, self.later = None, None, False, 0
 
         def orca(*words):
             tabs = [{key: pane.get(key) for key in ('handle', 'incarnationId', 'connected')} for pane in desk.panes.values()]
@@ -50,7 +53,8 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         for target, name, value in (
                 (window, 'ROOT', self.store.root / 'orca-windows'), (window, '_service', lambda: dict(service)),
                 (window, '_orca', orca), (window, '_processes', processes), (c, 'boot_id', lambda: self.boot),
-                (resume, '_manifests', REAL_MANIFESTS), (ex, 'dispatch', lambda effect: self.dispatched.append(
+                (time, 'time', lambda: REAL_TIME() + self.later), (resume, '_manifests', REAL_MANIFESTS),
+                (ex, 'dispatch', lambda effect: self.dispatched.append(
                     (effect, len(self.files())))),
                 (resume, '_directory', lambda path, **_: os.open(path, os.O_RDONLY | os.O_DIRECTORY))):
             self.enterContext(patch.object(target, name, value))
@@ -73,7 +77,19 @@ class RebootSavesSeatsTests(CoordinatorDesk):
     def reboot(self):
         return dev.reboot({'op': self.op, 'args': {}, 'facts': {}}, store=self.store)
 
+    def recovery_reboot(self):
+        """The reboot button of /ce_recover, which checks for live work once more right before the reboot."""
+        def idle(**_):
+            if self.busy:
+                raise ValueError('A worker is busy.')
+
+        with (patch.object(dev, '_transaction', return_value={}), patch.object(dev, '_json', return_value={}),
+              patch.object(dev, 'PACMAN_LOCK', self.home / 'no.lck'), patch.object(om, 'owner_reader'),
+              patch.object(dev, '_reboot_orca_idle_check', side_effect=idle)):
+            return dev.reboot({'op': self.op, 'args': {}, 'facts': {'recover_idle_guard': True}}, store=self.store)
+
     def one_tap(self):
+        """The one-tap window with its real last checks; only what they read is made up."""
         attempt = {}
 
         def apply(*_args, **options):
@@ -90,8 +106,24 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                   attempt, operation=self.op, phase='accepted', scope='system')),
               patch.object(c, 'reboot_pending', return_value=True),
               patch.object(dev, '_reboot_store', return_value=self.store),
-              patch.object(om, 'begin_one_tap_reboot_window', return_value={'ok': True})):
+              patch.object(om, 'owner_reader'), patch.object(om, '_acquire_maint_pod_hold'),
+              patch.object(om, '_live_window_seats', return_value=[]), patch.object(om, 'release_holds', return_value=[]),
+              patch.object(om, 'wait_for_seats_to_save', return_value={
+                  'ok': True, 'saved_runs': [], 'unanswered': [], 'seconds': 0}),
+              patch.object(om, '_check_never_cut', side_effect=lambda **_: self.never_cut),
+              patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt', 'rows': []}),
+              patch('ce_neighbour_restart.restart_blocker', side_effect=lambda: self.neighbour)):
             return dev.system_maintain(step)
+
+    def during_save(self, change):
+        real = self.desk.pod_objectives
+        self.enterContext(patch.object(self.desk, 'pod_objectives', side_effect=lambda: (change(), real())[1]))
+
+    def assertRefusedWithNothingLeft(self, path, error=ex.StepError):
+        with self.assertRaises(error):
+            path()
+        self.run_command.assert_not_called()
+        self.assertEqual(self.files(), [])
 
     def assertSavedThenRebootedAndBack(self):
         self.assertEqual(self.saved(), [(OLD, SESSION)])
@@ -112,7 +144,8 @@ class RebootSavesSeatsTests(CoordinatorDesk):
 
     def test_the_one_tap_reboot_saves_the_coordinator_and_it_comes_back(self):
         self.assertIs(self.one_tap()['data']['rebooted'], True)
-        self.emit.assert_not_called()       # Its message was edited before the last checks.
+        self.emit.assert_called_once()      # Its message is edited before the last checks, never after them.
+        self.assertEqual(self.emit.call_args.kwargs['steps'], ['✅ Packages updated', '✅ Everything saved'])
         self.assertSavedThenRebootedAndBack()
 
     def assertRebootedNaming(self, name):
@@ -145,6 +178,128 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.desk.end(OLD, 'gone')
         self.reboot()
         self.assertEqual((self.files(), self.emit.call_args.kwargs['steps']), ([], ['✅ Everything saved']))
+
+    def test_a_change_while_saving_or_editing_the_message_still_refuses_the_one_tap_reboot(self):
+        changes = {
+            'the approval expires': lambda: setattr(self, 'later', om.ONE_TAP_MAX_S + 1),
+            'administration stops': lambda: self.store.update_state(lambda state: state.update(mode='stopped')),
+            'an install starts': lambda: setattr(self, 'never_cut', 'pacman transaction lock held'),
+            'the neighbour starts to work': lambda: setattr(self, 'neighbour', 'sending an order')}
+        for name in changes:
+            for moment in ('save', 'edit'):
+                with self.subTest(name, moment=moment):
+                    self.setUp()
+                    change = changes[name]
+                    if moment == 'save':
+                        self.during_save(change)
+                    else:
+                        self.emit.side_effect = lambda *_a, **_k: change()
+                    self.assertRefusedWithNothingLeft(self.one_tap)
+                    self.assertEqual(self.dispatched, [])
+
+    def test_work_that_starts_while_saving_still_refuses_the_recovery_reboot(self):
+        self.during_save(lambda: setattr(self, 'busy', True))
+        self.assertRefusedWithNothingLeft(self.recovery_reboot)
+        self.assertEqual(self.dispatched, [])
+
+    def test_the_recovery_reboot_saves_too(self):
+        self.recovery_reboot()
+        self.assertSavedThenRebootedAndBack()
+
+    def test_a_save_that_hangs_ends_at_its_limit_and_the_reboot_goes_on(self):
+        hang = lambda *_a, **_k: time.sleep(60)
+        for name, target, attribute in (('reading', self.desk, 'orca'), ('sealing', window, '_orca')):
+            with self.subTest(name), patch.object(dev, 'REBOOT_SAVE_S', 2), patch.object(target, attribute, side_effect=hang):
+                self.dispatched.clear()
+                self.run_command.reset_mock()
+                began = time.monotonic()
+                self.assertRebootedNaming('os/issue-1166')
+                self.assertLess(time.monotonic() - began, 20)
+                self.assertEqual(self.files(), [])
+
+    def test_a_record_that_no_boot_can_be_told_from_is_not_written_or_not_read(self):
+        with patch.object(window, '_boot_id', return_value=None):
+            self.assertRebootedNaming('os/issue-1166')
+        self.assertEqual(self.files(), [])
+        self.reboot()
+        self.boot = AFTER
+        with patch.object(st, 'boot_id', side_effect=OSError('unreadable')):
+            self.assertEqual(resume._manifests(self.store.root / 'orca-resume'), [])
+        self.assertEqual(len(resume._manifests(self.store.root / 'orca-resume')), 1)
+
+    def record(self, **bound):
+        cl.coordinator_status_path(self.worktree, OLD).unlink()
+        self.live_receipt(OLD, **bound)
+
+    def test_a_launch_record_of_another_job_is_named_at_a_reboot_only(self):
+        self.record(objective='earlier-job', run=RUN)
+        self.assertRebootedNaming('os/issue-1166')
+        self.assertEqual(self.files(), [])
+        self.assertEqual(list(resume.capture_coordinators(self.desk)), [OLD])      # An Orca restart saves as before.
+
+    def test_a_second_live_tab_started_for_the_job_is_named(self):
+        self.desk.pane('term_twin-1', str(self.worktree), tabId='tab2', leafId='leaf2')
+        self.live_receipt('term_twin-1', objective='issue-1166')       # Its start never got the Run.
+        self.assertRebootedNaming('os/issue-1166')
+        self.assertEqual(self.files(), [])
+
+    def test_a_live_tab_that_does_not_match_is_named(self):
+        self.desk.panes[OLD].update(worktreePath='/elsewhere')
+        self.assertRebootedNaming('os/issue-1166')
+
+    def test_a_live_agent_beside_a_missing_holder_is_named(self):
+        self.desk.end(OLD, 'gone')
+        self.desk.pane(PANE, str(self.worktree), tabId='tab2', leafId='leaf2')
+        self.desk.provider(PANE, fenced_argv(CLAUDE, SESSION))
+        self.assertRebootedNaming('os/issue-1166')
+
+    def test_a_long_list_of_names_fits_the_message(self):
+        def none(_native, *, diagnostics, reboot):
+            diagnostics['coordinators'] = {'status': 'empty', 'skipped': {f'j3w1/os:job-{n}': 'not_read' for n in range(45)}}
+            return {}
+
+        with patch.object(resume, 'capture_coordinators', side_effect=none):
+            self.reboot()
+        step, = self.emit.call_args.kwargs['steps']
+        self.assertTrue(step.endswith('os/job-39 and 5 more'), step)
+
+    def test_a_reboot_record_is_no_open_restart(self):
+        self.reboot()
+        with (patch('ce_orca.latest_ready', return_value={'runtimeId': 'rt-after-boot'}) as ready,
+              patch.object(window, 'settle_start', return_value=True) as settle):
+            self.assertIs(window.ready_owed(), False)
+            ready.assert_not_called()
+            self.boot = AFTER       # Now what was saved is owed, and readiness settles it.
+            self.assertIs(window.ready_owed(), True)
+            settle.assert_called_once_with('rt-after-boot')
+
+    def test_a_failure_after_the_dispatch_record_takes_the_saved_record_back(self):
+        def state_fails(_effect):
+            self.enterContext(patch.object(self.store, 'update_state', side_effect=OSError('disk full')))
+
+        with patch.object(ex, 'dispatch', state_fails):
+            self.assertRefusedWithNothingLeft(self.one_tap, OSError)
+
+    def test_a_reboot_command_that_cannot_start_takes_the_record_back_and_a_timeout_does_not(self):
+        self.run_command.side_effect = OSError('no systemctl')
+        with self.assertRaises(OSError):
+            self.reboot()
+        self.assertEqual(self.files(), [])
+        self.run_command.side_effect = ex.StepError('timeout', 'systemctl reboot did not finish.')
+        with self.assertRaises(ex.StepError):
+            self.reboot()
+        self.assertEqual(len(self.files()), 1)      # The machine may be going down.
+
+    def test_a_record_whose_writer_failed_after_publishing_goes_too(self):
+        def published(path, data, **options):
+            REAL_WRITE(path, data, **options)
+            if path.name.startswith('win-'):
+                raise OSError('directory sync failed')
+
+        self.exit = 1
+        with patch.object(st, 'write_atomic', side_effect=published), self.assertRaises(ex.StepError):
+            self.reboot()
+        self.assertEqual(self.files(), [])
 
     def test_a_refused_reboot_takes_its_record_back(self):
         self.exit = 1
