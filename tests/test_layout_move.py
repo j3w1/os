@@ -889,6 +889,7 @@ class MoveTests(unittest.TestCase):
         import io
         import json
         import os
+        import types
         m = self.move
         a = m.move_agents
         path = self.root / a.CLAUDE
@@ -896,13 +897,34 @@ class MoveTests(unittest.TestCase):
         path.write_text('{"env":{"CLAUDE_CODE_TMPDIR":"' + str(self.root / '.cache/om/claude') + '"}}')
         path.chmod(0o600)
         info, raw = a.read(path, os.getuid())
-        # Updating access time alone (as relatime does on first read) must NOT block write/restore.
-        os.utime(path, ns=(info.st_atime_ns + 10_000_000_000, info.st_mtime_ns))
+        def fake_stat(**overrides):
+            fields = {k: getattr(info, k) for k in (
+                'st_dev', 'st_ino', 'st_size', 'st_atime', 'st_atime_ns',
+                'st_mtime', 'st_mtime_ns', 'st_ctime', 'st_ctime_ns', 'st_uid', 'st_gid', 'st_mode')}
+            fields.update(overrides)
+            return types.SimpleNamespace(**fields)
+        # Access time alone differing (as relatime does on first read) must NOT block write/restore.
+        before_atime = fake_stat(st_atime=info.st_atime - 60, st_atime_ns=info.st_atime_ns - 60_000_000_000)
+        self.assertEqual(a.stat_key(before_atime), a.stat_key(info))
         restored = '{"env":{"CLAUDE_CODE_TMPDIR":"' + str(self.root / '.cache/ce-dev/claude') + '"}}\n'
-        a.write(path, info, raw, restored)
+        a.write(path, before_atime, raw, restored)
         self.assertEqual(path.read_text(), restored)
-        # Changing file content MUST still be refused.
+        # Changing ctime, size, mode, or file content MUST each be refused.
         info2, raw2 = a.read(path, os.getuid())
+        def fake_stat2(**overrides):
+            fields = {k: getattr(info2, k) for k in (
+                'st_dev', 'st_ino', 'st_size', 'st_atime', 'st_atime_ns',
+                'st_mtime', 'st_mtime_ns', 'st_ctime', 'st_ctime_ns', 'st_uid', 'st_gid', 'st_mode')}
+            fields.update(overrides)
+            return types.SimpleNamespace(**fields)
+        for label, bad in (
+            ('ctime', fake_stat2(st_ctime_ns=info2.st_ctime_ns - 1)),
+            ('size', fake_stat2(st_size=info2.st_size + 1)),
+            ('mode', fake_stat2(st_mode=info2.st_mode ^ 0o004)),
+        ):
+            with self.subTest(changed=label), self.assertRaisesRegex(ValueError, 'settings changed'):
+                a.write(path, bad, raw2, '{"env":{}}\n')
+            self.assertEqual(path.read_text(), restored)
         path.write_text('{"env":{"CLAUDE_CODE_TMPDIR":"/owner-edit"}}\n')
         with self.assertRaisesRegex(ValueError, 'settings changed'):
             a.write(path, info2, raw2, '{"env":{}}\n')
