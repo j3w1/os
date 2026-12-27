@@ -1076,6 +1076,19 @@ class ParallelSuiteTests(unittest.TestCase):
                     self.assertEqual(result['code'], 1)
                     self.assertEqual(result['failed_tests'], [f'{module}.{failed}'])
 
+    @staticmethod
+    def _allocator_stat_fields(pid):
+        try:
+            return pathlib.Path(f'/proc/{pid}/stat').read_bytes().rpartition(b') ')[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            return []
+
+    def test_allocator_stat_when_process_exits_during_read(self):
+        # A pidfd can be open while the process exits during the procfs read.
+        for error in (FileNotFoundError, ProcessLookupError):
+            with self.subTest(error=error), patch.object(pathlib.Path, 'read_bytes', side_effect=error):
+                self.assertEqual(self._allocator_stat_fields(123), [])
+
     def test_resident_memory_cap_kills_group_and_detached_children(self):
         import idle_clock
 
@@ -1121,10 +1134,7 @@ class ParallelSuiteTests(unittest.TestCase):
                             fd = None
                         if fd is not None:
                             try:
-                                try:
-                                    current = pathlib.Path(f'/proc/{pid}/stat').read_bytes().rpartition(b') ')[2].split()
-                                except FileNotFoundError:
-                                    current = []
+                                current = self._allocator_stat_fields(pid)
                                 if current and current[19] == fields[19]:
                                     exited = select.poll()
                                     exited.register(fd, select.POLLIN)

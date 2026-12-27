@@ -428,6 +428,17 @@ Trusted-owner access does not make it an approved checkout root. `omctl host che
 | `WARN` | A repository without its own base would fall back to the default outside the approved layout |
 | `FAIL` | Content already sits outside the approved worktree layout |
 
+### Antigravity workspace trust and blocked coordinator starts
+
+Antigravity gets session settings for one verified folder only. A coordinator gets its task
+worktree and an Analyst gets the Analysts folder. OS refuses Antigravity for leads because
+it cannot enforce their tool restrictions. Orca starts workers and handles their trust.
+
+When Orca reports a dialog during a fresh issue start on any of the three programs, OS
+leaves the tab open without typing and sends the lead a handoff with the tab and reason.
+Ask the owner to review the question there. If delivery cannot be confirmed, the launcher
+reports that the caller needs to notify the lead.
+
 ### Give one repository its own worktree base
 
 `omctl host orca repos apply` sets `~/worktrees` for every cloned project. For one repository
