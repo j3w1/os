@@ -13209,7 +13209,8 @@ class WatchSweepTests(WatchCase):
             return read(target, **kwargs)
 
         with (patch.object(st, 'read_json', side_effect=transient),
-              patch.object(self.monitor, '_watch_upkeep') as upkeep, self.assertRaises(OSError) as caught):
+              patch.object(self.monitor, '_watch_upkeep', wraps=self.monitor._watch_upkeep) as upkeep,
+              self.assertRaises(OSError) as caught):
             self.sweep()
         self.assertIs(caught.exception, error)
         upkeep.assert_not_called()
