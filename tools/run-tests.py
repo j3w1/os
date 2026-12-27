@@ -357,6 +357,7 @@ sys.argv[:] = [os.path.basename(sys.executable) + ' -m unittest', *sys.argv[3:]]
 sys.path[0] = os.getcwd()
 import native_guard, support  # noqa: E401  support arms the native-port guard in every mocked unit (#236)
 pid, started, seconds, memory_errors = os.getpid(), [], {}, []
+failure_sites = {}
 
 def _has_memory_error(exc):
     seen_exc = set()
@@ -375,11 +376,34 @@ def _has_memory_error(exc):
     return False
 
 class Result(unittest.TextTestResult):
+    def record_site(self, test, err):
+        # Capture only the exception type and the last frame in this test's module.
+        # Exception messages, parameters and captured output stay out of annotations.
+        identity = result_identity(test)
+        module = identity.partition('.')[0]
+        kind, _, tb = err
+        site = kind.__name__
+        while tb:
+            if module.startswith('test_') and tb.tb_frame.f_globals.get('__name__') == module:
+                site = f'{kind.__name__} at {module}.py line {tb.tb_lineno}'
+            tb = tb.tb_next
+        failure_sites[identity] = site
+
+    def addFailure(self, test, err):
+        self.record_site(test, err)
+        super().addFailure(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            self.record_site(subtest, err)
+        super().addSubTest(test, subtest, err)
+
     def startTest(self, test):
         started.append(test.id())
         super().startTest(test)
 
     def addError(self, test, err):
+        self.record_site(test, err)
         if _has_memory_error(err[1]):
             memory_errors.append(test.id())
         super().addError(test, err)
@@ -442,6 +466,7 @@ if os.getpid() == pid:
                    'ran': result.testsRun, 'skipped': len(skipped), 'skip_ids': skipped,
                    'skip_details': skip_details, 'skip_reasons': skip_reasons,
                    'seen': seen, 'guard': native_guard.armed(), 'failed_tests': failed,
+                   'failure_sites': {t: failure_sites[t] for t in failed if t in failure_sites},
                    'peak_rss_bytes': max(self_rss, child_rss), 'memory_error': memory_error}, f)
     os.replace(out + '.part', out)
 
@@ -836,6 +861,7 @@ def _run_unit(unit):
                          and started == planned and all(isinstance(item, str) for item in started)
                          and isinstance(skip_ids, list) and len(skip_ids) == facts.get('skipped')
                          and all(isinstance(item, str) for item in skip_ids)),
+            'failure_sites': facts.get('failure_sites', {}),
             'failed_tests': [] if problems else facts.get('failed_tests', [])}
 
 
@@ -1122,6 +1148,7 @@ def main(argv=None) -> int:
             'wall': round(wall, 1), 'ok': not failed, 'ran': ran, 'units': sorted(r['label'] for r in results),
             'failed_units': sorted(r['label'] for r in failed),
             'failed_tests': {r['label']: r.get('failed_tests', []) for r in failed},
+            'failure_sites': {t: site for r in failed for t, site in r.get('failure_sites', {}).items()},
             'planned_units': sorted(u[0] for u in work), 'hygiene_failed': hygiene_failed,
             'planned_tests': [t for r in ordered_results for t in (r.get('planned') or ())],
             'started_tests': [t for r in ordered_results for t in (r.get('started') or ())],
@@ -1131,6 +1158,18 @@ def main(argv=None) -> int:
                              for r in ordered_results},
             'modules': per_module, 'tests': keep, 'skips': dict(sorted(skips.items())),
         }
+        # A worker problem such as a memory error invalidates its result. Only for
+        # display, retain locations for known tests that actually started.
+        for r in failed:
+            if not r.get('failed_tests') and r.get('failure_sites'):
+                started = set(r.get('started') or ())
+                ids = []
+                for test in r['failure_sites']:
+                    parent, sep, digest = test.partition('@')
+                    if TEST_ID.fullmatch(parent) and parent in started and (not sep or re.fullmatch('[0-9a-f]{64}', digest)):
+                        ids.append(test)
+                if ids:
+                    timing.setdefault('diagnostic_tests', {})[r['label']] = ids
         lock_wait = os.environ.get('CE_DEV_SUITE_LOCK_WAIT_US', '')
         if re.fullmatch(r'[0-9]{1,15}', lock_wait):
             timing['suite_lock_wait_seconds'] = int(lock_wait) / 1_000_000
