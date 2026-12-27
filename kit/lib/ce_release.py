@@ -674,7 +674,7 @@ def generated_documents(role) -> dict:
         env = env_values()
         docs[str(ETC / 'environment')] = '\n'.join(k + '="' + v + '"' for k, v in env.items()) + '\n'
         docs['/etc/profile.d/ce-dev.sh'] = inst.profile_text(env)
-        docs[str(ETC / 'AGENTS.md')] = inst.with_owner_rules((templates / 'AGENTS.md').read_text())
+        docs[str(ETC / 'AGENTS.md')] = inst.render_agent_policy((templates / 'AGENTS.md').read_text())
         docs[str(ETC / 'PROFILES.md')] = (templates / 'PROFILES.md').read_text()
         docs[str(HOME / '.zshrc')] = (templates / 'zshrc').read_text()
         for path in ('/etc/systemd/journald.conf.d/ce-dev.conf', '/etc/sysctl.d/60-ce-dev.conf'):
