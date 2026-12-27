@@ -3929,7 +3929,7 @@ class WatchStandstillTests(WatchCase):
         if pr:
             node.update(headRefName='dependabot/update', headRepository=node['repository'], headRefOid='a'*40,
                         commits={'nodes': [{'commit': {'statusCheckRollup': {
-                            'state': 'PENDING', 'contexts': {'totalCount': 1, 'nodes': [{'status': 'IN_PROGRESS'}]}}}}]})
+                            'state': 'PENDING', 'contexts': {'totalCount': 1, 'nodes': [{'id': 'ci-1', 'status': 'IN_PROGRESS'}]}}}}]})
         self.search['nodes'].append(node)
         self.search['issueCount'] += 1
 
@@ -3995,7 +3995,20 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual(len(self.notices()), 2)
         self.assertIn('PR 29', self.notices()[1])
 
+    def test_only_latest_finished_default_suite_counts(self):
+        self.branch_check('TIMED_OUT', age=20)
+        suites = self.default_ref['target']['checkSuites']
+        suites['nodes'].insert(0, dict(suites['nodes'][0], conclusion='CANCELLED', updatedAt=self.stamp(T0 - 10)))
+        suites['totalCount'] = 2
+        self.watch(0)
+        self.assertFalse(self.notices())
+        suites['nodes'][1]['updatedAt'] = self.stamp(T0)
+        self.watch(1)
+        self.assertIn('main is red', self.notices()[0])
+
     def test_red_reminder_once_after_an_hour_without_a_running_check(self):
+        self.orca.objectives.clear()
+        self.logs.clear()
         self.branch_check('FAILURE', age=0)
         self.watch(0)
         suites = self.default_ref['target']['checkSuites']
@@ -4015,7 +4028,7 @@ class WatchStandstillTests(WatchCase):
         self.add_job('waiting', 48, waits=self.orca.objectives[0].waits)
         self.watch(0)
         self.assertFalse(self.notices())
-        card = dict(id='oq-' + 'a'*24, source={'answer_run': blocker.run}, state='open',
+        card = dict(id='oq-' + 'a'*24, kind='decision', source={'answer_run': blocker.run}, state='open',
                     created_at=T0 - 200, epoch=self.epoch)
         with patch('ce_owner_requests.Requests.rows', return_value=[card]):
             self.watch(1)
@@ -4111,7 +4124,7 @@ class WatchStandstillTests(WatchCase):
         self.orca.ci_by_repo = {'j3w1/fixture': [check]}
         self.watch(3601)
         check.update(status='completed', conclusion='success')
-        card = dict(id='oq-'+'b'*24, source={'answer_run':'run_coord'}, state='open', created_at=T0, epoch=self.epoch)
+        card = dict(id='oq-'+'b'*24, kind='decision', source={'answer_run':'run_coord'}, state='open', created_at=T0, epoch=self.epoch)
         with patch('ce_owner_requests.Requests.rows', return_value=[card]):
             self.watch(1)
         self.assertFalse(self.notices())
@@ -4145,6 +4158,8 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('#22', self.notices()[2])
 
     def test_unowned_pr_once_per_finished_head_even_beside_recent_list(self):
+        self.orca.objectives.clear()
+        self.logs.clear()
         self.item(41)
         self.item(42, pr=True)
         self.watch(0)
@@ -4242,13 +4257,15 @@ class WatchStandstillTests(WatchCase):
         self.watch(0)
         self.assertFalse(self.notices())
         self.roles[1]['incarnation'] = original
+        self.watch(599)
+        self.assertFalse(self.notices())
         self.watch(1)
         self.watch(3601)
         self.assertEqual(len(self.notices()), 1)
         self.assertIn('Finished', self.notices()[0])
 
     def test_unknown_source_named_alongside_known_line(self):
-        self.logs[0].update(closed=True, state='closed')
+        self.logs[0].update(closed=True, state='closed', last_at=self.stamp(T0 - 600))
         self.orca.objectives.clear()
         self.search['pageInfo']['hasNextPage'] = True
         self.watch(0)

@@ -1099,19 +1099,25 @@ def standstill_logs(timeout):
 
 def _open_work(native, repo):
     """Read every page for one repository. Never infer absence from a partial search."""
-    query = """query($q:String!, $endCursor:String) {
+    owner, name = repo.split('/')
+    query = """query($q:String!, $endCursor:String, $owner:String!, $name:String!) {
+      repository(owner:$owner,name:$name) { defaultBranchRef { name target { ... on Commit {
+        oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
+        checkSuites(first:100) { totalCount nodes { branch { name } status conclusion updatedAt } }
+      } } } }
       search(query:$q,type:ISSUE,first:100,after:$endCursor) {
         issueCount pageInfo { hasNextPage endCursor } nodes { __typename
           ... on Issue { number labels(first:50) { totalCount nodes { name } } }
           ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner }
             commits(last:1) { nodes { commit { statusCheckRollup { state
-              contexts(first:100) { totalCount nodes { ... on CheckRun { status } ... on StatusContext { state } } }
+              contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
             } } } } }
         }
       }
     }"""
     rc, raw, _ = native.call(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query,
-                             '-f', 'q=is:open repo:' + repo], timeout=WATCH_READ_S, bounded_read=True)
+                             '-f', 'q=is:open repo:' + repo, '-f', 'owner=' + owner, '-f', 'name=' + name],
+                             timeout=WATCH_READ_S, bounded_read=True)
     pages = json.loads(raw) if rc == 0 and len(raw) <= WATCH_READY_MAX_BYTES else []
     items = {}
     for page in pages:
@@ -1125,12 +1131,11 @@ def _open_work(native, repo):
     if (not pages or pages[-1]['data']['search']['pageInfo']['hasNextPage'] is not False
             or pages[0]['data']['search']['issueCount'] != len(items)):
         raise ValueError('GitHub pages')
-    return items
+    return items, pages[-1]['data']['repository']['defaultBranchRef']
 
 
-def _held_work(rows, info, cards, conn, now):
+def _held_work(rows, info, cards, now):
     """Follow exact objective and repository-local issue/PR references at most three edges."""
-    from ce_lead_asks import _handles
     from ce_telegram_relay import format_china_time
 
     owners, people, edges, lines = {}, {}, {}, {}
@@ -1145,22 +1150,15 @@ def _held_work(rows, info, cards, conn, now):
             if wait.type not in ('parked', 'issue', 'owner'):
                 continue
             targets.add(wait.value)
-            targets.update(map(int, re.findall(r'(?:#|(?:pr|issue)-)(\d+)', wait.value, re.I)))
+            targets.update(map(int, re.findall(r'(?:#|(?<!\w)(?:pr|issue)-?)(\d+)', wait.value, re.I)))
             if wait.type == 'issue' and wait.value.isdecimal():
                 targets.add(int(wait.value))
         unique_run = row.run and sum(x.run == row.run for x in rows) == 1
         for card in cards:
             if (any(card['id'] in w.value for w in row.waits)
                     or unique_run and card['source'].get('answer_run') == row.run):
-                people[name] = card['id'], 'card', card['created_at']
-        if unique_run and name not in people:
-            for handle in sorted(_handles(conn, row.run)):
-                question = conn.execute("""SELECT id,created_at FROM messages q
-                    WHERE from_handle=? AND type='question' AND reply_to IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to=q.id AND r.to_handle=?)
-                    ORDER BY created_at LIMIT 1""", (handle, 'run:' + row.run)).fetchone()
-                if question:
-                    people[name] = question[0], 'question', c._parse_utc_timestamp(question[1])
+                kind = 'question' if card.get('kind') == 'question' else 'card'
+                people[name] = card['id'], kind, card['created_at']
 
     def follow(row, path):
         for target in sorted(edges[row.objective], key=str):
@@ -6292,14 +6290,50 @@ class Monitor:
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
-        items, people = _held_work(rows, records, cards, conn, now)
-        owned, errors = set(), set()
+        owned, errors, by_head = set(), set(), {}
+        items = {}
         if github is None:
             errors.add('GitHub search')
+        else:
+            github, branch = github
+            if branch:
+                target, name = branch['target'], branch['name']
+                suites = target['checkSuites']
+                if len(suites['nodes']) != suites['totalCount']:
+                    errors.add('GitHub default branch')
+                else:
+                    runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name]
+                    finished = [r for r in runs if r['status'] == 'COMPLETED']
+                    latest = max(finished, key=_ci_updated_at, default=None)
+                    if latest and latest['conclusion'] in ('FAILURE', 'TIMED_OUT'):
+                        key, at = 'red:' + target['oid'], _ci_updated_at(latest)
+                        pr = next((p['number'] for p in target['associatedPullRequests']['nodes']
+                                   if (p['mergeCommit'] or {}).get('oid') == target['oid']), None)
+                        text = f'{name} is red since {format_china_time(at, now)}' + (f', after PR {pr} was merged' if pr else '')
+                        items[key] = text
+                        if now - at >= 3600 and len(runs) == len(finished):
+                            items['list:' + key] = text
+        for pr in (github or {}).values():
+            if pr['__typename'] != 'PullRequest':
+                continue
+            rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+            contexts = rollup['contexts'] if rollup else {'nodes': [], 'totalCount': 0}
+            checks = contexts['nodes']
+            if len(checks) != contexts['totalCount']:
+                errors.add('GitHub checks')
+                checks = None
+            elif (rollup and rollup['state'] in ('PENDING', 'EXPECTED')) or any(
+                    c.get('status') != 'COMPLETED' and c.get('state') not in ('SUCCESS', 'ERROR', 'FAILURE')
+                    for c in checks):
+                checks = None
+            by_head[pr['headRefOid']] = None if checks is None else sorted(
+                (c['id'], c.get('completedAt') or c.get('createdAt')) for c in checks)
+        held, people = _held_work(rows, records, cards, now)
+        items.update(held)
         for row in rows:
             _, issue, head, accepted, last = records[row.objective, row.run]
             owned.update((row.pr, issue))
-            if now - last < 3600 or (row.objective in people and people[row.objective][1] == 'card'):
+            if now - last < 3600 or row.objective in people:
                 continue
             if row.run and conn.execute("""SELECT 1 FROM dispatch_contexts d JOIN worker_dispatches w
                     ON w.dispatch_id=d.id WHERE d.run_id=? AND w.state='running' LIMIT 1""", (row.run,)).fetchone():
@@ -6307,8 +6341,10 @@ class Monitor:
             if row.branch and not head:
                 errors.add('Git head')
                 continue
-            checks = []
-            if head:
+            checks = by_head.get(head, [])
+            if checks is None:
+                continue
+            if head and head not in by_head:
                 try:
                     rc, raw, _ = native.call(['gh', 'run', 'list', '--repo', repo, '--commit', head, '--limit', '100',
                         '--json', 'databaseId,attempt,status,headSha'], timeout=WATCH_READ_S, bounded_read=True)
@@ -6316,8 +6352,9 @@ class Monitor:
                     if not isinstance(runs, list) or len(runs) >= 100 or any(r['headSha'] != head for r in runs):
                         raise ValueError
                     if any(r['status'] != 'completed' for r in runs):
+                        by_head[head] = None
                         continue
-                    checks = sorted((r['databaseId'], r['attempt']) for r in runs)
+                    by_head[head] = checks = sorted((r['databaseId'], r['attempt']) for r in runs)
                 except Exception:
                     errors.add('GitHub checks')
                     continue
@@ -6332,7 +6369,8 @@ class Monitor:
         active = {row.run for row in jobs}
         holders = {run: live[h] for run, h in conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0')
                    if h in live and run not in active and self._valid_project_worktree(live[h], project)}
-        closed = {(run, holders[run]): name for (name, run), (ended, *_) in records.items() if ended and run in holders}
+        closed = {(run, holders[run]): name for (name, run), (ended, *_, last) in records.items()
+                  if ended and run in holders and now - last >= 600}
         for seat in bound_run_panes(closed, *panes, conn):
             items['list:' + st.digest([seat[0], closed[seat]])] = f'Finished, still open — {closed[seat]}'
         for number, item in (github or {}).items():
@@ -6342,17 +6380,10 @@ class Monitor:
                 if ((item['headRepository'] or {}).get('nameWithOwner') in aliases
                         and any(r.branch == item['headRefName'] for r in rows)):
                     continue
-                rollup = item['commits']['nodes'][0]['commit']['statusCheckRollup']
-                if rollup:
-                    contexts = rollup['contexts']
-                    if len(contexts['nodes']) != contexts['totalCount']:
-                        errors.add('GitHub checks')
-                        continue
-                    if any(check.get('status') != 'COMPLETED' and check.get('state') not in ('SUCCESS', 'ERROR', 'FAILURE')
-                           for check in contexts['nodes']):
-                        continue
-                if not rollup or rollup['state'] in ('SUCCESS', 'ERROR', 'FAILURE'):
-                    items[f"pr:{number}:{item['headRefOid']}"] = f"Nobody on it — PR #{number}"
+                checks = by_head[item['headRefOid']]
+                if checks is not None:
+                    key = 'pr:' if checks else 'list:pr:'
+                    items[key + str(number) + ':' + item['headRefOid']] = f"Nobody on it — PR #{number}"
             else:
                 labels = item['labels']
                 names = {label['name'] for label in labels['nodes']}
@@ -6363,7 +6394,7 @@ class Monitor:
                     items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
         return items, ', '.join(sorted(errors))
 
-    def _standstill_read(self, native, now, deadline, seen):
+    def _standstill_read(self, native, now, deadline, seen, only=None):
         from ce_core import _open_orca_db_ro
         from ce_hermes_broker import canonical_origin_repository
         from ce_owner_requests import Requests, effective_state
@@ -6383,6 +6414,8 @@ class Monitor:
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
+        if only is not None:
+            leads = {p: lead for p, lead in leads.items() if p in only}
         known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
         result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
@@ -6406,7 +6439,7 @@ class Monitor:
             source = 'owner cards'
             epoch = self.store.state()['epoch']
             cards = [card for card in Requests(self.store).rows() if card.get('epoch') == epoch
-                     and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
+                     and card.get('kind') in ('question', 'decision') and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
             source = 'Orca'
             panes = self._watch_pane_inventory(native)
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
@@ -6477,6 +6510,8 @@ class Monitor:
                         if mark in seen:
                             continue
                         if identity.startswith('list:'):
+                            if identity.startswith('list:red:') and prefix + 'item:' + identity[5:] not in seen:
+                                continue
                             if now - seen.get(hourly, 0) < 3600:
                                 continue
                             if hourly not in marks:
@@ -6492,9 +6527,12 @@ class Monitor:
 
         readings = self._standstill_read(native, now, deadline, seen)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
-        if pending or any(dict(notices(p, r)) for p, r in readings.items()):
-            fresh = self._standstill_read(native, now, deadline, seen)
-            for p, (lead, items, error) in list(readings.items()):
+        affected = {p for p, r in readings.items() if dict(notices(p, r))}
+        affected.update(k.split(':')[1] for k in pending)
+        if affected:
+            fresh = self._standstill_read(native, now, deadline, seen, only=affected)
+            for p in affected & readings.keys():
+                lead, items, error = readings[p]
                 if p not in fresh or fresh[p][0] != lead:
                     readings[p] = None, {}, 'lead binding'
                     continue
