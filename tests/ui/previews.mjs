@@ -39,10 +39,19 @@ async function open(width, height, path, exerciseClock = false, unavailable = fa
     }));
   }
   const diagnostics = attachPageDiagnostics(page, { originViolations: violations });
-  if (exerciseClock) await page.clock.install({ time: FIXTURE_CLOCK.epochMs });
-  else await context.addInitScript(frozenClockScript());
+  if (exerciseClock) {
+    await page.clock.install({ time: FIXTURE_CLOCK.epochMs });
+    await page.clock.pauseAt(FIXTURE_CLOCK.epochMs);
+  } else {
+    await context.addInitScript(frozenClockScript());
+  }
   await page.goto(origin + path + query);
-  await waitForPageReady(page);
+  if (exerciseClock) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator('html[data-ready="1"]').waitFor();
+  } else {
+    await waitForPageReady(page);
+  }
   return { context, page, diagnostics, touch };
 }
 
@@ -207,10 +216,7 @@ async function frameGap(gap) {
 }
 
 async function waitForStatusSettled(page) {
-  await page.waitForFunction(() => {
-    const el = document.querySelector('[data-topbar] .utb-status');
-    return Boolean(el) && el.getAttribute('aria-busy') !== 'true';
-  });
+  await page.locator('[data-topbar] .utb-status:not([aria-busy="true"])').waitFor();
 }
 
 async function behavior({ slowBoard = false } = {}) {
