@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -169,6 +170,39 @@ class SettingsInstallTests(unittest.TestCase):
             with self.subTest(uid=uid, mode=oct(mode)), self.owner_stat(rules, uid):
                 self.assertEqual(install.with_owner_rules('Original'), 'Original')
 
+    def test_alternate_owner_settings_render_agent_policy(self):
+        data = settings.validate(tomllib.loads(settings.render_example()))
+        data['home'] = '/srv/linux-owner'
+        data['linux_user'] = 'linux-owner'
+        self.assertEqual(data['machine_name'], 'forge')
+        rules = self.folder / 'owner-rules.md'
+        source_owner = settings.fallback_values()['owner_name']
+        local_rules = f'Local policy quotes {source_owner} verbatim.\n'
+        rules.write_text(local_rules)
+        rules.chmod(0o644)
+        templates = install.KIT / 'templates'
+
+        with patch.object(settings, 'load_core', return_value=data), \
+                self.owner_stat(rules, 0), patch.object(install, 'DEST', install.KIT):
+            documents = release.generated_documents('dev')
+            generated = documents[str(self.folder / 'AGENTS.md')]
+            profiles = documents[str(self.folder / 'PROFILES.md')]
+            provider = install.agent_load_set()
+            role = install.source_text('templates/roles/lead.md', templates / 'roles/lead.md')
+
+        self.assertIn('Show alex short China times', generated)
+        self.assertIn('/srv/linux-owner/dev/<exact-repository-name>', generated)
+        self.assertTrue(generated.endswith('\n\n' + local_rules))
+        theme = f'{source_owner} Theme for OS unless'
+        expected_profiles = (templates / 'PROFILES.md').read_text().replace(
+            f'{theme} {source_owner} overrides.', f'{theme} alex overrides.')
+        self.assertIn(f'{theme} alex overrides.', profiles)
+        self.assertEqual(profiles, expected_profiles)
+        self.assertEqual(provider, generated.rstrip() + '\n\n' + expected_profiles)
+        self.assertIn('needs alex', role)
+        self.assertIn(f'{source_owner} Theme', role)
+        self.assertTrue(role.endswith('\n\n' + local_rules))
+
     def test_owner_rules_render_and_participate_in_source_drift(self):
         rules = self.folder / 'owner-rules.md'
         templates = install.KIT / 'templates'
@@ -177,6 +211,8 @@ class SettingsInstallTests(unittest.TestCase):
         role = templates / 'roles/worker.md'
         rel = 'templates/roles/worker.md'
         self.assertEqual(release.generated_documents('dev')[target], agents)
+        self.assertEqual(release.generated_documents('dev')[str(self.folder / 'PROFILES.md')],
+                         (templates / 'PROFILES.md').read_text())
         self.assertEqual(install.source_text(rel, role), role.read_text())
         rules.write_text('Local instructions.\n')
         rules.chmod(0o644)

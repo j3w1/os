@@ -26,7 +26,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import zlib
 
 import support
-from support import ROOT, tool
+from support import ROOT, git, tool
+import ce_protected_tree as pt
+import test_claude_link as links
 
 
 class ReviewRiskPathTests(unittest.TestCase):
@@ -393,6 +395,208 @@ class ManifestTests(unittest.TestCase):
         support.git(merge_root, 'commit', '-q', '-m', 'delete old.txt without touching manifest')
         support.git(merge_root, 'merge', '-q', '--no-edit', 'second')
         self.assertEqual(self._manifest_untracked_files(merge_root), ['old.txt'])
+
+
+class ManifestSafetyTests(links.LinkFixture):
+    """Check both manifest tools on checkouts and unpacked archives."""
+
+    def test_root_link_round_trip(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.manifest(repo, 'make-manifest', 0)
+        sums = repo / 'SHA256SUMS'
+        self.assertIn(links.LINK_HASH + '  CLAUDE.md', sums.read_text().splitlines())
+        self.manifest(repo, 'verify-release', 0)
+        git(repo, 'add', 'SHA256SUMS')
+        git(repo, 'commit', '-qm', 'record manifest')
+        tree = repo.parent / 'tree'
+        pt.materialize(repo, git(repo, 'rev-parse', 'HEAD').stdout.strip(), tree, as_root=False)
+        self.manifest(tree, 'verify-release', 0)
+        sums.write_text(sums.read_text().replace(links.LINK_HASH, hashlib.sha256(b'rules\n').hexdigest()))
+        self.manifest(repo, 'verify-release', 1)
+
+    def test_link_line_must_be_unique_and_canonical(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'}, symlink=('CLAUDE.md', 'AGENTS.md'))
+        self.manifest(repo, 'make-manifest', 0)
+        sums = repo / 'SHA256SUMS'
+        original = sums.read_text()
+        for alias in ('CLAUDE.md', './CLAUDE.md', 'CLAUDE.md/'):
+            with self.subTest(alias=alias):
+                sums.write_text(original + links.LINK_HASH + '  ' + alias + '\n')
+                self.manifest(repo, 'verify-release', 1)
+
+    def test_regular_file_cannot_claim_the_link_digest(self):
+        repo = self.make_repo({'CLAUDE.md': 'symlink\0AGENTS.md'})
+        (repo / 'SHA256SUMS').write_text(links.LINK_HASH + '  CLAUDE.md\n')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def test_legacy_regular_file(self):
+        repo = self.make_repo({'CLAUDE.md': '@AGENTS.md\n', 'AGENTS.md': 'rules\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        self.manifest(repo, 'verify-release', 0)
+
+    def test_manifest_cannot_itself_be_a_link(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        other = repo.parent / 'other'
+        other.write_text(hashlib.sha256(b'rules\n').hexdigest() + '  AGENTS.md\n')
+        (repo / 'SHA256SUMS').symlink_to(other)
+        self.manifest(repo, 'verify-release', 1)
+        other.write_text('keep\n')
+        self.manifest(repo, 'make-manifest', 1)
+        self.assertEqual(other.read_text(), 'keep\n')
+
+    def test_manifest_write_does_not_overwrite_a_hard_link(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        other = repo.parent / 'other'
+        other.write_text('keep\n')
+        os.link(other, repo / 'SHA256SUMS')
+        self.manifest(repo, 'make-manifest', 0)
+        self.assertEqual(other.read_text(), 'keep\n')
+
+    def test_manifest_refuses_symlinked_parent(self):
+        repo = self.make_repo({'docs/file': 'text\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        (repo / 'docs').rename(repo.parent / 'outside')
+        (repo / 'docs').symlink_to('../outside')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def test_symlinked_git_marker_is_refused(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        self.manifest(repo, 'make-manifest', 0)
+        (repo / '.git').rename(repo.parent / 'metadata')
+        (repo / '.git').symlink_to('../metadata')
+        self.manifest(repo, 'verify-release', 1)
+        self.manifest(repo, 'make-manifest', 1)
+
+    def cut_tree(self):
+        tree = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tree / 'VERSION').write_text('0.6.631\n')
+        (tree / 'RELEASE.json').write_text('{"version":"0.6.631"}\n')
+        (tree / 'AGENTS.md').write_text('rules\n')
+        (tree / 'CLAUDE.md').symlink_to('AGENTS.md')
+        tool('build-release')._write_sha256sums(tree)
+        return tree
+
+    def test_cut_refuses_missing_link(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_cut_refuses_unlisted_regular_file(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        (tree / 'CLAUDE.md').write_text('rules\n')
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_cut_checks_unlisted_link_target(self):
+        tree = self.cut_tree()
+        (tree / 'CLAUDE.md').unlink()
+        (tree / 'CLAUDE.md').symlink_to('./AGENTS.md')
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_unlisted_link_requires_cut_metadata(self):
+        tree = self.cut_tree()
+        (tree / 'RELEASE.json').unlink()
+        tool('build-release')._write_sha256sums(tree)
+        self.manifest(tree, 'verify-release', 1)
+
+    def test_archive_classifies_links_without_looking_up_targets(self):
+        for name in ('docs', '__pycache__'):
+            with self.subTest(name=name):
+                tree = self.cut_tree()
+                (tree / name).symlink_to('.')
+                real_stat = os.stat
+                calls = []
+
+                def observe(path, *args, **kwargs):
+                    if path == name or path == tree / name:
+                        calls.append((kwargs.get('dir_fd'), kwargs.get('follow_symlinks', True)))
+                    return real_stat(path, *args, **kwargs)
+
+                with patch.object(os, 'stat', observe), patch.object(os, 'walk', side_effect=AssertionError('follows links to classify')):
+                    self.manifest(tree, 'verify-release', 1)
+                self.assertTrue(calls)
+                self.assertTrue(all(fd is not None and not follow for fd, follow in calls))
+
+    def test_no_follow_at_open_for_directories_caches_and_files(self):
+        for name in ('docs', '__pycache__', 'SHA256SUMS', 'AGENTS.md'):
+            with self.subTest(name=name):
+                tree = self.cut_tree()
+                entry = tree / name
+                if name in ('docs', '__pycache__'):
+                    entry.mkdir()
+                real_open = os.open
+                seen = []
+
+                def replace_at_open(path, flags, *args, **kwargs):
+                    if path == name and not seen:
+                        seen.append(path)
+                        self.assertIsNotNone(kwargs.get('dir_fd'))
+                        self.assertTrue(flags & os.O_NOFOLLOW)
+                        entry.rename(tree / 'original')
+                        entry.symlink_to('original')
+                    return real_open(path, flags, *args, **kwargs)
+
+                with patch.object(os, 'open', replace_at_open):
+                    self.manifest(tree, 'verify-release', 1)
+                self.assertEqual(seen, [name])
+
+    def test_archive_keeps_the_enumerated_parent_open(self):
+        tree = self.cut_tree()
+        docs = tree / 'docs'
+        docs.mkdir()
+        (docs / 'guide').write_text('guide')
+        tool('build-release')._write_sha256sums(tree)
+        real_list, real_stat = os.listdir, os.stat
+        inspected = []
+
+        def replace_parent(fd):
+            names = real_list(fd)
+            if names == ['guide']:
+                docs.rename(tree / 'original')
+                docs.symlink_to('original')
+            return names
+
+        def observe(path, *args, **kwargs):
+            if path == 'guide' and docs.is_symlink():
+                inspected.append(os.path.samestat(os.fstat(kwargs['dir_fd']), real_stat(tree / 'original')))
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(os, 'listdir', replace_parent), patch.object(os, 'stat', observe):
+            self.manifest(tree, 'verify-release', 1)
+        self.assertEqual(inspected, [True])
+
+    def test_archive_rechecks_manifest_type_during_enumeration(self):
+        tree = self.cut_tree()
+        real_list = os.listdir
+
+        def replace_manifest(fd):
+            names = real_list(fd)
+            if 'SHA256SUMS' in names:
+                (tree / 'SHA256SUMS').unlink()
+                (tree / 'SHA256SUMS').symlink_to('AGENTS.md')
+            return names
+
+        with patch.object(os, 'listdir', replace_manifest):
+            self.manifest(tree, 'verify-release', 1)
+
+    def test_manifest_output_is_created_exclusively_in_the_open_root(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        real_open = os.open
+        created = []
+
+        def observe(path, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                self.assertTrue(flags & os.O_EXCL)
+                self.assertTrue(os.path.samestat(os.fstat(kwargs['dir_fd']), repo.stat()))
+                created.append(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', observe):
+            self.manifest(repo, 'make-manifest', 0)
+        self.assertEqual(len(created), 1)
+        self.assertFalse((repo / created[0]).exists())
 
 
 class SecretScanTests(unittest.TestCase):

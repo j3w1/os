@@ -642,7 +642,11 @@ A standalone Orca restart, reboot and system maintenance each require a confirma
 ### Director maintenance
 
 End your own Claude background session before Orca maintenance. Hold an install that restarts the Telegram relay or Hermes until Hermes is idle, using the gateway state to check.
-Never run `--system` while OS pins an older Pod than the one installed.
+Fresh-machine setup and `--missing` install Pod when absent. System maintenance
+(`--system`) leaves the Pod installation alone. After a Pod update, the OS lead
+moves the Pod selection in `kit/templates/toolchain.json` to the verified published
+commit, version and bundle digest. The next OS release install updates the machine
+lock when the installed Pod bundle matches that selection.
 
 **One-tap packages and reboot window (`dev.system.maintain` with `reboot: true`):**
 
@@ -695,9 +699,10 @@ seat is started, ended or closed. A captured file that cannot be read stops no s
 A seat that is already live is accepted as it is. A seat counts as back only with its settings and its own Run
 proved; any other is named with its reason. Closed objectives and closed plans are skipped only when that state was
 really read. A coordinator stays away when its issue is on hold, or when its job waits and somebody closed its tab
-before Orca stopped; a Pod implement hold alone keeps none away. An Antigravity coordinator, which starts a new
-conversation, also stays away while Pod pauses or drains its provider, and while that provider is known to have no
-usage left.
+before Orca stopped; a Pod implement hold alone keeps none away. A stopped Antigravity coordinator
+needs a fresh conversation because its namespace hides root ownership. OS tries Codex and then Opus
+in the reserved tier, respecting Pod holds and quota. If neither can take the job, OS explains why
+and leaves the sleeping tab in place.
 
 j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. The
 monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most

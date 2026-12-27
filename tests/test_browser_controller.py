@@ -28,7 +28,7 @@ import tempfile
 import time
 import unittest
 import zlib
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
@@ -1111,6 +1111,10 @@ class EngineSupervisorTests(unittest.TestCase):
 
     def test_the_engine_starts_with_an_environment_built_from_nothing(self):
         async def go():
+            config = Config.for_instance(instances.MAIN)
+            main = engine.Engine(config, [], on_event=Mock(), on_connected=AsyncMock(), on_disconnected=AsyncMock())
+            self.assertEqual(main.argv(), [str(config.node), str(config.engine), '--modules', str(config.engine_modules)])
+
             h = Harness()
             with fast_engine(), patch.dict(os.environ, {'NODE_OPTIONS': '--require /tmp/evil.js', 'LD_PRELOAD': '/x.so',
                                                         'DEBUG': 'pw:protocol'}):

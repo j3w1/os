@@ -1262,6 +1262,21 @@ is bad, replace it with the next version. Never retag or overwrite a published v
 **Ship** makes a pre-release Latest and publishes its release notes. Only the owner can
 decide to Ship, after the version has proved itself on the server.
 
+Ship accepts an optional headline and release text of up to 3000 characters. Use short
+paragraphs and Markdown lists to describe new features and fixes. The release text appears
+under the headline, before the full pull request list. Leave it blank to use the
+automatic New and Fixes sections.
+
+To preview the page without publishing, fetch the release tags, write the text to
+`release-text.md`, and run this from the OS checkout with the tags for the release:
+
+```bash
+OS_RELEASE_TEXT="$(cat release-text.md)" python3 tools/build-release.py render-notes \
+  --tag v0.6.631 --prev-tag v0.6.630 --headline 'A shorter release page'
+```
+
+Omit `--prev-tag` for the first public release.
+
 Cut publishes a pre-release. Installation is a separate step. Until
 [#29 (Verified release installs)](https://github.com/j3w1/os/issues/29) works, install a
 version only when it is worth installing. See [Install a release on dev](#install-a-release-on-dev).
