@@ -7898,15 +7898,19 @@ class SettleMountNamespaceTests(unittest.TestCase):
         'RootImage=',
     )
 
-    @staticmethod
-    def _load_settle_module():
+    def _load_settle_module(self):
         import importlib.machinery
         import importlib.util
         path = support.ROOT / 'kit/bin/ce-admin-settle'
         loader = importlib.machinery.SourceFileLoader('ce_admin_settle_bin', str(path))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        # Like the installer, loading the script runs its entry point. Use the
+        # no-argument usage path so no operation is started during setup.
+        with patch.object(sys, 'argv', [str(path)]), patch.object(sys, 'path', list(sys.path)), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit:
+            loader.exec_module(mod)
+        self.assertEqual(exit.exception.code, 2)
         return mod
 
     def test_govx_settle_leaves_worker_mount_view_while_keeping_worker_protection(self):
