@@ -927,6 +927,7 @@ class AdmissionAttempt:
     defer_weekly: bool = False
     weekly_recorded: bool = False
     weekly_error: str | None = None
+    weekly_error_at: float | None = None
     response: dict[str, Any] | None = None
 
 
@@ -1203,9 +1204,11 @@ def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_o
                     attempt.weekly_recorded = True
                 except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
                     attempt.weekly_error = type(exc).__name__
+                    attempt.weekly_error_at = now
                     if isinstance(attempt.response, dict):
                         attempt.response['weekly_recorded'] = False
                         attempt.response['weekly_error'] = attempt.weekly_error
+                        attempt.response['weekly_error_at'] = attempt.weekly_error_at
 
 
 def _valid_local_host_scope(scope: Any) -> bool:
@@ -2888,6 +2891,7 @@ def record_watch_start_failure(issue, lead_run, code, *, env=None):
                 'issue': issue,
                 'weekly_recorded': False,
                 'weekly_error': attempt.weekly_error,
+                'weekly_error_at': attempt.weekly_error_at,
             }
         return {'ok': True, 'issue': issue, 'recorded': safe_code}
     except (OSError, ValueError, TypeError, KeyError, StartReadyRefused):
@@ -2980,6 +2984,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     if attempt_box and attempt_box[0].weekly_error is not None:
         res['weekly_recorded'] = False
         res['weekly_error'] = attempt_box[0].weekly_error
+        res['weekly_error_at'] = attempt_box[0].weekly_error_at
     return res
 
 
@@ -3500,6 +3505,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if attempt_box[0].weekly_error is not None:
                 body['weekly_recorded'] = False
                 body['weekly_error'] = attempt_box[0].weekly_error
+                body['weekly_error_at'] = attempt_box[0].weekly_error_at
         return 3, body
 
 

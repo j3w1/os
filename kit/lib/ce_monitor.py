@@ -190,6 +190,7 @@ WATCH_READY_START_CODE = (
     'if result.get("weekly_error"):\n'
     '    out["weekly_recorded"] = False\n'
     '    out["weekly_error"] = result["weekly_error"]\n'
+    '    if "weekly_error_at" in result: out["weekly_error_at"] = result["weekly_error_at"]\n'
     'print(json.dumps(out))'
 )
 WATCH_RESTART_STOPPED_CODE = (
@@ -7690,7 +7691,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return result
         if (isinstance(result, dict)
                 and {'ok', 'code'}.issubset(result)
-                and set(result).issubset({'ok', 'code', 'eligible', 'weekly_recorded', 'weekly_error', 'passed',
+                and set(result).issubset({'ok', 'code', 'eligible', 'weekly_recorded', 'weekly_error', 'weekly_error_at', 'passed',
                                            'never_started', 'never_started_more', 'unseen'})
                 and _valid_more(result.get('never_started_more', 0))
                 and ('unseen' not in result or _valid_unseen(result['unseen']))
@@ -7761,12 +7762,23 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def active():
             return self._watch_control_active(epoch)[0]
 
-        def mark_accounting_gap():
+        def mark_accounting_gap(at=None):
+            from ce_pod_reads import _bounded_epoch
+            now = self.clock()
+            if not _bounded_epoch(at) or at > now:
+                at = now  # Older owner replies have no observation time.
             if on_accounting_gap is not None:
-                on_accounting_gap()
+                on_accounting_gap(at)
                 return
             with contextlib.suppress(Exception):
-                self._record_watch_pass(self.clock(), gap=True, count_pass=False)
+                self._record_watch_pass(at, gap=True, count_pass=False)
+
+        def owner_reply(code, lead, *args, timeout):
+            reply = self._watch_ready_unit(code, lead, *args, timeout=timeout)
+            if (reply.get('weekly_recorded') is False or reply.get('weekly_error')
+                    or (args[:1] == ('--fail',) and reply.get('ok') is not True)):
+                mark_accounting_gap(reply.get('weekly_error_at'))
+            return reply
 
         ok_ctl, ctl = self._watch_control_active(epoch)
         if not ok_ctl:
@@ -7779,9 +7791,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if lead_run is None:
             return {'ok': False, 'code': 'lead_run_unknown'}
         ext_args = self._watch_ext_handoff_args(quota_state)
-        prepared, _ = self._prepare_after_look(WATCH_READY_START_CODE, lead_run, ext_args, epoch)
-        if prepared.get('weekly_recorded') is False or prepared.get('weekly_error'):
-            mark_accounting_gap()
+        prepared, _ = self._prepare_after_look(WATCH_READY_START_CODE, lead_run, ext_args, epoch, unit=owner_reply)
         if prepared.get('ok') is False or (prepared.get('ok') is True and prepared.get('state') == 'none'):
             return prepared
         issue, terminal = prepared.get('issue'), prepared.get('terminal')
@@ -7796,21 +7806,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if finalized:
                 return
             finalized = True
-            recorded_ok = False
             if type(fail_issue) is int and 1 <= fail_issue <= 9_999_999:
                 try:
-                    fail_res = self._watch_ready_unit(
-                        WATCH_READY_START_CODE, lead_run, '--fail', str(fail_issue), str(fail_code), timeout=30,
-                    )
-                    recorded_ok = (
-                        isinstance(fail_res, dict) and fail_res.get('ok') is True
-                        and fail_res.get('weekly_recorded') is not False
-                        and not fail_res.get('weekly_error')
-                    )
+                    owner_reply(WATCH_READY_START_CODE, lead_run, '--fail', str(fail_issue), str(fail_code), timeout=30)
+                    return
                 except Exception:
-                    recorded_ok = False
-            if not recorded_ok:
-                mark_accounting_gap()
+                    pass
+            mark_accounting_gap()
 
         if (prepared.get('state') != 'prepared' or type(issue) is not int or not 1 <= issue <= 9_999_999
                 or not launch.valid_coordinator_binding(terminal)
@@ -7856,10 +7858,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 else 'watch_launch_unconfirmed',
             )
             raise
-        result = self._watch_ready_unit(WATCH_READY_START_CODE, lead_run, str(issue), terminal_json,
-                                        receipt_digest, timeout=50)
-        if isinstance(result, dict) and (result.get('weekly_recorded') is False or result.get('weekly_error')):
-            mark_accounting_gap()
+        result = owner_reply(WATCH_READY_START_CODE, lead_run, str(issue), terminal_json, receipt_digest, timeout=50)
         expected = {'ok': True, 'issue': issue, 'state': 'started'}
         if (isinstance(result, dict) and result.get('ok') is True
                 and result.get('issue') == issue and result.get('state') == 'started'
@@ -7900,7 +7899,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if (bucket.get('last_pass_at') or 0) < at:
                     counters = admission.record_weekly_pass(counters, now=at, gap=True)
             current = counters['weeks'].get(admission.china_iso_week(now), {}) if counters else {}
-            if gap is not None and (not count_pass or current.get('last_pass_at') != now):
+            if gap is not None and (not count_pass or (current.get('last_pass_at') or 0) < now):
                 counters = admission.record_weekly_pass(counters, now=now, gap=gap, count_pass=count_pass)
             w['weekly_counters'] = counters
 
@@ -8019,7 +8018,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 self._stuck_jobs(lambda kept: kept.pop(job, None))
         return sorted(self._stuck_jobs()), list(still.values())
 
-    def _prepare_after_look(self, code, lead_run, ext_args, epoch):
+    def _prepare_after_look(self, code, lead_run, ext_args, epoch, *, unit=None):
         """Ask the owner unit to prepare one coordinator; look at each worktree it names, then ask again.
 
         A job whose old tab stays open is left out, here and in the next sweeps, until a look finds that tab gone. So
@@ -8031,7 +8030,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def ask():
             words = (*(ext_args or ('null',)), json.dumps(look)) if look['seen'] or look['skip'] else ext_args
             left = 180 - (time.monotonic() - began)
-            return dict(self._watch_ready_unit(code, lead_run, *words, timeout=int(min(120, max(60, left)))))
+            return dict((unit or self._watch_ready_unit)(code, lead_run, *words, timeout=int(min(120, max(60, left)))))
 
         answer = ask()
         while answer.get('ok') is False and (unseen := answer.pop('unseen', None)):
@@ -10244,10 +10243,16 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
                     gap = True
                 if in_monitor_service:
-                    def note_accounting_gap():
-                        # Settle the owner's failed accounting with the pass in one weekly write.
-                        nonlocal gap
-                        gap = True
+                    def note_accounting_gap(at):
+                        import ce_delivery_admission as admission
+                        week = admission.china_iso_week(at)
+                        pending[week] = max(at, pending.get(week, 0))
+                        marks = state['pending_watch_gaps']
+                        marks[week] = max(pending[week], marks.get(week, 0))
+                        if len(marks) > admission.WEEKLY_MAX_WEEKS:
+                            del marks[min(marks)]
+                        with contextlib.suppress(OSError, st.StoreError):
+                            self.save(state)
 
                     try:
                         with admission_budget(seconds=180):
@@ -10270,8 +10275,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     step_done('restart')
                     from ce_start_ready import _classify_refusal_non_start
                     start = state['watch']['coordinator_start']
-                    gap = (gap is True or start.get('queue_state') == 'unavailable' or
-                           (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable'))
+                    # Owner write errors are already dated. Do not charge the sweep's
+                    # starting week for a refusal reported after the week changed.
+                    gap = (not any(at >= now for at in pending.values()) and (
+                        start.get('queue_state') == 'unavailable' or
+                        (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable')))
                     try:
                         state['watch']['delivery_pressure'] = self._watch_delivery_pressure(admin_state.get('epoch'))
                     except Exception as error:
