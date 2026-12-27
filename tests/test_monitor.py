@@ -13191,6 +13191,81 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 
 class WatchSweepTests(WatchCase):
+    def test_sunday_commit_then_failed_rewrite_keeps_the_later_sweep_gap(self):
+        import ce_delivery_admission as admission
+
+        self.clock.t = 1_797_177_300.0 - 300
+        now = self.clock()
+        week = admission.china_iso_week(now)
+        state = self.monitor.load()
+        pending = self.monitor._begin_watch_pass(state, now)
+        self.monitor._finish_watch_pass(state, now, pending, False)
+        # The weekly write committed at 23:50, but the monitor did not save the cleared mark.
+        self.monitor = self.make()
+        self.monitor._watch_upkeep = self.monitor.watch
+        self.clock.advance(300)
+        write = st.write_atomic
+
+        def disk_full(path, data, *args, **kwargs):
+            if path == self.store.root / 'watch.json':
+                raise OSError(errno.ENOSPC, 'full')
+            return write(path, data, *args, **kwargs)
+
+        with patch.object(st, 'write_atomic', side_effect=disk_full):
+            self.monitor.sweep()
+        self.assertEqual(self.state()['watch']['status'], 'failed')
+        self.monitor = self.make()
+        self.sweep()
+        self.sweep()
+        bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((bucket['last_pass_at'], bucket['passes'], bucket['gaps']), (now + 300, 2, 1))
+        self.assertNotIn('pending_watch_gaps', self.state())
+
+    def test_sweep_keeps_owner_accounting_failure_when_only_final_pass_can_write(self):
+        import ce_coordinator_launch as launch
+        import ce_delivery_admission as admission
+
+        week = admission.china_iso_week(self.clock())
+        path = mon.c.HOME / 'worktrees' / 'os' / 'issue-899'
+        terminal = dict(handle='term_m899', incarnationId='inc-899', ptyId='pty-899',
+                        worktreeId='wid-899', tabId='tab-899', leafId='leaf-899', worktreePath=str(path))
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        prepared = dict(ok=True, issue=899, state='prepared', terminal=terminal, route=route)
+        submitted = []
+        write = st.write_atomic
+
+        def unit(code, *args, **kwargs):
+            if code == mon.WATCH_READY_START_CODE:
+                submitted.append(args)
+                return dict(ok=True, issue=899, state='started', weekly_recorded=False, weekly_error='OSError')
+            return {'ok': False, 'code': 'watch_inactive'}
+
+        def only_final_pass(path, data, *args, **kwargs):
+            if path == self.store.root / 'watch.json':
+                bucket = json.loads(data).get('weekly_counters', {}).get('weeks', {}).get(week)
+                if bucket and not bucket['passes']:
+                    raise OSError(errno.ENOSPC, 'full')
+            return write(path, data, *args, **kwargs)
+
+        with (patch.object(self.monitor, '_watch_upkeep', return_value={'status': 'ran'}),
+              patch.object(mon.os, 'geteuid', return_value=0),
+              patch.object(mon.pathlib.Path, 'read_text', return_value='0::/system.slice/ce-monitor.service\n'),
+              patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'),
+              patch.object(self.monitor, '_prepare_after_look', return_value=(prepared, [])),
+              patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
+              patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': route}, None)),
+              patch.object(self.monitor, '_watch_ready_unit', side_effect=unit),
+              patch.object(self.monitor, '_watch_restart_stopped', return_value={'ok': True, 'state': 'none'}),
+              patch.object(self.monitor, '_watch_delivery_pressure', return_value={}),
+              patch.object(self.monitor, '_watch_install_mail'),
+              patch.object(st, 'write_atomic', side_effect=only_final_pass),
+              patch.object(self.monitor, 'collect', side_effect=SystemExit), self.assertRaises(SystemExit)):
+            self.monitor.sweep()
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0][:2], ('run_lead', '899'))
+        bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((bucket['passes'], bucket['gaps']), (1, 1))
+
     def _fail_sunday_watch(self, *, interrupt=False):
         import ce_delivery_admission as admission
 
