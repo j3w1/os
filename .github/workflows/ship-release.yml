@@ -1,6 +1,6 @@
 name: Ship
 # Promote a verified v0.6.N pre-release to Latest and write release notes in the
-# agreed order: link to the version before, headline, new, fixes by topic, then
+# agreed order: link to the version before, headline, release text, then
 # every pull request with author and number. Rebuilds and installs nothing.
 
 on:
@@ -13,6 +13,11 @@ on:
         default: ''
       headline:
         description: Optional plain-English headline for the release notes
+        required: false
+        type: string
+        default: ''
+      release_text:
+        description: Optional release summary with paragraphs and lists (up to 3000 characters)
         required: false
         type: string
         default: ''
@@ -114,6 +119,7 @@ jobs:
           PREV_TAG: ${{ steps.select.outputs.prev_tag }}
           COMMIT: ${{ steps.select.outputs.commit }}
           INPUT_HEADLINE: ${{ inputs.headline }}
+          OS_RELEASE_TEXT: ${{ inputs.release_text }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/notes"

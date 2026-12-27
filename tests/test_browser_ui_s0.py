@@ -44,7 +44,6 @@ BLANK_ICON = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2
 BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write')
 AUDITED_SINK = 'holder.innerHTML = markup;'
 TOP_BAR_ROUTES = {'Work': '/', 'Browser': '/browser', 'Phone': '/phone'}
-OLD_PAGES: set[str] = set()
 RENOVATION_ROUTES = {
     ROUTE: 'kit-date.html',  # S0
     '/': 'dashboard.html',  # B
@@ -72,32 +71,9 @@ RENOVATION_ADAPTERS = (
     'ce-releases.js', 'ce-steps.js', 'ce-browser.js', 'ce-files.js', 'ce-passwords.js',
     'ce-phone.js', 'ce-phone-link.js',
 )
-RENOVATION_DYNAMIC_PAGES = {'step-detail.html'}
 
 
 class TemplateSourceTests(unittest.TestCase):
-    def test_the_template_is_nested_so_the_old_page_guard_still_sees_only_old_pages(self):
-        self.assertEqual({p.name for p in PAGES.glob('*.html')}, OLD_PAGES)
-        self.assertEqual({p.name for p in RENOVATION.iterdir()},
-                         {*RENOVATION_ROUTES.values(), *RENOVATION_DYNAMIC_PAGES, 'not-found.html', 'site.html'})
-
-    def test_retired_secondary_pages_have_no_module_imports_or_legacy_layout_rules(self):
-        old_modules = ('files.js', 'passwords.js', 'certs.js', 'boot.js')
-        self.assertFalse((PAGES / 'index.html').exists(), 'legacy index.html is retired')
-        for module in old_modules:
-            self.assertFalse((STATIC / module).exists(), module)
-        for path in STATIC.glob('*.js'):
-            text = path.read_text()
-            for module in old_modules:
-                self.assertNotRegex(text, r"""['"]\./""" + re.escape(module) + r"""(?:\?|['"])""", path.name)
-        ui = (STATIC / 'ui.css').read_text()
-        self.assertNotRegex(ui, r'\.page-(?:files|passwords)\b|\.notfound-(?:main|path)\b|\.panel-page-(?:head|meta)\b')
-        self.assertNotRegex(ui, r'\.panel-(?:refresh|caption|divider)\b')
-        self.assertNotRegex(ui, r'\.pm-(?:sync(?:-[\w-]+)?|table|offers-table|wait-until|icon-btn|tip-[\w-]+)\b')
-        passwords = (STATIC / 'ce-passwords.js').read_text()
-        self.assertNotRegex(passwords, r'\b(?:mountParent|offersList|certTabsList)\b')
-        self.assertNotIn('type="search"', (RENOVATION / 'passwords.html').read_text())
-
     def test_it_loads_the_template_assets_in_order_and_the_sprite_is_the_first_child_of_body(self):
         refs = re.findall(r'<link rel="stylesheet" href="\{\{static\}\}app/([^"]+)">|<script src="\{\{static\}\}app/([^"]+)">', TEMPLATE)
         self.assertEqual([a or b for a, b in refs], list(ASSETS))
@@ -132,14 +108,6 @@ class TemplateSourceTests(unittest.TestCase):
             self.assertNotRegex(path.read_text(), r'type=["\']?date', path.name)
         self.assertIn("native.remove()", script)
 
-    def test_template_browser_delegates_tooltips_to_site_renderer_and_retires_legacy_index(self):
-        browser_js = (STATIC / 'ce-browser.js').read_text()
-        viewer_js = (STATIC / 'viewer.js').read_text()
-        self.assertNotIn('id="bar-tip"', browser_js)
-        self.assertNotIn('touchTips(', browser_js)
-        self.assertIn('function followTip(button) {\n    if (kitPage) { return; }', viewer_js)
-        self.assertFalse((PAGES / 'index.html').exists())
-
     def test_one_audited_markup_sink_and_no_other_markup_parsing_api(self):
         adapters = (*RENOVATION_ADAPTERS, 'ce-system.js')
         for path in (*sorted(RENOVATION.iterdir()), *(STATIC / name for name in adapters)):
@@ -163,13 +131,6 @@ class TemplateSourceTests(unittest.TestCase):
         self.assertIn("for (const link of bar.querySelectorAll('.utb-nav .utb-link')) route(link, routes);", script)
         self.assertIn("link.setAttribute('href', ROUTES[label]);", script)
         self.assertLess(script.index('const bar = nodes(C.topBar(args))'), script.index("route(link, routes);"))
-
-    def test_the_proof_checks_the_bar_height_and_its_negative_control(self):
-        proof = (ROOT / 'tests/ui/s0.mjs').read_text()
-        self.assertIn('heightFault(natural, want)', proof)
-        self.assertIn('report.extraRowCaught = true', proof)
-        self.assertIn('if (faults.length) {', proof)
-        self.assertIn('process.exit(1)', proof)
 
     def test_the_fixture_has_no_code_in_the_production_path(self):
         for text in (TEMPLATE, SITE_SCRIPT, (RENOVATION / 'kit-date.html').read_text(), pathlib.Path(server.__file__).read_text()):

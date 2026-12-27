@@ -802,22 +802,6 @@ BANNED_JS_SINKS = (
     'createContextualFragment', 'DOMParser', 'document.write',
 )
 
-RETIRED_WORKBOARD_PATHS = (
-    'kit/browser/ui/pages/om.html',
-    'kit/browser/ui/pages/om-first.html',
-    'kit/browser/ui/static/om-shim.js',
-    'kit/browser/ui/static/om.js',
-    'kit/browser/ui/static/om-base.js',
-    'kit/browser/ui/static/om-work.js',
-    'kit/browser/ui/static/om.css',
-    'kit/browser/ui/om-generated.json',
-    'tools/build-om-assets.py',
-)
-
-WORKBOARD_ROUTER_PATHS = (
-    'kit/browser/ui/static/routes.js',
-)
-
 
 def run_node_driver(script: str, label: str, *args: str, timeout: int = 90) -> None:
     """Run an embedded ESM Node driver script with repo root cwd; raise AssertionError on non-zero exit."""

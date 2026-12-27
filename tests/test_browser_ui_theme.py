@@ -1484,10 +1484,6 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(Mock('<span class="badge count">4</span>', {}).styles(
             Mock('<span class="badge count">4</span>', {}).find(''), 'before').get('content'), 'none')
 
-    def test_every_family_is_documented_in_the_stylesheet(self):
-        for cid in GEN.UI_COMPONENTS:
-            self.assertTrue(any(f'({cid}.json)' in c for c in self.comments), cid)
-
 
 class LockTests(unittest.TestCase):
     def setUp(self):

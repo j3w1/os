@@ -41,7 +41,6 @@
   "test_browser_fold_vnc": 3.1,
   "test_browser_host": 0.8,
   "test_browser_instances": 0.5,
-  "test_browser_internal_page": 0.5,
   "test_browser_launch": 4.8,
   "test_browser_login": 3.2,
   "test_browser_mcp_adapter": 7.5,
