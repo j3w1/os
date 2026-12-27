@@ -2708,12 +2708,96 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertIn('Run', err.getvalue())
         exchange.assert_not_called()
 
+        # Unreadable orca run-current in CLI: refuse without guessing.
+        def bad_orca(argv, **kw):
+            if argv[:1] == ['pod']:
+                return CompletedProcess(argv, 0, stdout=json.dumps({**base_status, 'run': 'run_coord'}))
+            return CompletedProcess(argv, 0, stdout='not-json')
+
+        with patch.dict(os.environ, env), \
+                patch.object(cli.subprocess, 'run', side_effect=bad_orca), \
+                patch.object(cli, 'exchange') as exchange, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(args)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn('Orca Run', err.getvalue())
+        exchange.assert_not_called()
+
         # Matching Run: check passes without sending.
         with patch.dict(os.environ, env), \
                 patch.object(cli.subprocess, 'run', side_effect=fake_run({**base_status, 'run': 'run_coord'}, 'run_coord')), \
                 patch.object(cli, 'exchange') as exchange, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(args), 0)
+        exchange.assert_not_called()
+
+    def test_closed_or_dropped_objective_refused_and_exact_retry_short_circuits(self):
+        # Closed or dropped objective is refused even if caller still holds the historical Run.
+        self.native.current_run = 'run_coord'
+        for bad_state in ('closed', 'dropped'):
+            with self.subTest(state=bad_state):
+                self.native.pod_objective = lambda objective, _s=bad_state, **kw: {
+                    'objective': objective, 'state': _s, 'run': 'run_coord',
+                }
+                with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+                    self.service.internal(self._pod_ask_req(), WHO, Peer())
+                self.assertIn('open job Run', str(raised.exception))
+                relay.assert_not_called()
+                self.assertEqual(self.requests.rows(), [])
+
+        # Once created while open, an exact idempotent retry returns the recorded row without re-reading Pod.
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        created = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(created['ok'])
+        self.native.pod_objective = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('pod_objective called on retry'))
+        retried = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(retried['ok'])
+        self.assertEqual(retried['request']['id'], created['request']['id'])
+
+    def test_pod_scope_refuses_non_holder_in_broker_and_cli(self):
+        from subprocess import CompletedProcess
+
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        scope_req = {
+            'v': 1, 'op': 'owner.ask', 'reference': 'scope-193',
+            'question': '<b>Scope choice</b>\n\n<b>TL;DR</b> Pick scope.\n\nKeep or cut?',
+            'html': True, 'options': ['Cut extra', 'Keep all'], 'recommend': 0,
+            'sender': dict(ATTRIBUTION),
+            'pod_card': {'objective': 'issue-193', 'kind': 'scope', 'excluded': []},
+            'afk': {'types': ['progress', 'stop'], 'excluded': []},
+        }
+        with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+            self.service.internal(scope_req, WHO, Peer())
+        self.assertIn('pod-scope', str(raised.exception))
+        self.assertIn('run_coord', str(raised.exception))
+        relay.assert_not_called()
+        self.assertEqual(self.requests.rows(), [])
+
+        env = {'ORCA_TERMINAL_HANDLE': ATTRIBUTION['handle'], 'ORCA_PANE_KEY': ATTRIBUTION['pane']}
+        pod_status = {'objective': 'issue-193', 'state': 'open', 'run': 'run_coord'}
+
+        def fake_run(argv, **kw):
+            if argv[:1] == ['pod']:
+                return CompletedProcess(argv, 0, stdout=json.dumps(pod_status))
+            return CompletedProcess(argv, 0, stdout=json.dumps({
+                'ok': True, 'result': {'run': {'id': 'run_lead', 'coordinator_handle': ATTRIBUTION['handle']}},
+            }))
+
+        with patch.dict(os.environ, env), \
+                patch.object(cli.subprocess, 'run', side_effect=fake_run), \
+                patch.object(cli, 'exchange') as exchange, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(['ask', 'scope-193', 'Keep or cut?', '--kind', 'pod-scope',
+                          '--option', 'Cut', '--option', 'Keep', '--recommend', '1', '--check', '--json'])
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn('run_coord', err.getvalue())
         exchange.assert_not_called()
 
 

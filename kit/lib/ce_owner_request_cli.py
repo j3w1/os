@@ -66,15 +66,17 @@ def _caller_run_for_handle(handle: str):
     if not isinstance(payload, dict) or payload.get('ok') is not True:
         return False
     res = payload.get('result')
-    run = res.get('run') if isinstance(res, dict) else None
+    if not isinstance(res, dict):
+        return False
+    run = res.get('run')
     if run is None:
         return None
     if not isinstance(run, dict):
         return False
+    if run.get('coordinator_handle') != handle:
+        return None
     run_id = run.get('id')
-    if run.get('coordinator_handle') == handle and isinstance(run_id, str) and POD_RUN.fullmatch(run_id):
-        return run_id
-    return None
+    return run_id if isinstance(run_id, str) and POD_RUN.fullmatch(run_id) else False
 
 
 def _require_pod_job_holder(status, *, kind: str) -> None:
@@ -83,24 +85,25 @@ def _require_pod_job_holder(status, *, kind: str) -> None:
         return
     objective = status.get('objective') if isinstance(status, dict) else None
     label = objective if isinstance(objective, str) and objective else 'this objective'
-    job_run = status.get('run') if isinstance(status, dict) else None
+    valid_open = isinstance(status, dict) and status.get('state') == 'open'
+    job_run = status.get('run') if valid_open else None
     if not isinstance(job_run, str) or not POD_RUN.fullmatch(job_run):
         raise Refused(
-            f"Could not read the job's Run from Pod status for {label}; no {kind} card was saved or sent. "
-            'Confirm the objective is open with a recorded Run and ask again from its coordinator seat.'
+            f"Could not read an open job Run from Pod status for {label}; no {kind} card was saved or sent. "
+            'Confirm the objective is open with a recorded Run and ask from its coordinator seat.'
         )
     caller_run = _caller_run_for_handle(handle)
     if caller_run is False:
         raise Refused(
             f"Could not read this seat's current Orca Run for {label}; no {kind} card was saved or sent. "
-            f"Ask from the job's own coordinator seat holding {job_run}."
+            f"Ask from the job's coordinator seat holding {job_run}."
         )
     if caller_run != job_run:
         held = caller_run or 'no Run'
         raise Refused(
-            f"A {kind} card for {label} must be asked from the job's own coordinator seat holding {job_run} "
-            f'(this seat holds {held}). Mail that coordinator to run `omctl tasks ask` so Pod can accept the '
-            'answer and another seat can confirm it in AFK mode. Nothing was saved or sent.'
+            f"Ask {kind} for {label} from its coordinator seat holding {job_run} "
+            f'(this seat holds {held}); mail that coordinator to run omctl tasks ask. '
+            'Nothing was saved or sent.'
         )
 
 
@@ -515,11 +518,19 @@ def main(args=None):
                 parser.error(str(error))
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
                 parser.error('Could not read Pod review status in this worktree.')
-        elif parsed.kind == 'pod-scope' and pod_card is not None:
+        elif parsed.kind == 'pod-scope':
             try:
-                _require_pod_job_holder(pod_card, kind='pod-scope')
+                status = pod_card
+                if status is None and os.environ.get('ORCA_TERMINAL_HANDLE'):
+                    result = subprocess.run(['pod', 'status', '--local', '--json'], check=True,
+                                            capture_output=True, text=True, timeout=15)
+                    status = pod_loads(result.stdout)
+                if status is not None:
+                    _require_pod_job_holder(status, kind='pod-scope')
             except Refused as error:
                 parser.error(str(error))
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+                parser.error('Could not read Pod status in this worktree.')
         elif parsed.plain_summary is not None or parsed.known_limit is not None or parsed.second_cap or parsed.no_split:
             parser.error('--plain-summary, --known-limit, --second-cap and --no-split require --kind review-cap.')
         elif parsed.question is None:
