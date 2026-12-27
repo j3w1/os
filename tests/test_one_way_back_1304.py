@@ -314,7 +314,7 @@ class UnreadableOrcaTests(unittest.TestCase):
                         bench.doCleanups()
 
 
-class UnreadableCaptureTests(returning.OwnSleepingTabTests):
+class UnreadableCaptureTests(returning.SleepingTabCase):
     """A corrupt captured file: it is kept and named once. Only a seat that has nothing else to be known by is held."""
 
     def corrupt(self, manifests):
@@ -354,7 +354,7 @@ class UnreadableCaptureTests(returning.OwnSleepingTabTests):
                     self.assertEqual((starts(self.desk), self.desk.uses()), ([], []))
 
 
-class HandStartTests(returning.OwnSleepingTabTests):
+class HandStartTests(returning.SleepingTabCase):
     """`resume` by hand beside a sleeping coordinator, while Orca cannot list the tabs or the agents."""
 
     def test_it_starts_nothing_beside_what_it_cannot_see(self):
