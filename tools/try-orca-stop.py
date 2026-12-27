@@ -118,6 +118,25 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
     return seen
 
 
+def problems(results: dict) -> list[str]:
+    """What differs from the facts OS relies on. What stop() makes of a forced end is printed, not required yet:
+    today it accepts it, which is the fault of #212."""
+    ended = {'stops': ('inactive', 'success'), 'hangs': ('failed', 'timeout')}
+    found = []
+    for mode, expected in ended.items():
+        seen = results[mode]
+        after = seen.get('after_stop_command', {})
+        if seen['before'].get('ActiveState') != 'active':
+            found.append(mode + ': the stand-in never ran')
+        if (after.get('ActiveState'), after.get('Result')) != expected:
+            found.append(mode + ': systemd ended it as ' + str(after))
+        if not seen['agent_alive']:
+            found.append(mode + ': the agent did not survive')
+    if results['stops']['stop'] != 'accepted':
+        found.append('stops: a clean stop was refused')
+    return found
+
+
 def main() -> int:
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('Only a GitHub runner may try this; it would stop a real Orca elsewhere.')
@@ -135,14 +154,10 @@ def main() -> int:
     finally:
         UNIT_FILE.unlink(missing_ok=True)
         systemctl('daemon-reload')
-    problems = [mode + ': the stand-in never ran' for mode, seen in results.items()
-                if seen['before'].get('ActiveState') != 'active']
-    problems += [mode + ': the agent did not survive' for mode, seen in results.items() if not seen['agent_alive']]
-    if results['stops']['stop'] != 'accepted':
-        problems.append('stops: a clean stop was refused')
-    for problem in problems:
+    found = problems(results)
+    for problem in found:
         print('FAIL ' + problem)
-    return 1 if problems else 0
+    return 1 if found else 0
 
 
 if __name__ == '__main__':

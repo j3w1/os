@@ -111,7 +111,7 @@ jobs:
   verify:
     name: PR checks passed
     if: ${{ !cancelled() }}
-    needs: [plan, checks, recovery]
+    needs: [plan, checks, recovery, orca_stop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -121,6 +121,8 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           REQUIRED: ${{ needs.plan.outputs.recovery }}
           TRIAL: ${{ needs.recovery.result }}
+          STOP_REQUIRED: ${{ needs.plan.outputs.orca_stop }}
+          STOP_TRIAL: ${{ needs.orca_stop.result }}
         run: |
           set -euo pipefail
           test "$PLAN" = success
@@ -128,4 +130,8 @@ jobs:
           case "$REQUIRED:$TRIAL" in
             true:success|false:skipped) ;;
             *) echo "::error::Unexpected recovery trial result ($REQUIRED:$TRIAL)"; exit 1 ;;
+          esac
+          case "${STOP_REQUIRED-false}:${STOP_TRIAL-skipped}" in
+            true:success|false:skipped) ;;
+            *) echo "::error::Unexpected Orca stop trial result ($STOP_REQUIRED:$STOP_TRIAL)"; exit 1 ;;
           esac
