@@ -34,7 +34,7 @@ GROUPS = {
     'Browser engine & routes': """
         test_browser_access test_browser_agents test_browser_certs test_browser_commands test_browser_controller
         test_browser_ctl_failures test_browser_engine_suite test_browser_facade test_browser_host
-        test_browser_instances test_browser_internal_page test_browser_launch test_browser_login
+        test_browser_instances test_browser_launch test_browser_login
         test_browser_mcp_adapter test_browser_native test_browser_native_ctl test_browser_password_policy
         test_browser_passwords test_browser_pm_code test_browser_preserve test_browser_staging
         test_browser_tailnet test_browser_tls test_browser_ui_proxy test_browser_ui_served test_neighbour

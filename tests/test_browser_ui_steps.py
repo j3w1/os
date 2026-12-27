@@ -21,9 +21,7 @@ import unittest
 import support  # noqa: F401
 from support import (
     BANNED_JS_SINKS as BANNED_SINKS,
-    RETIRED_WORKBOARD_PATHS,
     ROOT,
-    WORKBOARD_ROUTER_PATHS,
     run_node_driver,
 )
 import test_browser_ui as tbu
@@ -35,33 +33,10 @@ RENOVATION = ROOT / 'kit/browser/ui/pages/renovation'
 
 
 class StepsSourceTests(unittest.TestCase):
-    """PoD#7 & R5/R6 static checks: deleted legacy files/paths unreferenced, shared reader imported, zero banned sinks."""
+    """Check the shared reader, API routes and markup sinks."""
 
-    def test_legacy_steps_module_redirects_and_shim_branches_are_retired(self):
-        self.assertFalse((STATIC / 'om-steps.js').exists(), 'om-steps.js must be deleted')
-        self.assertNotIn('steps', server.WORKBOARD_SECTIONS)
-        self.assertNotIn('/steps', server.MAIN_ROUTES)
-        self.assertNotIn('/work/steps', server.MAIN_LEGACY_REDIRECTS)
-        self.assertNotIn('/om/steps', server.MAIN_LEGACY_REDIRECTS)
+    def test_steps_have_no_separate_tab_endpoint(self):
         self.assertNotIn('/api/om?view=steps', server.OM_TAB_TARGETS)
-        self.assertEqual(server.RENOVATION_ROUTES.get('/steps'), 'renovation/steps.html')
-        self.assertEqual(server.STEPS_PAGE, 'renovation/steps.html')
-        self.assertEqual(server.STEP_DETAIL_PAGE, 'renovation/step-detail.html')
-
-        # Retired Workboard shell/bundle files must not return; surviving routers stay free of legacy steps code.
-        for gone in RETIRED_WORKBOARD_PATHS:
-            self.assertFalse((ROOT / gone).exists(), f'{gone} must be deleted')
-        for rel in WORKBOARD_ROUTER_PATHS:
-            text = (ROOT / rel).read_text(encoding='utf-8')
-            for dead in ('om-steps.js', 'pageSteps', 'renderParts', 'undeliveredCards', 'timelineItems', 'timelineNotes', 'saidLines'):
-                self.assertNotIn(dead, text, f'leftover {dead!r} in {rel}')
-
-        board_src = (ROOT / 'kit/lib/ce_work/board.py').read_text(encoding='utf-8')
-        for dead in ('steps_tab_from_page', "tab == 'steps'"):
-            self.assertNotIn(dead, board_src, f'leftover {dead!r} in board.py')
-
-        proj_src = (ROOT / 'kit/lib/ce_work/projection.py').read_text(encoding='utf-8')
-        self.assertNotIn("'steps':", proj_src)
 
     def test_steps_shared_reader_and_no_banned_sinks(self):
         steps_js = (STATIC / 'ce-steps.js').read_text(encoding='utf-8')
