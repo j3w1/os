@@ -785,6 +785,22 @@ class GuidanceScanTests(unittest.TestCase):
     def test_the_repository_has_no_stale_active_guidance(self):
         self.assertEqual(GUIDANCE.main(), 0)
 
+    def test_root_scripts_in_guides_use_protected_paths(self):
+        command = re.compile(
+            r'\bsudo\s+(?:-\S+\s+)*(?:(?:/usr)?/bin/)?'
+            r'(?:(?:bash|sh|python3?|node|perl)\s+(?:-[IBEu]+\s+)*|(?=\S*install\.sh\b))'
+            r"""["']?([^'"\s`]+)""")
+        protected = ('/root/', '/usr/local/lib/', '/var/lib/ce-dev/', 'NEW/kit/')
+        violations = []
+        for path, rel in GUIDANCE.files():
+            if not GUIDANCE.is_prose(rel):
+                continue
+            for match in command.finditer(path.read_text().replace('\\\n', ' ')):
+                script = match[1]
+                if script not in ('-', '-c') and ('..' in script.split('/') or not script.startswith(protected)):
+                    violations.append((rel, script))
+        self.assertEqual(violations, [])
+
     def test_only_the_changelog_is_exempt(self):
         self.assertEqual(GUIDANCE.HISTORY, {'CHANGELOG.md'})
         scanned = {rel for _, rel in GUIDANCE.files()}
