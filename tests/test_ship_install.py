@@ -3789,6 +3789,39 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
         self.assertIn('old checkout format', str(old_err.exception))
         self.assertNotIn('confirm_operation', self.requests.get(old_row['id']))
 
+    def test_stored_published_release_card_does_not_block_older_reader_from_other_cards(self):
+        # Create one stored published-release ship card alongside an ordinary confirmation card (dev.reboot).
+        ship_id = self.ship_propose(self.squash_sha, client_ref='ship-rollback-coexist')['card']
+        ship_shown = self.shown(ship_id)
+        reboot_id = self.propose('dev.reboot', {}, client_ref='reboot-coexist')['card']
+        reboot_shown = self.shown(reboot_id)
+
+        real_validate = decisions.validate
+
+        def older_validate(value):
+            if (isinstance(value, dict) and value.get('capability') == decisions.SHIP_CAPABILITY
+                    and isinstance(value.get('binding'), dict) and 'tag' in value['binding']):
+                raise q.Refused('Malformed release ship binding.')
+            return real_validate(value)
+
+        # Simulate an older release after rollback whose decisions.validate rejects the new binding.
+        with patch.object(decisions, 'validate', side_effect=older_validate):
+            all_ids = {r['id'] for r in self.requests.rows()}
+            self.assertTrue({ship_id, reboot_id} <= all_ids)
+            # The older version still reads and projects the other open card cleanly.
+            self.assertEqual(self.requests.get(reboot_id)['id'], reboot_id)
+            live_reboot = om_status._live_owner_card(reboot_shown, self.store.state()['epoch'], self.now + 1)
+            self.assertEqual(live_reboot['kind'], 'decision')
+            with self.assertRaises(q.Refused):
+                om_status._live_owner_card(ship_shown, self.store.state()['epoch'], self.now + 1)
+            # Tapping and delivering the other card still succeeds; admitting the new ship card fails closed.
+            self.deliver(self.tap(reboot_shown, option=0)['id'])
+            self.assertIn('confirm_operation', self.requests.get(reboot_id))
+            self.deliver(self.tap(ship_shown, option=0)['id'])
+            with self.assertRaises(adm.Refusal) as err:
+                self.ship_install(ship_id, self.squash_sha, client_ref='older-admit-new-card')
+            self.assertEqual(err.exception.code, 'card_changed')
+
 
 if __name__ == '__main__':
     unittest.main()
