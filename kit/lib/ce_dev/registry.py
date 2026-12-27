@@ -1730,7 +1730,8 @@ OPTION_CONTEXT = {
         '--role <role>': 'With --record: exceptional seat role (director, coordinator, or analyst).',
     },
     ('tasks', 'resolve-request'): {
-        '--reason <text>': 'As the current verified Director, retire an orphaned answered ordinary question with fresh Orca census exit proof and this audit reason (exclusive with --takeover).',
+        '--reason <text>': 'As the current verified Director, retire an orphaned ordinary answer or recorded AFK review '
+                           'with fresh Orca census exit proof and this audit reason (exclusive with --takeover).',
     },
 }
 

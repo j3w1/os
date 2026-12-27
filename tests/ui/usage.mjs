@@ -664,9 +664,11 @@ async function runBehavior() {
 
     // 6. Transient 401/403 during controller restart (a4.1): retry once after 5250ms whois cache interval,
     // retaining previous panels while pending and recovering cleanly on 200.
+    const waitForUsageDenial = () => page.waitForResponse(response => response.url() === origin + '/api/om?view=usage'
+      && response.request().method() === 'GET' && response.status() === 403);
     failQueue = [403];
     const reqsBeforeTransient = usageRequests;
-    await page.clock.fastForward(30_000);
+    await Promise.all([waitForUsageDenial(), page.clock.fastForward(30_000)]);
     await page.waitForFunction(() => document.querySelectorAll('[data-usage-updating="1"]').length === 1);
     await page.clock.fastForward(1_000);
     assert.equal(usageRequests, reqsBeforeTransient + 1, 'must not retry before 5250ms auth pause');
@@ -682,7 +684,7 @@ async function runBehavior() {
     // 7. Repeated definitive denial (403 -> 5250ms -> 403) clears every trace of previous usage data and stops polling.
     failStatus = 403;
     const requestsBeforeDeny = usageRequests;
-    await page.clock.fastForward(30_000);
+    await Promise.all([waitForUsageDenial(), page.clock.fastForward(30_000)]);
     await page.waitForFunction(() => document.querySelectorAll('[data-usage-updating="1"]').length === 1);
     assert.equal(await page.locator('[data-usage-auth-denied="1"]').count(), 0, 'first 403 must wait for confirmation retry');
     assert.equal(await page.locator('[data-usage-gauges] .gauge-card').count(), 3, 'panels must stay visible before confirmation retry');
