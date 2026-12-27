@@ -3905,11 +3905,15 @@ class WatchStandstillTests(WatchCase):
                 for head in re.findall(r'h([a-f0-9]{40}):object', ' '.join(args)):
                     check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get('j3w1/fixture', [])
                                   if r['headSha'] == head), None)
-                    reply['data']['repository']['h' + head] = {'oid': head, 'statusCheckRollup': self.rollup(check)}
+                    reply['data']['repository']['h' + head] = self.commit_replies.get(
+                        head, {'oid': head, 'statusCheckRollup': self.rollup(check)})
+                if self.graphql_errors:
+                    reply['errors'] = self.graphql_errors
                 return 0, json.dumps([reply] if '--slurp' in args else reply).encode(), b''
             return original(args, **kwargs)
 
         self.queries = []
+        self.commit_replies, self.graphql_errors = {}, []
         self.enterContext(patch.object(self.orca, 'call', side_effect=call))
         self.enterContext(patch('ce_core._open_orca_db_ro', side_effect=open_db))
         self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
@@ -4162,6 +4166,30 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 3)
         self.assertIn('#42', self.notices()[-1])
         self.assertNotIn('#41', self.notices()[-1])
+
+    def test_unpushed_quiet_head_is_listed_once_and_counts_as_complete(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        head = support.git(self.logs[0]['worktree'], 'rev-parse', 'HEAD').stdout.strip()
+        self.commit_replies[head] = None
+        self.watch(0)
+        self.watch(3601)
+        body, = self.notices()
+        self.assertIn('task · last Pod record', body)
+        self.assertNotIn('unknown', body.lower())
+        self.assertFalse(self.notices('run_director'))
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
+
+    def test_wrong_head_or_graphql_error_is_not_an_unpushed_commit(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        head = support.git(self.logs[0]['worktree'], 'rev-parse', 'HEAD').stdout.strip()
+        self.commit_replies[head] = {'oid': 'b' * 40, 'statusCheckRollup': None}
+        self.watch(0)
+        self.assertNotIn('standstill:fixture:complete', self.record()['seen'])
+        self.commit_replies[head] = None
+        self.graphql_errors = [{'message': 'read unavailable'}]
+        self.watch(1)
+        self.assertNotIn('standstill:fixture:complete', self.record()['seen'])
+        self.assertFalse(self.notices())
 
     def test_search_outage_never_fans_out_or_claims_unchecked_work_is_quiet(self):
         for number in range(20, 25):
