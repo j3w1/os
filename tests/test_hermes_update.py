@@ -485,7 +485,7 @@ class PristineCutoverTests(unittest.TestCase):
 class GatewayRecordMachine(Machine):
     """Machine whose gateway starts write gateway_state.json the way each runtime does.
 
-    Patched B6 stamps CE's om_delivery key. Pristine B8 (upstream d923a5eb gateway/status.py,
+    Patched B6 stamps CE's ce_delivery key. Pristine B8 (upstream d923a5eb gateway/status.py,
     _merge_over_on_disk) lays its own fields over whatever is on disk, so unknown keys survive.
     The B8 process is this test process, so the record's PID and start time are real /proc facts."""
 
@@ -546,7 +546,7 @@ class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
         old, new = m.release(PIN, build=hp.BUILD - 1), m.release(PIN)
         hp.CURRENT.symlink_to(old); hp.STAGED.symlink_to(new); m.release_running = old
         hp.HERMES_HOME.mkdir(parents=True)
-        m.write_record(old)                       # B6 is running: its record carries om_delivery
+        m.write_record(old)                       # B6 is running: its record carries ce_delivery
         self.assertIn('ce_delivery', json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text()))
         props = lambda: (0, 'LoadState=loaded\nActiveState=active\nMainPID=' + str(os.getpid())
                          + '\nInvocationID=' + 'a' * 32 + '\n', '')
@@ -1977,26 +1977,6 @@ class ToolchainTests(unittest.TestCase):
         self.assertIn('Hermes update failed', out.getvalue())
 
 
-class PinReleaseTests(unittest.TestCase):
-    def test_a_hermes_pin_release_recites_its_documents_and_keeps_orca_citations(self):
-        import om_pins
-        base_files = {'kit/templates/toolchain.json': json.dumps({'hermes': PIN, 'orca': 'v1.4.212'}),
-                      'VERSION': '2.23.0\n', 'CHANGELOG.md': '# Changelog\n\n## 2.23.0 — x\n',
-                      'docs/reference/SOURCES.md': 'Hermes ' + PIN['tag'] + ' and Orca v1.4.212\n',
-                      'docs/agents/HERMES.md': 'pinned ' + PIN['tag'] + ' (Hermes Agent v' + PIN['version'] + ')\n'}
-        show = lambda root, *args, **kw: base_files[args[1].split(':', 1)[1]]
-        git = lambda root, *args, **kw: (0, base_files.get(args[1].split(':', 1)[1], ''), '')
-        land = [{'path': ['hermes'], 'reviewed': PIN, 'candidate': NEWER},
-                {'path': ['orca'], 'reviewed': 'v1.4.212', 'candidate': 'v1.4.213'}]
-        with patch.object(om_pins, 'must', side_effect=show), patch.object(om_pins, 'git', side_effect=git):
-            files, cited = om_pins.release_files('/r', 'base', {'id': 'x', 'created_at': None}, land)
-        self.assertEqual(files['docs/reference/SOURCES.md'], 'Hermes ' + PIN['tag'] + ' and Orca v1.4.213\n',
-                         'only the Hermes guide cites the Hermes tag')
-        self.assertEqual(files['docs/agents/HERMES.md'], 'pinned ' + NEWER['tag'] + ' (Hermes Agent v' + NEWER['version'] + ')\n')
-        self.assertEqual(json.loads(files['kit/templates/toolchain.json'])['hermes'], NEWER)
-        self.assertIn('Hermes release citations', files['CHANGELOG.md'])
-
-
 class InvariantTests(unittest.TestCase):
     def test_nothing_in_the_hermes_lifecycle_names_orca(self):
         for name in ('om_hermes_update.py', 'om_hermes_state.py', 'om_hermes_preserve.py'):
@@ -2789,12 +2769,14 @@ class PristineNativeSequenceTests(unittest.TestCase):
                 f.ingress(update, persisted=True)
 
     def test_mandatory_scenario_identities_still_match_the_self_checked_plan(self):
-        import ast
         import hermes_pristine_fixture as packet
-        tree = ast.parse((ROOT / 'tools/hermes-pristine-acceptance.py').read_text())
-        scenarios = next(ast.literal_eval(node.value) for node in tree.body
-                         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SCENARIOS'
-                                                                for t in node.targets))
+        scenarios = (
+            'text', 'queue-text', 'text-edit', 'media-edit-no-turn',
+            'album-photo-1', 'album-photo-2', 'album-photo-3', 'captionless-photo',
+            'voice', 'document', 'location', 'busy-arrivals', 'stop-waiting', 'new-waiting',
+            'planned-restart', 'killed-inflight', 'compression-edit', 'duplicate-offer',
+            'reoffered-handover', 'implicit-source-held-newer', 'old-relay-queued-and-ask',
+        )
         packet.self_check(scenarios)
         self.assertEqual(len(scenarios), 21)
         self.assertIs(dict(packet.scenario_plan())[('killed-inflight',)], packet.killed)

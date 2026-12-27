@@ -1,0 +1,61 @@
+name: Publish docs
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full main commit read privately and approved for publication
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the reviewed main commit
+        env:
+          REVIEWED: ${{ inputs.commit }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$REVIEWED" =~ ^[0-9a-f]{40}$ ||
+                "$GITHUB_SHA" != "$REVIEWED" || "$(git rev-parse HEAD)" != "$REVIEWED" ]]; then
+            echo "::error::Dispatch from main at the full reviewed commit."
+            exit 1
+          fi
+      - name: Build the six pages
+        run: |
+          npm ci --prefix site --ignore-scripts
+          python3 site/build.py
+      - name: Package only the self-contained page
+        run: tar -C site/dist -cf "$RUNNER_TEMP/artifact.tar" ./index.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment

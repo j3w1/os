@@ -31,6 +31,7 @@ class Restart(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(own, 'LIST', self.root / 'neighbour.json'))
         own.LIST.touch()
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         self.entry = dict(ENTRY, restart_socket=str(self.root / 'controller.sock'))
         # Only substitute the root-owned file read and synthetic /proc facts. Keep
         # schema validation, kernel socket credentials and process pinning real.

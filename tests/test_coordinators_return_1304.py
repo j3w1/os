@@ -473,7 +473,6 @@ class UnreadUsageTests(CoordinatorDesk):
                 with (patch.object(self.desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', side_effect=prove),
                       patch.object(cl, '_assess_kept_coordinator_route', side_effect=cl.Refused(code)),
-                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy'),
                       patch.object(roles, '_rebind_live_process', return_value=None)):
                     item = self.recover()[1]

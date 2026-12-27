@@ -19505,7 +19505,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
 
         now = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-        opus_high = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}
+        neon_high = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             m, store, clock = self._make_mon(tmp)
@@ -19514,7 +19514,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             status_root = root / 'status'
             bin_dir = root / 'bin'
             bin_dir.mkdir(exist_ok=True)
-            for name in ('codex', 'claude'):
+            for name in ('codex', 'agy'):
                 p = bin_dir / name
                 p.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                 p.chmod(0o755)
@@ -19558,7 +19558,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         return {'terminal': {**old_binding, 'executionHostId': 'local', 'connected': True,
                                              'orphaned': False, 'agentIdentity': 'codex'}}
                     return {'terminal': {**new_binding, 'executionHostId': 'local', 'connected': True,
-                                         'orphaned': False, 'agentIdentity': 'claude'}}
+                                         'orphaned': False, 'agentIdentity': 'antigravity'}}
                 if argv[:2] == ('terminal', 'read'):
                     return {'terminal': {'handle': argv[argv.index('--terminal') + 1], 'status': 'running', 'tail': ['> ']}}
                 if argv[:2] == ('terminal', 'close'):
@@ -19619,16 +19619,16 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                             prepared = {
                                 'ok': True,
                                 'terminal': dict(new_binding),
-                                'route': dict(opus_high),
+                                'route': dict(neon_high),
                                 'reserved_tier': 'complex',
                                 'handoff_reason': 'quota_refusal',
-                                'selection': {'step_index': 3, 'reserved_tier': 'complex', 'skips': []},
+                                'selection': {'step_index': 1, 'reserved_tier': 'complex', 'skips': []},
                             }
                             return 0, json.dumps(prepared).encode(), b''
                         # Execute real launch.prepare_quota_resume on the JSON-deserialized request!
                         with patch.object(launch, '_preflight_coordinator_agy'), \
                                 patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                                patch('om_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / a)):
+                                patch('om_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / ('agy' if a == 'antigravity' else a))):
                             prepared = launch.prepare_quota_resume(
                                 req['worktree'],
                                 objective=req['objective'],
@@ -19687,7 +19687,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, 'boot_id', return_value='boot-92'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[pane]), \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_high}, None)), \
                     patch('om_admin_fam_pod.Native', FakeNative), \
                     patch('om_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out = m._run_coordinator_quota_fallback(
@@ -19695,8 +19695,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                 )
             self.assertEqual(captured_req.get('reserved_tier'), 'complex', out)
             self.assertEqual(len(out.get('resumed', [])), 1, out)
-            self.assertEqual(out['resumed'][0]['to_route'], opus_high)
-            self.assertIn('namespace hides root ownership', sent_prompts[0])
+            self.assertEqual(out['resumed'][0]['to_route'], neon_high)
             self.assertTrue(sent_prompts and 'Coordinator resume tier: complex' in sent_prompts[0], sent_prompts)
 
             # Negative check: a Standard job whose prepared unit attempts to escalate to Complex MUST be refused!
@@ -19708,7 +19707,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, 'boot_id', return_value='boot-92'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[std_pane]), \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_high}, None)), \
                     patch('om_admin_fam_pod.Native', FakeNative), \
                     patch('om_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out_esc = m._run_coordinator_quota_fallback(

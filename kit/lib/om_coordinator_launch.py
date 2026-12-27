@@ -457,8 +457,13 @@ def allowed_argv(argv, *, worktree=None):
                     and argv[6].startswith('tui.status_line=') and json.loads(argv[6].split('=', 1)[1]) == FOOTER)
         except (ValueError, TypeError, RecursionError):
             return False
-    if agent == 'agy' and len(argv) == 7 and argv[3] == '--agent' and argv[5] == '--settings':
+    if agent == 'agy' and len(argv) in (7, 9) and argv[3] == '--agent' and argv[5] == '--settings':
         if COORDINATOR_AGY_AGENT_RE.fullmatch(argv[4]) is None:
+            return False
+        # Seats started before --gemini_dir have no such option: their settings folder was a private mount.
+        if len(argv) == 9 and (argv[7] != '--gemini_dir' or not os.path.isabs(argv[8])
+                               or os.path.normpath(argv[8]) != argv[8]
+                               or pathlib.Path(argv[8]).name != _agy_seat_name(argv[4])):
             return False
         try:
             settings = json.loads(argv[6])
@@ -6256,9 +6261,6 @@ def read_coordinator_launch(terminal, placement):
 
 def _print_refusal(code, *, role='coordinator', agent=None, detail=None):
     """Print a stable refusal code and safe recovery hint without echoing input/env/provider output."""
-    if code == 'coordinator_no_eligible_route' and detail == coordinator_skip_reason(_COORDINATOR_NAMESPACE_BLOCK):
-        print(f'{code}: {detail}', file=sys.stderr)
-        return
     hint = REFUSAL_HINTS.get(code)
     if hint:
         print(f'{code}: {hint}', file=sys.stderr)
@@ -8695,12 +8697,11 @@ def _safe_copy_regular_file(src, dst, *, owner_uid, max_bytes=COORDINATOR_AGY_MI
 
 
 def _scan_workspace_agy_configs(worktree, agent_name):
-    """Find workspace MCP configs to shadow and refuse symlinks or colliding workspace agent definitions."""
+    """Refuse workspace plugin lists, symlinks and colliding agent definitions. Regular MCP files are fine: the seat agent never loads them."""
     import om_core as c
 
     root = pathlib.Path(worktree)
     wt_boundary = c.HOME / 'worktrees'
-    mcp_files = []
     cur = root
     for _ in range(8):
         for dirname in COORDINATOR_AGY_CUSTOMIZATION_DIRS:
@@ -8747,7 +8748,6 @@ def _scan_workspace_agy_configs(worktree, agent_name):
                         'coordinator_mcp_scope_unenforceable',
                         detail=f'Workspace {dirname}/mcp_config.json must be a regular file.',
                     )
-                mcp_files.append(mcp_path)
             pdir = cdir / 'plugins'
             if os.path.lexists(pdir):
                 pinfo = os.lstat(pdir)
@@ -8774,11 +8774,9 @@ def _scan_workspace_agy_configs(worktree, agent_name):
                                 'coordinator_mcp_scope_unenforceable',
                                 detail=f'Workspace plugin {entry}/mcp_config.json must be a regular file.',
                             )
-                        mcp_files.append(sub_mcp)
         if os.path.lexists(cur / '.git') or cur == cur.parent or cur == wt_boundary:
             break
         cur = cur.parent
-    return sorted(set(mcp_files))
 
 
 def _ensure_owner_dir(path, *, owner_uid):
@@ -8790,18 +8788,30 @@ def _ensure_owner_dir(path, *, owner_uid):
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid:
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
-            detail=f'Antigravity config mount target is unsafe: {target.name}',
+            detail=f'Antigravity folder is unsafe: {target.name}',
         )
     return target
 
 
+def _agy_seat_name(agent_name):
+    return 'agy-coord-' + agent_name.removeprefix(COORDINATOR_AGY_AGENT_PREFIX)
+
+
+def _agy_seat_dir(worktree, agent_name):
+    from om_roles_thin import status_path
+
+    project, task = direct_worktree(worktree)
+    return status_path(project, '0' * 32, task).parent / _agy_seat_name(agent_name)
+
+
 def _stage_coordinator_agy_config(worktree, *, nonce=None):
-    """Stage a private per-seat Antigravity config directory with empty mcp_config.json and restricted agent."""
+    """Stage the seat's own Antigravity folder: config/ with no MCP servers and the restricted agent, and a link to the
+    existing antigravity-cli folder. The sign-in is used through that link and never copied."""
     import om_core as c
-    from om_roles_thin import status_directory, status_path
+    from om_roles_thin import status_directory
 
     try:
-        project, task = direct_worktree(worktree)
+        direct_worktree(worktree)
     except (ValueError, KeyError, TypeError):
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
@@ -8809,34 +8819,37 @@ def _stage_coordinator_agy_config(worktree, *, nonce=None):
         ) from None
     token = nonce if isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{16}', nonce) else secrets.token_hex(8)
     agent_name = COORDINATOR_AGY_AGENT_PREFIX + token
-    workspace_mcp_files = _scan_workspace_agy_configs(worktree, agent_name)
+    _scan_workspace_agy_configs(worktree, agent_name)
     owner_uid = c.uidgid()[0]
-    base_dir = status_path(project, '0' * 32, task).parent
-    seat_dir = base_dir / f'agy-coord-{token}'
+    seat_dir = _agy_seat_dir(worktree, agent_name)
+    config_dir = seat_dir / 'config'
     try:
-        dir_fd = status_directory(base_dir, create=True)
+        dir_fd = status_directory(seat_dir.parent, create=True)
         os.close(dir_fd)
         seat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(seat_dir, 0o700)
-        agents_dir = seat_dir / 'agents'
+        config_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(config_dir, 0o700)
+        agents_dir = config_dir / 'agents'
         agents_dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(agents_dir, 0o700)
-        mcp_file = seat_dir / 'mcp_config.json'
         for rel_path, content in (
-            (mcp_file, '{"mcpServers":{}}\n'),
-            (seat_dir / 'config.json', '{"plugins":{"swarm":{"enabled":false}}}\n'),
+            (config_dir / 'mcp_config.json', '{"mcpServers":{}}\n'),
+            (config_dir / 'config.json', '{"plugins":{"swarm":{"enabled":false}}}\n'),
             (agents_dir / f'{agent_name}.md', _coordinator_agy_agent_markdown(agent_name)),
         ):
             fd = os.open(rel_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8') as out:
                 out.write(content)
                 out.flush()
+        data_dir = _ensure_owner_dir(c.HOME / '.gemini' / 'antigravity-cli', owner_uid=owner_uid)
+        (seat_dir / data_dir.name).symlink_to(data_dir)
         global_cfg = _ensure_owner_dir(c.HOME / '.gemini' / 'config', owner_uid=owner_uid)
-        _safe_copy_regular_file(global_cfg / 'hooks.json', seat_dir / 'hooks.json', owner_uid=owner_uid)
+        _safe_copy_regular_file(global_cfg / 'hooks.json', config_dir / 'hooks.json', owner_uid=owner_uid)
         import om_install
         agy_plugin_name = pathlib.Path(om_install.AGY_PLUGIN_DIR).name
         om_plugin_src = global_cfg / 'plugins' / agy_plugin_name
-        om_plugin_dst = seat_dir / 'plugins' / agy_plugin_name
+        om_plugin_dst = config_dir / 'plugins' / agy_plugin_name
         if _safe_copy_regular_file(om_plugin_src / 'plugin.json', om_plugin_dst / 'plugin.json', owner_uid=owner_uid):
             _safe_copy_regular_file(
                 om_plugin_src / 'rules' / 'AGENTS.md',
@@ -8854,81 +8867,36 @@ def _stage_coordinator_agy_config(worktree, *, nonce=None):
         ) from None
     return {
         'agent_name': agent_name,
-        'config_dir': seat_dir,
-        'mcp_config_file': mcp_file,
-        'target_dir': global_cfg,
-        'workspace_mcp_files': workspace_mcp_files,
+        'gemini_dir': seat_dir,
         'settings_json': _coordinator_agy_settings_json(worktree),
     }
 
 
-def _enter_private_agy_mount_ns(config_dir, target_dir, *, mcp_config_file=None, workspace_mcp_files=()):
-    """Enter a PID-preserving private Linux user+mount namespace shadowing ~/.gemini/config and workspace MCP files."""
-    import ctypes
-    import ctypes.util
-
-    libc_name = ctypes.util.find_library('c')
-    if not libc_name:
-        raise Refused('coordinator_mcp_scope_unenforceable', detail='libc unavailable for private mount namespace.')
-    libc = ctypes.CDLL(libc_name, use_errno=True)
-    clone_newuser = 0x10000000
-    clone_newns = 0x00020000
-    ms_bind = 4096
-    ms_rec = 16384
-    ms_private = 1 << 18
-    uid, gid = os.getuid(), os.getgid()
-    if libc.unshare(clone_newuser | clone_newns) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'unshare(CLONE_NEWUSER|CLONE_NEWNS) failed (errno={err}).',
-        )
-    try:
-        pathlib.Path('/proc/self/setgroups').write_text('deny\n', encoding='utf-8')
-        pathlib.Path('/proc/self/uid_map').write_text(f'{uid} {uid} 1\n', encoding='utf-8')
-        pathlib.Path('/proc/self/gid_map').write_text(f'{gid} {gid} 1\n', encoding='utf-8')
-    except OSError as exc:
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to map user namespace uid/gid: {type(exc).__name__}',
-        ) from None
-    if libc.mount(None, b'/', None, ms_rec | ms_private, None) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to mark mount propagation private (errno={err}).',
-        )
-    if libc.mount(os.fsencode(str(config_dir)), os.fsencode(str(target_dir)), None, ms_bind, None) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to bind-mount private Antigravity config (errno={err}).',
-        )
-    for ws_file in workspace_mcp_files or ():
-        if mcp_config_file is None:
-            raise Refused('coordinator_mcp_scope_unenforceable', detail='Missing empty mcp_config.json for workspace shadow.')
-        if libc.mount(os.fsencode(str(mcp_config_file)), os.fsencode(str(ws_file)), None, ms_bind, None) != 0:
-            err = ctypes.get_errno()
-            raise Refused(
-                'coordinator_mcp_scope_unenforceable',
-                detail=f'Failed to shadow workspace MCP config {ws_file.name} (errno={err}).',
-            )
-
-
-def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, *, env,
+def _prove_isolated_agy_launch(executable, seat, worktree, *, env,
                                timeout=COORDINATOR_AGY_PROBE_TIMEOUT):
-    """Prove inside the isolated view that zero MCP servers exist and the restricted seat agent is discovered."""
+    """Prove with the seat's own folder that zero MCP servers exist and the restricted seat agent is discovered."""
+    import om_core as c
+
+    folder = ['--gemini_dir', str(seat['gemini_dir'])]
+    agent_name = seat['agent_name']
     try:
         mcp_proc = subprocess.run(
-            [executable, 'mcp', 'list'],
+            [executable, *folder, 'mcp', 'list'],
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            c.note_unanswered('agy check')
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
             detail=f'agy mcp list probe failed: {type(exc).__name__}',
         ) from None
+    if mcp_proc.returncode != 0 and 'not defined: -gemini_dir' in (mcp_proc.stderr or '') + (mcp_proc.stdout or ''):
+        raise Refused(
+            'coordinator_mcp_scope_unenforceable',
+            detail='This agy version no longer knows --gemini_dir, which gives the seat its own settings folder.',
+        )
     mcp_lines = [line.strip() for line in (mcp_proc.stdout or '').splitlines() if line.strip()]
     if (mcp_proc.returncode != 0
             or len(mcp_lines) != 1
@@ -8939,11 +8907,13 @@ def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, 
         )
     try:
         agent_proc = subprocess.run(
-            [executable, '--settings', settings_json, '--agent', agent_name, 'agent'],
+            [executable, *folder, '--settings', seat['settings_json'], '--agent', agent_name, 'agent'],
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            c.note_unanswered('agy check')
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
             detail=f'agy agent probe failed: {type(exc).__name__}',
@@ -8957,7 +8927,7 @@ def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, 
 
 
 def _cleanup_agy_seat_dir(seat_dir):
-    """Best-effort scoped removal of one disposable agy-coord-<token> staging directory."""
+    """Best-effort scoped removal of one agy-coord-<token> folder; its antigravity-cli link is removed, never followed."""
     import shutil
     target = pathlib.Path(seat_dir)
     if not re.fullmatch(r'agy-coord-[0-9a-f]{16}\Z', target.name):
@@ -8969,8 +8939,7 @@ def _cleanup_agy_seat_dir(seat_dir):
 
 
 def _preflight_coordinator_agy(worktree, executable, *, env=None):
-    """Verify Antigravity isolation in a disposable child process without mutating the caller's mount namespace."""
-    import om_core as c
+    """Verify Antigravity isolation with a disposable seat folder."""
     from om_toolchain import AGY_NO_UPDATE
 
     seat = _stage_coordinator_agy_config(worktree)
@@ -8978,63 +8947,10 @@ def _preflight_coordinator_agy(worktree, executable, *, env=None):
     probe_env.update(role_browser_env('coordinator'))
     k, v = AGY_NO_UPDATE.split('=', 1)
     probe_env[k] = v
-    lib_dir = str(pathlib.Path(__file__).resolve().parent)
-    payload = json.dumps({
-        'lib_dir': lib_dir,
-        'config_dir': str(seat['config_dir']),
-        'target_dir': str(seat['target_dir']),
-        'mcp_config_file': str(seat['mcp_config_file']),
-        'workspace_mcp_files': [str(p) for p in seat['workspace_mcp_files']],
-        'executable': str(executable),
-        'agent_name': seat['agent_name'],
-        'settings_json': seat['settings_json'],
-        'worktree': str(worktree),
-    })
-    child_code = (
-        'import json, os, pathlib, sys\n'
-        'cfg = json.loads(sys.argv[1])\n'
-        'sys.path.insert(0, cfg["lib_dir"])\n'
-        'import om_coordinator_launch as m\n'
-        'try:\n'
-        '    m._enter_private_agy_mount_ns(\n'
-        '        pathlib.Path(cfg["config_dir"]),\n'
-        '        pathlib.Path(cfg["target_dir"]),\n'
-        '        mcp_config_file=pathlib.Path(cfg["mcp_config_file"]),\n'
-        '        workspace_mcp_files=[pathlib.Path(p) for p in cfg["workspace_mcp_files"]],\n'
-        '    )\n'
-        '    m._prove_isolated_agy_launch(\n'
-        '        cfg["executable"],\n'
-        '        cfg["agent_name"],\n'
-        '        cfg["settings_json"],\n'
-        '        pathlib.Path(cfg["worktree"]),\n'
-        '        env=dict(os.environ),\n'
-        '    )\n'
-        'except m.Refused as exc:\n'
-        '    print(exc.detail or exc.code, file=sys.stderr)\n'
-        '    raise SystemExit(75)\n'
-    )
     try:
-        proc = subprocess.run(
-            [sys.executable, '-I', '-c', child_code, payload],
-            cwd=str(worktree), env=probe_env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=COORDINATOR_AGY_PROBE_TIMEOUT * 2 + 5,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        if isinstance(exc, subprocess.TimeoutExpired):
-            c.note_unanswered('agy check')
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Antigravity isolation preflight failed: {type(exc).__name__}',
-        ) from None
+        _prove_isolated_agy_launch(str(executable), seat, worktree, env=probe_env)
     finally:
-        _cleanup_agy_seat_dir(seat['config_dir'])
-    if proc.returncode != 0:
-        msg = ' '.join((proc.stderr or '').split())[:240]
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=msg or f'Antigravity isolation preflight exited {proc.returncode}.',
-        )
+        _cleanup_agy_seat_dir(seat['gemini_dir'])
 
 
 @contextlib.contextmanager
@@ -9176,15 +9092,6 @@ def _read_coordinator_claude_usage(*, claude_reader=None, timeout=COORDINATOR_QU
         return None
 
 
-_COORDINATOR_NAMESPACE_BLOCK = 'coordinator_namespace_hides_root'
-
-
-def coordinator_skip_reason(reason):
-    if reason == _COORDINATOR_NAMESPACE_BLOCK:
-        return 'Antigravity cannot run git push or omctl because its coordinator namespace hides root ownership'
-    return reason
-
-
 def _format_selection_skips(skips):
     parts = []
     for item in skips or ():
@@ -9192,7 +9099,7 @@ def _format_selection_skips(skips):
         reasons = item.get('reasons') if isinstance(item, dict) else None
         if isinstance(r, dict):
             label = f"{r.get('agent')}/{r.get('model')}/{r.get('effort')}"
-            parts.append(f"{label}: {', '.join(map(coordinator_skip_reason, reasons or ('unavailable',)))}")
+            parts.append(f"{label}: {', '.join(reasons or ('unavailable',))}")
     return '; '.join(parts)
 
 
@@ -9364,20 +9271,6 @@ def _coordinator_worktree_issue(worktree):
     return project, number, tier
 
 
-def coordinator_launch_block(route):
-    # _enter_private_agy_mount_ns maps only the caller. This is specific to
-    # coordinator launches, independent of the provider's quota or model.
-    if route['agent'] in ('antigravity', 'agy'):
-        # The monitor forwards only short machine-readable skip reasons.
-        return _COORDINATOR_NAMESPACE_BLOCK
-    return None
-
-
-def _require_coordinator_access(route):
-    if reason := coordinator_launch_block(route):
-        raise Refused('coordinator_no_eligible_route', detail=coordinator_skip_reason(reason))
-
-
 def select_coordinator_launch_route(*, refused_agents=(), refusal_kind=None, now=None,
                                     pod_config_reader=None, quota_reader=None, claude_reader=None,
                                     chain=None, tier='standard'):
@@ -9401,7 +9294,6 @@ def select_coordinator_launch_route(*, refused_agents=(), refusal_kind=None, now
     decision_now = time.time() if now is None else now
     decision = qh.select_coordinator_route(
         chain=chain,
-        launch_block=coordinator_launch_block,
         holds=holds,
         quota_snapshot=quota,
         claude_reading=claude_reading,
@@ -10140,8 +10032,6 @@ def _assess_kept_coordinator_route(route, *, reserved_tier=None, now=None,
     import om_quota_handoff as qh
     from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
-    if coordinator_launch_block(route):
-        return False, None
     route_tier = coordinator_route_tier(route)
     tier = (
         reserved_tier if reserved_tier in ('standard', 'complex')
@@ -10817,7 +10707,7 @@ def _latest_objective_refusal(refusals, *, objective_id, run_id=None, handle=Non
 def _verify_coordinator_replacement(worktree, expected_binding, expected_route, *, native=None, deadline=None,
                                     parent_path=None, exception_card=None, expected_route_switch=None,
                                     expected_reserved_tier=None, poll_seconds=COORDINATOR_RECEIPT_POLL_SECONDS,
-                                    max_polls=COORDINATOR_RECEIPT_MAX_POLLS, effect_check=None):
+                                    max_polls=COORDINATOR_RECEIPT_MAX_POLLS):
     """Verify that a newly launched replacement pane is live and bound to a published matching launch receipt.
 
     A new Codex names its session only on its screen, so the receipt is completed from there before it is returned:
@@ -10886,8 +10776,7 @@ def _verify_coordinator_replacement(worktree, expected_binding, expected_route, 
     if 'boot_id' in receipt and receipt['boot_id'] != boot_id():
         return None, 'receipt_boot_mismatch'
     return _capture_and_persist_codex_coordinator_session(
-        worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline,
-        effect_check=effect_check), None
+        worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline), None
 
 
 def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=()):
@@ -10954,8 +10843,6 @@ def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='mai
         "```",
         f"Route: {route_str} ({route_desc}).",
     ]
-    if skipped:
-        lines.append(f"Skipped {skipped}.")
     if isinstance(lead_run, str) and lead_run:
         lines.append(f"Lead Run: {lead_run}")
     return '\n'.join(lines)
@@ -11164,7 +11051,7 @@ def _send_coordinator_prompt(handle, prompt_text, *, agent=None, native=None, de
 
 
 def _capture_and_persist_codex_coordinator_session(worktree, binding, route, receipt, *,
-                                                   native=None, deadline=None, objective=None, run=None, effect_check=None):
+                                                   native=None, deadline=None, objective=None, run=None):
     """Return the launch receipt with the session a new Codex coordinator shows on its footer, saved on it as well.
 
     Codex names a session only once it runs. Without a complete footer for exactly this route the receipt stays as it
@@ -11186,7 +11073,6 @@ def _capture_and_persist_codex_coordinator_session(worktree, binding, route, rec
         return receipt
     return update_coordinator_launch_metadata(
         worktree, binding, provider_session=session, objective=objective, run=run, expected_nonce=receipt.get('nonce'),
-        effect_check=effect_check,
     ) or receipt
 
 
@@ -11595,7 +11481,6 @@ def _verify_explicit_route_eligible(route, *, raw_pod_config, now=None, quota_re
     """Enforce Pod pause/drain holds and quota/credits for `--route`."""
     import om_quota_handoff as qh
 
-    _require_coordinator_access(route)
     now_val = None if now is None else float(now)
     holds = (
         raw_pod_config
@@ -14486,12 +14371,15 @@ def _live_coordinator_session(adapter, runtime, pane, route, *, proc):
     return seen.pop()
 
 
-def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnostics=None) -> dict:
+def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnostics=None, strict=False) -> dict:
     """What each open objective's live coordinator is now, for the manifest of a coming restart: {its terminal: entry}.
 
     An entry joins the objective Pod has open, the live pane its Run names, that pane's own launch receipt and the one
     conversation its provider proves. Receipts from before they named a session have no other proof once Orca restarts.
-    This only reads, and a coordinator without the whole join is left out."""
+    One Run is one entry, however many jobs it holds, for the job and folder that the recovery will name it by.
+    This only reads, and a coordinator without the whole join is left out. While it runs, `diagnostics` names every
+    seat as not read, so a read that is cut off still says whom it left out. With several jobs, or when `strict`, a launch
+    record of a job that the Run does not hold, or a second live tab that may claim the Run, leaves the seat out."""
     import collections
 
     import om_core as c
@@ -14506,13 +14394,13 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 if not (isinstance(row.repository, str) and om_pod_reads.FOLDER_NAMESPACE.fullmatch(row.repository))]
     rows, skipped = [], {}
 
-    def record_skip(row, reason):
+    def seat_key(row):
         repo = row.repository if isinstance(row.repository, str) and row.repository else None
         obj = row.objective if isinstance(row.objective, str) and row.objective else None
-        if repo and obj:
-            key = f'{repo}:{obj}'
-        else:
-            key = obj or repo or f'unreadable-{len(skipped) + 1}'
+        return f'{repo}:{obj}' if repo and obj else obj or repo or f'unreadable-{len(skipped) + 1}'
+
+    def record_skip(row, reason):
+        key = seat_key(row)
         if key in skipped:
             key = f'{key}#{len(skipped) + 1}'
         skipped[key] = reason
@@ -14530,36 +14418,78 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             else:
                 diagnostics.update(status='empty', reason='no_open_objectives', open=0, captured=0)
         return {}
+    if diagnostics is not None:
+        diagnostics.update(status='empty', reason='unfinished', open=len(all_rows), captured=0,
+                           skipped={**skipped, **{seat_key(row): 'not_read' for row in rows}})
     listed, runtime, _ = terminal_inventory_snapshot(guard)
     workers = sr._active_workers_by_handle(guard, runtime)[0] if listed is not None else None
     if workers is None:
         if diagnostics is not None:
-            diagnostics.update(status='empty', reason='inventory_unavailable', open=len(all_rows), captured=0,
-                               **({'skipped': skipped} if skipped else {}))
+            diagnostics.update(reason='inventory_unavailable')
         return {}
     tabs = {tab['handle']: tab for tab in guard.terminal_frame['result']['terminals']}
-    worktrees = collections.Counter(os.path.normpath(row.worktree or '') for row in rows)
-    runs, found = collections.Counter(row.run for row in rows), {}
+    by_run, claims, seats, found = collections.defaultdict(list), collections.defaultdict(set), [], {}
     for row in rows:
+        by_run[row.run or object()].append(row)
+    unproved = (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
+    for run_id, jobs in by_run.items():
+        for job in jobs:
+            claims[os.path.normpath(job.worktree or '')].add(run_id)
+        if not jobs[0].run:
+            record_skip(jobs[0], 'worktree_or_run_invalid')
+            continue
         try:
-            worktree, project = _normalize_coordinator_worktree(row.worktree), row.repository.rpartition('/')[2]
-            if (worktree is None or worktrees[str(worktree)] != 1 or runs[row.run] != 1
+            run = sr._read_run(guard, run_id, runtime, {})
+            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'])
+        except unproved as error:
+            record_skip(jobs[0], f'error:{type(error).__name__}')
+            continue
+        claims[os.path.normpath(home or '')].add(run_id)
+        seats.append((row, home, run))
+    for row, home, run in seats:
+        try:
+            worktree, project = _normalize_coordinator_worktree(home), row.repository.rpartition('/')[2]
+            jobs = by_run[row.run]
+            folders = {_normalize_coordinator_worktree(job.worktree) for job in jobs} - {None}
+            if (worktree not in folders or len(claims[str(worktree)]) != 1
                     or reserved_role_worktree_reason(worktree, branch=row.branch)):
                 record_skip(row, 'worktree_or_run_invalid')
                 continue
-            run = sr._read_run(guard, row.run, runtime, {})
+            if run['state'] not in ('live', 'ended'):
+                record_skip(row, 'run_unreadable')
+                continue
             pane = tabs.get(run['coordinator_handle']) if run['state'] == 'live' else None
             if (pane is None or pane['handle'] in workers['by_handle'] or pane.get('connected') is not True
                     or pane.get('orphaned') is True or pane.get('executionHostId') != 'local'
                     or pane.get('worktreePath') != str(worktree)):
-                record_skip(row, 'pane_unavailable')
+                # Without a live tab there is nothing to save. Any other mismatch may hide a coordinator that runs.
+                beside = any(tab.get('connected') is not False and tab.get('worktreePath') == str(worktree)
+                             and tab.get('agentIdentity') and handle not in workers['by_handle']
+                             for handle, tab in tabs.items())
+                absent = (pane is None or pane.get('connected') is False) and not beside
+                record_skip(row, 'pane_unavailable' if absent or run['state'] == 'ended' else 'pane_unverified')
                 continue
             receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run,
                                                 run_holder=pane['handle'])
+            # A tab counts as live unless Orca says that it is not. The records of tabs that are gone stay behind after
+            # every return, so they decide nothing. A live one that names no Run may be this Run's, whatever job it was
+            # started for. A single job's old record may name no job at all.
+            if strict or len(jobs) > 1:
+                names = {job.objective for job in jobs}
+                others = {coordinator_status_path(folder, handle) for folder in folders for handle, tab in tabs.items()
+                          if handle != pane['handle'] and tab.get('connected') is not False}
+                if receipt.get('objective') not in (names if len(jobs) > 1 else names | {None}) or any(
+                        path in others and (not _valid_coordinator_record(record) or record.get('run') in (None, row.run))
+                        for folder in folders for path, record in _coordinator_receipts(folder, '.coordinator')):
+                    record_skip(row, 'launch_record_unproved')
+                    continue
             binding, route = coordinator_terminal_binding(pane), receipt['route']
             if (receipt['terminal'] != binding or pane.get('agentIdentity') != route['agent']
                     or route['agent'] not in ('claude', 'codex')):
-                record_skip(row, 'receipt_or_route_unverified')
+                # Antigravity always returns in a new conversation, so its proved seat has none to save.
+                fresh = (receipt['terminal'] == binding and route['agent'] == 'antigravity'
+                         and pane.get('agentIdentity') in ('antigravity', 'agy'))
+                record_skip(row, 'starts_fresh' if fresh else 'receipt_or_route_unverified')
                 continue
             process, _ = _reopened_provider(dict(binding, agentIdentity=route['agent'], executionHostId='local'),
                                             role='coordinator', allow_unfenced=True, proc=proc)
@@ -14576,9 +14506,10 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 found[pane['handle']] = entry
             else:
                 record_skip(row, 'binding_or_session_mismatch')
-        except (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        except unproved as error:
             record_skip(row, f'error:{type(error).__name__}')
     if diagnostics is not None:
+        diagnostics.clear()
         if found and not skipped:
             diagnostics.update(status='ok', open=len(all_rows), captured=len(found))
         elif found:
@@ -14615,10 +14546,10 @@ class CoordinatorSeat:
 
 
 def _prove_agy_coordinator_process(adapter, seat, pane, *, proc):
-    """Prove the live fresh launch from its bound receipt, native executable, and private config mount."""
+    """Prove the live fresh launch from its bound receipt, native executable, and own settings folder."""
     import om_agents
     import om_core as c
-    from om_roles_thin import live_terminal, read_status_file, status_path
+    from om_roles_thin import live_terminal, read_status_file
     from om_toolchain import agy_version_path
 
     hold = 'The pane does not prove a guarded Antigravity launch for this objective and Run.'
@@ -14647,15 +14578,18 @@ def _prove_agy_coordinator_process(adapter, seat, pane, *, proc):
         argv = process_arguments(pdir)
         expected, _ = profile_launch_argv('antigravity', str(executable), seat.route['model'],
                                            seat.route['effort'], role='coordinator')
-        if len(argv) != 7 or argv[1:3] != expected[1:] or argv[3] != '--agent' or argv[5] != '--settings':
+        if len(argv) not in (7, 9) or argv[1:3] != expected[1:] or argv[3] != '--agent' or argv[5] != '--settings':
             raise ValueError(hold)
         token = argv[4].removeprefix(COORDINATOR_AGY_AGENT_PREFIX)
         if argv[4] == token or not re.fullmatch(r'[0-9a-f]{16}', token):
             raise ValueError(hold)
-        project, task = direct_worktree(seat.worktree)
-        config = status_path(project, '0' * 32, task).parent / f'agy-coord-{token}'
+        folder = _agy_seat_dir(seat.worktree, argv[4])
         settings = json.loads(argv[6])
-        if (not os.path.samefile(pdir / 'root' / c.HOME.relative_to('/') / '.gemini/config', config)
+        if len(argv) == 9:
+            isolated = argv[7:] == ['--gemini_dir', str(folder)] and (folder / 'config').is_dir()
+        else:   # started by a release that mounted the folder over ~/.gemini/config
+            isolated = os.path.samefile(pdir / 'root' / c.HOME.relative_to('/') / '.gemini/config', folder)
+        if (not isolated
                 or settings.get('trustedWorkspaces') != [str(seat.worktree)]
                 or not set(COORDINATOR_AGY_DENY_RULES) <= set(settings['permissions']['deny'])):
             raise ValueError(hold)
@@ -14851,7 +14785,7 @@ def _owner_pod_config(adapter):
         return None
 
 
-def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, record_close, display_name,
+def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, record_close,
                                effect_check=None, proc):
     """Start the seat behind its fence, using a fresh conversation for Antigravity.
 
@@ -14863,26 +14797,20 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
     from om_roles_thin import _rebind_live_process, agent_executable, live_terminal, require_idle_shell
 
     had_tab = pane is not None
-    selection = None
     fresh_agy = seat.route['agent'] == 'antigravity'
     if fresh_agy:
         if had_tab and pane.get('agentIdentity'):
             raise _hold_seat('rebind_launch_unverified', 'A live Antigravity pane is held for inspection.')
-        if coordinator_launch_block(seat.route):
-            selection = select_coordinator_recovery_route(
-                _receipt_recovery_route(seat.receipt, objective=seat.objective, run=seat.run),
-                pod_config_reader=lambda: _owner_pod_config(adapter))
-        else:
-            try:
-                eligible, _ = _assess_kept_coordinator_route(seat.route, reserved_tier=seat.receipt.get('reserved_tier'),
-                                                             pod_config_reader=lambda: _owner_pod_config(adapter),
-                                                             coming_back=True)
-            except Refused as unread:
-                if unread.code != 'coordinator_quota_unreadable':
-                    raise
-                eligible = True     # A failed usage read stops no comeback on the same provider.
-            if not eligible:
-                raise _hold_seat('coordinator_no_eligible_route', 'The retained Antigravity route is not currently eligible.')
+        try:
+            eligible, _ = _assess_kept_coordinator_route(seat.route, reserved_tier=seat.receipt.get('reserved_tier'),
+                                                         pod_config_reader=lambda: _owner_pod_config(adapter),
+                                                         coming_back=True)
+        except Refused as unread:
+            if unread.code != 'coordinator_quota_unreadable':
+                raise
+            eligible = True     # A failed usage read stops no comeback: the seat ran on this route.
+        if not eligible:
+            raise _hold_seat('coordinator_no_eligible_route', 'The retained Antigravity route is not currently eligible.')
 
         def check_agy_absent():
             prior = seat.receipt['process']
@@ -14897,12 +14825,6 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
             check_agy_absent()
             check_no_restored_role_session(adapter, str(seat.worktree))
             check_run(tab)
-
-        if selection:
-            # The disconnected tab itself can still appear in Orca's agent list.
-            # Check for live processes now, and the full list again before start.
-            check_agy_absent()
-            check_run(pane)
     else:
         check_fresh_start = check_run
     lead_run = _seat_lead_run(seat, pane)  # read before the exit, which may take the pane away
@@ -14930,23 +14852,17 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         if closed:
             record_close(closed)
     card, switch, tier = (seat.receipt.get(key) for key in ('exception_card', 'route_switch', 'reserved_tier'))
-    route, title, step_tier = seat.route, seat.title, seat.receipt.get('tier')
-    if selection:
-        # A fresh in-chain start never inherits another provider's approval.
-        route, card, switch, tier = selection['selected'], None, None, None
-        title = _coordinator_tab_title(seat.project, route, display_name)
-        step_tier = selection.get('reserved_tier')
-    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=step_tier,
+    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=seat.receipt.get('tier'),
                  resume_session=seat.session,
                  objective=seat.objective, run=seat.run, lead_run=lead_run,
                  before_effect=check_fresh_start, effect_check=effect_check)
-    executable = agent_executable(route['agent'])
+    executable = agent_executable(seat.route['agent'])
     if pane is not None and pane.get('connected') is True:
         require_idle_shell(adapter, pane, seat.runtime, proc=proc)
         import om_core as c
-        resolved = _resolve_coordinator_executable(route['agent'], executable, owner_uid=c.uidgid()[0])
+        resolved = _resolve_coordinator_executable(seat.route['agent'], executable, owner_uid=c.uidgid()[0])
         binding, code = coordinator_terminal_binding(pane), 'fenced_in_place'
-        _start_coordinator_in_pane(seat.worktree, binding, route, resolved, title, call=call, adapter=adapter,
+        _start_coordinator_in_pane(seat.worktree, binding, seat.route, resolved, seat.title, call=call, adapter=adapter,
                                    proc=proc, fail_code='coordinator_launch_unproved', **bound)
     else:
         if not had_tab and not fresh_agy:
@@ -14954,7 +14870,7 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         if agent_tabs():
             raise _hold_seat('pane_changed', 'An agent tab opened in this worktree during the recovery.')
         # In root recovery only the owner pane should stage the Antigravity configuration and prove isolation.
-        binding = _launch_coordinator_pane(seat.worktree, route, executable=executable, native=call,
+        binding = _launch_coordinator_pane(seat.worktree, seat.route, executable=executable, native=call,
                                            preflight_agy=not fresh_agy or os.geteuid() != 0, adapter=adapter,
                                            record_close=record_close, proc=proc, **bound)['terminal']
         code = 'fenced_session_resumed'
@@ -14963,19 +14879,13 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         call('terminal', 'wait', '--terminal', binding['handle'], '--for', 'tui-idle', '--timeout-ms',
              str(COORDINATOR_FENCE_WAIT_MS), timeout=COORDINATOR_FENCE_WAIT_MS / 1000 + 5)
     receipt, gap = _verify_coordinator_replacement(
-        seat.worktree, binding, route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
-        exception_card=card, expected_route_switch=switch, expected_reserved_tier=step_tier if selection else None,
-        effect_check=effect_check)
+        seat.worktree, binding, seat.route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
+        exception_card=card, expected_route_switch=switch)
     if receipt is None:
         raise _hold_seat('coordinator_relaunch_unverified', f'The fenced start has no verified receipt yet ({gap}).')
     pane = live_terminal(adapter, binding['handle'], seat.runtime) or {}
-    if selection:
-        if (not receipt.get('provider_session') or receipt.get('objective') != seat.objective
-                or receipt.get('run') != seat.run or receipt.get('route_switch') is not None):
-            raise _hold_seat('coordinator_relaunch_unverified', 'The replacement session or job binding is unproved.')
-        seat = dataclasses.replace(seat, receipt=receipt, session=receipt['provider_session'], title=title)
     _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
-    return pane, 'fenced_fresh_session' if fresh_agy else code, seat, selection
+    return pane, 'fenced_fresh_session' if fresh_agy else code
 
 
 def _own_live_tabs(live, receipt, *, proc):
@@ -15311,7 +15221,6 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         if holder not in {tab['handle'] for tab in rest if tab.get('connected') is False and _coordinator_tabs(seat).own(tab)}:
             check_run(pane)
         code, implement_hold, goes_on, noted = 'already_live', None, row, seat.run in begun
-        selection = None
         try:
             if not live:
                 raise _hold_seat('rebind_launch_unverified', 'No live coordinator.')
@@ -15344,9 +15253,9 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                     live_seat=(pane['handle'], lambda: _prove_coordinator_process(
                                         adapter, seat, pane, fenced=False, proc=proc)) if live else None)
             check_run(pane)
-            pane, code, seat, selection = fence_in_place_coordinator(
-                adapter, seat, pane, agent_tabs=providers, check_run=check_run, record_close=closed,
-                display_name=space['raw'].get('displayName'), effect_check=effect_check, proc=proc)
+            pane, code = fence_in_place_coordinator(adapter, seat, pane, agent_tabs=providers, check_run=check_run,
+                                                    record_close=closed,
+                                                    effect_check=effect_check, proc=proc)
         item.update(handle=pane['handle'], fenced=True)
 
         @contextlib.contextmanager
@@ -15357,7 +15266,7 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         reassociate_run(adapter, seat.in_pane(pane), seat.run, former=former, generation=seat.generation,
                         guard=still_fenced)
         item.update(associated=True)
-        update_coordinator_launch_metadata(worktree, coordinator_terminal_binding(pane), provider_session=seat.session,
+        update_coordinator_launch_metadata(worktree, coordinator_terminal_binding(pane), provider_session=session,
                                            objective=row.objective, run=row.run, effect_check=effect_check)
         item.update(status='fresh' if code == 'fenced_fresh_session' else 'back', code=code)
         notes = [f'It starts no new work: {implement_hold}'] if implement_hold else []
@@ -15371,13 +15280,8 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             except RoleProblem as left:
                 notes.append(str(left).replace(', so nothing was started', ''))
         if code != 'already_live':
-            prompt = f'pod resume --objective {goes_on.objective}'
-            if selection:
-                prompt = _coordinator_resume_prompt(goes_on.objective, seat.route, selection, prior_route=route,
-                                                    run_id=seat.run)
-                notes.append(_format_selection_skips(selection['skips']))
-            prompted, gap = _send_coordinator_prompt(pane['handle'], prompt, agent=seat.route['agent'],
-                                                     native=_orca_caller(adapter, seat.runtime))
+            prompted, gap = _send_coordinator_prompt(pane['handle'], f'pod resume --objective {goes_on.objective}',
+                                                     agent=route['agent'], native=_orca_caller(adapter, seat.runtime))
             if not prompted:
                 notes.append(f'It was not told to run pod resume ({gap}).')
         if left := wake_waiting_mail(adapter, seat.run, pane['handle'], seat.runtime):
@@ -15871,7 +15775,6 @@ def _launch_coordinator_pane(worktree, route, *, executable, exception_card=None
     reserved_detail = reserved_role_worktree_reason(worktree, check_git=True)
     if reserved_detail is not None:
         raise Refused('reserved_role_worktree', detail=reserved_detail)
-    _require_coordinator_access(route)
     try:
         project, task = direct_worktree(worktree)
         if not _is_registered_repo(project):
@@ -16411,8 +16314,6 @@ def start(args):
         if mcp is True or scope not in (None, browser_env['OM_BROWSER_SCOPE']):
             raise Refused('seat_browser_scope_fixed')
         route = None if use_auto else {'agent': om_agents.normalize(agent), 'model': model, 'effort': effort}
-        if not analyst and route is not None:
-            _require_coordinator_access(route)
         if analyst_recovery == 'resume' and analyst_workspace is None and route['agent'] != 'claude':
             raise Refused('analyst_workspace_invalid', detail='Exact-session recovery requires a proved Claude session.')
         if exception_card is not None:
@@ -16525,7 +16426,8 @@ def start(args):
             env.update(agy_env)
             if seat == 'coordinator':
                 agy_seat = _stage_coordinator_agy_config(worktree)
-                argv += ['--agent', agy_seat['agent_name'], '--settings', agy_seat['settings_json']]
+                argv += ['--agent', agy_seat['agent_name'], '--settings', agy_seat['settings_json'],
+                         '--gemini_dir', str(agy_seat['gemini_dir'])]
             elif analyst:
                 argv += _analyst_agy_settings(worktree)
         else:
@@ -16538,7 +16440,6 @@ def start(args):
         env = om_send_guard.seat_env(env)
         if not analyst:
             import om_core as c
-            from om_roles_thin import status_directory
             fail_code = ('coordinator_exception_receipt_unproved'
                          if exception_card is not None else 'coordinator_launch_unproved')
             handle = os.environ.get('ORCA_TERMINAL_HANDLE')
@@ -16577,7 +16478,6 @@ def start(args):
                 else:
                     raise Refused(fail_code)
             receipt = None
-            receipt_dir_fd = None
             try:
                 receipt = record_coordinator_launch(
                     worktree, route, executable=executable, exception_card=exception_card,
@@ -16601,15 +16501,7 @@ def start(args):
                 if title is None:
                     raise Refused(fail_code)
                 if agy_seat is not None:
-                    receipt_dir_fd = status_directory(receipt[0].parent)
-                    _enter_private_agy_mount_ns(
-                        agy_seat['config_dir'], agy_seat['target_dir'],
-                        mcp_config_file=agy_seat['mcp_config_file'],
-                        workspace_mcp_files=agy_seat['workspace_mcp_files'],
-                    )
-                    _prove_isolated_agy_launch(
-                        executable, agy_seat['agent_name'], agy_seat['settings_json'], worktree, env=env,
-                    )
+                    _prove_isolated_agy_launch(executable, agy_seat, worktree, env=env)
                 if agent == 'codex':
                     # Receipt publication and the title update can outlive a settings change.
                     from om_roles_thin import codex_folder_trust
@@ -16617,21 +16509,13 @@ def start(args):
                 os.execve(executable, argv, env)
             except BaseException:
                 if receipt is not None:
-                    if receipt_dir_fd is not None:
-                        with contextlib.suppress(OSError):
-                            fcntl.flock(receipt_dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            _unlink_matching_status_entry(receipt_dir_fd, receipt[0].name, receipt[1])
-                    else:
-                        _remove_coordinator_launch(receipt[0], expected_payload=receipt[1])
+                    _remove_coordinator_launch(receipt[0], expected_payload=receipt[1])
                 raise
-            finally:
-                if receipt_dir_fd is not None:
-                    os.close(receipt_dir_fd)
             return None
         _exec_analyst_provider(executable, argv, env)
     except BaseException as exc:
         if agy_seat is not None:
-            _cleanup_agy_seat_dir(agy_seat['config_dir'])
+            _cleanup_agy_seat_dir(agy_seat['gemini_dir'])
         if isinstance(exc, Refused):
             role = 'Analyst' if analyst else 'coordinator'
             detail = exc.detail

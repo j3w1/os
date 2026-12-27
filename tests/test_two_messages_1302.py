@@ -1463,6 +1463,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
     """PoD#4 / R5: alert suppression during update/restart/reboot with <=20m cap and dead-run release."""
 
     def setUp(self):
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = pathlib.Path(self.tmp.name)
@@ -1898,6 +1899,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
 
         # 2) dev.reboot calls update_restart_progress before systemctl reboot with kind='reboot' and back_by;
         #    a failing edit still runs systemctl reboot.
+        self.store.update(op_id, lambda o: o.update(state='succeeded'))
         op_r = self.store.create({
             'capability': 'dev.reboot', 'args': {},
             'initiator': {'kind': 'owner-card', 'peer': 'owner'},

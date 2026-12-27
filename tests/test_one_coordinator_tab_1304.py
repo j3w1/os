@@ -110,8 +110,8 @@ class OneCoordinatorTabTests(unittest.TestCase):
                     quota_reader=lambda: quota, claude_reader=lambda: None, now=NOW, native=self.native)
 
     def route_switch(self):
-        return cl.resume_coordinator(self.wt, route='claude/claude-opus-5-6/medium', wait_ms=0,
-                                     words='j3w1 approved switching coordinator to opus med for #1095', lead_verifier=lambda _project: 'run_lead_dev',
+        return cl.resume_coordinator(self.wt, route='antigravity/gemini-4-neon/medium', wait_ms=0,
+                                     words='j3w1 approved switching coordinator to neon med for #1095', lead_verifier=lambda _project: 'run_lead_dev',
                                      **self.readers())
 
     def other_model(self, **options):

@@ -5,7 +5,6 @@ import os
 import pathlib
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -217,53 +216,23 @@ class DoctorInstallRowTests(unittest.TestCase):
             self.assertEqual(d.install_row(ROOT / 'kit')[0], 'NOT_TESTED')
 
 
-class InstallSplitInventoryTests(unittest.TestCase):
+class InstalledSourceTests(unittest.TestCase):
     def test_install_kit_includes_delegated_pod_verifier(self):
         self.assertIn('bin/om-pod-verifier', inst.source_files(ROOT / 'kit'))
 
-    def test_closed_lists_partition_the_reviewed_existing_paths_without_runtime_globs(self):
-        import ast
-        import fnmatch
-        policy = dict(runtime=inv.INSTALLED_RUNTIME_PATHS, exempt=inv.NONINSTALLED_PATHS,
-                      structure=inv.INSTALL_STRUCTURE_EXACT, structure_globs=inv.INSTALL_STRUCTURE_GLOBS)
-        self.assertEqual(len(policy['exempt']), 356)
-        self.assertGreaterEqual(len(policy['runtime']), 377)
-        self.assertFalse(set(policy['runtime']) & set(policy['exempt']))
-        for name in ('runtime', 'exempt'):
-            self.assertEqual(tuple(sorted(set(policy[name]))), policy[name])
-            self.assertFalse(any(any(c in path for c in '*?[') for path in policy[name]))
-        for path in ('kit/lib/om_install.py', 'kit/lib/om_inventory.py', 'tools/verify-release.py',
-                     'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/browser/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md'):
-            self.assertIn(path, policy['structure'])
-        self.assertEqual(policy['structure_globs'], ('kit/00-*', 'kit/templates/**'))
-        self.assertTrue(all(not any(fnmatch.fnmatchcase(p, pattern) for pattern in policy['structure_globs'])
-                            and p not in policy['structure'] for p in policy['runtime']))
-        self.assertEqual(inv.INSTALL_SENSITIVE, ('install.sh', 'kit/**',
-                         'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/browser/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md',
-                     'docs/run/PROJECTS.md', 'docs/run/MAINTAIN.md', 'docs/run/PREVIEWS.md', 'docs/secure/SECRETS.md', 'docs/run/TRAPS.md', 'docs/agents/ORCA.md',
-                         ))
-        source = (ROOT / 'kit/lib/om_inventory.py').read_text()
-        nodes = {n.targets[0].id: n.value for n in ast.parse(source).body if isinstance(n, ast.Assign)
-                 and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
-        self.assertEqual(ast.dump(nodes['INSTALLED_RUNTIME_PATHS']),
-                         ast.dump(ast.parse('installed_runtime_paths()', mode='eval').body))
-        for name in ('INSTALLED_RUNTIME_EXCLUDES', 'NONINSTALLED_PATHS'):
-            self.assertEqual(ast.literal_eval(nodes[name]), getattr(inv, name))
-
-    def test_derived_runtime_paths_match_installed_kit_assets_and_catch_changes(self):
-        import fnmatch
-        installed = {
-            pathlib.Path(src).relative_to(ROOT).as_posix()
-            for rel, src in inst.source_files(ROOT / 'kit').items()
-            if not rel.startswith('docs/')
-        }
-        expected = tuple(sorted(
-            p for p in installed
-            if p not in inv.INSTALL_STRUCTURE_EXACT
-            and not any(fnmatch.fnmatchcase(p, g) for g in inv.INSTALL_STRUCTURE_GLOBS)
+    def test_install_sensitive_patterns_match_exact_installer_inputs(self):
+        self.assertEqual(inv.INSTALL_SENSITIVE, (
+            'install.sh', 'kit/**',
+            'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/browser/BROWSER.md',
+            'docs/agents/MODEL-STRATEGY.md', 'docs/run/PROJECTS.md', 'docs/run/MAINTAIN.md',
+            'docs/run/PREVIEWS.md', 'docs/secure/SECRETS.md', 'docs/run/TRAPS.md', 'docs/agents/ORCA.md',
         ))
-        self.assertEqual(inv.INSTALLED_RUNTIME_PATHS, expected)
-        self.assertEqual(inv.installed_runtime_paths(ROOT), expected)
+
+    def test_source_files_tracks_live_kit_assets_and_excludes_non_installed_paths(self):
+        sources = inst.source_files(ROOT / 'kit')
+        for rel in ('lib/om_install.py', 'bin/omctl', 'docs/agents/ROLES.md'):
+            self.assertIn(rel, sources)
+        self.assertFalse([rel for rel in sources if '__pycache__' in rel.split('/')])
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
             for rel in (
@@ -276,73 +245,18 @@ class InstallSplitInventoryTests(unittest.TestCase):
                 'kit/browser/engine/test/demo.test.js',
                 'kit/browser/extension/test/demo.test.js',
                 'kit/VERSION',
+                'docs/agents/ROLES.md',
             ):
                 p = root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('x')
-            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/om-demo', 'kit/lib/om_demo.py'))
+            expected = {
+                'bin/om-demo', 'lib/om_demo.py', 'lib/om_install.py',
+                'templates/om-demo.service', '00-demo.sh', 'docs/agents/ROLES.md',
+            }
+            self.assertEqual(set(inst.source_files(root / 'kit')), expected)
             (root / 'kit/lib/om_demo.py').unlink()
-            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/om-demo',))
-
-
-#: What a source tree holds that Git never tracks here: Git's own entry and interpreter caches (.gitignore).
-TREE_NOISE = frozenset({'.git', '__pycache__', '.venv', '.pytest_cache'})
-
-
-def source_tree(root):
-    """Every file under root as sorted relative paths, without Git. A walk cannot tell tracked from untracked, so an
-    untracked stray file reads as tracked: it can only add drift, never hide it. A CI checkout holds tracked files."""
-    out = []
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in TREE_NOISE)
-        out += [pathlib.Path(folder, name).relative_to(root).as_posix() for name in files
-                if name not in TREE_NOISE and not name.endswith(('.pyc', '.pyo', '.pyd'))]
-    return sorted(out)
-
-
-def install_split_drift(root=ROOT):
-    """#395: how the closed install-split lists differ from the source tree and om_install.source_files, Git-free:
-    {'runtime_unlisted', 'runtime_not_installed', 'exempt_unlisted', 'exempt_installed', 'listed_missing'}."""
-    import fnmatch
-    tree = set(source_tree(root))
-    structure = {p for p in tree if p in inv.INSTALL_STRUCTURE_EXACT
-                 or any(fnmatch.fnmatchcase(p, g) for g in inv.INSTALL_STRUCTURE_GLOBS)}
-    installed = {pathlib.Path(s).relative_to(root).as_posix() for s in inst.source_files(root / 'kit').values()}
-    runtime, exempt = set(inv.INSTALLED_RUNTIME_PATHS), set(inv.NONINSTALLED_PATHS)
-    want_runtime, want_exempt = (installed & tree) - structure, tree - structure - installed
-    return {'runtime_unlisted': sorted(want_runtime - runtime),
-            'runtime_not_installed': sorted(runtime - want_runtime - exempt),
-            'exempt_unlisted': sorted(want_exempt - exempt - runtime),
-            'exempt_installed': sorted(exempt & want_runtime),
-            'listed_missing': sorted((runtime | exempt) - tree)}
-
-
-class InstallSplitDriftTests(unittest.TestCase):
-    """#395: the closed lists stay in step with the tree. While the split is off (j3w1's lead decided no per-file
-    refreeze until the change that turns it on), the drift is reported, not failed."""
-
-    def test_the_tree_walk_and_the_installed_mapping_see_the_known_files(self):
-        tree = source_tree(ROOT)
-        self.assertEqual(tree, sorted(set(tree)))
-        for path in ('kit/lib/om_install.py', 'kit/bin/omctl', 'tests/test_inventory.py', 'docs/agents/ROLES.md'):
-            self.assertIn(path, tree)
-        self.assertFalse([p for p in tree if p.startswith('.git/') or p == '.git' or '__pycache__' in p.split('/')])
-        drift = install_split_drift()
-        self.assertEqual(set(drift), {'runtime_unlisted', 'runtime_not_installed', 'exempt_unlisted',
-                                      'exempt_installed', 'listed_missing'})
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            for path in ('kit/lib/om_new.py', 'tests/test_new.py', '.git', 'kit/lib/__pycache__/x.pyc'):
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text('')
-            fake = install_split_drift(root)
-            self.assertIn('kit/lib/om_new.py', fake['runtime_unlisted'])
-            self.assertIn('tests/test_new.py', fake['exempt_unlisted'])
-            self.assertIn(inv.INSTALLED_RUNTIME_PATHS[0], fake['listed_missing'])
-        # Informational while the split is off: the drift is printed, never failed.
-        found = {k: v for k, v in drift.items() if v}
-        if found:
-            print(f'\ninstall-split drift (informational, #395): {json.dumps(found, sort_keys=True)}', file=sys.stderr)
+            self.assertEqual(set(inst.source_files(root / 'kit')), expected - {'lib/om_demo.py'})
 
 
 VERIFIER = ROOT / 'kit/bin/om-pod-verifier'

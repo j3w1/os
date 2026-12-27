@@ -2195,7 +2195,7 @@ def assess_coordinator_step(route: dict, *, holds=None, quota_snapshot=None, cla
     }
 
 
-def select_coordinator_route(chain=None, *, holds=None, quota_snapshot=None, claude_reading=None, launch_block=None,
+def select_coordinator_route(chain=None, *, holds=None, quota_snapshot=None, claude_reading=None,
                              refused_agents=(), refusal_kind: str | None = None, now: float | None = None) -> dict:
     """Select the first eligible step in the permanent coordinator fallback chain (#863).
 
@@ -2253,9 +2253,6 @@ def select_coordinator_route(chain=None, *, holds=None, quota_snapshot=None, cla
             skip_prior_step=(refused_through_idx is not None and idx < refused_through_idx),
             now=now,
         )
-        if launch_block and (reason := launch_block(route)):
-            step['reasons'].append(reason)
-            step['eligible'] = False
         evaluated.append(step)
         if step['eligible']:
             return {

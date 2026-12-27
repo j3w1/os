@@ -677,6 +677,11 @@ many jobs it holds: it comes back once, in the folder that the launch record of 
 its jobs wait, for a check, an issue, a release or j3w1, and goes on waiting there. Two coordinators that name one folder are both held. When Orca or Pod gives no answer to
 a read, or a process check runs out of time, that seat waits and is asked for again. A refused read counts as an answer.
 
+Before an Orca stop and before the last checks of a reboot (`dev.reboot` and the one-tap window) OS saves which conversation
+each live coordinator is in, once per Run. At a reboot this takes a minute at most and never stops it: the progress message
+names each seat that was not saved and may need a hand. An Antigravity coordinator returns in a new conversation, so it
+is not named. What a reboot saved is not read until the machine has really started again.
+
 For each seat it does the same:
 
 1. It proves in `/proc` that the seat's conversation runs nowhere. Orca's words `exited` and `unverifiable`
@@ -699,10 +704,9 @@ seat is started, ended or closed. A captured file that cannot be read stops no s
 A seat that is already live is accepted as it is. A seat counts as back only with its settings and its own Run
 proved; any other is named with its reason. Closed objectives and closed plans are skipped only when that state was
 really read. A coordinator stays away when its issue is on hold, or when its job waits and somebody closed its tab
-before Orca stopped; a Pod implement hold alone keeps none away. A stopped Antigravity coordinator
-needs a fresh conversation because its namespace hides root ownership. OS tries Codex and then Opus
-in the reserved tier, respecting Pod holds and quota. If neither can take the job, OS explains why
-and leaves the sleeping tab in place.
+before Orca stopped; a Pod implement hold alone keeps none away. An Antigravity coordinator, which starts a new
+conversation, also stays away while Pod pauses or drains its provider, and while that provider is known to have no
+usage left.
 
 j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. The
 monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most

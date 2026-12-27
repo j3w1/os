@@ -100,13 +100,7 @@ class Desk(OrcaRuns):
         assert handoff['ticket'] == words[words.index('--launch-ticket') + 1], words
         path.unlink()
         route, session = handoff['route'], handoff.get('resume_session')
-        if route['agent'] == 'claude' and session is None:
-            session = SESSION
-            argv = fenced_argv(route, session)
-            argv[argv.index('--resume')] = '--session-id'
-        else:
-            argv = fenced_argv(route, session)
-        self.provider(handle, argv)
+        self.provider(handle, fenced_argv(route, session))
         process = {key: self.processes[handle][key] for key in ('pid', 'start_ticks')}
         binding = {key: self.panes[handle][key] for key in BINDING_KEYS}
         write_receipt(self.worktree, binding, route, process=process, provider_session=session,
@@ -1234,7 +1228,6 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(cl, '_prove_agy_coordinator_process', side_effect=prove, create=True),
                       patch.object(cl, '_assess_kept_coordinator_route',
                                    return_value=(case != 'route unavailable', None)),
-                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy'),
                       patch.object(roles, '_rebind_live_process',
                                    return_value={'start_ticks': '3'} if case == 'old process live' else None)):
@@ -1312,6 +1305,19 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                         mounted.rmdir()
                         mounted.symlink_to(config)
 
+            # A seat started with its own folder option needs exactly that folder and no private mount (#151).
+            (process / 'exe').unlink()
+            (process / 'exe').symlink_to(binary)
+            mounted.unlink()
+            argv.extend(['--gemini_dir', str(config)])
+            with self.assertRaisesRegex(roles.RoleProblem, 'guarded Antigravity launch'):
+                cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc)
+            (config / 'config').mkdir()
+            self.assertEqual(cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc), receipt['process'])
+            argv[-1] = str(config.with_name('agy-coord-ffffffffffffffff'))
+            with self.assertRaisesRegex(roles.RoleProblem, 'guarded Antigravity launch'):
+                cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc)
+
     def test_an_idle_old_shell_does_not_start_beside_a_sleeping_agent(self):
         desk = self.desk
         old = desk.pane(OLD, str(self.worktree), agentIdentity=None)
@@ -1333,7 +1339,6 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                 with (patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
-                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     _, item = self.recover()
                     self.assertEqual(len(self.created()), 1)
@@ -1383,7 +1388,6 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
-                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     report, item = self.recover()
                 if case == 'exact':
@@ -1543,10 +1547,7 @@ class CoordinatorSessionTests(unittest.TestCase):
                 }
             raise AssertionError(f'Unexpected orca call: {argv}')
 
-        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None,
-                        effect_check=None):
-            if effect_check is not None:
-                effect_check()
+        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None):
             updated_calls.append({
                 'worktree': str(worktree),
                 'handle': b['handle'],

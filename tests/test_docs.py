@@ -1974,7 +1974,7 @@ class StandingOrdersTests(unittest.TestCase):
         names = [p.name for p in workflows]
         allowed_release = {'cut-release.yml', 'ship-release.yml'}
         self.assertTrue({'main.yml', 'pr.yml'} <= set(names), names)
-        self.assertEqual(set(names) - {'main.yml', 'pr.yml'} - allowed_release, set(), names)
+        self.assertEqual(set(names), {'main.yml', 'pr.yml', 'pages.yml'} | allowed_release)
         for path in workflows:
             with self.subTest(workflow=path.name):
                 data = yaml.safe_load(path.read_text())
@@ -1985,12 +1985,19 @@ class StandingOrdersTests(unittest.TestCase):
                     or triggers == ['workflow_dispatch']
                     or (isinstance(triggers, dict) and set(triggers) == {'workflow_dispatch'})
                 )
+                if path.name == 'pages.yml':
+                    self.assertTrue(manual_only)
+                    self.assertEqual(set(data['jobs']), {'build', 'deploy'})
+                    self.assertEqual(data['jobs']['build'].get('permissions', data['permissions']),
+                                     {'contents': 'read'})
+                    self.assertEqual(data['jobs']['deploy']['permissions'],
+                                     {'pages': 'write', 'id-token': 'write'})
                 for job_name, job in (data.get('jobs') or {}).items():
                     if 'permissions' in job:
                         perms = job['permissions']
                         self.assertIsInstance(perms, dict, f'{path.name}:{job_name}')
                         writes = {k: v for k, v in perms.items() if v not in ('read', 'none')}
-                        if writes:
+                        if writes and (path.name, job_name) != ('pages.yml', 'deploy'):
                             self.assertIn(path.name, allowed_release, f'{path.name}:{job_name} write perms {writes}')
                             self.assertTrue(manual_only, f'{path.name}:{job_name} write perms require workflow_dispatch only')
                     for step in job.get('steps') or ():
@@ -2003,6 +2010,62 @@ class StandingOrdersTests(unittest.TestCase):
                 text = (ROOT / rel).read_text()
                 self.assertNotIn('check.yml', text)
                 self.assertNotIn('hosted full suite', text)
+
+    def test_pages_requires_reviewed_main_commit_and_uploads_only_the_index(self):
+        import os
+        import subprocess
+        import tarfile
+        import tempfile
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / '.github/workflows/pages.yml').read_text())
+        dispatch = workflow.get('on', workflow.get(True))['workflow_dispatch']
+        self.assertIs(dispatch['inputs']['commit']['required'], True)
+        build = workflow['jobs']['build']
+        checkout, guard, render, package, upload = build['steps']
+        self.assertEqual(checkout['with']['ref'], '${{ github.sha }}')
+        self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertEqual(guard['env']['REVIEWED'], '${{ inputs.commit }}')
+        self.assertIn('python3 site/build.py', render['run'])
+        self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+        self.assertEqual(upload['with']['name'], 'github-pages')
+        self.assertEqual(upload['with']['path'], '${{ runner.temp }}/artifact.tar')
+        deploy = workflow['jobs']['deploy']
+        self.assertEqual(deploy['needs'], 'build')
+        self.assertNotIn('if', deploy)
+        action, = deploy['steps']
+        self.assertTrue(action['uses'].startswith('actions/deploy-pages@'))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            git('init', '-q')
+            git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
+                'commit', '--allow-empty', '-m', 'Reviewed pages')
+            head = git('rev-parse', 'HEAD')
+            main = 'refs/heads/main'
+            other = 'a' * 40
+            for ref, sha, reviewed, valid in (
+                    (main, head, head, True), (main, head, other, False),
+                    (main, head, head[:12], False), (main, other, other, False),
+                    (main, other, head, False), ('refs/heads/topic', head, head, False)):
+                with self.subTest(ref=ref, sha=sha, reviewed=reviewed):
+                    result = subprocess.run(['bash', '-e', '-c', guard['run']], cwd=root,
+                                            env=dict(os.environ, GITHUB_REF=ref, GITHUB_SHA=sha,
+                                                     REVIEWED=reviewed), capture_output=True)
+                    self.assertEqual(result.returncode == 0, valid, result.stderr)
+            dist = root / 'site/dist'
+            dist.mkdir(parents=True)
+            (dist / 'index.html').write_text(head)
+            (dist / 'extra.txt').write_text('not part of the site')
+            (root / 'site/sources.json').write_text('{}')
+            subprocess.run(['bash', '-e', '-c', package['run']], cwd=root,
+                           env=dict(os.environ, RUNNER_TEMP=directory), check=True)
+            with tarfile.open(root / 'artifact.tar') as artifact:
+                self.assertEqual(artifact.getnames(), ['./index.html'])
+                self.assertEqual(artifact.extractfile('./index.html').read().decode(), head)
 
     def test_the_core_names_no_void_command_and_no_owner(self):
         core = (ROOT / self.CORE).read_text()

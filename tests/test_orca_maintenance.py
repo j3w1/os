@@ -90,6 +90,50 @@ class OrcaRestartReportTests(unittest.TestCase):
             receipt.unlink()
             self.assertIsNone(restart._providers(*args, proc=proc, pty_roots=roots)[0]['session'])
 
+    def test_diagnostic_pty_roots_matches_null_or_missing_pane_key_and_refuses_conflicts(self):
+        import om_orca_restart as restart
+
+        runtime = '6a1277ca-79e0-4e81-b6ad-5105144fae60'
+        term = {'handle': 'term_a', 'tabId': 'tab-1', 'leafId': 'leaf-1',
+                'worktreeId': 'wt-1', 'ptyId': 'pty-1'}
+
+        def reply(*sessions, worktree_id='wt-1'):
+            return {'ok': True, '_meta': {'runtimeId': runtime}, 'result': {
+                'worktrees': [{'worktreeId': worktree_id, 'sessions': list(sessions)}],
+            }}
+
+        # Null or missing paneKey matches by worktreeId + sessionId with one unique pid.
+        self.assertEqual(
+            restart._diagnostic_pty_roots({'term_a': term}, reply({'sessionId': 'pty-1', 'paneKey': None, 'pid': 79}), runtime),
+            {'term_a': 79},
+        )
+        self.assertEqual(
+            restart._diagnostic_pty_roots({'term_a': term}, reply({'sessionId': 'pty-1', 'pid': 79}), runtime),
+            {'term_a': 79},
+        )
+        # Present paneKey that differs (or is non-string / empty) still refuses.
+        for bad_key in ('tab-1:other-leaf', 'other:leaf-1', '', 123):
+            with self.subTest(bad_key=bad_key):
+                self.assertEqual(
+                    restart._diagnostic_pty_roots(
+                        {'term_a': term}, reply({'sessionId': 'pty-1', 'paneKey': bad_key, 'pid': 79}), runtime),
+                    {},
+                )
+        # Two sessions with the same (worktreeId, sessionId) refuse even when one or both have null paneKey.
+        for pair in (
+            ({'sessionId': 'pty-1', 'paneKey': None, 'pid': 79}, {'sessionId': 'pty-1', 'paneKey': None, 'pid': 80}),
+            ({'sessionId': 'pty-1', 'paneKey': 'tab-1:leaf-1', 'pid': 79}, {'sessionId': 'pty-1', 'paneKey': None, 'pid': 80}),
+            ({'sessionId': 'pty-1', 'paneKey': 'tab-1:leaf-1', 'pid': 79}, {'sessionId': 'pty-1', 'paneKey': 'other:leaf', 'pid': 80}),
+        ):
+            with self.subTest(pair=pair):
+                self.assertEqual(restart._diagnostic_pty_roots({'term_a': term}, reply(*pair), runtime), {})
+        # Two tabs resolving to the same pid refuse both.
+        term_b = {'handle': 'term_b', 'tabId': 'tab-2', 'leafId': 'leaf-2',
+                  'worktreeId': 'wt-1', 'ptyId': 'pty-2'}
+        dup_pid = reply({'sessionId': 'pty-1', 'paneKey': None, 'pid': 79},
+                        {'sessionId': 'pty-2', 'paneKey': None, 'pid': 79})
+        self.assertEqual(restart._diagnostic_pty_roots({'term_a': term, 'term_b': term_b}, dup_pid, runtime), {})
+
     def test_antigravity_restart_matches_the_binary_execed_by_the_managed_launcher(self):
         import om_orca_restart as restart
         with tempfile.TemporaryDirectory() as directory:

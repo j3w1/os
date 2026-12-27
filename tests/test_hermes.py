@@ -2248,7 +2248,7 @@ class SeedTests(unittest.TestCase):
         self.assertIn("'/usr/bin/python3', '-I', '/usr/local/lib/om/bin/om-digest'", st.DIGEST_SHIM_TEXT)
         self.assertEqual(len(st.DIGEST_SHIM_TEXT.splitlines()), 2)
         compile(st.DIGEST_SHIM_TEXT, 'om-digest.py', 'exec')
-        self.assertIn('kit/bin/om-digest', __import__('om_inventory').INSTALLED_RUNTIME_PATHS)
+        self.assertIn('bin/om-digest', __import__('om_install').source_files(ROOT / 'kit'))
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], [], 'an identical shim is left alone')
         shim.write_text('print("an old copy of the helper")\n')
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], ['scripts/om-digest.py'])

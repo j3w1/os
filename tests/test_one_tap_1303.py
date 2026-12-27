@@ -266,6 +266,9 @@ class TestPoD4PreCardChecksAndThreeLeads(unittest.TestCase):
 class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
     """PoD#3 (R6, R7, conditions a-d) & PoD#5 (changed package input refuses before anything stops)."""
 
+    def setUp(self):
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
+
     def _base_step(self, op_id='op-222222222222', *, reboot_expected=True):
         return {
             'op': op_id,
