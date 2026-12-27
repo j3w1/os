@@ -1543,7 +1543,10 @@ class CoordinatorSessionTests(unittest.TestCase):
                 }
             raise AssertionError(f'Unexpected orca call: {argv}')
 
-        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None):
+        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None,
+                        effect_check=None):
+            if effect_check is not None:
+                effect_check()
             updated_calls.append({
                 'worktree': str(worktree),
                 'handle': b['handle'],
