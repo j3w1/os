@@ -137,8 +137,8 @@ class World:
 class ValidationTests(unittest.TestCase):
     def test_protected_push_refuses_standing_branches(self):
         cap = caps.get('git.push')
-        for branch in ('main', 'os/task', 'os/director', 'os/ce-china-lead', 'orca/ce-lead',
-                       'orca/ce-director', 'china/task'):
+        for branch in ('main', 'os/task', 'os/director', 'os/demo-lead', 'orca/ce-lead',
+                       'orca/ce-director', 'other/task'):
             with self.subTest(branch=branch):
                 args = {'project': PROJECT, 'branch': branch, 'sha': 'a' * 40}
                 with self.assertRaises(caps.Invalid):
