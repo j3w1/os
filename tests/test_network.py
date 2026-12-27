@@ -228,6 +228,10 @@ class TailnetTests(unittest.TestCase):
                                         '{"UDP":true,"IPv4":true,"GlobalV4":"198.51.100.53:42521",'
                                         '"MappingVariesByDestIP":false,"PreferredDERP":16}')
         self.assertEqual(result['status'], 'PASS')
+        self.assertTrue(result['udp'])
+        self.assertEqual(result['global_v4'], '198.51.100.53:42521')
+        with self.assertRaises(ValueError):
+            tailnet.parse_netcheck('warning only')
 
     def test_expected_ingress_stays_identical_with_public_ipv4_and_stays_closed_when_empty(self):
         raw = json.dumps({'BackendState': 'Running', 'Peer': {}})
@@ -268,10 +272,6 @@ class TailnetTests(unittest.TestCase):
                 self.assertEqual(ui_server.client_class(''), 'other')
                 self.assertEqual(ui_server.client_class('ce-edge'), 'other')
                 self.assertEqual(ui_server.client_class('ce-edge', owner=True), 'tailnet-owner')
-        self.assertTrue(result['udp'])
-        self.assertEqual(result['global_v4'], '198.51.100.53:42521')
-        with self.assertRaises(ValueError):
-            tailnet.parse_netcheck('warning only')
 
 
 if __name__ == '__main__':
