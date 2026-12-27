@@ -73,6 +73,7 @@ CREDENTIAL_SOCKET = RUN / 'credential.sock'
 EXEC_BIN = INSTALLED / 'bin/ce-admin-exec'
 SETTLE_BIN = INSTALLED / 'bin/ce-admin-settle'
 PYTHON = '/usr/bin/python3'
+NSENTER = '/usr/bin/nsenter'
 GOVX = 'ce-govx-'
 #: Root executor units (profile root): CE's own root operations.
 GOVR = 'ce-govr-'
@@ -5556,7 +5557,8 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))
     if cap.id == 'dev.journal':
         props.append('SupplementaryGroups=systemd-journal')
-    props.append('ExecStopPost=+' + PYTHON + ' -I ' + str(SETTLE_BIN) + ' ' + op_id + ' ' + str(n))
+    props.append('ExecStopPost=+' + NSENTER + ' --mount=/proc/1/ns/mnt -- ' + PYTHON + ' -I ' + str(SETTLE_BIN)
+                 + ' ' + op_id + ' ' + str(n))
     return props
 
 
@@ -5597,7 +5599,8 @@ def root_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'Environment=HOME=/root', 'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]
     for cred in list(cap.audience) + list(extra):
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))
-    props.append('ExecStopPost=+' + PYTHON + ' -I ' + str(SETTLE_BIN) + ' ' + op_id + ' ' + str(n))
+    props.append('ExecStopPost=+' + NSENTER + ' --mount=/proc/1/ns/mnt -- ' + PYTHON + ' -I ' + str(SETTLE_BIN)
+                 + ' ' + op_id + ' ' + str(n))
     return props
 
 

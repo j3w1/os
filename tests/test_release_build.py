@@ -1481,6 +1481,71 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
             self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
 
+    def test_run_trial_runs_govx_systemd_step_and_fails_closed_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            self._make_tiny_archive(archive, '0.6.630', with_settings=True)
+
+            def run_case(*, govx_rc=0):
+                calls: list[list[str]] = []
+
+                def fake_run(argv, **kwargs):
+                    calls.append(list(argv))
+                    if argv[:2] == ['docker', 'exec']:
+                        inner = argv[3:]
+                        if inner == ['cat', '/proc/1/comm']:
+                            return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                        if inner == ['systemctl', 'is-system-running']:
+                            return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                        if inner[:2] == ['python3', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                                'version': '0.6.630',
+                                'release_json': {'version': '0.6.630'},
+                                'archive_meta': {'commit': SHA_A},
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain,
+                                'settings_toml_checked': True,
+                                'rollback_count': 0,
+                                'rollback_versions': [],
+                                'unit_templates_count': 4,
+                                'systemd_units_installed': [],
+                            }), '')
+                        if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                            return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                        if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                            return subprocess.CompletedProcess(
+                                argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
+                            )
+                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                            return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                        if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                            if govx_rc != 0:
+                                return subprocess.CompletedProcess(
+                                    argv, govx_rc, '', 'ce-govx trial did not settle to succeeded\n'
+                                )
+                            return subprocess.CompletedProcess(
+                                argv, 0,
+                                json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
+                                            'unit': 'ce-govx-0123456789ab-1.service', 'ok': True}) + '\n',
+                                '',
+                            )
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+
+                with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                     patch.object(build_release, '_run', side_effect=fake_run):
+                    return build_release.run_trial(archive, version='0.6.630', commit=SHA_A), calls
+
+            ok_result, ok_calls = run_case(govx_rc=0)
+            self.assertEqual(ok_result['govx_trial']['state'], 'succeeded')
+            self.assertTrue(ok_result['govx_trial']['unit'].startswith('ce-govx-'))
+            govx_cmds = [c for c in ok_calls if c[:2] == ['docker', 'exec'] and c[3:6] == ['/usr/bin/python3', '-I', '-c']]
+            self.assertEqual(len(govx_cmds), 1)
+            self.assertIn("'dev.journal'", govx_cmds[0][6])
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'ce-govx trial did not settle'):
+                run_case(govx_rc=2)
+
 
 if __name__ == '__main__':
     unittest.main()

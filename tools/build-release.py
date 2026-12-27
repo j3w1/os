@@ -1236,6 +1236,73 @@ print(json.dumps({
             raise ReleaseError(f'Negative control damaged installed VERSION: got {after_ver!r}, expected {version!r}.')
         dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
 
+        # 7. Run one real ce-govx operation under systemd and prove ExecStopPost settles it to "succeeded".
+        govx_script = r'''
+import json, pathlib, subprocess, sys
+sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
+import ce_admin
+import ce_admin_store as st
+import ce_core as c
+
+version = sys.argv[1]
+templates = pathlib.Path('/usr/local/lib/ce-dev/templates')
+for unit_name in ('ce-gov.slice', 'ce-gov-credential.socket', 'ce-gov-credential@.service'):
+    dest = pathlib.Path('/etc/systemd/system') / unit_name
+    dest.write_text((templates / unit_name).read_text(encoding='utf-8'), encoding='utf-8')
+subprocess.run(['systemctl', 'daemon-reload'], check=True)
+c.atomic(c.CONFIG, json.dumps({'repos': [], 'writable_profiles': []}) + '\n', mode=0o644)
+c.atomic(ce_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1}}) + '\n', mode=0o644)
+subprocess.run(['/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/bin/ce-admin-settle', '--init'], check=True)
+store = st.Store()
+
+def mark_setup(s):
+    s['setup'] = {'at': c.iso_now().isoformat(), 'by': 'release-trial', 'journal': 'trial', 'release': version}
+    s['mode'] = 'normal'
+    s['epoch'] += 1
+    s['history'].append({'at': c.iso_now().isoformat(), 'field': 'setup', 'to': 'done', 'by': 'release-trial',
+                         'reason': 'set up'})
+
+store.update_state(mark_setup)
+subprocess.run(['systemctl', 'start', 'ce-gov-credential.socket'], check=True)
+
+reply = ce_admin.Admin().request(
+    {'v': 3, 'capability': 'dev.journal', 'args': {'unit': 'ce-hermes.service', 'lines': 5}},
+    {'peer': 'owner', 'kind': 'owner', 'uid': 0},
+)
+op = reply.get('op') if isinstance(reply, dict) else None
+result = reply.get('result') if isinstance(reply, dict) else None
+steps = op.get('steps') if isinstance(op, dict) else None
+step = steps[0] if isinstance(steps, list) and steps else {}
+unit = str(step.get('unit') or '')
+stored = store.read(op['id']) if isinstance(op, dict) and op.get('id') else None
+
+ok = (
+    isinstance(op, dict)
+    and op.get('state') == 'succeeded'
+    and isinstance(result, dict)
+    and result.get('ok') is True
+    and unit.startswith('ce-govx-')
+    and step.get('state') == 'succeeded'
+    and isinstance(stored, dict)
+    and stored.get('state') == 'succeeded'
+)
+if not ok:
+    print('ce-govx trial did not settle to succeeded:', json.dumps({'reply': reply, 'stored': stored}), file=sys.stderr)
+    journal_cmd = ['journalctl', '--no-pager', '-n', '40', '-u', 'ce-gov-credential@*']
+    if unit:
+        journal_cmd.extend(['-u', unit])
+    j = subprocess.run(journal_cmd, capture_output=True, text=True, check=False)
+    if j.stdout:
+        print(j.stdout, file=sys.stderr)
+    if j.stderr:
+        print(j.stderr, file=sys.stderr)
+    sys.exit(2)
+
+print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': result['ok']}, sort_keys=True))
+'''
+        govx_proc = dexec(['/usr/bin/python3', '-I', '-c', govx_script, version])
+        govx_trial = json.loads(govx_proc.stdout) if govx_proc.stdout.strip() else None
+
         return {
             'mode': mode,
             'image': image,
@@ -1246,6 +1313,7 @@ print(json.dumps({
                 'tampered_exit_code': bad.returncode,
                 'installed_tree_intact': True,
             },
+            'govx_trial': govx_trial,
             'does_not_prove': [
                 'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
                 'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
