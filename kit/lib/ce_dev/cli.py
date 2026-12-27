@@ -417,7 +417,7 @@ def help_data(path, spec, role, *, example_domain=None):
             op = registry.operation(spec, tokens)
             options = op['options']
             if when.get('--check-only') == 'omitted':
-                options = [o for o in options if o.split()[0] not in ('--tag', '--check-only')]
+                options = [o for o in options if o.split()[0] != '--check-only']
             variants.append({'when': when, 'mutates': op['mutates'],
                              'requires_apply': op['gated'] and not spec.internal,
                              'supports_json': op['json'],
