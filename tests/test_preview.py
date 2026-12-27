@@ -1,7 +1,6 @@
 """Public previews: local units, the edge route transaction and an unreachable edge."""
 import contextlib
 import hashlib
-import http.client
 import io
 import json
 import pathlib
@@ -12,6 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import support
+import http.client
 
 
 class PreviewCleanupTests(unittest.TestCase):
