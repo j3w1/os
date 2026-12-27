@@ -100,7 +100,13 @@ class Desk(OrcaRuns):
         assert handoff['ticket'] == words[words.index('--launch-ticket') + 1], words
         path.unlink()
         route, session = handoff['route'], handoff.get('resume_session')
-        self.provider(handle, fenced_argv(route, session))
+        if route['agent'] == 'claude' and session is None:
+            session = SESSION
+            argv = fenced_argv(route, session)
+            argv[argv.index('--resume')] = '--session-id'
+        else:
+            argv = fenced_argv(route, session)
+        self.provider(handle, argv)
         process = {key: self.processes[handle][key] for key in ('pid', 'start_ticks')}
         binding = {key: self.panes[handle][key] for key in BINDING_KEYS}
         write_receipt(self.worktree, binding, route, process=process, provider_session=session,
@@ -1228,6 +1234,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(cl, '_prove_agy_coordinator_process', side_effect=prove, create=True),
                       patch.object(cl, '_assess_kept_coordinator_route',
                                    return_value=(case != 'route unavailable', None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy'),
                       patch.object(roles, '_rebind_live_process',
                                    return_value={'start_ticks': '3'} if case == 'old process live' else None)):
@@ -1326,6 +1333,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                 with (patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     _, item = self.recover()
                     self.assertEqual(len(self.created()), 1)
@@ -1375,6 +1383,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     report, item = self.recover()
                 if case == 'exact':
@@ -1534,7 +1543,10 @@ class CoordinatorSessionTests(unittest.TestCase):
                 }
             raise AssertionError(f'Unexpected orca call: {argv}')
 
-        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None):
+        def fake_update(worktree, b, *, provider_session=None, objective=None, run=None, expected_nonce=None,
+                        effect_check=None):
+            if effect_check is not None:
+                effect_check()
             updated_calls.append({
                 'worktree': str(worktree),
                 'handle': b['handle'],
