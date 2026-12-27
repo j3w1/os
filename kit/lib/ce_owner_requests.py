@@ -2061,10 +2061,11 @@ def recorded_afk_review(row, *, epoch, now, rows):
             or (row.get('pod_card') or {}).get('kind') != 'review-cap' or not ordinary_asked_card(row)
             or row['delivery'].get('invalidated') or row['delivery'].get('attempted_at')):
         return False
-    # Reapply the question and tap delays as of the claim. Newer input always holds the card.
+    # Old Watch stamped the sweep start, which can predate a claim. Both callers
+    # require a fresh Pod confirmation. Reject future claims and newer owner input.
     claimed = row.get('afk_claimed_at')
     if claimed is not None:
-        if (type(claimed) not in (int, float) or not 0 < claimed <= recorded
+        if (type(claimed) not in (int, float) or not 0 < claimed <= now
                 or afk_question_holds(row, rows(), now=claimed)):
             return False
     elif _afk_asked(row, rows()):
@@ -2843,14 +2844,19 @@ class Requests:
                 raise Refused('Administration changed before Other options delivery.')
 
             # The courier job has its own ID and no reply origin.
+            if row.get('afk_selection'):
+                answer = ('j3w1 tapped Other options on a selected Pod card. Run omctl tasks ask with '
+                          f'reference {row["reference"]!r} and a new --revision to offer different choices.')
+            else:
+                answer = (f'j3w1 tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
+                          f'revision {row["revision"]!r}, and --html setting. Run omctl tasks ask with '
+                          f'--append-options {tap_update_id}, two to four new choices, and --recommend.')
             return self._save({
                 'schema': 1, 'id': ident, 'logical': ident, 'kind': 'question', 'thread': row['thread'],
                 'source': row['source'], 'reference': ident, 'revision': row['revision'],
                 'question': row['question'], 'options': [], 'state': 'answered', 'created_at': now,
                 'epoch': epoch, 'expires_at': None, 'answer_source': source, 'answered_at': now,
-                'answer': (f'j3w1 tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
-                           f'revision {row["revision"]!r}, and --html setting. Run omctl tasks ask with '
-                           f'--append-options {tap_update_id}, two to four new choices, and --recommend.'),
+                'answer': answer,
                 'card': {'nonce': secrets.token_urlsafe(16), 'status': 'not_required'},
                 'delivery': {'retry_id': str(uuid.uuid4()), 'receipt': None},
                 'followup_of': request_id, 'followup_action': 'other_options', 'other_options_card': binding,
@@ -5679,6 +5685,7 @@ class Service:
                         and existing.get('reason') == clean_reason):
                     return
                 if (not eligible(current, self.requests._rows) or current['source'] != row['source']
+                        or current.get('afk_claimed_at') != row.get('afk_claimed_at')
                         or current.get('afk_claim') != row.get('afk_claim') or current['state'] != row['state']):
                     raise Refused('The request changed before orphaned answer retirement could be recorded.')
                 latest = _verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)

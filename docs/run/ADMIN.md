@@ -2456,7 +2456,9 @@ Replies accept the same `--html` tags and preserve line breaks. For example,
 `omctl tasks reply oq-0123456789abcdef01234567 '<b>Both checks passed.</b>' --html --json`.
 Put flags before `--` when passing a literal argument such as `--html` as reply text.
 
-When the asker receives an **Other options** request, reuse the original reference, revision,
+When the asker receives an **Other options** request for a Pod card that already has a selection,
+use the original reference and a new `--revision` to offer different choices.
+For other cards, reuse the original reference, revision,
 question and `--html` setting with `omctl tasks ask`. Add `--append-options TAP_UPDATE` using the
 update ID in that mail, two to four new `--option` flags and a `--recommend N` for one of the new
 choices. Reuse the same tap and choices on retry. The card keeps the original message and choices.
