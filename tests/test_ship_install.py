@@ -3661,10 +3661,11 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
         self.assertIn(self.tag, self.native.sent[-1][1])
         self.assertEqual(self.card_ops(), [])
 
-        # 3. Director requests install -> checks run on exact squash_sha (not newer main), card spends once.
+        # 3. Director requests install -> every plan/replan checks exact squash_sha (never newer main), card spends once.
         self.checked_commits.clear()
         admitted = self.ship_install(row['id'], self.squash_sha, client_ref='install-06634')
-        self.assertEqual(self.checked_commits, [self.squash_sha])
+        self.assertTrue(self.checked_commits)
+        self.assertEqual(set(self.checked_commits), {self.squash_sha})
         op_id = admitted['op']['id']
         op = self.store.read(op_id)
         self.assertEqual(op['state'], 'running')
