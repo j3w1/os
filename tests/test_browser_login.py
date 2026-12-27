@@ -2043,6 +2043,26 @@ class DeviceApprovalTests(Case):
             self.assertEqual((await task)['outcome'], 'success')
         self.world(body)
 
+    def test_a_replaced_device_card_is_cancelled_after_the_relay_recovers(self):
+        async def body(w):
+            challenge = self.device(w)
+            task = w.start_login(w.session(), account=w.acct['id'], tab='T1', task_label='t')
+            [old] = await w.pending('human')
+            w.relay.down = True
+            w.site.pages['device']['signals']['device_challenge'] = dict(
+                challenge, prompt=self.PROMPT.replace('15', '42'), number='42')
+            cancel = {'v': 1, 'op': 'auth.cancel', 'request_id': old.request_id}
+            await w.until(lambda: cancel in w.relay.requests)
+            self.assertEqual(old.state, 'cancelled')
+            self.assertEqual((await w.deliver('human', decision='approve', wait=old))['code'], 'not_pending')
+            await task
+
+            attempts = w.relay.requests.count(cancel)
+            w.relay.down = False
+            await w.until(lambda: w.relay.requests.count(cancel) > attempts)
+            self.assertEqual((await w.deliver('human', decision='approve', wait=old))['code'], 'not_pending')
+        self.world(body)
+
     def test_expiry_with_a_fresh_page_number_replaces_once_then_stops(self):
         async def body(w):
             self.device(w)
