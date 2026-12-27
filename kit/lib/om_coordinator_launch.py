@@ -3394,7 +3394,8 @@ def _analyst_recovery_lock(workspace_id, *, create=True, status_root=None):
         os.close(directory)
 
 
-def _recover_analyst(adapter, runtime, rec, *, status_root, proc, effect_check, record_close, live_only=False, beside=()):
+def _recover_analyst(adapter, runtime, rec, *, status_root, proc, effect_check, record_close, live_only=False, beside=(),
+                     deadline=None):
     """Recover one open Lab objective. Only the child writes its launch receipt. No wait holds seat.lock.
 
     `live_only` finds an Analyst that runs with its settings, also in the caller's own tab, and gives it its Run and its
@@ -3406,11 +3407,12 @@ def _recover_analyst(adapter, runtime, rec, *, status_root, proc, effect_check, 
     with pass_lock:
         return _recover_analyst_locked(
             adapter, runtime, rec, session=session, status_root=status_root, proc=proc,
-            effect_check=effect_check, record_close=record_close, live_only=live_only, beside=beside)
+            effect_check=effect_check, record_close=record_close, live_only=live_only, beside=beside,
+            deadline=deadline)
 
 
 def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc, effect_check, record_close,
-                            live_only=False, beside=()):
+                            live_only=False, beside=(), deadline=None):
     import om_agents
     import om_roles_thin as roles
     from om_admin_fam_pod import _reply_runtime, is_processless_disconnected_terminal
@@ -3524,7 +3526,9 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
             )
             if not prompted:
                 notes.append(f'The new conversation was not given its start message ({gap}).')
-        left = '' if live_only else roles.wake_waiting_mail(adapter, record['run'], binding['handle'], runtime)
+        left = ('' if live_only else roles.wake_waiting_mail(
+            adapter, record['run'], binding['handle'], runtime,
+            always=code not in ('already_live', 'relinked'), process=updated.get('process'), proc=proc))
         if left:
             notes.append(left)
         status = 'fresh' if code == 'fenced_fresh_session' else 'back'
@@ -3707,9 +3711,7 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
         handle = (roles._native_field(created, 'terminal') or {}).get('handle')
         if not HANDLE.fullmatch(str(handle)):
             raise Refused('analyst_attempt_pending')
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        adapter.orca('terminal', 'wait', '--terminal', handle, '--for', 'tui-idle', '--timeout-ms', '15000',
-                     '--environment', 'local', timeout=20)
+    roles._wait_seat_ready(adapter, handle, deadline=deadline)
     with contextlib.ExitStack() as lock_stack:
         fd = lock_stack.enter_context(lock())
         saved, pending = _locked_analyst(fd), _read_analyst_attempt(fd)
@@ -3736,7 +3738,8 @@ _ANALYST_WAITS = frozenset((
 
 def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path('/proc'),
                              workspace_instance_id=None, expected_record=None, effect_check=None, on_item=None,
-                             live_only=False, beside=()) -> dict:
+                             live_only=False, beside=(), deadline=None, skip_labels=frozenset(),
+                             prior_items=()) -> dict:
     """Bring the Analysts back, or only the one of a workspace: each by the one way `_recover_analyst`.
 
     `effect_check` is asked right before each effect. Once it refuses, the pass ends with the items so far and the
@@ -3793,6 +3796,7 @@ def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path
     else:
         target_ws_insts = sorted(by_ws_inst)
 
+    prior_by_label = {item['label']: dict(item) for item in prior_items if isinstance(item, dict) and item.get('label')}
     items = []
     for ws_inst in target_ws_insts:
         recs = by_ws_inst[ws_inst]
@@ -3803,6 +3807,17 @@ def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path
             continue
         rec = recs[0]
         seat_label = f"analyst {rec['studied_repo']}/{rec['task_slug']}"
+        if seat_label in skip_labels and seat_label in prior_by_label:
+            items.append(prior_by_label[seat_label])
+            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            item = dict(workspace_instance_id=ws_inst, label=seat_label, old_handle=rec['terminal']['handle'],
+                        status='held', code='recovery_time_limit', waiting=True, seconds=0.0,
+                        message='Recovery reached its time limit before this seat was checked.')
+            items.append(item)
+            if on_item:
+                on_item(item)
+            continue
         if expected_record is not None and rec != expected_record:
             items.append({'workspace_instance_id': ws_inst, 'label': seat_label,
                           'status': 'held', 'code': 'analyst_record_changed',
@@ -3817,7 +3832,8 @@ def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path
                 raise Refused('analyst_workspace_invalid')
             item.update(_recover_analyst(
                 noted, runtime, rec, status_root=status_root, proc=proc, effect_check=effect_check, live_only=live_only,
-                beside=beside, record_close=lambda handle: item.setdefault('closed_restored_tabs', []).append(handle)))
+                beside=beside, deadline=deadline,
+                record_close=lambda handle: item.setdefault('closed_restored_tabs', []).append(handle)))
         except Refusal as refused:
             item.update(code=refused.code, message=str(refused))
             return dict(ok=False, items=items, errors=scan['errors'], fenced=refused.code)
@@ -14786,7 +14802,7 @@ def _owner_pod_config(adapter):
 
 
 def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, record_close,
-                               effect_check=None, proc):
+                               effect_check=None, proc, deadline=None):
     """Start the seat behind its fence, using a fresh conversation for Antigravity.
 
     `pane` is its live unfenced tab, its own bare shell, or None when it has no tab. It restarts in that tab, or in a
@@ -14875,11 +14891,18 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
                                            record_close=record_close, proc=proc, **bound)['terminal']
         code = 'fenced_session_resumed'
 
-    with contextlib.suppress(OSError, ValueError):
-        call('terminal', 'wait', '--terminal', binding['handle'], '--for', 'tui-idle', '--timeout-ms',
-             str(COORDINATOR_FENCE_WAIT_MS), timeout=COORDINATOR_FENCE_WAIT_MS / 1000 + 5)
+    wait_ms = COORDINATOR_FENCE_WAIT_MS
+    if deadline is not None:
+        wait_ms = min(wait_ms, max(0, int((deadline - time.monotonic()) * 1000)))
+    if wait_ms > 0:
+        with contextlib.suppress(OSError, ValueError):
+            call('terminal', 'wait', '--terminal', binding['handle'], '--for', 'tui-idle', '--timeout-ms',
+                 str(wait_ms), timeout=wait_ms / 1000 + 5)
+    receipt_deadline = time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT
+    if deadline is not None:
+        receipt_deadline = min(receipt_deadline, deadline)
     receipt, gap = _verify_coordinator_replacement(
-        seat.worktree, binding, seat.route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
+        seat.worktree, binding, seat.route, native=call, deadline=receipt_deadline,
         exception_card=card, expected_route_switch=switch)
     if receipt is None:
         raise _hold_seat('coordinator_relaunch_unverified', f'The fenced start has no verified receipt yet ({gap}).')
@@ -15221,10 +15244,11 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         if holder not in {tab['handle'] for tab in rest if tab.get('connected') is False and _coordinator_tabs(seat).own(tab)}:
             check_run(pane)
         code, implement_hold, goes_on, noted = 'already_live', None, row, seat.run in begun
+        live_proc = None
         try:
             if not live:
                 raise _hold_seat('rebind_launch_unverified', 'No live coordinator.')
-            _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
+            live_proc = _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
         except RoleProblem as gap:
             if gap.code not in ('rebind_launch_unverified', 'rebind_session_unavailable'):
                 raise
@@ -15254,8 +15278,8 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                         adapter, seat, pane, fenced=False, proc=proc)) if live else None)
             check_run(pane)
             pane, code = fence_in_place_coordinator(adapter, seat, pane, agent_tabs=providers, check_run=check_run,
-                                                    record_close=closed,
-                                                    effect_check=effect_check, proc=proc)
+                                                    record_close=closed, effect_check=effect_check, proc=proc,
+                                                    deadline=view.get('deadline'))
         item.update(handle=pane['handle'], fenced=True)
 
         @contextlib.contextmanager
@@ -15284,7 +15308,10 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                                      agent=route['agent'], native=_orca_caller(adapter, seat.runtime))
             if not prompted:
                 notes.append(f'It was not told to run pod resume ({gap}).')
-        if left := wake_waiting_mail(adapter, seat.run, pane['handle'], seat.runtime):
+        if left := wake_waiting_mail(adapter, seat.run, pane['handle'], seat.runtime,
+                                     always=code != 'already_live',
+                                     process=live_proc if code == 'already_live' else None,
+                                     proc=proc):
             notes.append(left)
         if notes:
             item['message'] = ' '.join(notes)
@@ -15364,7 +15391,8 @@ def coordinator_first_job(jobs, home, started_for):
 
 
 def recover_restored_coordinators(native, *, effect_check=None, on_item=None, begun=(), note_begun=None,
-                                  proc=pathlib.Path('/proc')) -> dict:
+                                  proc=pathlib.Path('/proc'), deadline=None, skip_labels=frozenset(),
+                                  prior_items=()) -> dict:
     """Bring coordinators back on their own Runs after a restart, fenced and associated.
 
     One item per coordinator, which is one Run with every open objective on it (`same_seat` names the others): `back` or `fresh` only with `fenced` and `associated` both proved from live reads, else `held` with the
@@ -15402,9 +15430,10 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
         return out
     out['old_workers'] = workers['old']
     view = {
-        'runtime': runtime, 'worktrees': worktrees, 'workers': workers,
+        'runtime': runtime, 'worktrees': worktrees, 'workers': workers, 'deadline': deadline,
         'project': lambda row: row.repository.rpartition('/')[2], 'eligibility': {}, 'begun': begun, 'note_begun': note_begun,
     }
+    prior_by_label = {item['label']: dict(item) for item in prior_items if isinstance(item, dict) and item.get('label')}
 
     by_run = collections.defaultdict(list)
     for row in rows:
@@ -15432,6 +15461,14 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
                 'objective': row.objective, 'run': row.run, 'status': 'held', 'fenced': False, 'associated': False}
         if others := sorted(job.objective for job in seat.jobs if job is not row):
             item['same_seat'] = others
+        if item['label'] in skip_labels and item['label'] in prior_by_label:
+            return prior_by_label[item['label']]
+        if deadline is not None and time.monotonic() >= deadline:
+            item.update(code='recovery_time_limit', waiting=True, seconds=0.0,
+                        message='Recovery reached its time limit before this seat was checked.')
+            if on_item:
+                on_item(item)
+            return item
         try:
             if not _recover_coordinator(native, sr._NativeGuard(native), row, view, item, placed=seat,
                                         effect_check=effect_check, proc=proc):

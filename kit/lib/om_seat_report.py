@@ -1648,7 +1648,7 @@ def main(argv=None, *, store=None, native=None, analyst_status_root=None) -> int
         raise Refused(f'Role records are root-owned and require sudo. Run: {cmd}')
     report = build_report(store=store, native=native, analyst_status_root=analyst_status_root)
     try:
-        report['seat_return'] = restart.service_gap(st.Store() if store is None else store)
+        report['seat_return'] = restart.recovery_status(st.Store() if store is None else store)
     except (OSError, ValueError, KeyError, TypeError, st.StoreError) as error:
         report['seat_return'] = f'The result of the last Orca start could not be read ({type(error).__name__}).'
     print(json.dumps(report, ensure_ascii=False, sort_keys=True) if args.json else format_report(report))

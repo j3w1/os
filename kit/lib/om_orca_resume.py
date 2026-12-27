@@ -1167,7 +1167,7 @@ def _same_boot_manifest_contexts(rows: list[dict], ready_held: list[dict], curre
 
 def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False, manifest_root=None,
                      use_management_lock: bool = True, boundary: str = 'host.orca.resume-owed', start=None,
-                     on_item=None, before_coordinators=None) -> dict:
+                     on_item=None, before_coordinators=None, deadline=None, skip_labels=frozenset()) -> dict:
     """Bring every running seat back after an Orca start, named by its InvocationID (`start`).
 
     The Director comes first, then the leads one by one, then the Analysts one by one and beside them the coordinators,
@@ -1246,7 +1246,7 @@ def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False
             result = rt.recover_standing_roles(
                 store, adapter, effect_check=_effect_check, fence_in_place=True, expected_runtime=context.get('runtime'),
                 only=(role, project), start=start, by_hand=by_hand,
-                bind_unproved=not retry and (earlier or {}).get('bind_unproved') is True)
+                bind_unproved=not retry and (earlier or {}).get('bind_unproved') is True, deadline=deadline)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             result = {'items': [{'status': 'held', 'code': 'role_recovery_error',  # It costs no later seat its turn.
                                  'message': f'{type(error).__name__}: {error}'[:200]}]}
@@ -1325,6 +1325,19 @@ def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False
                         continue
                     skipped.append({'role': role, 'project': project, 'reason': str(row.get('state') or 'unknown')})
                     continue
+                seat_label = rt.label(role, project)
+                if seat_label in skip_labels and key in earlier and earlier[key] in (saved_pass.get('owed') or ()):
+                    owed_rows.append(dict(earlier[key]))
+                    continue
+                if deadline is not None and time.monotonic() >= deadline:
+                    waiting_seats.append(queued.get(key) or dict(role=role, project=project))
+                    if on_item:
+                        on_item({'label': seat_label, 'status': 'held', 'code': 'recovery_time_limit', 'seconds': 0.0})
+                    owed_rows.append(dict(
+                        role=role, project=project, code='recovery_time_limit', old_handle=row.get('terminal'),
+                        message='Recovery reached its time limit before this seat was checked.',
+                        seconds=0.0, command=_role_command(role, project, 'reconcile')))
+                    continue
                 recover_role(row, queued.get(key) or dict(role=role, project=project), earlier.get(key))
             _effect_check()
 
@@ -1336,13 +1349,17 @@ def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False
             _effect_check()
             if callable(before_coordinators):
                 before_coordinators()
+            prior_analysts = (saved_pass.get('analysts') or {}).get('items') or ()
+            prior_coords = (saved_pass.get('coordinators') or {}).get('items') or ()
             # Analysts one by one and, beside them, the coordinators. A step that breaks never costs the other one.
             with ThreadPoolExecutor(max_workers=1) as beside:
                 running = beside.submit(coord_mod.recover_restored_coordinators, rec_adapter, on_item=on_item,
-                                        effect_check=_effect_check, **_begun_coordinators(store, start))
+                                        effect_check=_effect_check, deadline=deadline, skip_labels=skip_labels,
+                                        prior_items=prior_coords, **_begun_coordinators(store, start))
                 try:
                     analyst_res = coord_mod.relink_restored_analysts(
-                        native=rec_adapter, effect_check=_effect_check, on_item=on_item)
+                        native=rec_adapter, effect_check=_effect_check, on_item=on_item,
+                        deadline=deadline, skip_labels=skip_labels, prior_items=prior_analysts)
                 except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     analyst_res = {'ok': False, 'items': [], 'errors': [
                         {'code': 'analyst_recovery_error', 'detail': f'{type(error).__name__}: {error}'[:200]}]}

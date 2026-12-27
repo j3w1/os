@@ -550,7 +550,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
             }))
             order = []
 
-            def fake_attempt(st_obj, *, start, retry, before_coordinators=None):
+            def fake_attempt(st_obj, *, start, retry, before_coordinators=None, **_kw):
                 order.append('roles')
                 if callable(before_coordinators):
                     before_coordinators()

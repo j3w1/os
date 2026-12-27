@@ -182,7 +182,7 @@ class Sweeps:
         def confined(argv, **options):
             return (None, b'', b'TimeoutExpired') if read(tuple(argv[-3:])) and not starting else command(argv, **options)
 
-        def attempt(store, *, start, retry):
+        def attempt(store, *, start, retry, **_kw):
             return resume.resume_boot_owed(store, native=orca, manifest_root=manifests, use_management_lock=False,
                                            start=start, retry=retry)
 
@@ -192,7 +192,7 @@ class Sweeps:
         if started:
             seen = []
             with patch.multiple(orca, orca=answer, pod_objectives=pod_list, call=confined), patch('builtins.print'), \
-                    late_scan(scan, seen):
+                    patch.object(restart, '_mail_director_change', return_value=True), late_scan(scan, seen):
                 restart.return_seats(store, START, attempt=attempt, setting=lambda: False,
                                      notify=lambda *_: {'state': 'sent'}, sleep=lambda _s: None)
             if scan is not None:
