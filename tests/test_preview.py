@@ -918,6 +918,7 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
             'hostname': 'demo.dev.example.com',
             'port': 20001,
             'owner': 'j3w1',
+            'ttl_minutes': 120,
             'expires_at': 2000000000,
             'health_path': '/health',
         }
@@ -926,15 +927,45 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
             with self.subTest(enabled=enabled, edge_host=edge_host), \
                     patch.object(ce_core, '_DEPLOY', deploy), \
                     patch.object(ce_core, 'EDGE_HOST', edge_host), \
+                    patch.object(ce_preview, 'edge_preview_lock', contextlib.nullcontext), \
                     patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
                 for call in (
                     lambda: ce_core.edge_call('route.list', {}),
                     lambda: ce_core.edge_routes(ce_core.edge_call),
                     lambda: ce_core.close_preview(ce_core.edge_call, record['hostname']),
                     lambda: ce_preview.preview_plan(ce_core.edge_call, record),
+                    lambda: ce_preview.publish(ce_core.edge_call, record, {}),
                 ):
                     with self.assertRaisesRegex(ValueError, 'No gateway is configured'):
                         call()
+                popen.assert_not_called()
+
+    def test_doctor_and_net_probes_report_not_configured_without_gateway(self):
+        import ce_core
+        import ce_doctor
+        from ce_dev import net_probes as probes
+
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(ce_core, '_DEPLOY', deploy), \
+                    patch.object(ce_core, 'EDGE_HOST', edge_host), \
+                    patch.object(probes, '_gateway_identity_readable', return_value=True), \
+                    patch.object(probes, '_run', side_effect=AssertionError('preview list attempted')), \
+                    patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
+                rows = ce_doctor.edge_rows()
+                self.assertEqual(rows, [('INFO', 'edge:reachable', 'not configured')])
+                row = {'check': 'edge:reachable', 'level': 'INFO', 'detail': 'not configured'}
+                self.assertEqual(ce_doctor.category(row), 'info')
+                self.assertIsNone(ce_doctor.remedy(row, False))
+
+                edge_probe = probes.edge_checks()
+                self.assertEqual((edge_probe.level, edge_probe.summary, edge_probe.data),
+                                 (probes.INFO, 'not configured', {'link': 'unconfigured'}))
+
+                preview_probe = probes.previews()
+                self.assertEqual((preview_probe.level, preview_probe.summary, preview_probe.data),
+                                 (probes.INFO, 'not configured', {'local': [], 'edge': []}))
                 popen.assert_not_called()
 
     def test_edge_call_reaches_transport_identically_when_gateway_enabled(self):

@@ -321,9 +321,14 @@ def edge_reply(data):
     return reply['result']
 
 
+def gateway_configured() -> bool:
+    """Whether deployment settings name an enabled gateway host."""
+    return bool(_DEPLOY['gateway']['enabled'] and EDGE_HOST)
+
+
 def edge_call(op, params, *, check=False, argv=None, env=None, timeout=120):
     """One bounded exchange. A transport error cannot establish whether a change happened."""
-    if not _DEPLOY['gateway']['enabled'] or not EDGE_HOST:
+    if not gateway_configured():
         raise ValueError('No gateway is configured on this server.')
     import selectors
     data = edge_request(op, params, check=check)
