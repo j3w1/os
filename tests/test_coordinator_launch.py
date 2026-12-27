@@ -271,6 +271,73 @@ class CodexFolderTrustTests(unittest.TestCase):
                 self.assertIn('mcp_servers.ce-browser.enabled=false', command)
 
 
+    def test_wrapped_lead_create_reads_trust_after_each_write_check(self):
+        from types import SimpleNamespace
+        roles = self.roles
+        native = Mock(return_value={})
+        events = []
+
+        def last_check():
+            events.append('last')
+            self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+
+        inner = roles.writes_checked(SimpleNamespace(orca=native), last_check)
+        outer = roles.writes_checked(inner, lambda: events.append('outer'))
+        with patch.object(roles, 'agent_executable', return_value=self.exe):
+            draft, words = roles._role_launch_spec('start', 'lead', None, roles.placement('lead', 'os'), self.route)
+            roles._local_role_call(outer, *words, write=True, launch=draft)
+            self.assertEqual(events, ['outer', 'last'])
+            native.assert_called_once()
+            args = native.call_args.args
+            command = shlex.split(args[args.index('--command') + 1])
+            self.assertFalse(self.grants(command))
+            self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+            denied = roles.writes_checked(inner, Mock(side_effect=PermissionError('stopped')))
+            with self.assertRaises(PermissionError):
+                roles._local_role_call(denied, *words, write=True, launch=draft)
+            native.assert_called_once()
+
+    def test_recovered_lead_shell_honors_refusal_during_last_write_check(self):
+        from types import SimpleNamespace
+        roles = self.roles
+        session = '11111111-2222-3333-4444-555555555555'
+        record = roles._role_launch_record('start', None, roles.placement('lead', 'os'), self.route,
+                                           session, 'a' * 32)
+        record.update(terminal='term_old', run='run_saved')
+        pane = dict(handle='term_old', incarnationId='inc', ptyId='pty', tabId='tab', leafId='leaf',
+                    worktreePath=str(self.lead), agentIdentity='shell')
+        shell = dict(pid=123, session=123, start_ticks='456')
+        native = Mock(return_value={})
+        adapter = SimpleNamespace(orca=native)
+        with patch.object(roles, 'settled_standing_role', return_value=True), \
+                patch.object(roles, '_bring_back_session', return_value=session), \
+                patch.object(roles, 'recovery_inventory', return_value=([], 'runtime')), \
+                patch.object(roles, '_RoleLaunch'), patch.object(roles, '_finish_role_fence'), \
+                patch('ce_orca_resume.check_no_restored_role_session'), \
+                patch.object(roles, '_fence_pane', return_value=pane), \
+                patch.object(roles, 'require_idle_shell', return_value=shell), \
+                patch.object(roles, '_is_trusted_shell', return_value=True), \
+                patch.object(roles, '_read_bounded_nul_words', return_value=['shell']), \
+                patch.object(roles, '_prove_session_absent', return_value=True), \
+                patch.object(roles, 'agent_executable', return_value=self.exe):
+            for refuse in (False, True):
+                def last_check():
+                    if refuse:
+                        self.runtime.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+
+                check = Mock(side_effect=last_check)
+                native.reset_mock()
+                roles.fence_in_place_standing_role(Mock(), adapter, record, effect_check=check, proc=self.home)
+                check.assert_called_once()
+                native.assert_called_once()
+                args = native.call_args.args
+                self.assertEqual(args[:2], ('terminal', 'send'))
+                command = shlex.split(args[args.index('--text') + 1])
+                self.assertEqual(command[0], 'exec')
+                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+                self.assertEqual(self.grants(command), [] if refuse else [{str(self.lead): {'trust_level': 'trusted'}}])
+
+
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):
         worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')
