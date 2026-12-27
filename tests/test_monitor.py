@@ -16038,7 +16038,9 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
     def test_watch_restart_held_sleeping_session_emits_monitor_finding(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            store = Mock()
+            files = mon.st.Store(root / 'admin', root / 'anchor/instance')
+            files.root.mkdir(mode=0o700)
+            store = Mock(root=files.root, lock=files.lock)
             store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True, 'monitoring': {'state': 'active'}}
             store.foreign.return_value = False
             monitor = mon.Monitor(
