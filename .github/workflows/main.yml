@@ -95,6 +95,9 @@ jobs:
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
           sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
+      - name: Show failures, skips and the ten slowest tests
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci-groups.py "$RUNNER_TEMP/tests-${{ matrix.part }}.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

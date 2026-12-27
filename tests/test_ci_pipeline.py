@@ -34,6 +34,66 @@ def timings(modules, tests=None, tree=TREE, shard='1/1', ok=True, ran=None, jobs
                        'tests': tests or {}}).encode()
 
 
+class HostedGroupsTests(unittest.TestCase):
+    def setUp(self):
+        self.ci = tool('ci-groups')
+
+    def test_summary_names_failures_first_and_limits_timings(self):
+        row = dict(failed_units=['test_bad', 'test_crash'], failed_tests={'test_bad': ['test_bad.T.test_x']},
+                   skipped_tests=[dict(id='test_skip.T.test_y', reason='needs <hardware>')],
+                   tests={f'test_time.T.test_{n}': n for n in range(11)})
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.ci.summary(row)
+        text = out.getvalue()
+        self.assertLess(text.index('test_bad.T.test_x'), text.index('test_skip.T.test_y'))
+        self.assertIn('test_crash', text)
+        self.assertIn('&lt;hardware&gt;', text)
+        self.assertLess(text.index('test_skip.T.test_y'), text.index('test_time.T.test_10'))
+        self.assertEqual(text.count('test_time.T.'), 10)
+        self.assertNotIn('test_time.T.test_0', text)
+
+    def test_every_module_has_exactly_one_home(self):
+        self.ci.check_groups(self.ci.GROUPS, RT.modules())
+        with self.assertRaisesRegex(SystemExit, 'test_new.*tools/ci-groups.py'):
+            self.ci.check_groups(self.ci.GROUPS, [*RT.modules(), 'test_new'])
+        for homes in (['test_a', 'test_a'], ['test_a', 'test_extra']):
+            with self.assertRaises(SystemExit):
+                self.ci.check_groups({'first': homes}, ['test_a'])
+        with self.assertRaises(SystemExit):
+            self.ci.check_groups({'first': ['test_a'], 'second': ['test_a']}, ['test_a'])
+
+    def test_inventory_uses_latest_attempt_per_group_only_in_this_run_and_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            groups = {'First': ['test_a'], 'Second': ['test_b']}
+
+            def upload(part, attempt, module, ok=True, run=42, sha=TREE):
+                folder = root / f'timings-{run}-{sha}-{part}-{attempt}'
+                folder.mkdir()
+                row = json.loads(timings({module: 1}, ok=ok))
+                row.update(planned_units=[module], planned_tests=[module + '.T.test_ok'],
+                           started_tests=[module + '.T.test_ok'], skipped_tests=[])
+                (folder / f'tests-{part}.json').write_text(json.dumps(row))
+
+            def read():
+                return list(self.ci.reports(root, 42, TREE, groups))
+
+            upload(1, 1, 'test_a')
+            upload(2, 1, 'test_b', ok=False)
+            upload(2, 2, 'test_b', run=43)
+            upload(2, 3, 'test_b', sha='b' * 40)
+            with self.assertRaises(SystemExit):
+                read()
+            upload(2, 9, 'test_b')
+            self.assertEqual(len(read()), 2)
+            upload(2, 10, 'test_b', ok=False)
+            with self.assertRaises(SystemExit):
+                read()
+            upload(2, 11, 'test_a')
+            with self.assertRaises(SystemExit):
+                read()
+
+
 class GuidesOnlyTests(unittest.TestCase):
     """Candidate path data cannot lower a route without the current installed classifier/base."""
 
