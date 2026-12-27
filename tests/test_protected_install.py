@@ -465,6 +465,49 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.assertEqual(plan['release']['archive_sha256'], self.asset['digest'][7:])
         self.assertEqual(list(store.iterdir()), [])
 
+    def republish(self, upstream):
+        self.tree = git(upstream, 'rev-parse', self.sha + '^{tree}').stdout.strip()
+        self.archive.unlink()
+        built = support.tool('build-release').build_archive(upstream, self.sha, '0.6.630', self.archive)
+        self.data = self.archive.read_bytes()
+        self.asset['digest'] = 'sha256:' + built['sha256']
+        self.proof['verificationResult']['statement']['subject'][0]['digest']['sha256'] = built['sha256']
+        self.ref['object']['sha'] = self.sha
+
+    def publish_layout(self, declaration):
+        repo = self.base / 'src'
+        (repo / 'kit/lib/ce_release.py').write_text(
+            'LOCKED_RELEASE_BASE = True\n' + declaration + 'raise AssertionError("do not import target")\n')
+        git(repo, 'commit', '-qam', 'declare installation layout')
+        self.sha = git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        self.republish(repo)
+
+    def test_other_layout_stops_before_prompt_publication_or_dispatch(self):
+        import ce_admin_fam_dev as admin
+
+        (self.base / 'admin').mkdir()
+        self.publish_layout("INSTALL_LAYOUT = 'renamed'\n")
+        with (patch('ce_manage.confirm') as ask, patch.object(cli, 'replace_process') as execute,
+              patch.object(ce_kit, 'prune') as prune, patch.object(inst, 'changed_paths') as compare):
+            with self.assertRaisesRegex(ValueError, 'layout.*manual migration'):
+                ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+            with self.assertRaisesRegex(admin.PlanError, 'layout.*manual migration'):
+                admin.release_facts(self.sha)
+            ask.assert_not_called()
+            execute.assert_not_called()
+            prune.assert_not_called()
+            compare.assert_not_called()
+        self.assertFalse(ce_kit.PROTECTED.exists())
+        self.assertFalse(ce_kit.INSTALLED.exists())
+
+    def test_current_and_unmarked_layouts_allow_verified_installation(self):
+        for declaration in ("INSTALL_LAYOUT = 'ce-dev'\n", ''):
+            with self.subTest(declaration=declaration), patch.object(inst, 'confirm'), patch.object(
+                    cli, 'replace_process') as execute:
+                self.publish_layout(declaration)
+                ce_kit.update_main(['apply', '--commit', self.sha], here=ce_kit.INSTALLED)
+                self.promote(execute.call_args.args[0].parents[2])
+
     def test_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
         import ce_admin_fam_dev as admin
 
@@ -474,12 +517,7 @@ class ReleaseDownloadTests(unittest.TestCase):
         head = self.sha
         self.sha = git(upstream, 'commit-tree', self.tree, '-p', base, '-p', head, '-m', 'merge').stdout.strip()
         git(upstream, 'update-ref', 'refs/heads/main', self.sha)
-        self.archive.unlink()
-        built = support.tool('build-release').build_archive(upstream, self.sha, '0.6.630', self.archive)
-        self.data = self.archive.read_bytes()
-        self.asset['digest'] = 'sha256:' + built['sha256']
-        self.proof['verificationResult']['statement']['subject'][0]['digest']['sha256'] = built['sha256']
-        self.ref['object']['sha'] = self.sha
+        self.republish(upstream)
         binding = dict(repo=admin.REPO, base=base, candidate=head, answered_at=1, answer_date=1)
         pr = dict(number=7, head_sha=head, merge_commit_sha=self.sha, merged_at='2026-01-01T00:00:00Z')
         with (patch.object(ce_kit, 'source_root', return_value=local),
@@ -519,12 +557,7 @@ class ReleaseDownloadTests(unittest.TestCase):
         (upstream / 'kit/lib/ce_release.py').write_text('raise RuntimeError("must never execute")\n')
         git(upstream, 'commit', '-qam', 'earlier updater without a locked identity check')
         self.sha = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
-        self.archive.unlink()
-        built = support.tool('build-release').build_archive(upstream, self.sha, '0.6.630', self.archive)
-        self.data = self.archive.read_bytes()
-        self.asset['digest'] = 'sha256:' + built['sha256']
-        self.proof['verificationResult']['statement']['subject'][0]['digest']['sha256'] = built['sha256']
-        self.ref['object']['sha'] = self.sha
+        self.republish(upstream)
         self.installed.update(version='0.6.631')
 
         def overtaken(*args):
