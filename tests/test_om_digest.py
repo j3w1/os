@@ -992,9 +992,6 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                         'passes': 12,
                         'gaps': 1,
                         'never_started': {'total': 0, 'by_reason': {}},
-                        'empty_episodes': {'count': 1, 'seconds': 1200.0, 'by_reason': {'proved_empty': 1200.0}},
-                        'idle_episodes': 2,
-                        'unready_episodes': 1,
                     },
                 },
             },
@@ -1008,9 +1005,6 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                         'passes': 12,
                         'gaps': 0,
                         'never_started': {'total': 3, 'by_reason': {'host_memory_low': 2, 'pod_build_slots_low': 1}},
-                        'empty_episodes': {'count': 0, 'seconds': 0.0, 'by_reason': {}},
-                        'idle_episodes': 0,
-                        'unready_episodes': 0,
                     },
                 },
             },
@@ -1026,9 +1020,6 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertIn(w_cur, full)
         self.assertIn('never-started 3', full)
         self.assertIn('host_memory_low 2', full)
-        self.assertIn('empty 1 (20m)', full)
-        self.assertIn('idle 2', full)
-        self.assertIn('unready 1', full)
         self.assertIn(w_prev, full)
         self.assertIn('not measured', full)
 

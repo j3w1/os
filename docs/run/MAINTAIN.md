@@ -1048,6 +1048,35 @@ Missing or malformed entries grant no access. The broker checks the peer's UID,
 NoNewPrivileges and exact cgroup and pins the process. The neighbour cannot claim
 the owner's UI, read passwords for display, change Defaults or open certificate windows.
 
+For the [one-tap reboot window](../agents/ROLES.md#director-maintenance), install the OS
+version that understands `restart_socket` **before** adding this optional field to the list.
+Use the absolute path of the listed controller's Unix stream socket. Older readers reject the
+extra field and block logins, so remove it before rolling back. A list without this field
+still permits logins on the new version but blocks one-tap restarts. The controller must
+answer `{"v":1,"op":"restart_check"}` within 15 seconds with one JSON line of at most
+4096 bytes. The newline ends the reply. OS rejects extra lines in the same read and
+does not wait for the connection to close. Only `{"restart_ok":true,"reasons":[]}` allows a restart. To block it,
+return `false` for `restart_ok` and explain why in the `reasons` array of strings.
+
+## OS evening release
+
+At 19:00 China time, the OS lead starts **Cut release** at most once for the day.
+Cut only when `main` is fully green and includes a new change users can notice.
+If nothing new has merged, skip Cut and send no message. Changes users cannot notice,
+such as tests or guides, go with the next user-facing change. One or two changes are
+enough. Open pull requests do not delay Cut. If `main` is red, wait until it is repaired.
+
+Cut an urgent fix as soon as it is on fully green `main`. Skip that evening's routine Cut.
+Keep versions in the `0.6.N` series and increase `N` by one for each release. If a version
+is bad, replace it with the next version. Never retag or overwrite a published version.
+
+**Ship** makes a pre-release Latest and publishes its release notes. Only the owner can
+decide to Ship, after the version has proved itself on the server.
+
+Cut publishes a pre-release. Installation is a separate step. Until
+[#29 (Verified release installs)](https://github.com/j3w1/os/issues/29) works, install a
+version only when it is worth installing. See [Install a release on dev](#install-a-release-on-dev).
+
 ## Release verification
 
 For changes matching `INSTALLER_FILE_PATTERNS` in `tools/build-release.py`, PR checks build
@@ -1056,11 +1085,10 @@ container. An unreadable diff also triggers the trial. The job has read-only acc
 publishes nothing. Before each PR or Cut trial, the hosted runner disables swap and shows
 that `/proc/swaps` contains only its header. The container shares that table with the runner.
 
-Run **Cut release** on `main` after its full checks pass. Publication stops if the newest green
-commit differs from the commit on which Cut started. A dry run can still try that green commit.
-Cut builds one versioned archive, runs the required container trials, and publishes a pre-release
-with GitHub build provenance. **Ship** promotes the selected pre-release to Latest with release
-notes. Neither operation installs anything on the development host.
+Follow the [OS evening release](#os-evening-release) rules when starting Cut. Publication stops
+if the newest green commit differs from the commit on which Cut started. A dry run can still try
+that green commit. Cut builds one versioned archive and runs the required container trials before
+publishing it with GitHub build provenance.
 
 Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).
@@ -1096,6 +1124,8 @@ The lead decides routing per this standard.
 - Start from heads with no open findings.
 - Group by shared files, and plan slices that are truly independent.
 - The slice is the unit of review, cap, ship and close. A ready slice never waits for its siblings.
+  For OS, each slice can merge on its own and goes into the next eligible
+  [evening release](#os-evening-release).
 - The ledger closes after its members, never before.
 - A member closes on install plus a live check wherever mocks can't show the behaviour. Its Pod job ends at the
   release; the live check stays as a [box on the issue](../agents/ROLES.md#completion-and-evidence-led-cleanup).

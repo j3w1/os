@@ -485,12 +485,26 @@ def _copy_lock(folder, *, pruning=False):
 
 
 def prune(base: pathlib.Path, keep: int = KEEP_TREES, now_ns: int | None = None) -> list[str]:
-    """Remove all but the newest `keep` trees, never one younger than PRUNE_AFTER_S."""
+    """Keep the newest trees, young trees and the newest copy of the installed release."""
     now_ns = time.time_ns() if now_ns is None else now_ns
     trees = sorted((p for p in base.iterdir() if TREE_NAME.fullmatch(p.name) and _owned(p, True)),
                    key=lambda p: int(TREE_NAME.fullmatch(p.name).group(2)), reverse=True)
+    installed = installed_release()
+    installed_copy = None
+    if installed.get('state') == 'ok':
+        for p in trees:
+            tree = p / 'tree'
+            if not _owned(tree, True):
+                continue
+            record = protected_identity(tree)
+            if (record is not None and record['commit'] == installed.get('source_commit')
+                    and record['source_tree'] == installed.get('source_tree')):
+                installed_copy = p
+                break
     removed = []
     for p in trees[keep:]:
+        if p == installed_copy:
+            continue
         if now_ns - int(TREE_NAME.fullmatch(p.name).group(2)) > PRUNE_AFTER_S * 10**9:
             with suppress(BlockingIOError, FileNotFoundError), _copy_lock(p, pruning=True):
                 shutil.rmtree(p, ignore_errors=True)

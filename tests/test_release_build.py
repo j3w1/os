@@ -314,6 +314,34 @@ class BuildArchiveTests(unittest.TestCase):
         commit = _git(repo, 'rev-parse', 'HEAD')
         return repo, commit
 
+    def test_release_excludes_the_website_but_keeps_the_browser_guides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, _ = self._make_repo(base)
+            shutil.copyfile(ROOT / '.gitattributes', repo / '.gitattributes')
+            (repo / 'site/pages').mkdir(parents=True)
+            (repo / 'site/pages/start.html').write_text('<h1>Start</h1>\n')
+            (repo / 'site/package.json').write_text('{}\n')
+            (repo / 'docs/site').mkdir(parents=True)
+            (repo / 'docs/site/BROWSER.md').write_text('# Browser\n')
+            _git(repo, 'add', '-A')
+            _git(repo, 'commit', '-q', '-m', 'Track both site sources and browser guides')
+            commit = _git(repo, 'rev-parse', 'HEAD')
+            self.assertEqual(_git(repo, 'ls-tree', '-r', '--name-only', commit, 'site').splitlines(),
+                             ['site/package.json', 'site/pages/start.html'])
+
+            archive = base / 'os-0.6.630.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.630', archive)
+            verified = build_release.verify_archive(archive, expected_version='0.6.630', expected_commit=commit)
+            self.assertEqual(verified['commit'], commit)
+            with tarfile.open(archive, 'r:gz') as tar:
+                members = {name.partition('/')[2] for name in tar.getnames()}
+                sums = tar.extractfile('os-0.6.630/SHA256SUMS').read().decode('utf-8')
+            listed = {line.split('  ', 1)[1] for line in sums.splitlines()}
+            for paths in (members, listed):
+                self.assertIn('docs/site/BROWSER.md', paths)
+                self.assertFalse([p for p in paths if p == 'site' or p.startswith('site/')])
+
     def test_builds_deterministic_archive_ignoring_dirty_and_untracked_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -1192,6 +1220,9 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 
 class RunTrialOrchestrationTests(unittest.TestCase):
+    govx_output = json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
+                              'unit': 'ce-govx-0123456789ab-1.service', 'ok': True})
+
     def setUp(self):
         self.trial_keyboards = {}
         self.fixed = ce_settings.fallback_values()
@@ -1275,6 +1306,8 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         )
                     if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
                         return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                    if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                        return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
                 return subprocess.CompletedProcess(argv, 0, '', '')
 
             with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
@@ -1376,6 +1409,8 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
                         if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
+                        if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
                         if inner[:2] == ['python3', '-c']:
                             return subprocess.CompletedProcess(argv, 0, json.dumps({
                                 'version': '0.6.631',
@@ -1452,6 +1487,69 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                     build_release.run_trial(archive, version='0.6.630', commit=SHA_A)
 
             self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
+
+    def test_run_trial_runs_govx_systemd_step_and_fails_closed_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            self._make_tiny_archive(archive, '0.6.630', with_settings=True)
+
+            def run_case(*, govx_rc=0, output=self.govx_output):
+                calls: list[list[str]] = []
+
+                def fake_run(argv, **kwargs):
+                    calls.append(list(argv))
+                    if argv[:2] == ['docker', 'exec']:
+                        inner = argv[3:]
+                        if inner == ['cat', '/proc/1/comm']:
+                            return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                        if inner == ['systemctl', 'is-system-running']:
+                            return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                        if inner[:2] == ['python3', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                                'version': '0.6.630',
+                                'release_json': {'version': '0.6.630'},
+                                'archive_meta': {'commit': SHA_A},
+                                'owner': self.fixed['linux_user'],
+                                'dev_host': self.host,
+                                'domain': self.domain,
+                                'settings_toml_checked': True,
+                                'rollback_count': 0,
+                                'rollback_versions': [],
+                                'unit_templates_count': 4,
+                                'systemd_units_installed': [],
+                            }), '')
+                        if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                            return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                        if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                            return subprocess.CompletedProcess(
+                                argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
+                            )
+                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                            return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                        if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                            if govx_rc != 0:
+                                return subprocess.CompletedProcess(
+                                    argv, govx_rc, '', 'ce-govx trial did not settle to succeeded\n'
+                                )
+                            return subprocess.CompletedProcess(argv, 0, output, '')
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+
+                with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                     patch.object(build_release, '_run', side_effect=fake_run):
+                    return build_release.run_trial(archive, version='0.6.630', commit=SHA_A), calls
+
+            ok_result, ok_calls = run_case(govx_rc=0)
+            self.assertEqual(ok_result['govx_trial']['state'], 'succeeded')
+            self.assertTrue(ok_result['govx_trial']['unit'].startswith('ce-govx-'))
+            govx_cmds = [c for c in ok_calls if c[:2] == ['docker', 'exec'] and c[3:6] == ['/usr/bin/python3', '-I', '-c']]
+            self.assertEqual(len(govx_cmds), 1)
+            self.assertIn("'dev.journal'", govx_cmds[0][6])
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'ce-govx trial did not settle'):
+                run_case(govx_rc=2)
+            for output in ('', '{}', self.govx_output.replace('succeeded', 'starting')):
+                with self.subTest(output=output), self.assertRaises(build_release.ReleaseError):
+                    run_case(output=output)
 
 
 if __name__ == '__main__':

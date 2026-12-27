@@ -975,7 +975,7 @@ def _system_maintain(step, copies):
     step_seconds['save_s'] = gate.get('save_s', 0)
     data.update(step_seconds=step_seconds, unanswered_save_seats=gate.get('unanswered_save_seats') or [])
     try:
-        _dispatch_reboot(store, step.get('op'), ['✅ Packages updated', '✅ Everything saved'], mark_one_tap=True)
+        _dispatch_reboot(store, step.get('op'), mark_one_tap=True)
     except StepError:
         store.update_state(lambda s: (s['one_tap_window'].__setitem__('reboot_dispatched', False) if isinstance(s.get('one_tap_window'), dict) else None,
                                       s.pop('last_one_tap_reboot', None) if (s.get('last_one_tap_reboot') or {}).get('op_id') == step.get('op') else None))
@@ -1288,7 +1288,7 @@ def plan_reboot(args, ctx) -> dict:
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
 
 
-def _dispatch_reboot(store, op_id, steps, *, mark_one_tap: bool = False) -> None:
+def _dispatch_reboot(store, op_id, steps=(), *, mark_one_tap: bool = False) -> None:
     from ce_admin_exec import dispatch
     try:
         dispatch(REBOOT_EFFECT)     # the exact effect: everything before it changed nothing
@@ -1304,8 +1304,9 @@ def _dispatch_reboot(store, op_id, steps, *, mark_one_tap: bool = False) -> None
         if rp_store is not None:
             now_r = time.time()
             om._refresh_restart_progress(rp_store, op_id, now=now_r)
-            om._emit_restart_progress(rp_store, op_id, title='Restarting dev', steps=steps,
-                                      back_by_ts=now_r + om.RESTART_SUPPRESS_MAX_S, kind='reboot')
+            if not mark_one_tap:  # The one-tap relay edit ran before its final checks.
+                om._emit_restart_progress(rp_store, op_id, title='Restarting dev', steps=steps,
+                                          back_by_ts=now_r + om.RESTART_SUPPRESS_MAX_S, kind='reboot')
     if (p := _run(['systemctl', 'reboot'], timeout=60)).returncode != 0:
         raise StepError('reboot', 'systemctl reboot exited ' + str(p.returncode) + ': ' + _tail(_text(p))[-200:])
 

@@ -3087,7 +3087,21 @@ class RunWriterTests(unittest.TestCase):
                 self.assertFalse(result['record']['advisor_enabled'])
                 self.assertFalse(any(write for _, write in native.calls))
 
-    def test_retain_only_unbound_or_proved_absent_holder(self):
+    def test_bring_back_refuses_a_missing_provider_session_even_with_an_empty_process_tree(self):
+        native = RunWriterNative(self.record)
+        absent = rt._prove_session_absent
+        with (tempfile.TemporaryDirectory() as proc,
+              patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+              patch.object(rt, '_prove_session_absent',
+                           side_effect=lambda row, **kw: absent(row, proc=pathlib.Path(proc), **kw))):
+            result = self.apply(native)
+        self.assertEqual((result['outcome'], result['code']), ('held', 'rebind_process_unverified'))
+        self.assertEqual(native.mutations(), [])
+        self.assertEqual(self.records.get('director'), self.record)
+
+    # The Run writer cases below supply a successful census to exercise the separate Run gate.
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_retain_only_unbound_or_proved_absent_holder(self, _absent):
         native = RunWriterNative(self.record, live=True)
         native.old['incarnationId'] = 'inc-reused'
         self.assertEqual(self.apply(native)['code'], 'role_pane_conflict')
@@ -3103,7 +3117,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertEqual(result['record']['run_generation'], 4)
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
 
-    def test_retained_run_drift_after_create_holds_created_pane(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_retained_run_drift_after_create_holds_created_pane(self, _absent):
         native = RunWriterNative(self.record)
 
         def created(_):
@@ -3219,7 +3234,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertIsNotNone(saved_bad['pending'])
         self.assertEqual(saved_bad['run'], self.record['run'])
 
-    def test_unknown_use_replays_only_the_exact_reported_request(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_unknown_use_replays_only_the_exact_reported_request(self, _absent):
         native = RunWriterNative(self.record)
         receipt = dict(native.run, coordinator_handle=native.new['handle'], consumer_generation=4)
 
@@ -3240,7 +3256,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use'),
                                               ('orchestration', 'run-use')])
 
-    def test_unresolved_use_preserves_pane_and_pending_request(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_unresolved_use_preserves_pane_and_pending_request(self, _absent):
         native = RunWriterNative(self.record)
         native.overrides[('orchestration', 'run-use')] = lambda _: {
             'ok': False, 'code': 'runtime_timeout', 'run_request': native.request}
@@ -5256,6 +5273,195 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertEqual(native.mutations(), [('terminal', 'close')])
                 self.assertIsNotNone(self.records.get('director')['pending'])
 
+    def ended_tab(self):
+        native = self.closing_native()
+        native.old.update(connected=False, writable=False, exitCause={'kind': 'exited'})
+        return native
+
+    def test_bring_back_resumes_after_exit_with_the_old_tab_still_listed(self):
+        native = self.ended_tab()
+        result = self.run_action('bring-back', native)
+        self.assertTrue(result['ok'], result)
+        saved = self.records.get('director')
+        self.assertEqual((saved['terminal'], saved['run'], saved['run_generation'], saved['provider_session']),
+                         (native.new['handle'], self.record['run'], 4, self.SESSION))
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_bring_back_accepts_exit_seen_only_in_terminal_show(self):
+        native = self.closing_native(live=False)
+        native.closed[self.record['terminal']] = 'exited'
+        native.run.update(coordinator_handle=None, consumer_generation=9)
+        with patch.object(rt, '_retained_session_file', return_value=True):
+            result = self.run_action('bring-back', native)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['record']['run_generation'], 10)
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_bring_back_refuses_exit_with_a_live_provider(self):
+        native = self.ended_tab()
+        self.add_proc(305, 1, exe=self.claude, cmdline=['claude', '--resume', self.SESSION],
+                      environ=self.pane_env(), tty=0, cwd=self.root)
+        self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_bring_back_refuses_exit_with_unreadable_process_evidence(self):
+        native = self.ended_tab()
+        process = self.add_proc(306, 1, exe=self.claude, cmdline=['claude'], environ=[], tty=0, cwd=self.root)
+        (process / 'environ').unlink()
+        self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_bring_back_refuses_exit_with_another_run_holder(self):
+        native = self.ended_tab()
+        native.run.update(coordinator_handle='term_other')
+        result = self.run_action('bring-back', native)
+        self.assert_kept(native, self.record, result)
+        self.assertEqual(result['code'], 'run_holder_unverified')
+
+    def test_bring_back_requires_an_exact_exit_even_when_the_run_is_free(self):
+        for change in (dict(exitCause=None), dict(incarnationId='inc-other'), dict(orphaned=True)):
+            with self.subTest(change):
+                native = self.ended_tab()
+                native.old.update(change)
+                native.run.update(coordinator_handle=None)
+                self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_bring_back_rechecks_exit_before_taking_the_run(self):
+        native = self.ended_tab()
+
+        def create(_words):
+            native.panes[native.new['handle']] = native.new
+            native.old.pop('exitCause')
+            return native.reply(terminal=native.new)
+
+        native.overrides['terminal', 'create'] = create
+        result = self.run_action('bring-back', native)
+        self.assertFalse(result['ok'], result)
+        self.assertEqual(native.mutations(), [('terminal', 'create')])
+        self.assertEqual(native.run['coordinator_handle'], self.record['terminal'])
+
+    def test_bring_back_after_start_and_process_repair_with_no_observation(self):
+        rec, native, reconcile = self._started_lead_repair_1388()
+        self.assertEqual(reconcile()['state'], 'succeeded')
+        saved = self.records.get('lead', 'os')
+        self.assertEqual(saved['provider_process']['pid'], 331)
+        self.assertIsNone(saved.get('session_observation'))
+        shutil.rmtree(self.proc / '331')
+        native.old.update(connected=False, writable=False, exitCause={'kind': 'exited'})
+        read_process = rt._rebind_live_process
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt, '_rebind_live_process',
+                                             side_effect=lambda pid, **kw: read_process(pid, proc=self.proc)))
+            result = rt.lifecycle('bring-back', 'lead', 'os', store=self.store, native=native)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['record']['provider_session'], rec['provider_session'])
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_parked_bring_back_card_detects_session_holder_before_create(self):
+        native = self.ended_tab()
+        parked = self.run_action('park', native)['record']
+        self.assertEqual(parked['exit_proof']['kind'], 'terminal_exited')
+        show = native.overrides['terminal', 'show']
+        reads = 0
+
+        def resume_elsewhere(words):
+            nonlocal reads
+            reads += 1
+            if reads == 2:  # The guarded read immediately before creation.
+                self.add_proc(305, 1, exe=self.claude, cmdline=['claude', '--resume', self.SESSION],
+                              environ=[], tty=0, cwd=self.root)
+            return show(words)
+
+        native.overrides['terminal', 'show'] = resume_elsewhere
+        with patch.object(rt, '_retained_session_file', return_value=True):
+            result = self.run_action('bring-back', native, card_check=lambda: None,
+                                     card_target=rt.switch_card_binding(parked, action='bring-back'))
+        self.assertEqual(result['code'], 'rebind_process_unverified', result)
+        self.assertEqual(native.mutations(), [])
+        self.assertIsNone(self.records.get('director')['pending'])
+
+    def test_parked_card_rechecks_session_holder_after_the_tab_disappears(self):
+        self.assert_parked_card_rechecks_absent_tab(unreadable=False)
+
+    def test_parked_card_refuses_unreadable_process_after_the_tab_disappears(self):
+        self.assert_parked_card_rechecks_absent_tab(unreadable=True)
+
+    def assert_parked_card_rechecks_absent_tab(self, *, unreadable):
+        native = self.ended_tab()
+        parked = self.run_action('park', native)['record']
+        self.assertEqual(parked['exit_proof']['kind'], 'terminal_exited')
+        native.panes.clear()
+        release_run_holder(native.run, parked['terminal'])
+        reads = 0
+
+        def show_run(_words):
+            nonlocal reads
+            reads += 1
+            if reads == 3:  # Runtime read, launch snapshot, then guarded pre-create read.
+                process = self.add_proc(305, 1, exe=self.claude, cwd=self.root, tty=0, environ=[],
+                                        cmdline=['claude'] if unreadable else ['claude', '--resume', self.SESSION])
+                if unreadable:
+                    (process / 'environ').unlink()
+            return native.reply(run=dict(native.run))
+
+        native.overrides['orchestration', 'run-show'] = show_run
+        with (patch.object(rt, '_retained_session_file', return_value=True),
+              patch.object(rt, '_reopened_provider', side_effect=AssertionError('Unexpected provider launch'))):
+            result = self.run_action('bring-back', native, card_check=lambda: None,
+                                     card_target=rt.switch_card_binding(parked, action='bring-back'))
+        self.assertEqual(reads, 3)
+        self.assertEqual(result['code'], 'rebind_process_unverified', result)
+        self.assertEqual(native.mutations(), [])
+        self.assertIsNone(self.records.get('director')['pending'])
+
+    def test_bring_back_holds_when_initial_run_runtime_is_unreadable(self):
+        native = self.ended_tab()
+        native.run.update(coordinator_handle=None)
+        def show_run(_words):
+            return {} if read.call_count == 1 else native.reply(run=dict(native.run))
+
+        read = Mock(side_effect=show_run)
+        native.overrides['orchestration', 'run-show'] = read
+        self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_card_after_switch_resumes_only_the_new_session(self):
+        import shlex
+
+        native = RunWriterNative(self.record, live=True)
+
+        def card(record, suffix):
+            pane = native.panes[record['terminal']]
+            native.new = dict(native.new, handle='term_' + suffix, incarnationId='inc-' + suffix,
+                              tabId='tab-' + suffix, leafId='leaf-' + suffix, ptyId='pty-' + suffix)
+            pane.update(connected=False, writable=False, exitCause={'kind': 'exited'})
+            argv = []
+
+            def create(words):
+                cmd = shlex.split(words[words.index('--command') + 1])
+                argv.extend(cmd[cmd.index(str(self.claude)):])
+                native.panes[native.new['handle']] = native.new
+                return native.reply(terminal=native.new)
+
+            with (patch.dict(native.overrides, {('terminal', 'create'): create}),
+                  patch.object(rt, '_retained_session_file', return_value=True),
+                  patch.object(rt, '_reopened_provider', return_value=({'pid': 201, 'start_ticks': '550'}, argv)),
+                  patch.object(rt, '_rebind_claude_status', return_value={'session_id': record['provider_session']})):
+                result = self.run_action('bring-back', native, card_check=lambda: None,
+                                         card_target=rt.switch_card_binding(record, action='bring-back'))
+            self.assertTrue(result['ok'], result)
+            return result['record']
+
+        first = card(self.record, 'first')
+        self.assertEqual(first['session_observation']['id'], self.SESSION)
+        native.new = dict(native.new, handle='term_switch', incarnationId='inc-switch',
+                          tabId='tab-switch', leafId='leaf-switch', ptyId='pty-switch')
+        switched = self.switch(native)
+        self.assertTrue(switched['ok'], switched)
+        fresh = switched['record']
+        self.assertNotEqual(fresh['provider_session'], self.SESSION)
+        self.assertIsNone(fresh.get('session_observation'))
+        self.assertEqual(card(fresh, 'second')['session_observation']['id'], fresh['provider_session'])
+
     def test_1287_switch_after_a_normal_exit_accepts_a_free_run_at_a_later_generation(self):
         for cause in ('operator_close', 'exited'):
             with self.subTest(cause):
@@ -6709,6 +6915,94 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(recovered['record']['terminal'], pane['handle'])
         self.assertIsNone(recovered['record']['pending'])
         self.assertEqual(owner.call_count, 2)
+
+    def _machine_scope_fixture(self):
+        native = RunWriterNative(self.record, live=True)
+        native.run['consumer_generation'] = self.record['run_generation']
+        self.registry.register(self.record['run'], self.record['terminal'])
+        self.add_fenced_role(self.record, 222, native.old)
+        helper = self.add_proc(231, 230, exe=self.shell_bin, cmdline=['(sd-pam)'], environ=[], cwd=self.root, tty=0)
+        (helper / 'cgroup').write_text('0::/machine.slice/machine-test\\x2dguest.scope/payload.slice/init.scope\n')
+        (helper / 'status').write_text('Name:\t(sd-pam)\nNSpid:\t231\t17\n')
+        (self.proc / 'self/ns').mkdir(parents=True)
+        (self.proc / 'self/ns/pid').symlink_to('pid:[100]')
+        (helper / 'ns').mkdir()
+        (helper / 'ns/pid').symlink_to('pid:[200]')
+        denied = {helper / 'cwd'}
+        readlink = os.readlink
+
+        def restricted(path, *args, **kwargs):
+            if path in denied:
+                raise PermissionError('Unreadable process field')
+            return readlink(path, *args, **kwargs)
+
+        self.enterContext(patch.object(os, 'readlink', side_effect=restricted))
+        return native, helper, denied
+
+    def test_director_reconciles_with_same_uid_machine_guest(self):
+        native, helper, denied = self._machine_scope_fixture()
+        # The kernel still reports nested PIDs when both links are protected.
+        denied.add(helper / 'ns/pid')
+        result = self._front_reconcile_1388(self.record, native)
+        self.assertEqual(result['code'], 'reconciled_live', result)
+        self.assertEqual(result['record']['provider_process'], {'pid': 222, 'start_ticks': '550'})
+
+    def test_machine_scope_root_with_readable_guest_namespace(self):
+        _, helper, _ = self._machine_scope_fixture()
+        (helper / 'cgroup').write_text('0::/machine.slice/machine-guest.scope\n')
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+    def test_machine_scope_and_nested_pid_namespace_are_both_required(self):
+        _, helper, denied = self._machine_scope_fixture()
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        self.enterContext(patch.object(rt.time, 'sleep'))
+
+        def refused():
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(held.exception.conflict, 'pid=231 field=cwd cause=permission_denied')
+
+        original = (helper / 'cgroup').read_text()
+        for scope in ('/user.slice/user-1000.slice/sandbox.scope', '/user.slice/machine-test.scope',
+                      '/machine.slice/other.scope', '/machine.slice/machine-test.scope.extra',
+                      '/machine.slice/machine-.scope', '/machine.slice/machine-test.scope/../init.scope'):
+            with self.subTest(scope=scope):
+                (helper / 'cgroup').write_text(f'0::{scope}\n')
+                refused()
+        (helper / 'cgroup').write_text(original)
+        link = helper / 'ns/pid'
+        link.unlink()
+        link.symlink_to('pid:[100]')
+        refused()  # Readable host namespace contradicts nested NSpid.
+        link.unlink()
+        refused()  # Missing link, distinct from a permission denial.
+        (self.proc / 'self/ns/pid').unlink()
+        refused()
+        denied.add(link)
+        (helper / 'status').write_text('NSpid:\t231\n')
+        refused()  # Host process in the machine scope.
+        (helper / 'status').unlink()
+        refused()  # Neither namespace source is available.
+
+    def test_machine_guest_exits_during_census(self):
+        _, helper, _ = self._machine_scope_fixture()
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        read = rt._read_bounded_proc_text
+
+        def exit_during_read(path, *args, **kwargs):
+            if path == helper / 'cgroup':
+                shutil.rmtree(helper)
+            return read(path, *args, **kwargs)
+
+        with patch.object(rt, '_read_bounded_proc_text', side_effect=exit_during_read):
+            proof = rt.standing_role_process(self.record, proc=self.proc)
+        self.assertFalse(helper.exists())
+        self.assertEqual(proof['process']['pid'], 222)
 
     def test_standing_census_passes_unreadable_cwd_only_for_verified_user_manager_processes(self):
         import ce_hermes_broker as broker

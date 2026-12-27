@@ -98,7 +98,7 @@ Keep `--exclude-agent codex` for browser and phone scout dispatches.
 
 ## Challenger routes
 
-Run the `challenger` profile once at plan ready, plus at most one [second opinion](ROLES.md#second-opinion), with no browser tools, always in a fresh session (never reusing the author's session). The launcher follows the `challenger` profile chain in order without excluding the plan author's family:
+The [helper rule](ROLES.md#second-opinion) says when a Challenger runs. It gets no browser tools and always a fresh session (never reusing the author's session). The launcher follows the `challenger` profile chain in order without excluding the plan author's family:
 
 `codex/gpt-6.3-astra/high` → `antigravity/gemini-4-neon/high` → `claude/claude-opus-5-6/high`
 

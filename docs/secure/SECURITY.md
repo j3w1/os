@@ -1246,7 +1246,8 @@ Repository protection `PUT` writes (`interaction-limits`, `actions/permissions`,
 and `POST`/`PUT` `rulesets` writes with `--input` are also permitted with fixed
 fields, scanning every key and value inside ruleset JSON while keeping nested JSON
 refused on other REST writes.
-An editor, web form, generated notes, uploads and publication of existing drafts
+Taking a pull request out of draft with `gh pr ready` publishes no new text.
+An editor, web form, generated notes, uploads and publication of draft releases
 are refused. Write the full command when an alias cannot be checked, even when
 the current repository is private. `gh co` must resolve to exactly `pr checkout`.
 

@@ -664,12 +664,22 @@ async function runBehavior() {
 
     // 6. Transient 401/403 during controller restart (a4.1): retry once after 5250ms whois cache interval,
     // retaining previous panels while pending and recovering cleanly on 200.
+    await page.evaluate(() => {
+      const schedule = window.setTimeout;
+      window.usageAuthRetriesScheduled = 0;
+      window.setTimeout = function (callback, delay, ...args) {
+        const timer = schedule.call(this, callback, delay, ...args);
+        if (delay === 5250) window.usageAuthRetriesScheduled++;
+        return timer;
+      };
+    });
     const waitForUsageDenial = () => page.waitForResponse(response => response.url() === origin + '/api/om?view=usage'
       && response.request().method() === 'GET' && response.status() === 403);
     failQueue = [403];
     const reqsBeforeTransient = usageRequests;
     await Promise.all([waitForUsageDenial(), page.clock.fastForward(30_000)]);
     await page.waitForFunction(() => document.querySelectorAll('[data-usage-updating="1"]').length === 1);
+    await page.waitForFunction(() => window.usageAuthRetriesScheduled === 1);
     await page.clock.fastForward(1_000);
     assert.equal(usageRequests, reqsBeforeTransient + 1, 'must not retry before 5250ms auth pause');
     assert.equal(await page.locator('[data-usage-auth-denied="1"]').count(), 0, 'single 403 must not clear page');
@@ -686,6 +696,7 @@ async function runBehavior() {
     const requestsBeforeDeny = usageRequests;
     await Promise.all([waitForUsageDenial(), page.clock.fastForward(30_000)]);
     await page.waitForFunction(() => document.querySelectorAll('[data-usage-updating="1"]').length === 1);
+    await page.waitForFunction(() => window.usageAuthRetriesScheduled === 2);
     assert.equal(await page.locator('[data-usage-auth-denied="1"]').count(), 0, 'first 403 must wait for confirmation retry');
     assert.equal(await page.locator('[data-usage-gauges] .gauge-card').count(), 3, 'panels must stay visible before confirmation retry');
     await page.clock.fastForward(5_250);

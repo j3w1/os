@@ -7,6 +7,7 @@ them; setup never wipes, replaces or re-seeds a profile and is idempotent; the s
 host's memory by a written rule; the browser's sandbox is not switched off by the unit.
 """
 import contextlib
+import dataclasses
 import functools
 import io
 import json
@@ -211,15 +212,33 @@ class TemplateTests(unittest.TestCase):
     def test_the_slice_is_left_out_when_the_hosts_memory_is_unknown(self):
         self.assertNotIn('/etc/systemd/system/ce-browser.slice', B.documents(TEMPLATES))
 
-    def test_the_slice_rule_is_an_eighth_of_visible_memory_between_4_and_16_gib(self):
-        self.assertEqual(B.memory_budget(62.8), (6, 7))
-        self.assertEqual(B.memory_budget(78.0), (8, 9))
+    def test_main_and_second_browser_get_different_limits_at_62_8_gib(self):
+        second = dataclasses.replace(I.MAIN, name='second', unit_prefix='ce-browser-second')
+        with patch.dict(I.INSTANCES, {second.name: second}):
+            for instance, high, hard in ((I.MAIN, 8, 9), (second, 6, 7)):
+                with self.subTest(instance=instance.name):
+                    docs = B.documents(TEMPLATES, 62.8, instance=instance)
+                    text = docs['/etc/systemd/system/' + instance.slice]
+                    self.assertIn(f'MemoryHigh={high}G', text.splitlines())
+                    self.assertIn(f'MemoryMax={hard}G', text.splitlines())
+
+    def test_main_browser_limits_on_smaller_hosts(self):
+        for visible_gib, expected_hard in ((8, 4), (32, 4), (48, 7)):
+            with self.subTest(visible_gib=visible_gib):
+                high, hard = B.memory_budget(visible_gib)
+                self.assertEqual(hard, expected_hard)
+                self.assertLess(high, hard)
+
+    def test_the_main_slice_rule_is_15_percent_of_visible_memory_between_4_and_16_gib(self):
+        self.assertEqual(B.memory_budget(62.8), (8, 9))
+        self.assertEqual(B.memory_budget(78.0), (10, 11))
         self.assertEqual(B.memory_budget(8.0), (3, 4))
         self.assertEqual(B.memory_budget(500.0), (15, 16))
         text = B.documents(TEMPLATES, 62.8)['/etc/systemd/system/ce-browser.slice']
-        for line in ('MemoryAccounting=yes', 'TasksAccounting=yes', 'MemoryHigh=6G', 'MemoryMax=7G'):
+        for line in ('MemoryAccounting=yes', 'TasksAccounting=yes', 'MemoryHigh=8G', 'MemoryMax=9G'):
             self.assertIn(line, text)
-        self.assertIn('62.8 GiB visible: 6G and 7G', text, 'the rule is written where the slice is')
+        self.assertIn('15% of visible memory for the main browser and one eighth for other instances',
+                      text, 'the rule is written where the slice is')
 
     def test_every_unit_runs_as_the_owner_in_the_browser_slice_without_new_privileges(self):
         refusals = ' '.join(str(c) for c in sorted(L.REFUSALS))

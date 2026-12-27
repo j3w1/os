@@ -1,29 +1,17 @@
 ## ELI5
 
-<!-- Explain in two plain sentences what changes for someone using OS. -->
+<!-- In plain words, say what changes and why. Link the issue or explain why this stands alone. If relevant, name the risks and how to reverse the change. -->
 
-## Linked issue
-
-<!-- Link the issue, or explain why this stands alone. -->
-
-## Problem and change
-
-<!-- What went wrong? Why does this fix it? -->
-
-## Verification
+## Tests
 
 <!-- Link the GitHub checks and describe what they cover. For a visible change, include before and after views with invented data. -->
 
 - [ ] I checked the change for private values, including examples and screenshots.
 - [ ] I described any checks that are still pending.
 
-## Risk and recovery
-
-<!-- What might break? How can the change be reversed? Include data formats and performance where relevant. -->
-
 ## Release note
 
-<!-- One user-facing line, if needed. -->
+<!-- Write exactly one release line for this pull request. Describe the user-facing change or write "No user-facing change." -->
 
 ## AI assistance
 

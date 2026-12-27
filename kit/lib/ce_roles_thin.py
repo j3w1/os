@@ -563,11 +563,12 @@ def writes_checked(adapter, effect_check):
         return adapter
     checked, orca = copy.copy(adapter), adapter.orca
 
-    def call(*words, write=False, **options):
+    def call(*words, write=False, launch=None, **options):
         if write:
             effect_check()
-        return orca(*words, write=write, **options)
+        return _role_dispatch(orca, words, launch, write=write, **options)
 
+    call.checks_writes = True
     checked.orca = call
     return checked
 
@@ -894,6 +895,54 @@ def _accepted_pending_director_argvs(draft: dict) -> list[list[str]]:
             for seconds in STATUSLINE_INTERVALS for autocompact in (True, False)]
 
 
+def _codex_folder_args(folder):
+    # CLI dotted keys split on every dot. Keep the entire path in a TOML string value's table.
+    key = json.dumps(str(folder), ensure_ascii=False)
+    return ['--config', 'projects={' + key + '={trust_level="trusted"}}']
+
+
+def codex_folder_trust(project, worktree):
+    """Grant only this launch, after verifying provenance and both Codex homes."""
+    import tomllib
+    from ce_manage import read_regular_stable
+    from ce_project_create import owned_project_folder, root_of
+
+    if not owned_project_folder(project, worktree):
+        return []
+    folder = pathlib.Path(worktree)
+    homes = {c.HOME/'.local/state/codex', c.HOME/'.config/orca/codex-runtime-home/home'}
+    if active := os.environ.get('CODEX_HOME'):
+        homes.add(pathlib.Path(active))
+    try:
+        for home in homes:
+            _, raw = read_regular_stable(home/'config.toml', require_single_link=True)
+            if raw is None:
+                continue
+            projects = tomllib.loads(raw.decode()).get('projects', {})
+            if not isinstance(projects, dict):
+                return []
+            for key in (str(folder), str(root_of(project))):
+                entry = projects.get(key, {})
+                if not isinstance(entry, dict) or entry.get('trust_level', 'trusted') != 'trusted':
+                    return []
+    except (OSError, ValueError, RecursionError):
+        return []
+    return _codex_folder_args(folder)
+
+
+def _lead_trust_args(row):
+    if row['role'] == 'lead' and row['requested_route']['agent'] == 'codex':
+        return codex_folder_trust(row['project'], row['worktree'])
+    return []
+
+
+def without_codex_folder_args(argv, worktree):
+    """Match the optional suffix against the observed cwd, without redoing a network lookup."""
+    if worktree and argv[-2:] == _codex_folder_args(worktree):
+        return argv[:-2]
+    return argv
+
+
 def provider_argv(row: dict, body: str = '') -> list[str]:
     """Build exact provider CLI argv with HQ-2 MCP/deny flags & FF-2 Director card hooks."""
     projection = provider_launch_projection(row)
@@ -1154,7 +1203,7 @@ def provider_process(pid: int, *, proc=pathlib.Path('/proc')) -> dict | None:
     return {'pid': first['pid'], 'start_ticks': first['start_ticks']}
 
 
-def provider_kernel_check(process: dict, worktree: str, main_pid: int, fork=None) -> str | None:
+def provider_kernel_check(process: dict, worktree: str, main_pid: int) -> str | None:
     """Fixed installed host reader; verifies PID, PTY, exact Orca service cgroup, and worktree."""
     import ce_orca_proc
     reason = 'provider_process_unreadable'
@@ -1530,14 +1579,28 @@ _ENDED_RUN_STATES = frozenset({'completed', 'cancelled', 'canceled', 'ended', 'f
 _ENDED_RUN_STAMPS = ('ended_at', 'endedAt', 'closed_at', 'closedAt', 'retired_at', 'retiredAt')
 
 
-def _local_role_call(adapter, *words, write=False, guard=None):
+def _role_dispatch(orca, words, launch, **options):
+    """Carry a pending launch through every write check. Only the last hop builds the grant."""
+    if launch is not None:
+        if getattr(orca, 'checks_writes', False) is True:
+            return orca(*words, launch=launch, **options)
+        trust = _lead_trust_args(launch)
+        if trust:
+            index = words.index('--command' if words[:2] == ('terminal', 'create') else '--text') + 1
+            command = words[index] + ' ' + shlex.join(trust)
+            words = (*words[:index], command, *words[index+1:])
+    return orca(*words, **options)
+
+
+def _local_role_call(adapter, *words, write=False, guard=None, launch=None):
     from ce_hermes_broker import Refusal as BrokerRefusal
     from ce_peer import Refusal as PeerRefusal
 
     timeout = 30 if write and not guard else 5
     with guard() if guard else contextlib.nullcontext():
         try:
-            reply = adapter.orca(*words, '--environment', 'local', write=write, timeout=timeout)
+            reply = _role_dispatch(adapter.orca, (*words, '--environment', 'local'), launch,
+                                   write=write, timeout=timeout)
         except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired, BrokerRefusal, PeerRefusal):
             return {}
     return reply if isinstance(reply, dict) else {}
@@ -2232,8 +2295,10 @@ def _reopened_provider(pane, *, role, allow_missing_scope=False, allow_unfenced=
         raise _rebind_hold('process_unverified', 'The native provider process evidence is unavailable or changed.') from None
 
 
-def _rebind_invocation(role, agent, argv):
+def _rebind_invocation(role, agent, argv, *, worktree=None):
     """Consume only known option forms for fenced standing-role launches."""
+    if role in ('lead', 'coordinator') and agent == 'codex':
+        argv = without_codex_folder_args(argv, worktree)
     variants = _accepted_role_mcp_flags(role, agent)
     if agent == 'claude':
         boolean_flags = {'--strict-mcp-config', '--dangerously-skip-permissions'}
@@ -2441,7 +2506,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                     if '=' in val:
                         cfg_keys.add(val.partition('=')[0])
             if not cfg_keys <= {'model', 'model_reasoning_effort', 'tui.status_line'}:
-                observed_inv, _ = _rebind_invocation(record['role'], agent, argv)
+                observed_inv, _ = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
         if observed_inv is not None and observed_inv != session:
             raise _rebind_hold('session_mismatch', 'The live provider session differs from the retained role session.')
 
@@ -2509,7 +2574,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                                'The live pane does not positively prove the retained role session.')
         return identity['session']
 
-    observed, options = _rebind_invocation(record['role'], agent, argv)
+    observed, options = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
     sample = None
     if agent == 'claude':
         sample = _rebind_claude_status(record, options.get('--settings'), process)
@@ -2969,7 +3034,9 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
                           and route['agent'] == 'claude' and isinstance(record.get('status_nonce'), str)
                           and NONCE_RE.fullmatch(record['status_nonce']))):
             expected = _role_launch_record('bring-back', record, place, route, session, record['status_nonce'])
-            fenced_relaunch = arguments[1:] == provider_argv(expected)[1:]
+            observed_args = (without_codex_folder_args(arguments, place['worktree'])
+                             if role == 'lead' and route['agent'] == 'codex' else arguments)
+            fenced_relaunch = observed_args[1:] == provider_argv(expected)[1:]
             if not fenced_relaunch and route['agent'] == 'claude':
                 fenced_relaunch = arguments[1:] == _claude_provider_args(
                     expected, provider_launch_projection(expected), status_interval=LEGACY_STATUSLINE_REFRESH_SECONDS)
@@ -3316,8 +3383,9 @@ def _user_manager_scope(uid):
 
 
 _PHONE_CONTAINER_CGROUP_PREFIX = '/system.slice/ce-dev-phone.service/'
-_PHONE_CGROUP_MAX_BYTES = 1024
-_PHONE_STATUS_MAX_BYTES = 16384
+_MACHINE_SCOPE = re.compile(r'/machine\.slice/machine-(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})+\.scope(?:/|$)')
+_CONTAINER_CGROUP_MAX_BYTES = 1024
+_CONTAINER_STATUS_MAX_BYTES = 16384
 
 
 def _read_bounded_proc_text(path: pathlib.Path, limit: int, *, strict_ascii: bool = True) -> str:
@@ -3328,17 +3396,14 @@ def _read_bounded_proc_text(path: pathlib.Path, limit: int, *, strict_ascii: boo
     return raw.decode('ascii') if strict_ascii else raw.decode('utf-8', 'replace')
 
 
-def _parse_phone_container_cgroup(raw: str) -> str | None:
+def _parse_container_cgroup(raw: str) -> str | None:
     lines = raw.splitlines()
     if len(lines) != 1 or not lines[0].startswith('0::'):
         return None
     cg = lines[0][3:]
-    if not cg.startswith(_PHONE_CONTAINER_CGROUP_PREFIX):
+    if not cg.startswith(_PHONE_CONTAINER_CGROUP_PREFIX) and not _MACHINE_SCOPE.match(cg):
         return None
-    tail = cg[len(_PHONE_CONTAINER_CGROUP_PREFIX):]
-    if not tail:
-        return None
-    parts = tail.split('/')
+    parts = cg.split('/')[1:]
     if any(not part or part in ('.', '..') or any(ord(ch) < 33 or ord(ch) >= 127 for ch in part) for part in parts):
         return None
     return cg
@@ -3369,7 +3434,7 @@ def _stat_identity(path: pathlib.Path, pid: int, *, allow_exiting: bool = False)
 
 
 def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bool = False) -> bool:
-    """True only when kernel cgroup and PID-namespace proofs place this exact process in ce-dev-phone.service."""
+    """Require a phone service or machine scope and a stable nested PID namespace for this process."""
     from ce_coordinator_launch import Refused
 
     proc_path = pathlib.Path(path)
@@ -3379,7 +3444,7 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
     proc_root = proc_path.parent
     read = budget.call if budget is not None else (lambda fn, *args, **kwargs: fn(*args, **kwargs))
     try:
-        cgroup = _parse_phone_container_cgroup(read(_read_bounded_proc_text, proc_path / 'cgroup', _PHONE_CGROUP_MAX_BYTES))
+        cgroup = _parse_container_cgroup(read(_read_bounded_proc_text, proc_path / 'cgroup', _CONTAINER_CGROUP_MAX_BYTES))
         if cgroup is None:
             return False
         if row is None:
@@ -3388,7 +3453,7 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
                                             and str(row.get('start_ticks', '')).isdecimal()):
             return False
         ns_pids = _parse_nested_nspid(
-            read(_read_bounded_proc_text, proc_path / 'status', _PHONE_STATUS_MAX_BYTES, strict_ascii=False), pid,
+            read(_read_bounded_proc_text, proc_path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False), pid,
         )
         if ns_pids is None:
             return False
@@ -3396,19 +3461,21 @@ def is_phone_container_process(path, row=None, *, budget=None, allow_exiting: bo
         try:
             target_ns = read(os.readlink, proc_path / 'ns/pid')
         except PermissionError:
+            # A protected link still leaves the kernel's nested NSpid list, checked again below.
             pass
         except (FileNotFoundError, ProcessLookupError):
-            if read(os.path.lexists, proc_root / 'self/ns/pid'):
+            if (not cgroup.startswith(_PHONE_CONTAINER_CGROUP_PREFIX)
+                    or read(os.path.lexists, proc_root / 'self/ns/pid')):
                 return False
         else:
             host_ns = read(os.readlink, proc_root / 'self/ns/pid')
             if not (target_ns.startswith('pid:[') and host_ns.startswith('pid:[') and target_ns != host_ns):
                 return False
-        if _parse_phone_container_cgroup(
-                read(_read_bounded_proc_text, proc_path / 'cgroup', _PHONE_CGROUP_MAX_BYTES)) != cgroup:
+        if _parse_container_cgroup(
+                read(_read_bounded_proc_text, proc_path / 'cgroup', _CONTAINER_CGROUP_MAX_BYTES)) != cgroup:
             return False
         if _parse_nested_nspid(
-                read(_read_bounded_proc_text, proc_path / 'status', _PHONE_STATUS_MAX_BYTES, strict_ascii=False),
+                read(_read_bounded_proc_text, proc_path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False),
                 pid) != ns_pids:
             return False
         if target_ns is not None and read(os.readlink, proc_path / 'ns/pid') != target_ns:
@@ -4124,6 +4191,10 @@ def _terminal_exit_kind(pane):
     return None
 
 
+def _exact_role_exit(pane, record):
+    return _exact_role_pane(pane, record) and _terminal_exit_kind(pane)
+
+
 def _role_tabs(adapter, runtime, worktree):
     from ce_admin_fam_pod import terminal_topology
 
@@ -4821,7 +4892,8 @@ def standing_role_process(record, *, tty=None, proc=pathlib.Path('/proc'), deadl
                     prefix = expected_args[:-len(flags)] if flags else expected_args
                     accepted_args = [[*prefix, *variant] for variant in _accepted_role_mcp_flags(record['role'], 'codex')]
                     codex_nonce = [word for word in entry['environ'] if word.startswith(ROLE_LAUNCH_NONCE + '=')]
-                    if (argv[1:] not in accepted_args
+                    observed_args = without_codex_folder_args(argv, record['worktree']) if record['role'] == 'lead' else argv
+                    if (observed_args[1:] not in accepted_args
                             or (expected_args[:2] != ['resume', record['provider_session']] and process != previous
                                 and (not record.get('status_nonce')
                                      or codex_nonce != [ROLE_LAUNCH_NONCE + '=' + record['status_nonce']]))):
@@ -6000,6 +6072,7 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
         updated = records.change_locked(role, project, adopt)
     print(f'{role}/{project}: adopted this tab (owner sudo).', flush=True)
     if argv is not None:
+        argv += _lead_trust_args(draft)
         _exec_adopted_role(argv, env)
     return updated
 
@@ -6155,7 +6228,7 @@ def _absent_role_exit(adapter, record, runtime, *, proc=pathlib.Path('/proc')):
     reason = None
     if _reply_runtime(shown) != runtime:
         kind = None
-    elif _exact_role_pane(pane, record) and _terminal_exit_kind(pane):
+    elif _exact_role_exit(pane, record):
         kind = 'terminal_exited'
     elif (_exact_role_pane(pane, record) and pane.get('connected') is False and pane.get('writable') is not True
           and isinstance(cause, dict) and cause.get('kind') == 'operator_close'):
@@ -6348,7 +6421,9 @@ def _bring_back_session(record, place, route, *, allow_running_shell: bool = Fal
                 or (obs.get('terminal'), obs.get('incarnation')) not in own
                 or (obs.get('source') != 'provider_process' and (obs.get('source') != source
                     or obs.get('agent') != route['agent'] or obs.get('orca_runtime') != record.get('orca_runtime')))):
-            raise RoleProblem('held', 'retained_binding_unproved', 'The retained session observation does not match the role.')
+            raise RoleProblem('held', 'retained_binding_unproved',
+                              'The retained session observation does not match the role. '
+                              'If an earlier switch left the old observation, close the exited tab and run bring-back from SSH.')
     if _retained_session_file(session, place, route):
         return session
     raise RoleProblem('held', 'retained_session_unproved', 'The exact retained provider session file is unavailable.')
@@ -6384,16 +6459,17 @@ def _bring_back_exit(adapter, *, runtime, record, pane, exit_proof=None, vanishe
     saved_exit = _saved_role_exit(record)
     pending_close = _valid_pending_close_exit(exit_proof, record, runtime)
     if record.get('provider_process') is not None:
-        if not (record.get('session_observation') or saved_exit or pending_close or vanished_exit) or not _rebind_prior_exited(record):
+        # A repaired seat can have a PID without an observation. A listed pane must still prove exit below.
+        if not _rebind_prior_exited(record):
             raise reason
-        if pane is None:
+        if pane is None and record.get('session_observation'):
             return
     if pane is None and (saved_exit or pending_close or vanished_exit):
         return
     if pane is not None and runtime == record.get('orca_runtime'):
         shown, _ = _rebind_read(adapter, 'terminal', 'show', '--terminal', record['terminal'], runtime=runtime)
         old = shown.get('terminal')
-        if _exact_role_pane(old, record) and old.get('orphaned') is False and _terminal_exit_kind(old):
+        if _exact_role_exit(old, record) and old.get('orphaned') is False:
             return
     raise reason
 
@@ -6884,6 +6960,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             _present_live_role(writes_checked(adapter, card_check or effect_check), existing, live, route)
             return _result(action, role, project, existing, code='already_running', native_state='live')
     cross_runtime_bring_back = None
+    listed_tab = False
     vanished_running = False
     vanished_proved = False
     allow_forward_generation = False
@@ -6905,6 +6982,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
 
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
+            if action == 'bring-back' and not runtime:
+                raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
                 rows, _ = _rebind_inventory(adapter, runtime)
                 if existing['terminal'] in rows:
@@ -6946,7 +7025,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                     and (existing['state'] == 'running'
                          or (card_check is None and existing['state'] in ('parked', 'retired')))):
                 rows, _ = _rebind_inventory(adapter, runtime)
-                if existing['terminal'] not in rows:
+                listed_tab = existing['terminal'] in rows
+                if not listed_tab:
                     panes, tabs = _role_tabs(adapter, runtime, place['worktree'])
                     if any(pane['connected'] for pane in panes):
                         raise RoleProblem('held', 'role_pane_conflict',
@@ -6955,15 +7035,16 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                         raise _rebind_hold('ambiguous',
                                            'An unproved tab remains in the reserved role workspace.')
                     shown = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
-                    # Orca still shows a closed tab with its exit cause; the exit proof saved for it counts too (#1370).
-                    if not _saved_role_exit(existing):
+                    # As for switch, Orca can report the program's exit without an operator close.
+                    pane = _native_field(shown, 'terminal')
+                    if not (_saved_role_exit(existing)
+                            or (_reply_runtime(shown) == runtime and _exact_role_exit(pane, existing))):
                         closed_reason = tab_closed_reason(
                             shown, runtime, existing['terminal'], incarnation=existing.get('incarnation'),
                             pane_key=existing.get('pane_key'), session=existing.get('provider_session'),
                             worktree=existing.get('worktree'),
                         )
                         if closed_reason is not None:
-                            pane = _native_field(shown, 'terminal')
                             message = (closed_reason if _reply_runtime(shown) == runtime
                                        and _is_operator_close_pane(pane, existing['terminal'])
                                        else 'Orca did not prove the previous role handle absent.')
@@ -6983,7 +7064,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
         try:
             retained_session = _bring_back_session(
                 existing, place, route,
-                allow_running_shell=outgoing_shell is not None or vanished_running,
+                allow_running_shell=outgoing_shell is not None or vanished_running or listed_tab,
             )
         except RoleProblem as problem:
             return _result(action, role, project, existing, outcome=problem.outcome,
@@ -7020,7 +7101,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                                      card_check=card_check, retained_session=retained_session,
                                      outgoing_shell=outgoing_shell, cross_runtime=cross_runtime_bring_back,
                                      effect_check=effect_check, vanished_running=vanished_running, vanished_proved=vanished_proved,
-                                     fresh_session=fresh_session,
+                                     fresh_session=fresh_session, listed_tab=listed_tab,
                                      allow_forward_generation=allow_forward_generation)
         except RoleProblem as problem:
             latest = None
@@ -7389,7 +7470,7 @@ def _launch_first_role(role, project, records, adapter, draft, words, *, existin
         return False
 
     try:
-        created = adapter.orca(*words, write=True)
+        created = _role_dispatch(adapter.orca, words, draft, write=True)
     except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired):
         created = {}
     runtime = _reply_runtime(created)
@@ -7525,7 +7606,7 @@ def _launch_first_card_role(attempt, adapter, draft, words):
             attempt.change(lambda row: row['pending'].update(run_dispatched=True), locked=True)
             yield
 
-    created = _local_role_call(adapter, *words, write=True, guard=create_guard)
+    created = _local_role_call(adapter, *words, write=True, guard=create_guard, launch=draft)
     if created.get('ok') is False and created.get('outage') is False and created.get('code') == 'invalid_argument':
         attempt.change(lambda row: row.update(pending=None))
         raise RoleProblem('held', 'role_create_refused', 'Orca refused to create the first role pane.')
@@ -7571,7 +7652,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  retained_session=None, outgoing_shell=None, cross_runtime=None,
                  effect_check=None, before_create=None,
                  vanished_running: bool = False, vanished_proved: bool = False, fresh_session: bool = False,
-                 allow_forward_generation: bool = False, recovery: bool = False):
+                 allow_forward_generation: bool = False, recovery: bool = False, listed_tab: bool = False):
     from ce_admin_fam_pod import _reply_runtime
 
     if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
@@ -7599,25 +7680,29 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             absent_exit = {'kind': _absent_role_exit(adapter, existing, target_runtime), 'runtime': target_runtime,
                            'handle': existing['terminal'], 'absent': True}
             vanished_proved = released = True
+    # A listed old tab needs the same exact exit readback as a bring-back card, through Run use.
+    check_exit = bring_back or listed_tab
     snapshot = _retained_run(adapter, existing, runtime=target_runtime, outgoing=outgoing,
-                             bring_back=bring_back and not outgoing, vanished_exit=vanished_running,
+                             bring_back=check_exit and not outgoing, vanished_exit=vanished_running,
                              allow_forward_generation=allow_forward_generation or bring_back, released=released)
     runtime, binding = snapshot
     replace_run = binding is None
     if replace_run and action != 'reestablish':
         raise RoleProblem('held', 'run_not_found', 'The retained Run is absent. Only reestablish can request a replacement.')
 
-    def check_cold_boot_workspace():
+    def check_launch_workspace():
         if confirmed_reboot or cross_runtime is not None or vanished_running or vanished_proved:
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
-        if (vanished_running or vanished_proved) and existing.get('boot_id') == boot:
-            if not _prove_session_absent(existing):
+        # A saved exit says nothing about a later resume elsewhere. Check even if Orca dropped
+        # the old tab, both now and just before creation, never after the replacement starts.
+        if prior_boot == boot and (action == 'bring-back' or vanished_running or vanished_proved):
+            if not _prove_session_absent(existing, shell=outgoing_shell):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
 
-    check_cold_boot_workspace()
+    check_launch_workspace()
     guard_check = card_check or effect_check
     attempt = _RoleLaunch(records, role, project, existing, guard_check)
     guard = attempt.guard if guard_check else None
@@ -7670,7 +7755,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         nonlocal binding
         if before_create is not None:
             before_create()
-        current = _retained_run(adapter, existing, runtime=runtime, bring_back=bring_back,
+        current = _retained_run(adapter, existing, runtime=runtime, bring_back=check_exit,
                                 exit_proof=exit_proof, vanished_exit=vanished_running,
                                 expected_generation=None if replace_run else (
                                     (binding[1], binding[1] + 1) if closed_here else binding[1]))
@@ -7683,7 +7768,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                 raise RoleProblem('held', 'run_binding_changed',
                                   'The Run holder or generation changed before pane creation.')
             binding = current[1]
-        check_cold_boot_workspace()
+        check_launch_workspace()
         return current
 
     def create_sent(locked):
@@ -7708,7 +7793,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         checked = None if guard else check_creation()
         if not guard:
             create_sent(False)
-        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None)
+        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None, launch=draft)
     except RoleProblem:
         if exit_proof is None or absent_exit is not None:
             attempt.change(lambda current: current.update(pending=None))
@@ -7748,6 +7833,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
                                         vanished_exit=vanished_running)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
+                                            pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
     history_reason = (
         ('vanished_pane_reestablished' if fresh_session else 'vanished_pane_resumed')
@@ -7823,6 +7909,8 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
 
 def _publish_role_launch(attempt, existing, draft, action, *, exit_proof=None, reason=None):
     def publish(current):
+        if current.get('provider_session') != draft['provider_session']:
+            current.pop('session_observation', None)
         current.update(draft)
         current.pop('exit_proof', None)
         current.pop('lead_mail_hook_missing', None)
@@ -7847,17 +7935,20 @@ def _role_launch_spec(action, role, existing, place, route, *, retained_session=
                   and admitted_route(existing)['agent'] == route['agent'] else None) or str(uuid.uuid4()))
     draft = _role_launch_record(action, existing, place, route, session_id, uuid.uuid4().hex)
     return draft, ('terminal', 'create', '--worktree', 'path:' + place['worktree'],
-                   '--title', launch_title(draft), '--command', _role_launch_command(draft))
+                   '--title', launch_title(draft), '--command', _role_launch_command(draft, prepare=True))
 
 
-def _role_launch_command(draft, *, environment=None, remove_env=()):
+def _role_launch_command(draft, *, environment=None, remove_env=(), prepare=False):
     projection = provider_launch_projection(draft)
     env = {**(environment or {}), **role_browser_env(draft['role'])}
     if projection['route']['agent'] == 'codex' and draft.get('status_nonce'):
         env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
     env_prefix = ['/usr/bin/env', *(arg for key in (*projection['remove_env'], *remove_env) for arg in ('-u', key)),
                   *(key + '=' + value for key, value in env.items())]
-    return shlex.join([*env_prefix, *provider_argv(draft)])
+    argv = provider_argv(draft)
+    if not prepare:
+        argv += _lead_trust_args(draft)
+    return shlex.join([*env_prefix, *argv])
 
 
 def _role_launch_record(action, existing, place, route, session_id, nonce):
@@ -8718,7 +8809,7 @@ def _standing_launch_drifted(record, pane, argv, *, proc):
     if role == 'director' and director_catalog_gaps(record, argv):
         return True
     try:
-        _rebind_invocation(role, route['agent'], argv)
+        _rebind_invocation(role, route['agent'], argv, worktree=pane.get('worktreePath'))
         _reopened_provider(pane, role=role, proc=proc)
     except RoleProblem as problem:
         if problem.code == 'rebind_launch_unverified':
@@ -9098,9 +9189,9 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
                 raise _rebind_hold('shell_unverified', 'The login shell changed during recovery.')
             remember(fresh, 'launching', create_sent=time.time())
             draft = _role_launch_record('bring-back', record, place, route, session, pending['status_nonce'])
-            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',))
+            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',), prepare=True)
             _local_role_call(checked, 'terminal', 'send', '--terminal', pane['handle'], '--text', command, '--enter',
-                             write=True)
+                             write=True, launch=draft)
         return finish()
 
     # The tab disappeared. Settle the old attempt only on positive absence and use guarded bring-back.
