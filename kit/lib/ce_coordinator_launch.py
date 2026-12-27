@@ -807,7 +807,7 @@ def analyst_folder_worktree(worktree, *, repo=None, task=None):
         if _is_under_analysts_root(path):
             raise Refused(
                 'analyst_workspace_invalid',
-                detail='Analysts run with shared ROOT cwd (/home/j3w1/.local/share/ce-dev-analysts); subpath/cd workarounds are refused.',
+                detail=f'Analysts run with shared ROOT cwd ({root}); subpath/cd workarounds are refused.',
             )
         raise Refused('analyst_workspace_invalid')
 
@@ -1749,10 +1749,10 @@ def analyst_folder_workspace(native, binding, analysts_info, *, repo=None, task=
             detail=(
                 'Lab is the root workspace and cannot be used as an Analyst seat; create a non-root '
                 'workspace via `orca worktree create --environment local --name "<task-slug>" '
-                '--repo id:<project> --parent-worktree id:<project>::/home/j3w1/.local/share/ce-dev-analysts --json`, '
+                f'--repo id:<project> --parent-worktree id:<project>::{root_str} --json`, '
                 'inspect it via `orca worktree show --environment local --worktree id:<raw_id> --json` '
                 '(if unparented, run `orca worktree set --environment local --worktree id:<raw_id> '
-                '--parent-worktree id:<project>::/home/j3w1/.local/share/ce-dev-analysts --json` and show again), '
+                f'--parent-worktree id:<project>::{root_str} --json` and show again), '
                 'and launch only after exact native Lab lineage is confirmed.'
             ),
         )

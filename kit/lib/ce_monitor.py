@@ -6775,7 +6775,7 @@ class Monitor:
         if key is None or key in watch['rows'] or key in watch['seen'] or dropped in watch['seen']:
             return
         folder = facts['folder'] or ''
-        place = re.match(r'/home/j3w1/(?:worktrees|dev)/([A-Za-z0-9._-]+)(?:/|$)', folder)
+        place = re.match(rf'{re.escape(str(c.HOME))}/(?:worktrees|dev)/([A-Za-z0-9._-]+)(?:/|$)', folder)
         run = (self._project_lead_run(place[1]) if place else None) or self._dev_os_lead_run()
         if not run or run in quiet:
             return

@@ -5320,6 +5320,22 @@ class WatchLeadMailHookTests(WatchCase):
             self.assertEqual(args[1], 'run:run_director')
             self.assertIn('not_settled', args[3])
 
+    def test_scratch_round_routes_to_project_under_configured_home(self):
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-scratch-round'}
+        home = pathlib.Path('/srv/owner.alex')
+        with tempfile.TemporaryDirectory() as tmp:
+            place = pathlib.Path(tmp) / 'scratch-round.json'
+            place.write_text(json.dumps({
+                'at': self.clock(), 'removed': 0, 'left': 922,
+                'reason': 'No session record.', 'pid': 6161, 'started': self.clock() - 7200,
+                'ticks': 1, 'folder': str(home / 'worktrees/theme/sidebar'), 'tab': 'term_ab-1',
+            }))
+            with patch.object(mon.c, 'HOME', home), patch.object(mon, 'SCRATCH_ROUND', place), \
+                    patch.object(self.monitor, '_project_lead_run', return_value='run_theme') as project:
+                self.assertEqual(self.watch()['mailed'], 1)
+                project.assert_called_with('theme')
+                self.assertEqual(self.outcome.call_args.args[1], 'run:run_theme')
+
     def test_a_clean_up_round_that_frees_nothing_is_mailed_once_to_the_right_lead(self):
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-scratch-round'}
         folder = tempfile.TemporaryDirectory()
