@@ -318,9 +318,18 @@ async function behavior({ slowBoard = false } = {}) {
     await summary.click();
     assert.match(await healthDetail.innerText(), /failing since 16:16/);
 
+    let boardTick = 1;
+    const waitForBoardTick = async () => {
+      boardTick += 1;
+      await page.locator('a.sub-tab[href="/system"] .cnt').getByText(String(boardTick), { exact: true })
+        .waitFor({ state: 'attached' });
+    };
+
     failRead = true;
     await page.clock.fastForward(30000);
     await status.getByText('Refresh failed · showing last read', { exact: true }).waitFor();
+    // Wait for refreshBoard()'s tab read to finish so boardRequest clears before the next tick.
+    await waitForBoardTick();
     assert.equal(await cards.count(), 2);
 
     // The next read keeps the current draw and focused disclosure until data arrives.
@@ -332,9 +341,10 @@ async function behavior({ slowBoard = false } = {}) {
         const settled = waitForStatusSettled(page);
         releaseBoard();
         await settled;
-        return;
+      } else {
+        await waitForStatusSettled(page);
       }
-      await waitForStatusSettled(page);
+      await waitForBoardTick();
     };
     let release;
     hold = new Promise(resolve => { release = resolve; });

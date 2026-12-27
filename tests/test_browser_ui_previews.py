@@ -627,22 +627,30 @@ class PreviewsChromium(tbu.Harness):
         now = dt.datetime.fromisoformat('2026-12-03T16:18:00+08:00')
         # The selection fixture fills the shared bar and tabs.
         selection = scenario == 'selection'
-        self.facade.om_board = AsyncMock(return_value={
-            'work': [{'id': f'work-{idx}', 'status': 'working'} for idx in range(29)] if selection else [],
-            'agents': [{'node': f'agent-{idx}', 'status': 'working'} for idx in range(8 if selection else working_count)],
-            'steps': [
-                {'id': f'step-{idx}', 'title': 'Fixture step', 'status': 'open',
-                 'parts': [{'kind': 'instruction', 'text': 'Check the preview.'}]}
-                for idx in range(2 if selection else 0)
-            ],
-            'build': [{
-                'needs_you': {'coverage': 'complete', 'cards': []},
-                'shipped_14d': [{'date': now.date().isoformat(), 'dev': 7, 'train': 0}] if selection else [],
-                'usage': {'providers': [{'provider': 'claude', 'used_percent': 41}]} if selection else None,
-                'system_count': 1 if selection else None,
-                'previews_count': len(rows) if selection else 2,
-            }],
-        })
+        board_calls = 0
+        track_board_ticks = scenario in ('behavior', 'slow-refresh')
+
+        async def om_board_reply():
+            nonlocal board_calls
+            board_calls += 1
+            return {
+                'work': [{'id': f'work-{idx}', 'status': 'working'} for idx in range(29)] if selection else [],
+                'agents': [{'node': f'agent-{idx}', 'status': 'working'} for idx in range(8 if selection else working_count)],
+                'steps': [
+                    {'id': f'step-{idx}', 'title': 'Fixture step', 'status': 'open',
+                     'parts': [{'kind': 'instruction', 'text': 'Check the preview.'}]}
+                    for idx in range(2 if selection else 0)
+                ],
+                'build': [{
+                    'needs_you': {'coverage': 'complete', 'cards': []},
+                    'shipped_14d': [{'date': now.date().isoformat(), 'dev': 7, 'train': 0}] if selection else [],
+                    'usage': {'providers': [{'provider': 'claude', 'used_percent': 41}]} if selection else None,
+                    'system_count': board_calls if track_board_ticks else (1 if selection else None),
+                    'previews_count': len(rows) if selection else 2,
+                }],
+            }
+
+        self.facade.om_board = AsyncMock(side_effect=om_board_reply)
 
         def fixture_record(row):
             remaining = dt.datetime.fromisoformat(row['expires_at']) - fixture_now
