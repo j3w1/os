@@ -4936,24 +4936,29 @@ class Relay:
                 noun = 'session' if count == 1 else 'sessions'
                 lines.append(f'🛑 This stops {count} {noun}.')
                 gap_note = 'Note: a terminal opened in the last moment before the stop may also end.'
-                if names:
+                inactive = binding.get('inactive_seats') or []
+                notice = ['No running agent in ' + html.escape(', '.join(inactive)) + '.'] if inactive else []
+                if names or inactive:
                     fold_block = (
                         f'<blockquote expandable><b>Show all {count} names</b>\n'
                         + '\n'.join(html.escape(n) for n in names)
                         + '\n\n' + gap_note + '</blockquote>'
-                    )
-                    candidate = '\n'.join([*lines, '', fold_block])
+                    ) if names else f'<blockquote expandable>{gap_note}</blockquote>'
+                    candidate = '\n'.join([*lines, *notice, '', fold_block])
                     if include_names_fold is True or (
                             include_names_fold is None and _utf16_len(_TelegramHTML(candidate).text) <= 4096):
-                        lines.extend(['', fold_block])
+                        lines.extend([*notice, '', fold_block])
                     else:
                         ident = row.get('id')
                         if isinstance(ident, str) and IDENT.fullmatch(ident):
                             url = WORKBOARD + 'steps/' + workboard_card_slug(ident) + '/names'
                         else:
                             url = WORKBOARD + 'steps'
-                        lines.extend(['', f'<blockquote expandable>{gap_note}</blockquote>',
-                                      telegram_link(url, 'All names: Workboard') if WORKBOARD else 'Workboard unavailable'])
+                        footer = ['', f'<blockquote expandable>{gap_note}</blockquote>',
+                                  telegram_link(url, 'All names: Workboard') if WORKBOARD else 'Workboard unavailable']
+                        if inactive and _utf16_len(_TelegramHTML('\n'.join([*lines, *notice, *footer])).text) > 4096:
+                            notice = [f'{len(inactive)} seats have no running agent. See the names on Workboard.']
+                        lines.extend([*notice, *footer])
                 else:
                     lines.extend(['', f'<blockquote expandable>{gap_note}</blockquote>'])
         else:
