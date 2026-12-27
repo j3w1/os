@@ -4155,6 +4155,32 @@ class WatchCheckoutNewerTests(WatchCase):
         )
         return doc
 
+    def test_github_release_needs_a_job_for_that_exact_commit_without_checkout_reads(self):
+        doc = self._checkout_doc()
+        doc['data']['release']['release_lookup'] = 'ok'
+        info = mon.update_status_findings(doc)['context']['release']
+        with patch.object(mon, '_git_is_ancestor', side_effect=AssertionError('no checkout ancestry')):
+            for commit in ('a' * 12, 'b' * 40, 'a' * 40):
+                job = dict(kind='install', state='running', commit=commit)
+                found, verified = mon._active_release_job(info, {}, [job])
+                self.assertTrue(verified)
+                self.assertEqual(bool(found), commit == 'a' * 40)
+
+    def test_release_source_survives_watch_storage_and_last_job_check(self):
+        doc = self._checkout_doc(installed='0.6.630', checkout='0.6.631')
+        doc['data']['release']['release_lookup'] = 'ok'
+        self.monitor.collectors = {'update-status': lambda: mon.update_status_findings(doc)}
+        self.monitor._release_job_reader = lambda: [dict(kind='install', state='running', commit='b' * 40)]
+        self.monitor._commit_is_ancestor = Mock(return_value=True)
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-release'}
+        with patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'):
+            self.monitor.sweep()
+            self.clock.t += mon.CHECKOUT_NEWER_HOLD_S + 1
+            self.monitor.sweep()
+        self.monitor._commit_is_ancestor.assert_not_called()
+        self.outcome.assert_called_once()
+        self.assertIn('GitHub release 0.6.631', self.outcome.call_args.args[3])
+
     def test_checkout_newer_during_active_cut_or_install_job_sends_nothing(self):
         checkout_commit = 'a' * 40
         cut_commit = 'b' * 40

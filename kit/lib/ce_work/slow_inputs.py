@@ -37,10 +37,12 @@ from ce_shared_fmt import TIME_FORWARD_SKEW
 SCHEMA = 'ce-om-inputs/v1'
 CACHE_NAME = 'om-inputs-cache.json'
 CACHE_MAX_BYTES = 12 * 1024 * 1024
-_SOURCES = ('github', 'closed', 'sleeping_work')
+_SOURCES = ('github', 'closed', 'sleeping_work', 'releases')
 _SOURCE_TIMES = frozenset({'observed_at', 'attempted_at'})
 
 GITHUB_REFRESH_S = 300.0
+# Public release reads share GitHub's anonymous quota with host update status.
+RELEASE_REFRESH_S = 600.0
 GITHUB_STALE_S = 900.0
 SLEEPING_REFRESH_S = 600.0
 SLEEPING_STALE_S = 1800.0
@@ -182,10 +184,12 @@ def content_signature(cache: dict) -> ContentSignature:
 
     github = _entry(cache, 'github')
     closed = _entry(cache, 'closed')
+    releases = _entry(cache, 'releases')
     return ContentSignature(digest, (
         (_observation(github, usable=isinstance(github.get('rows'), list)), GITHUB_STALE_S),
         (_observation(closed, usable=isinstance(closed.get('rows'), list)), GITHUB_STALE_S),
         (_sleeping_observation(_entry(cache, 'sleeping_work')), SLEEPING_STALE_S),
+        (_observation(releases, usable=isinstance(releases.get('rows'), list)), GITHUB_STALE_S),
     ))
 
 
@@ -228,6 +232,15 @@ def read_github(cache: dict | None, now: float) -> tuple[list | None, float | No
         return None, None, None
     gap = _stale_reason(entry, now, GITHUB_STALE_S, 'GitHub')
     return rows, float(obs), gap
+
+
+def read_releases(cache, now):
+    entry = _entry(cache, 'releases')
+    rows = entry.get('rows')
+    if not isinstance(rows, list) or not _dated(entry.get('observed_at')):
+        return [], 'Release catalog unavailable. Only installed versions can be shown.'
+    gap = _stale_reason(entry, now, GITHUB_STALE_S, 'Release catalog')
+    return rows, gap
 
 
 def read_closed(cache: dict | None, now: float) -> tuple[list | None, float | None, str | None]:
@@ -448,7 +461,11 @@ def refresh(admin, root: pathlib.Path | str | None = None, *, now: float | None 
     prev_gh = _entry(prev, 'github')
     prev_closed = _entry(prev, 'closed')
     prev_sleep = _entry(prev, 'sleeping_work')
+    prev_releases = _entry(prev, 'releases')
 
+    import ce_kit
+    due_releases = ce_kit.uses_releases() and (force or _is_due(
+        prev_releases, ts, RELEASE_REFRESH_S, has_value=isinstance(prev_releases.get('rows'), list)))
     due_gh = force or _is_due(prev_gh, ts, GITHUB_REFRESH_S, has_value=isinstance(prev_gh.get('rows'), list))
     due_closed = force or _is_due(prev_closed, ts, GITHUB_REFRESH_S, has_value=isinstance(prev_closed.get('rows'), list))
     prev_sleep_summary = prev_sleep.get('summary')
@@ -463,7 +480,7 @@ def refresh(admin, root: pathlib.Path | str | None = None, *, now: float | None 
         extra_stale=prev_sleep.get('repos') != repos,
     )
     due_names = [name for name, due in (
-        ('github', due_gh), ('closed', due_closed), ('sleeping_work', due_sleep),
+        ('github', due_gh), ('closed', due_closed), ('sleeping_work', due_sleep), ('releases', due_releases),
     ) if due]
     if not due_names:
         return {
@@ -481,9 +498,12 @@ def refresh(admin, root: pathlib.Path | str | None = None, *, now: float | None 
         'github': prev_gh,
         'closed': prev_closed,
         'sleeping_work': prev_sleep,
+        'releases': prev_releases,
     }
 
     tasks = {}
+    if due_releases:
+        tasks['releases'] = lambda: _refresh_github_source(src, 'releases', prev_releases, ts)
     if due_gh:
         tasks['github'] = lambda: _refresh_github_source(src, 'github', prev_gh, ts)
     if due_closed:
@@ -509,5 +529,5 @@ def refresh(admin, root: pathlib.Path | str | None = None, *, now: float | None 
         'changed': previous.signature.token(compared_at) != after.token(compared_at),
         'updated_at': ts,
         'refreshed': sorted(tasks),
-        'sources': {name: updated[name].get('status') for name in ('github', 'closed', 'sleeping_work')},
+        'sources': {name: updated[name].get('status') for name in _SOURCES},
     }
