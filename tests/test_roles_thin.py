@@ -5363,6 +5363,40 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(native.mutations(), [])
         self.assertIsNone(self.records.get('director')['pending'])
 
+    def test_parked_card_rechecks_session_holder_after_the_tab_disappears(self):
+        self.assert_parked_card_rechecks_absent_tab(unreadable=False)
+
+    def test_parked_card_refuses_unreadable_process_after_the_tab_disappears(self):
+        self.assert_parked_card_rechecks_absent_tab(unreadable=True)
+
+    def assert_parked_card_rechecks_absent_tab(self, *, unreadable):
+        native = self.ended_tab()
+        parked = self.run_action('park', native)['record']
+        self.assertEqual(parked['exit_proof']['kind'], 'terminal_exited')
+        native.panes.clear()
+        release_run_holder(native.run, parked['terminal'])
+        reads = 0
+
+        def show_run(_words):
+            nonlocal reads
+            reads += 1
+            if reads == 3:  # Runtime read, launch snapshot, then guarded pre-create read.
+                process = self.add_proc(305, 1, exe=self.claude, cwd=self.root, tty=0, environ=[],
+                                        cmdline=['claude'] if unreadable else ['claude', '--resume', self.SESSION])
+                if unreadable:
+                    (process / 'environ').unlink()
+            return native.reply(run=dict(native.run))
+
+        native.overrides['orchestration', 'run-show'] = show_run
+        with (patch.object(rt, '_retained_session_file', return_value=True),
+              patch.object(rt, '_reopened_provider', side_effect=AssertionError('Unexpected provider launch'))):
+            result = self.run_action('bring-back', native, card_check=lambda: None,
+                                     card_target=rt.switch_card_binding(parked, action='bring-back'))
+        self.assertEqual(reads, 3)
+        self.assertEqual(result['code'], 'rebind_process_unverified', result)
+        self.assertEqual(native.mutations(), [])
+        self.assertIsNone(self.records.get('director')['pending'])
+
     def test_bring_back_holds_when_initial_run_runtime_is_unreadable(self):
         native = self.ended_tab()
         native.run.update(coordinator_handle=None)
