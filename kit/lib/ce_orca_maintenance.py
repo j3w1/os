@@ -321,8 +321,11 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
                                 drain_binding: dict | None = None, read=None, acquire_hold=None, release_holds_fn=None,
                                 check_never_cut=None, check_seat_idle=None,
                                 seats: list[dict] | None = None, clock=None, wait_clock=None, sleep=time.sleep,
-                                save_timeout_s: float = SAVE_WAIT_MAX_S) -> dict:
-    """Save, finish the relay edit and check local and neighbour work. Release holds on refusal."""
+                                save_timeout_s: float = SAVE_WAIT_MAX_S, save=None) -> dict:
+    """Save, finish the relay edit and check local and neighbour work. Release holds on refusal.
+
+    `save` saves the coordinators' conversations and returns its line for the message. It may take a while, so every
+    check that decides about the reboot comes after it."""
     clock, wait_clock, reader = (clock or time.time), (wait_clock or time.monotonic), (read or owner_reader())
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return {'ok': False, 'code': 'r4_expired', 'reason': err}
     acquire_hold() if callable(acquire_hold) else _acquire_maint_pod_hold(store, op_id, ONE_TAP_MAX_S, clock=clock)
@@ -346,10 +349,11 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
     save_res = wait_for_seats_to_save(store, op_id=op_id, seats=seat_list, check_never_cut=nc_fn, check_seat_idle=check_seat_idle or _default_idle, clock=wait_clock, sleep=sleep, timeout_s=save_timeout_s)
     win.update(saved_runs=save_res['saved_runs'], unanswered_save_seats=save_res['unanswered'], saved_by_label={str(s['label']): str(s['run']) for s in seat_list if isinstance(s, dict) and s.get('label') and s.get('run')}); save_win()
     if not save_res['ok']: return abort('never_cut', f"Waiting for {save_res['blocker']}; nothing was rebooted.")
+    saved = save() if callable(save) else '✅ Everything saved'
     # The relay may block. Finish the edit before the census and the neighbour question.
     # The actual restart marker and alert suppression still begin only at dispatch.
     _emit_restart_progress(store, op_id, title='Preparing to restart dev',
-                           steps=['✅ Packages updated', '✅ Everything saved'], kind='reboot')
+                           steps=['✅ Packages updated', saved], kind='reboot')
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return abort('r4_expired', err)
     try: live = drain_census(reader, store=store, sleep=sleep, clock=wait_clock)
     except DrainCensusError as e: return abort('drain_census_unreliable', _clean(str(e), 180))
@@ -862,7 +866,7 @@ def _emit_restart_progress(store, op_id: str | None, *, title: str, steps: list[
                 return False
             admin = adm_mod.Admin(store=store)
         restart_at = rp.get('restarting_at')
-        if kind == 'reboot' and rp.get('action') == 'system' and back_by_ts is None:
+        if kind == 'reboot' and back_by_ts is None:
             # Estimate the return time without recording a dispatch before the last checks.
             restart_at = time.time()
             back_by_ts = restart_at + RESTART_SUPPRESS_MAX_S

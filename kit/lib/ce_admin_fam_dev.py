@@ -23,6 +23,7 @@ import math
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import time
 import uuid
@@ -1034,22 +1035,25 @@ def _system_maintain(step, copies):
         raise StepError('store', 'Administrator store unavailable before reboot; nothing was rebooted.', definite=True)
     drain_binding = (store.read(step['op']).get('drain_card') or {}).get('binding') or {}
     sealed_rows = drain_binding.get('rows') if isinstance(drain_binding.get('rows'), list) else []
-    gate = om.begin_one_tap_reboot_window(
-        store, op_id=step['op'], boot_id=facts.get('boot_id') or c.boot_id(), started_at=started_at,
-        sealed_rows=sealed_rows, drain_binding=drain_binding)
-    if not gate.get('ok'):
-        om._clear_restart_progress(store, step.get('op'))
-        raise StepError(gate.get('code') or 'reboot_refused', gate.get('reason') or 'Reboot refused.', definite=True)
-    step_seconds['save_s'] = gate.get('save_s', 0)
-    data.update(step_seconds=step_seconds, unanswered_save_seats=gate.get('unanswered_save_seats') or [])
-    try:
-        _dispatch_reboot(store, step.get('op'), mark_one_tap=True)
-    except StepError:
-        store.update_state(lambda s: (s['one_tap_window'].__setitem__('reboot_dispatched', False) if isinstance(s.get('one_tap_window'), dict) else None,
-                                      s.pop('last_one_tap_reboot', None) if (s.get('last_one_tap_reboot') or {}).get('op_id') == step.get('op') else None))
-        om.reconcile_one_tap_holds(store, force_release=True, in_step=True)
-        om._clear_restart_progress(store, step.get('op'))
-        raise
+    boot = facts.get('boot_id')
+    with _saved_for_reboot(step['op'], boot) as asked:
+        gate = om.begin_one_tap_reboot_window(
+            store, op_id=step['op'], boot_id=facts.get('boot_id') or c.boot_id(), started_at=started_at,
+            sealed_rows=sealed_rows, drain_binding=drain_binding,
+            save=lambda: _save_coordinators(store, step['op'], boot))
+        if not gate.get('ok'):
+            om._clear_restart_progress(store, step.get('op'))
+            raise StepError(gate.get('code') or 'reboot_refused', gate.get('reason') or 'Reboot refused.', definite=True)
+        step_seconds['save_s'] = gate.get('save_s', 0)
+        data.update(step_seconds=step_seconds, unanswered_save_seats=gate.get('unanswered_save_seats') or [])
+        try:
+            _dispatch_reboot(store, step.get('op'), asked, mark_one_tap=True)
+        except StepError:
+            store.update_state(lambda s: (s['one_tap_window'].__setitem__('reboot_dispatched', False) if isinstance(s.get('one_tap_window'), dict) else None,
+                                          s.pop('last_one_tap_reboot', None) if (s.get('last_one_tap_reboot') or {}).get('op_id') == step.get('op') else None))
+            om.reconcile_one_tap_holds(store, force_release=True, in_step=True)
+            om._clear_restart_progress(store, step.get('op'))
+            raise
     data['rebooted'] = True
     return {'verdict': 'packages updated and reboot requested', 'native': data, 'data': data}
 
@@ -1356,7 +1360,88 @@ def plan_reboot(args, ctx) -> dict:
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
 
 
-def _dispatch_reboot(store, op_id, steps=(), *, mark_one_tap: bool = False) -> None:
+#: How long saving the coordinators' conversations may hold up a reboot; the reads stop first, so that they can be sealed.
+REBOOT_SAVE_S = 60
+REBOOT_SAVE_NAMES = 40          # A Telegram message holds no more; the journal names them all.
+
+
+class _SaveExpired(BaseException):
+    """The time to save is over. No handler for ordinary errors on the way takes it for one."""
+
+
+@contextlib.contextmanager
+def _save_deadline(seconds):
+    """End whatever runs here after `seconds`, also a call that watches no deadline of its own."""
+    def expire(*_):
+        raise _SaveExpired
+
+    before = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _save_coordinators(store, op_id, boot) -> str:
+    """Save which conversation each coordinator is in, as before an Orca stop. Returns the line for the progress message.
+
+    It runs before the last checks of a reboot, because it may take a while. It never raises: the reboot goes on without
+    it, and the line names the seats that were not saved. One with no live tab, or on Antigravity, had nothing to save."""
+    found, saved, why = {}, set(), {}
+    try:
+        with _save_deadline(REBOOT_SAVE_S):
+            import ce_admin_store as st
+            import ce_orca_resume
+            import ce_orca_window
+            from ce_admin_fam_pod import Native
+            ce_orca_resume.withdraw(op_id, boot)    # This attempt replaces what one that never ended this boot left.
+            with st.admission_budget(seconds=REBOOT_SAVE_S * .75):
+                found = ce_orca_resume.capture_coordinators(Native('os', store=store), diagnostics=why, reboot=True)
+            if found:
+                with ce_orca_window.capture_diagnostics_scope(why):
+                    window = ce_orca_window.step(lambda: ce_orca_window.maintenance(store, op_id), 'restart', op_id,
+                                                 'reboot', lead_settings=found, ends_agents=True)
+                if window:
+                    saved = {row['handle'] for row in ce_orca_resume.load(window['id'])['entries']
+                             if row['kind'] == 'coordinator'}
+    except (Exception, _SaveExpired) as error:
+        print('Saving the coordinators ended early: ' + type(error).__name__)
+    read = why.get('coordinators') or {}
+    left = [name.rpartition('/')[2].replace(':', '/') for name, reason in (read.get('skipped') or {}).items()
+            if reason not in ('pane_unavailable', 'starts_fresh')]
+    left += [row['project'] + '/' + row['binding']['objective']['objective'] for handle, row in found.items()
+             if handle not in saved]
+    if not left and read.get('status', 'error') == 'error':
+        left = ['every coordinator']
+    if not left:
+        return '✅ Everything saved'
+    print('Coordinators not saved before the reboot: ' + ', '.join(left))
+    more = len(left) - REBOOT_SAVE_NAMES
+    return ('⚠️ Not saved, may need a hand after the reboot: ' + ', '.join(name[:60] for name in left[:REBOOT_SAVE_NAMES])
+            + (f' and {more} more' if more > 0 else ''))
+
+
+@contextlib.contextmanager
+def _saved_for_reboot(op_id, boot):
+    """Take back what was saved when the reboot is refused or fails: its seats run on.
+
+    `asked` turns true once systemd may have accepted the reboot. Then the record stays, whatever fails afterwards; it
+    says nothing until the boot has changed."""
+    asked = {'maybe': False}
+    try:
+        yield asked
+    except BaseException:
+        if not asked['maybe']:
+            import ce_orca_resume
+            with contextlib.suppress(OSError, ValueError):
+                ce_orca_resume.withdraw(op_id, boot)
+        raise
+
+
+def _dispatch_reboot(store, op_id, asked, *, mark_one_tap: bool = False) -> None:
+    """Record the reboot and ask for it at once. Whatever may block, such as the message, came before the last checks."""
     from ce_admin_exec import dispatch
     try:
         dispatch(REBOOT_EFFECT)     # the exact effect: everything before it changed nothing
@@ -1368,61 +1453,73 @@ def _dispatch_reboot(store, op_id, steps=(), *, mark_one_tap: bool = False) -> N
                                       s.__setitem__('last_one_tap_reboot', {'op_id': op_id, 'boot_id': c.boot_id()})))
     with contextlib.suppress(Exception):
         import ce_orca_maintenance as om
-        rp_store = store if store is not None else (_reboot_store() if isinstance(op_id, str) and op_id else None)
-        if rp_store is not None:
-            now_r = time.time()
-            om._refresh_restart_progress(rp_store, op_id, now=now_r)
-            if not mark_one_tap:  # The one-tap relay edit ran before its final checks.
-                om._emit_restart_progress(rp_store, op_id, title='Restarting dev', steps=steps,
-                                          back_by_ts=now_r + om.RESTART_SUPPRESS_MAX_S, kind='reboot')
-    if (p := _run(['systemctl', 'reboot'], timeout=60)).returncode != 0:
+        if store is not None:
+            om._refresh_restart_progress(store, op_id, now=time.time())
+    asked['maybe'] = True
+    try:
+        p = _run(['systemctl', 'reboot'], timeout=60)
+    except OSError:
+        asked['maybe'] = False      # It never started.
+        raise
+    if p.returncode != 0:
+        asked['maybe'] = False
         raise StepError('reboot', 'systemctl reboot exited ' + str(p.returncode) + ': ' + _tail(_text(p))[-200:])
 
 
 def reboot(step, *, open_=None, store=None, read=None) -> dict:
-    """systemctl reboot. When carrying the sealed /ce_recover guard (`facts.recover_idle_guard is True`),
-    re-verifies live work and Orca idle/stopped census at effect time before recording dispatch and asking
-    systemd. Other callers keep the prior reboot contract. This unit ends with the machine, so the step's
+    """systemctl reboot: save the coordinators, edit the message, repeat the checks of the plan, then reboot at once.
+    Only the sealed /ce_recover guard (`facts.recover_idle_guard is True`) also needs Orca idle or stopped, and
+    accepts no consequence instead of finished work. This unit ends with the machine, so the step's
     result may never be written: reconcile settles the operation by its own dispatch record and the new boot id."""
-    from ce_admin_exec import dispatch
-    facts = step.get('facts') if isinstance(step.get('facts'), dict) else {}
-    if facts.get('recover_idle_guard') is True:
-        import ce_orca_maintenance as om
-        args = step.get('args') or {}
-        if args.get('consequence'):
-            raise StepError('busy', 'Recovery reboot does not accept consequence overrides; nothing was rebooted.',
-                            definite=True)
-        tx = _transaction()
-        if tx.get('status') == 'running':
-            raise StepError('busy', 'A release transaction is running (' + str(tx.get('phase'))
-                            + '); nothing was rebooted.', definite=True)
-        state = _json(_var('machine-update-status.json'))
-        if state.get('phase') not in (None, 'accepted', 'failed', 'refused'):
-            raise StepError('busy', 'Machine maintenance is in phase ' + str(state.get('phase'))
-                            + '; nothing was rebooted.', definite=True)
-        if PACMAN_LOCK.exists():
-            raise StepError('busy', 'A package transaction holds pacman\'s lock; nothing was rebooted.', definite=True)
-        if store is None:
-            store = _reboot_store()
-        cut = []
+    op_id, boot = step.get('op'), (step.get('facts') or {}).get('boot_id')
+    if store is None and isinstance(op_id, str) and op_id:
+        store = _reboot_store()
+    with _saved_for_reboot(op_id, boot) as asked:
         if store is not None:
-            try:
-                ops = store.list(states={'starting', 'running', 'cancel-requested'})
-            except Exception as error:
-                raise StepError('busy', 'OS operation state could not be verified (' + type(error).__name__
-                                + '); nothing was rebooted.', definite=True) from None
-            cut += [o['capability'] + ' ' + o['id'] for o in ops
-                    if o.get('id') != step.get('op') and o.get('capability') != 'dev.reboot']
+            saved = _save_coordinators(store, op_id, boot)
+            with contextlib.suppress(Exception):
+                import ce_orca_maintenance as om
+                om._emit_restart_progress(store, op_id, title='Restarting dev', steps=[saved], kind='reboot')
+        _refuse_busy_reboot(step, store=store, read=read)
+        _dispatch_reboot(store, op_id, asked)
+    return {'verdict': 'reboot requested', 'native': {'requested': True}, 'data': {}}
+
+
+def _refuse_busy_reboot(step, *, store, read) -> None:
+    """What `plan_reboot` refuses, once more after the slow save and the message: work may have started meanwhile."""
+    facts = step.get('facts') if isinstance(step.get('facts'), dict) else {}
+    recovery, accepted = facts.get('recover_idle_guard') is True, (step.get('args') or {}).get('consequence')
+    if recovery and accepted:
+        raise StepError('busy', 'Recovery reboot does not accept consequence overrides; nothing was rebooted.',
+                        definite=True)
+    tx = _transaction()
+    if tx.get('status') == 'running':
+        raise StepError('busy', 'A release transaction is running (' + str(tx.get('phase'))
+                        + '); nothing was rebooted.', definite=True)
+    state = _json(_var('machine-update-status.json'))
+    if state.get('phase') not in (None, 'accepted', 'failed', 'refused'):
+        raise StepError('busy', 'Machine maintenance is in phase ' + str(state.get('phase'))
+                        + '; nothing was rebooted.', definite=True)
+    if PACMAN_LOCK.exists():
+        raise StepError('busy', 'A package transaction holds pacman\'s lock; nothing was rebooted.', definite=True)
+    if store is not None and not accepted:
+        try:
+            ops = store.list(states={'starting', 'running', 'cancel-requested'})
+        except Exception as error:
+            raise StepError('busy', 'OS operation state could not be verified (' + type(error).__name__
+                            + '); nothing was rebooted.', definite=True) from None
+        cut = [o['capability'] + ' ' + o['id'] for o in ops
+               if o.get('id') != step.get('op') and o.get('capability') != 'dev.reboot']
         if cut:
             raise StepError('busy', 'Live work is running (' + ', '.join(cut[:6]) + '); nothing was rebooted.',
                             definite=True)
+    if recovery:
+        import ce_orca_maintenance as om
         try:
             _reboot_orca_idle_check(store=store, reader=read or om.owner_reader())
         except ValueError as error:
             raise StepError('busy', str(error) + ' Recovery reboot requires Orca to be idle or stopped; nothing was rebooted.',
                             definite=True) from None
-    _dispatch_reboot(store, step.get('op'), ['✅ Everything saved'])
-    return {'verdict': 'reboot requested', 'native': {'requested': True}, 'data': {}}
 
 
 def unit_start(step, *, open_=None) -> dict:

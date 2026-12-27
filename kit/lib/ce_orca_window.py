@@ -960,13 +960,14 @@ def capture_diagnostics_scope(diagnostics):
 
 
 def begin(*, operation, effect, kind, authorization, read=None, root=None, clock=time.time, snapshot=None,
-          lead_settings=None, capture_diagnostics=None) -> dict | None:
+          lead_settings=None, capture_diagnostics=None, ends_agents=False) -> dict | None:
     """The intent part, after the owner's authorization and immediately before the stop.
 
     None, and nothing written, when Orca is not running (nothing to end) or the record cannot be written:
     the stop then goes ahead as before (never a false window). When `snapshot` is provided (from an
     exact drain census), binds the window and sealed resume manifest directly to that verified snapshot
-    and fails closed if the running invocation diverged."""
+    and fails closed if the running invocation diverged. `ends_agents` is a stop that no agent outlives,
+    whatever the unit's KillMode: a reboot."""
     if kind not in KINDS or not STEP.fullmatch(str(operation)) or not STEP.fullmatch(str(effect)):
         raise ValueError('Malformed Orca window step.')
     service = _service()
@@ -1014,7 +1015,7 @@ def begin(*, operation, effect, kind, authorization, read=None, root=None, clock
         main_pid = str(service.get('MainPID') or '') or None
         main_start = processes.get(main_pid) if isinstance(processes, dict) and main_pid else None
         agents_survive = False
-        if kill_mode == 'process':
+        if kill_mode == 'process' and not ends_agents:
             try:
                 import ce_orca
                 agents_survive = ce_orca.running_kill_mode() == 'process'
@@ -1318,13 +1319,19 @@ def write_settled_record(handle: dict, fields: dict) -> pathlib.Path:
     return pathlib.Path(handle['path'][:-len('intent.json')] + 'settled.json')
 
 
+def _reboot_only(event) -> bool:
+    """What a reboot recorded before it: no Orca stop that a start could close. Its manifest is judged by itself."""
+    return (not event['bad'] and event['intent'].get('effect') == 'reboot'
+            and event['stopped'] is None and event['after'] is None)
+
+
 def ready_owed():
     """Skip readiness when the existing stop history and recovery manifests are settled."""
     events = _events(ROOT)
     if not events:
         return False
     for event in events:
-        if closed_window_times(event) is None and not _retired_window(event):
+        if closed_window_times(event) is None and not _retired_window(event) and not _reboot_only(event):
             break
     else:
         import ce_orca_resume
