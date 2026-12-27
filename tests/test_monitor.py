@@ -3963,6 +3963,7 @@ class WatchStandstillTests(WatchCase):
             'checkSuites': {'totalCount': 1, 'nodes': [{
                 'status': 'IN_PROGRESS' if running else 'COMPLETED', 'branch': {'name': branch},
                 'id': 'suite-a', 'app': {'id': 'actions'}, 'workflowRun': {'workflow': {'id': 'a'}},
+                'checkRuns': {'totalCount': 1},
                 'conclusion': conclusion, 'updatedAt': self.stamp(self.clock() - age)}]}}}
 
     def test_default_branch_red_is_immediate_even_when_the_job_has_closed(self):
@@ -4034,6 +4035,49 @@ class WatchStandstillTests(WatchCase):
         self.watch(0)
         self.assertFalse(self.notices())
         suites['nodes'][1]['updatedAt'] = self.stamp(T0)
+        self.watch(1)
+        self.assertIn('main is red', self.notices()[0])
+
+    def test_empty_queued_suite_does_not_block_the_hourly_red_reminder(self):
+        self.orca.objectives.clear()
+        self.logs.clear()
+        self.branch_check('FAILURE', age=0)
+        suites = self.default_ref['target']['checkSuites']
+        suites['nodes'].append(dict(suites['nodes'][0], id='empty', app={'id': 'integration'},
+                                    workflowRun=None, status='QUEUED', conclusion=None, checkRuns={'totalCount': 0}))
+        suites['totalCount'] = 2
+        self.watch(0)
+        self.watch(3599)
+        self.assertEqual(len(self.notices()), 1)
+        self.watch(1)
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('main is red', self.notices()[1])
+
+    def test_queued_suite_with_a_check_run_holds_back_the_reminder(self):
+        self.orca.objectives.clear()
+        self.logs.clear()
+        self.branch_check('FAILURE', age=0)
+        suites = self.default_ref['target']['checkSuites']
+        pending = dict(suites['nodes'][0], id='pending', status='QUEUED', conclusion=None, checkRuns={'totalCount': 1})
+        suites['nodes'].append(pending)
+        suites['totalCount'] = 2
+        self.watch(0)
+        self.watch(3600)
+        pending['status'] = 'IN_PROGRESS'
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_empty_completed_suite_cannot_create_or_clear_a_failure(self):
+        self.branch_check('FAILURE')
+        suites = self.default_ref['target']['checkSuites']
+        failed = suites['nodes'][0]
+        failed['checkRuns']['totalCount'] = 0
+        self.watch(0)
+        self.assertFalse(self.notices())
+        suites['nodes'].append(dict(failed, id='empty-green', conclusion='SUCCESS', updatedAt=self.stamp(T0)))
+        suites['totalCount'] = 2
+        failed['checkRuns'] = {'totalCount': 1}
         self.watch(1)
         self.assertIn('main is red', self.notices()[0])
 

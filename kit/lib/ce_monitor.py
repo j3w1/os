@@ -1104,7 +1104,7 @@ def _open_work(native, repo):
       repository(owner:$owner,name:$name) { defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
         checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
-          workflowRun { workflow { id } } app { id } } }
+          workflowRun { workflow { id } } app { id } checkRuns(first:1) { totalCount } } }
       } } } }
       search(query:$q,type:ISSUE,first:100,after:$endCursor) {
         issueCount pageInfo { hasNextPage endCursor } nodes { __typename
@@ -6303,7 +6303,8 @@ class Monitor:
                 if len(suites['nodes']) != suites['totalCount']:
                     errors.add('GitHub default branch')
                 else:
-                    runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name]
+                    runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name
+                            and r['checkRuns']['totalCount'] > 0]
                     finished = [r for r in runs if r['status'] == 'COMPLETED']
                     latest = {}
                     for suite in sorted(finished, key=_ci_updated_at):
