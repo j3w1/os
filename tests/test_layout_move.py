@@ -155,6 +155,20 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(self.move.managed_name('/home/example/.local/share/ce-dev-analysts'),
                          '/home/example/.local/share/ce-dev-analysts')
 
+    def test_managed_name_maps_only_known_os_paths_and_leaves_foreign_names_untouched(self):
+        for foreign in ('/etc/ce-edge/door.d/app.json', '/etc/ce-neighbour/settings.toml',
+                        '/etc/systemd/system/ce-foreign.service', '/var/lib/ce-devbox/state'):
+            self.assertEqual(self.move.managed_name(foreign), foreign)
+        for old, new in (
+            ('/etc/ce-dev/browser.json', '/etc/om/browser.json'),
+            ('/etc/systemd/system/ce-hermes-broker@.service', '/etc/systemd/system/om-hermes-broker@.service'),
+            ('/etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
+             '/etc/systemd/system/om-browser.service.d/om-download-cap.conf'),
+            ('/etc/sudoers.d/20-ce-owner', '/etc/sudoers.d/20-om-owner'),
+            ('/etc/systemd/system/ce-om-projection.service', '/etc/systemd/system/om-projection.service'),
+        ):
+            self.assertEqual(self.move.managed_name(old), new)
+
     def test_rename_replay_requires_the_original_inode(self):
         a, b = self.root / 'a', self.root / 'b'
         a.mkdir()

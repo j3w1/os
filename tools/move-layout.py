@@ -329,8 +329,15 @@ def preflight(proof):
     return state
 
 
+OWN_MANAGED = (
+    'access', 'admin', 'agent', 'browser', 'disk', 'download', 'editor', 'gov', 'govf', 'govr', 'govx',
+    'hermes', 'home', 'mariadb', 'monitor', 'operator', 'orca', 'owner', 'pm', 'postgresql',
+    'preview', 'project', 'root', 'secrets', 'telegram', 'theme', 'workloads', 'workspace',
+)
+
+
 def managed_name(text):
-    # Apply only to known paths, not to arbitrary values or record format names.
+    # Apply only to known OS paths, never to unrelated foreign paths or record format names.
     if 'ce-dev-analysts' in text:
         return text
     text = text.replace('/ce-dev-stage-d', '/om-hold').replace('/_ce-dev', '/_omctl')
@@ -338,7 +345,7 @@ def managed_name(text):
     text = text.replace('/bash_completion.d/ce-dev', '/bash_completion.d/omctl')
     text = re.sub(r'(?<=[/.-])ce-(?:dev-|om-)', 'om-', text)
     text = re.sub(r'(?<=[/.-])ce-dev(?=[/.]|$)', 'om', text)
-    return re.sub(r'(?<=[/.-])ce-(?!edge\b|china\b)', 'om-', text)
+    return re.sub(r'(?<=[/.-])ce-(?=(?:' + '|'.join(OWN_MANAGED) + r')(?:[/.@_-]|$))', 'om-', text)
 
 
 def plan_files(state, check):
