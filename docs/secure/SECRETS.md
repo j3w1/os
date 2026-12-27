@@ -1285,7 +1285,8 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   the private repository configured in `state_repo`, branch `ce-password-manager` (no history), as
   `ce-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
   key, its pinned host key and the shared LFS cap. It counts only after a fresh clone reads it back; then
-  `backup.json` records the repository, branch, store id and generation. A backup skips publication only
+  the backup takes the broker's write lock again and updates `backup.json` only if the live store still
+  matches the snapshot. A live restore holds the same lock until it updates the receipt. A backup skips publication only
   when the current branch still contains the payload and matching record for this exact snapshot
   and recipient. A restore can reuse a generation number. To distinguish snapshots, the private
   local commit record keeps a digest of the entire store. That digest stays out of Git, status,
@@ -1299,7 +1300,8 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
 - **The count.** `secrets tree password-manager` prints the changes not backed up yet, and the JSON of `pm.tree` and `pm.status`
   carries `backup` (`generation`, `backed_up_generation`, `pending_changes` and, when needed, `backup_warning`).
   After a file restore with no verified publication here, `backed_up_generation` is null. The count starts
-  at the restored generation and the warning explains why. A receipt without a repository or branch gives
+  at the restored generation. The Passwords page shows the count, including zero, alongside the warning
+  until a backup is verified at this destination. A receipt without a repository or branch gives
   a warning and no count. Reading status leaves it untouched. The next successful backup replaces it.
 
 **Restore** works like OM Browser's ([BROWSER.md](../site/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
