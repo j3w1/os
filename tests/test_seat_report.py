@@ -755,7 +755,7 @@ class SeatReportTests(unittest.TestCase):
         worker['resource']['endpointIncarnation'] = 'old:inc-1'
         self.assertFalse(check()['ok'])
 
-    def test_card_distinguishes_idle_analyst_from_another_live_lab_workspace(self):
+    def _card_lab_pair(self):
         first, second = '12121212-1111-4111-8111-111111111111', '12121212-1111-4111-8111-222222222222'
         live = self._write_analyst_with_verified_claude_launch(
             ws_inst=first, repo='os', task='seat-plan', handle='term_live',
@@ -768,6 +768,10 @@ class SeatReportTests(unittest.TestCase):
                                  'run_analyst002': _run_reply('run_analyst002', None)})
         shell = _term('term_shell', 'inc-shell', ANALYST_ROOT, agent=None, worktree_id=idle['workspace_id'],
                       worktree_instance_id=second)
+        return tr, tab, shell, second
+
+    def test_card_distinguishes_idle_analyst_from_another_live_lab_workspace(self):
+        tr, tab, shell, second = self._card_lab_pair()
         for tabs in ([tab], [tab, shell]):
             tr.terminals = tabs
             result = self._card_check(tr)
@@ -776,6 +780,30 @@ class SeatReportTests(unittest.TestCase):
         for change in (dict(worktreeId=None), dict(worktreeInstanceId=second), dict(incarnationId='other')):
             with self.subTest(change=change):
                 self.assertFalse(self._card_check(tr, snapshot=[dict(tab, **change), shell])['ok'])
+
+    def test_card_keeps_idle_analyst_notice_with_a_helper_in_another_workspace(self):
+        tr, tab, shell, second = self._card_lab_pair()
+        scout = _term('term_scout', 'inc-scout', ANALYST_ROOT, worktree_id=tab['worktreeId'],
+                      worktree_instance_id=tab['worktreeInstanceId'], pty_id='pty-scout')
+        for peer in ([], [shell]):
+            with self.subTest(shell=bool(peer)):
+                tr.terminals = [tab, scout, *peer]
+                result = self._card_check(tr)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual([s['seat'] for s in result['inactive']], [f'analyst:{second}'])
+                for change in (dict(incarnationId='new'), dict(worktreeInstanceId=second), dict(worktreeId=None)):
+                    self.assertFalse(self._card_check(tr, snapshot=[tab, dict(scout, **change), *peer])['ok'])
+
+    def test_card_refuses_an_agent_appearing_in_an_empty_analyst_workspace(self):
+        tr, tab, shell, second = self._card_lab_pair()
+        fresh = _term('term_new', 'inc-new', ANALYST_ROOT, worktree_id=shell['worktreeId'],
+                      worktree_instance_id=second)
+        self.assertTrue(self._card_check(tr)['ok'])
+        for handle in ('term_new', 'term_idle'):
+            with self.subTest(handle=handle):
+                result = self._card_check(tr, snapshot=[tab, dict(fresh, handle=handle)])
+                self.assertFalse(result['ok'], result)
+                self.assertEqual([s['seat'] for s in result['unstartable']], [f'analyst:{second}'])
 
     def test_roles_report_skips_exited_processless_restored_rows(self):
         run = 'run_lead1146'
