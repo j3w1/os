@@ -3261,11 +3261,11 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         roles = text('docs/agents/ROLES.md')
         strategy = text('docs/agents/MODEL-STRATEGY.md')
         self.assertIn('<a id="second-opinion"></a>', roles)
-        self.assertIn('may ask for one extra Challenger check per plan or incident, only when stuck after two attempts '
-                      'or about to recommend something costly or hard to undo. Hand over the evidence, not only your '
-                      'conclusion. The Director or a lead starts it with `pod dispatch --profile challenger`; an '
-                      'Analyst runs `plan-review` again', roles)
-        self.assertIn('once at plan ready, plus at most one [second opinion](ROLES.md#second-opinion)', strategy)
+        self.assertIn('The Director, a lead or an Analyst starts one only when it is needed and one of these is true: '
+                      'j3w1 asked for it; the seat is stuck after two attempts; it is about to recommend something '
+                      'costly or hard to undo.', roles)
+        self.assertIn('No required review or check for money, data, security or delivery falls away through this rule.', roles)
+        self.assertIn('The [helper rule](ROLES.md#second-opinion) says when a Challenger runs.', strategy)
         self.assertIn("Judge another agent's objection by its evidence", roles)
         self.assertIn('required reviews, confirmation cards and safety limits still bind', roles)
         self.assertIn('the seat returns to 5.6 at its next idle turn. OS never saves the fallback as its route.', strategy)
