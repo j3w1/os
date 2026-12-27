@@ -145,6 +145,8 @@ class OrcaRuns:
             return self.reply(run=dict(run) if run else None)
         if command == ('orchestration', 'run-use') and write:
             return self.reply(run=dict(self.use(value('--id'), value('--from'))))
+        if command == ('orchestration', 'send') and write:
+            return self.reply(message={'id': 'msg_1'})
         raise AssertionError(f'Unexpected Orca command: {words}')
 
     def uses(self):
