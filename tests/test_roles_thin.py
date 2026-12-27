@@ -5256,6 +5256,63 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertEqual(native.mutations(), [('terminal', 'close')])
                 self.assertIsNotNone(self.records.get('director')['pending'])
 
+    def ended_tab(self):
+        native = self.closing_native()
+        native.old.update(connected=False, writable=False, exitCause={'kind': 'exited'})
+        return native
+
+    def test_bring_back_resumes_after_exit_with_the_old_tab_still_listed(self):
+        native = self.ended_tab()
+        result = self.run_action('bring-back', native)
+        self.assertTrue(result['ok'], result)
+        saved = self.records.get('director')
+        self.assertEqual((saved['terminal'], saved['run'], saved['run_generation'], saved['provider_session']),
+                         (native.new['handle'], self.record['run'], 4, self.SESSION))
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_bring_back_accepts_exit_seen_only_in_terminal_show(self):
+        native = self.closing_native(live=False)
+        native.closed[self.record['terminal']] = 'exited'
+        native.run.update(coordinator_handle=None, consumer_generation=9)
+        with patch.object(rt, '_retained_session_file', return_value=True):
+            result = self.run_action('bring-back', native)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['record']['run_generation'], 10)
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_bring_back_refuses_exit_with_a_live_provider(self):
+        native = self.ended_tab()
+        self.add_proc(305, 1, exe=self.claude, cmdline=['claude', '--resume', self.SESSION],
+                      environ=self.pane_env(), tty=0, cwd=self.root)
+        self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_bring_back_refuses_exit_with_unreadable_process_evidence(self):
+        native = self.ended_tab()
+        process = self.add_proc(306, 1, exe=self.claude, cmdline=['claude'], environ=[], tty=0, cwd=self.root)
+        (process / 'environ').unlink()
+        self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
+    def test_bring_back_refuses_exit_with_another_run_holder(self):
+        native = self.ended_tab()
+        native.run.update(coordinator_handle='term_other')
+        result = self.run_action('bring-back', native)
+        self.assert_kept(native, self.record, result)
+        self.assertEqual(result['code'], 'run_holder_unverified')
+
+    def test_bring_back_rechecks_exit_before_taking_the_run(self):
+        native = self.ended_tab()
+
+        def create(_words):
+            native.panes[native.new['handle']] = native.new
+            native.old.pop('exitCause')
+            return native.reply(terminal=native.new)
+
+        native.overrides['terminal', 'create'] = create
+        result = self.run_action('bring-back', native)
+        self.assertFalse(result['ok'], result)
+        self.assertEqual(native.mutations(), [('terminal', 'create')])
+        self.assertEqual(native.run['coordinator_handle'], self.record['terminal'])
+
     def test_1287_switch_after_a_normal_exit_accepts_a_free_run_at_a_later_generation(self):
         for cause in ('operator_close', 'exited'):
             with self.subTest(cause):
