@@ -59,6 +59,23 @@ if not LIVE:
     _PREVIEW_REG = tempfile.TemporaryDirectory(prefix='ce-preview-local-')
     atexit.register(_PREVIEW_REG.cleanup)
     c.LOCAL_REG = pathlib.Path(_PREVIEW_REG.name)
+    _EDGE_PREVIEW_LOCK_DIR = tempfile.TemporaryDirectory(prefix='ce-preview-edge-lock-')
+    atexit.register(_EDGE_PREVIEW_LOCK_DIR.cleanup)
+    EDGE_PREVIEW_LOCK = pathlib.Path(_EDGE_PREVIEW_LOCK_DIR.name) / 'ce-preview-edge.lock'
+    EDGE_PREVIEW_LOCK_UIDS = (0, os.geteuid())
+
+
+def restore_edge_preview_lock(core_mod=c) -> None:
+    """Point `core_mod` at the isolated test gateway preview lock (used after importlib.reload)."""
+    if LIVE:
+        return
+    core_mod.EDGE_PREVIEW_LOCK = EDGE_PREVIEW_LOCK
+    core_mod._EDGE_PREVIEW_LOCK_UIDS = EDGE_PREVIEW_LOCK_UIDS
+    core_mod.ensure_edge_preview_lock()
+
+
+if not LIVE:
+    restore_edge_preview_lock(c)
 
 import urllib.parse, urllib.request      # noqa: E402
 _REAL_URLOPEN = urllib.request.urlopen

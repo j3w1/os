@@ -442,6 +442,7 @@ class CoreIntegrationTests(unittest.TestCase):
         with patch.object(s, 'SETTINGS_PATH', absent):
             importlib.reload(ce_core)
         ce_core.LOCAL_REG = orig_local_reg
+        support.restore_edge_preview_lock(ce_core)
 
     def test_load_core_enforces_account_checks_and_allows_confined_services(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -581,6 +582,7 @@ class CoreIntegrationTests(unittest.TestCase):
 
                 with patch.object(s, 'load_core', return_value=loaded_two):
                     importlib.reload(ce_core)
+                support.restore_edge_preview_lock(ce_core)
                 self.assertEqual(ce_core.OWNER, 'sam')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
                 self.assertEqual(ce_core.DEV_HOST, 'anvil')
@@ -618,7 +620,8 @@ class CoreIntegrationTests(unittest.TestCase):
                         return {'operation': 'route.preview.close', 'undo': 'route.undo', 'before': old_row, 'after': None}
                     if op == 'route.preview.close' and not check:
                         closed = True
-                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}
+                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'gateway'],
+                                'undo': 'route.undo', 'after': None}
                     raise AssertionError(f'unexpected gateway op {op}')
 
                 self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))

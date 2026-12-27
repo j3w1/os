@@ -992,6 +992,12 @@ the owner's UI, read passwords for display, change Defaults or open certificate 
 
 ## Release verification
 
+For changes matching `INSTALLER_FILE_PATTERNS` in `tools/build-release.py`, PR checks build
+the proposed merge as a disposable archive and require a recovery install in an Arch Linux
+container. An unreadable diff also triggers the trial. The job has read-only access and
+publishes nothing. Before each PR or Cut trial, the hosted runner disables swap and shows
+that `/proc/swaps` contains only its header. The container shares that table with the runner.
+
 Run **Cut release** on `main` after its full checks pass. Publication stops if the newest green
 commit differs from the commit on which Cut started. A dry run can still try that green commit.
 Cut builds one versioned archive, runs the required container trials, and publishes a pre-release
