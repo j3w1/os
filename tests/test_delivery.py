@@ -591,7 +591,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         self.assertIsNone(prev_row['never_started'])
         self.assertIn('not measured', prev_row['summary'])
 
-        # 2. Only start-ready store present (Watch missing) -> Watch metrics stay None (unknown), NOT 0!
+        # 2. Only start-ready store present: the measured total survives with partial coverage.
         sr_only = admission.record_weekly_pass(None, now=start_prev + 300, never_started_reason='host_memory_low')
         view_sr = admission.build_weekly_view(
             watch_counters=None, start_ready_counters=sr_only, now=eval_now, num_weeks=2,
@@ -599,10 +599,6 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         prev_sr = {r['week']: r for r in view_sr['weeks']}[w_prev]
         self.assertNotEqual(prev_sr['coverage'], 'complete')
         self.assertEqual(prev_sr['never_started'], 1)
-        self.assertIsNone(prev_sr['empty_episodes'])
-        self.assertIsNone(prev_sr['empty_seconds'])
-        self.assertIsNone(prev_sr['idle_episodes'])
-        self.assertIsNone(prev_sr['unready_episodes'])
 
         # 3. Both sources start on Monday, but Watch ceases on Wednesday (before week end) -> NOT complete!
         def make_full_doc(first_at, last_at, *, gaps=0):
@@ -615,8 +611,6 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
                         'first_pass_at': first_at, 'last_pass_at': last_at,
                         'passes': 2000, 'gaps': gaps,
                         'never_started': {'total': 0, 'by_reason': {}},
-                        'empty_episodes': {'count': 0, 'seconds': 0.0, 'by_reason': {}},
-                        'idle_episodes': 0, 'unready_episodes': 0,
                     },
                 },
             }
@@ -641,8 +635,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         )
         comp_row = {r['week']: r for r in view_complete['weeks']}[w_prev]
         self.assertEqual(comp_row['coverage'], 'complete')
-        self.assertEqual((comp_row['never_started'], comp_row['empty_episodes'], comp_row['idle_episodes'], comp_row['unready_episodes']),
-                         (0, 0, 0, 0))
+        self.assertEqual(comp_row['never_started'], 0)
 
     def test_adv_2_record_weekly_pass_reserves_other_bucket_within_validator_cap(self):
         now = 1_796_788_800.0
@@ -652,16 +645,11 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
                 doc,
                 now=now + idx * 10,
                 never_started_reason=f'reason_{idx}',
-                empty_episode_seconds=10.0,
-                empty_reason=f'empty_reason_{idx}',
             )
         wk = admission.china_iso_week(now)
         ns_reasons = doc['weeks'][wk]['never_started']['by_reason']
-        ee_reasons = doc['weeks'][wk]['empty_episodes']['by_reason']
         self.assertLessEqual(len(ns_reasons), admission.WEEKLY_REASON_LIMIT)
-        self.assertLessEqual(len(ee_reasons), admission.WEEKLY_REASON_LIMIT)
         self.assertIn('other', ns_reasons)
-        self.assertIn('other', ee_reasons)
         self.assertEqual(sum(ns_reasons.values()), admission.WEEKLY_REASON_LIMIT + 8)
         self.assertIsNotNone(admission.validate_weekly_counters(doc))
 
@@ -677,10 +665,10 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
             sr_doc = admission.record_weekly_pass(sr_doc, now=t)
             t += 1800
 
-        # Watch passes ONLY at week start and week end, with an idle episode update (count_pass=False)
+        # Watch passes ONLY at week start and week end, with a non-pass update (count_pass=False)
         # just before the final pass -> MUST detect the multi-day outage, NEVER report complete!
         w_doc = admission.record_weekly_pass(None, now=start_prev + 60, count_pass=True)
-        w_doc = admission.record_weekly_pass(w_doc, now=end_prev - 120, idle_new=1, count_pass=False)
+        w_doc = admission.record_weekly_pass(w_doc, now=end_prev - 120, count_pass=False)
         w_doc = admission.record_weekly_pass(w_doc, now=end_prev - 60, count_pass=True)
         self.assertGreaterEqual(w_doc['weeks'][w_prev]['gaps'], 1)
         view = admission.build_weekly_view(
@@ -692,7 +680,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         self.assertIn('not measured', row['summary'])
 
         # A count_pass=False event at week start must NOT hide missing passes until mid-week.
-        w_late = admission.record_weekly_pass(None, now=start_prev + 60, idle_new=1, count_pass=False)
+        w_late = admission.record_weekly_pass(None, now=start_prev + 60, count_pass=False)
         t = start_prev + 3 * 86400
         while t <= end_prev - 60:
             w_late = admission.record_weekly_pass(w_late, now=t, count_pass=True)
@@ -708,7 +696,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         while t <= start_prev + 3 * 86400:
             w_early = admission.record_weekly_pass(w_early, now=t, count_pass=True)
             t += 1800
-        w_early = admission.record_weekly_pass(w_early, now=end_prev - 60, unready_new=1, count_pass=False)
+        w_early = admission.record_weekly_pass(w_early, now=end_prev - 60, count_pass=False)
         view_early = admission.build_weekly_view(
             start_ready_counters=sr_doc, watch_counters=w_early, now=eval_now, num_weeks=2,
         )
@@ -718,9 +706,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         now = 1_796_788_800.0
         wk = admission.china_iso_week(now)
         legacy_ns = {f'reason_{i:02d}': i + 1 for i in range(admission.WEEKLY_REASON_LIMIT)}
-        legacy_ee = {f'empty_{i:02d}': float(i + 1) * 10.0 for i in range(admission.WEEKLY_REASON_LIMIT)}
         orig_ns_sum = sum(legacy_ns.values())
-        orig_ee_sum = sum(legacy_ee.values())
         legacy_doc = {
             'schema': admission.WEEKLY_SCHEMA,
             'measured_since': now - 3600,
@@ -731,10 +717,6 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
                     'passes': 50,
                     'gaps': 0,
                     'never_started': {'total': orig_ns_sum, 'by_reason': legacy_ns},
-                    'empty_episodes': {'count': admission.WEEKLY_REASON_LIMIT, 'seconds': orig_ee_sum,
-                                       'by_reason': legacy_ee},
-                    'idle_episodes': 2,
-                    'unready_episodes': 3,
                 },
             },
         }
@@ -743,7 +725,6 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         # Adding a 33rd distinct reason MUST fold an existing key into 'other', pass validation, and preserve sums!
         upgraded = admission.record_weekly_pass(
             legacy_doc, now=now, never_started_reason='reason_32',
-            empty_episode_seconds=15.5, empty_reason='empty_32',
         )
         self.assertIsNotNone(admission.validate_weekly_counters(upgraded))
         b1 = upgraded['weeks'][wk]
@@ -751,24 +732,17 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         self.assertIn('other', b1['never_started']['by_reason'])
         self.assertEqual(b1['never_started']['total'], orig_ns_sum + 1)
         self.assertEqual(sum(b1['never_started']['by_reason'].values()), orig_ns_sum + 1)
-        self.assertLessEqual(len(b1['empty_episodes']['by_reason']), admission.WEEKLY_REASON_LIMIT)
-        self.assertIn('other', b1['empty_episodes']['by_reason'])
-        self.assertEqual(round(sum(b1['empty_episodes']['by_reason'].values()), 3), round(orig_ee_sum + 15.5, 3))
         self.assertEqual(b1['passes'], 51)
 
         # Next pass MUST survive validation without resetting totals!
         next_doc = admission.record_weekly_pass(
             upgraded, now=now + 60, never_started_reason='reason_33',
-            empty_episode_seconds=4.5, empty_reason='empty_33',
         )
         self.assertIsNotNone(admission.validate_weekly_counters(next_doc))
         b2 = next_doc['weeks'][wk]
         self.assertEqual(b2['passes'], 52)
         self.assertEqual(b2['never_started']['total'], orig_ns_sum + 2)
         self.assertEqual(sum(b2['never_started']['by_reason'].values()), orig_ns_sum + 2)
-        self.assertEqual(round(sum(b2['empty_episodes']['by_reason'].values()), 3), round(orig_ee_sum + 20.0, 3))
-        self.assertEqual(b2['idle_episodes'], 2)
-        self.assertEqual(b2['unready_episodes'], 3)
 
     def test_a9_8_legacy_weekly_bucket_migration_retains_totals_and_never_reports_complete(self):
         import copy
@@ -807,7 +781,8 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         self.assertTrue(mb.get('legacy_unverified'))
         self.assertIsNone(mb['first_pass_at'])
         self.assertIsNone(mb['last_pass_at'])
-        self.assertEqual((mb['passes'], mb['idle_episodes'], mb['unready_episodes']), (1, 3, 4))
+        self.assertEqual(mb['passes'], 1)
+        self.assertFalse({'empty_episodes', 'idle_episodes', 'unready_episodes'} & mb.keys())
 
         # View MUST retain all totals while refusing 'complete' coverage!
         view1 = admission.build_weekly_view(
@@ -818,13 +793,9 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         self.assertNotEqual(row1['coverage'], 'complete')
         self.assertIn('not measured', row1['summary'])
         self.assertEqual(row1['never_started'], 2)
-        self.assertEqual(row1['empty_episodes'], 1)
-        self.assertEqual(row1['empty_seconds'], 600.0)
-        self.assertEqual(row1['idle_episodes'], 3)
-        self.assertEqual(row1['unready_episodes'], 4)
 
         # Persisting a subsequent non-pass or pass update into the migrated legacy bucket MUST stay unverified!
-        updated = admission.record_weekly_pass(legacy_watch, now=end_prev - 30, idle_new=1, count_pass=False)
+        updated = admission.record_weekly_pass(legacy_watch, now=end_prev - 30, count_pass=False)
         updated = admission.record_weekly_pass(updated, now=end_prev - 10, count_pass=True)
         self.assertIsNotNone(admission.validate_weekly_counters(updated))
         self.assertTrue(updated['weeks'][w_prev].get('legacy_unverified'))
@@ -834,8 +805,6 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         row2 = {r['week']: r for r in view2['weeks']}[w_prev]
         self.assertNotEqual(row2['coverage'], 'complete')
         self.assertIn('not measured', row2['summary'])
-        self.assertEqual(row2['idle_episodes'], 4)
-        self.assertEqual(row2['unready_episodes'], 4)
 
         # Legacy bucket with recorded gaps stays 'gap' and retains totals.
         legacy_gap = copy.deepcopy(legacy_watch)
@@ -845,7 +814,7 @@ class BatchA5DeliveryAdmissionRegressionTests(unittest.TestCase):
         )
         row_gap = {r['week']: r for r in view_gap['weeks']}[w_prev]
         self.assertEqual(row_gap['coverage'], 'gap')
-        self.assertEqual(row_gap['idle_episodes'], 3)
+        self.assertEqual(row_gap['never_started'], 2)
 
 
 if __name__ == '__main__':

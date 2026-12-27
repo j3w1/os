@@ -927,6 +927,7 @@ class AdmissionAttempt:
     defer_weekly: bool = False
     weekly_recorded: bool = False
     weekly_error: str | None = None
+    weekly_error_at: float | None = None
     response: dict[str, Any] | None = None
 
 
@@ -1161,10 +1162,23 @@ def _classify_refusal_non_start(code: str | None) -> str:
 
 
 @contextlib.contextmanager
-def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_only=False):
+def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_only=False, attempt_box=None):
     """Serialize decisions and journal their outcomes under the existing reservation lock."""
     attempt = AdmissionAttempt(candidate)
-    with _start_ready_lock(env) as dir_fd:
+    with contextlib.ExitStack() as stack:
+        if attempt_box is not None:
+            attempt_box.append(attempt)
+        try:
+            dir_fd = stack.enter_context(_start_ready_lock(env))
+        except (StartReadyRefused, OSError) as error:
+            # No owner observation can be written without the lock. Date the refusal
+            # here, even if the monitor started its sweep in a different week.
+            if source == 'watch_start':
+                attempt.weekly_error = getattr(error, 'code', type(error).__name__)
+                attempt.weekly_error_at = env.current_time()
+            if source == 'watch_start' and isinstance(error, OSError):
+                raise StartReadyRefused('start_ready_state_unreadable', 'Cannot lock start-ready state.') from error
+            raise
         refusal = None
         try:
             if not record_only and source in ('watch_start', 'watch_restart'):
@@ -1203,9 +1217,11 @@ def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_o
                     attempt.weekly_recorded = True
                 except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
                     attempt.weekly_error = type(exc).__name__
+                    attempt.weekly_error_at = now
                     if isinstance(attempt.response, dict):
                         attempt.response['weekly_recorded'] = False
                         attempt.response['weekly_error'] = attempt.weekly_error
+                        attempt.response['weekly_error_at'] = attempt.weekly_error_at
 
 
 def _valid_local_host_scope(scope: Any) -> bool:
@@ -2358,121 +2374,6 @@ def select_ready_issues(*, env: StartReadyEnv | None = None) -> dict[str, Any]:
     return selection
 
 
-def _unready_issues_with_completeness(env):
-    from ce_orca_names import issue_display_name
-
-    rows = _list_open_github_issues(env)
-    _, open_by_issue = _list_open_pod_objectives_and_issues(env)
-    relevant = [
-        row for row in rows
-        if row['number'] not in open_by_issue
-        and READY_LABEL not in row['labels']
-        and not hold_or_wait_labels(row['labels'])
-        and 'parked' not in row['labels']
-        and not row['title'].lstrip().upper().startswith('SEAL:')
-    ]
-    candidates = [
-        row for row in relevant
-        if isinstance(row.get('blockedBy'), dict) and row.get('blocker') is None
-    ]
-    incomplete_candidates = [
-        row for row in relevant
-        if not isinstance(row.get('blockedBy'), dict) or row.get('blocker') in _UNRESOLVED_BLOCKER_CODES
-    ]
-    inspect_nums = {row['number'] for row in candidates} | {row['number'] for row in incomplete_candidates}
-    seated = _seated_issue_reasons(env, inspect_nums, local_run_records=True) if inspect_nums else {}
-    incomplete = any(row['number'] not in seated for row in incomplete_candidates)
-    items = [
-        {'number': row['number'], 'title': issue_display_name(row['number'], row['title'])}
-        for row in candidates if row['number'] not in seated
-    ]
-    return items, incomplete
-
-
-def observe_ready_issue_numbers(
-    *,
-    env: StartReadyEnv | None = None,
-    pod_command: Callable[..., list[str]] | None = None,
-    timeout: float | None = None,
-    unready_only: bool = False,
-) -> dict[str, Any]:
-    """Run read-only ready selection as the repository owner and return minimal JSON-safe issue numbers or refusal code.
-
-    Intended for Watch's confined owner observation unit: preserves `ce_hermes_broker.pod_command`,
-    the owner environment (`POD_STATE_HOME` / `XDG_STATE_HOME`), and a single bounded deadline across
-    GitHub, Pod, and Pod objective-log reads. Refuses to run as root.
-    """
-    deadline: float | None = None
-    if timeout is not None:
-        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0.001:
-            return {'ok': False, 'code': 'watch_read_budget_exhausted'}
-        deadline = time.monotonic() + float(timeout)
-
-    try:
-        if env is None:
-            if pod_command is None:
-                import ce_hermes_broker as hb
-                pod_cmd = hb.pod_command
-            else:
-                pod_cmd = pod_command
-
-            def run_cmd(args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
-                effective_timeout = float(timeout)
-                if deadline is not None:
-                    remaining = deadline - time.monotonic()
-                    if remaining < 0.001:
-                        return 124, '', 'watch_read_budget_exhausted'
-                    effective_timeout = min(effective_timeout, remaining)
-                if args[:3] in (['gh', 'issue', 'list'], ['gh', 'issue', 'view']):
-                    cmd = list(args)
-                elif args == ['pod', 'status', '--all', '--json']:
-                    cmd = list(pod_cmd('status', '--all', '--json'))
-                elif args[:3] in (['orca', 'worktree', 'ps'], ['orca', 'orchestration', 'run-list']):
-                    from ce_admin_fam_pod import ORCA
-                    cmd = [ORCA, *args[1:]]
-                else:
-                    return 126, '', 'unexpected_watch_ready_command'
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        timeout=effective_timeout,
-                        check=False,
-                    )
-                    return proc.returncode, proc.stdout, proc.stderr
-                except subprocess.TimeoutExpired:
-                    return 124, '', 'timeout'
-                except OSError as exc:
-                    return 127, '', f'{type(exc).__name__}: {exc}'
-
-            env = StartReadyEnv(
-                project=DEFAULT_PROJECT,
-                repo_slug=f'{c.OWNER}/{DEFAULT_PROJECT}',
-                run_cmd=run_cmd,
-            )
-
-        if env.effective_uid() == 0:
-            raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
-        if unready_only:
-            unready_items, incomplete = _unready_issues_with_completeness(env)
-            result = {'ok': True, 'unready': unready_items, **({'incomplete': True} if incomplete else {})}
-        else:
-            selection = select_ready_issues(env=env)
-            result = {'ok': True, 'issues': sorted(item['number'] for item in selection['eligible'])}
-        if deadline is not None and time.monotonic() >= deadline:
-            return {'ok': False, 'code': 'watch_read_budget_exhausted'}
-        return result
-    except StartReadyRefused as exc:
-        if exc.detail.get('stderr') == 'watch_read_budget_exhausted':
-            return {'ok': False, 'code': 'watch_read_budget_exhausted'}
-        return {'ok': False, 'code': exc.code}
-    except Exception:
-        return {'ok': False, 'code': 'read_failed'}
-
-
 def _read_working_counts(env, pod_rows, open_by_issue):
     """Count the working coordinators read-only, for the dry run."""
     from ce_resume_stopped import read_watch_restart_records_readonly
@@ -2656,72 +2557,6 @@ def _watch_restart_offer(env: StartReadyEnv, state_dir_fd: int, live_terminals: 
         return candidate
     except ResumeStoppedRefused as exc:
         raise StartReadyRefused(exc.code, exc.message, exc.detail) from None
-
-
-def evaluate_watch_queue_state(lead_run: str, *, env: StartReadyEnv | None = None,
-                               external_handoff_hops=None) -> dict[str, Any]:
-    """Read-only post-restart evaluation proving whether Watch's queue is `empty`, `held`, `restart`, or `unavailable`."""
-    from ce_resume_stopped import _read_watch_restart_records
-
-    env = env if env is not None else StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
-    attempt_box: list[AdmissionAttempt] = []
-    try:
-        if env.effective_uid() == 0:
-            raise StartReadyRefused('root_forbidden', 'Watch queue evaluation runs as j3w1, never as root.')
-        if not isinstance(lead_run, str) or not pod_reads.RUN.fullmatch(lead_run):
-            raise StartReadyRefused('lead_run_unknown', 'Lead Run ID could not be verified.')
-        open_issues = _list_open_github_issues(env)
-        pod_rows, open_by_issue = _list_open_pod_objectives_and_issues(env)
-        with _start_ready_lock(env) as state_dir_fd:
-            records = _read_state_records(state_dir_fd, env=env)
-            restart_records_map = _read_watch_restart_records(state_dir_fd, env=env)
-            repo_key = pod_reads.key(env.repo_slug)
-            has_repo_objectives = any(
-                row.problem is None and (row.repository == env.repo_slug or pod_reads.key(row.repository) == repo_key)
-                for row in pod_rows
-            )
-            has_unknown_restarts = any(r['state'] == 'unknown' for r in restart_records_map.values())
-            need_terminals = (
-                any(r['state'] in ('launched', 'unknown') for r in records)
-                or has_repo_objectives or has_unknown_restarts
-            )
-            live_terminals = _list_live_local_terminals(env) if need_terminals else {}
-            active_records = [
-                rec for rec in records
-                if _record_is_live(rec, live_terminals=live_terminals, open_by_issue=open_by_issue)
-            ]
-            counts = _watch_working_counts(
-                env, active_records, pod_rows, open_by_issue,
-                live_terminals if need_terminals else None, restart_records_map.values(),
-            )
-            issue_row, _, eligible_numbers, unresolved, held_prepared = _watch_start_offer_detail(
-                open_issues, open_by_issue, active_records, live_terminals, env, lead_run,
-            )
-            eligible_count = len(eligible_numbers) if eligible_numbers else (1 if issue_row is not None else 0)
-            unresolved_reason = unresolved[0][1] if unresolved else None
-            held_reason = held_prepared[0][1] if held_prepared else None
-            restart_held: list[str] = []
-            restart_won = bool(pod_rows and _watch_restart_offer(
-                env, state_dir_fd, live_terminals, lead_run=lead_run,
-                external_handoff_hops=external_handoff_hops, held_out=restart_held,
-            ) is not None)
-            if not restart_won and held_reason is None and restart_held:
-                held_reason = restart_held[0]
-        info = _classify_watch_non_start(
-            env, lead_run=lead_run, counts=counts, pod_rows=pod_rows,
-            eligible_count=eligible_count, restart_won=restart_won,
-            unresolved_reason=unresolved_reason, held_reason=held_reason,
-            read_only=True,
-        )
-        return {'ok': True, **info}
-    except StartReadyRefused as exc:
-        return {
-            'ok': True,
-            'queue_state': _classify_refusal_non_start(exc.code),
-            'reason': exc.code,
-            'eligible': 0,
-            'working': None,
-        }
 
 
 def watch_lead_worktree():
@@ -3056,8 +2891,9 @@ def record_watch_start_failure(issue, lead_run, code, *, env=None):
         code if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code)
         else 'watch_launch_unconfirmed'
     )
+    attempt_box = []
     try:
-        with _admission_attempt(env, 'watch_start', issue, record_only=True) as (_fd, attempt):
+        with _admission_attempt(env, 'watch_start', issue, record_only=True, attempt_box=attempt_box) as (_fd, attempt):
             attempt.eligible = {issue}
             attempt.proved_slots = True
             attempt.pass_state = _classify_refusal_non_start(safe_code)
@@ -3069,38 +2905,14 @@ def record_watch_start_failure(issue, lead_run, code, *, env=None):
                 'issue': issue,
                 'weekly_recorded': False,
                 'weekly_error': attempt.weekly_error,
+                'weekly_error_at': attempt.weekly_error_at,
             }
         return {'ok': True, 'issue': issue, 'recorded': safe_code}
     except (OSError, ValueError, TypeError, KeyError, StartReadyRefused):
+        if attempt_box and attempt_box[0].weekly_error:
+            fail.update(weekly_recorded=False, weekly_error=attempt_box[0].weekly_error,
+                        weekly_error_at=attempt_box[0].weekly_error_at)
         return fail
-
-
-def record_watch_empty_episode(opened_at, closed_at, reason='proved_empty', *, env=None):
-    """Journal one closed proved-empty Watch episode duration into `#1058`'s bounded refusal journal (idempotent)."""
-    env = env if env is not None else StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
-    if (env.effective_uid() == 0 or env.effective_uid() != env.expected_owner_uid()
-            or type(opened_at) not in (int, float) or type(closed_at) not in (int, float)
-            or not math.isfinite(opened_at) or not math.isfinite(closed_at)
-            or opened_at < 0 or closed_at < opened_at):
-        return {'ok': False, 'code': 'invalid_empty_episode'}
-    try:
-        with _start_ready_lock(env) as dir_fd:
-            rows = admission.journal_rows(dir_fd, env.expected_owner_uid())
-            if not any(
-                isinstance(row, dict)
-                and row.get('source') == 'watch_empty'
-                and row.get('first_at') == float(opened_at)
-                and row.get('last_at') == float(closed_at)
-                for row in rows
-            ):
-                updated = admission.record_empty_episode_journal(
-                    rows, opened_at=float(opened_at), closed_at=float(closed_at),
-                    policy=_POLICY, reason=str(reason or 'proved_empty'),
-                )
-                _write_state_json(dir_fd, admission.JOURNAL, updated)
-        return {'ok': True, 'recorded': True}
-    except (OSError, ValueError, TypeError, KeyError, StartReadyRefused) as exc:
-        return {'ok': False, 'code': 'empty_episode_journal_failed', 'error': type(exc).__name__}
 
 
 def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, native=None):
@@ -3122,8 +2934,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     attempt_box: list[AdmissionAttempt] = []
     res: dict[str, Any] = fail
     try:
-        with _admission_attempt(env, 'watch_start', issue, count_pass=True) as (fd, attempt):
-            attempt_box.append(attempt)
+        with _admission_attempt(env, 'watch_start', issue, attempt_box=attempt_box) as (fd, attempt):
             attempt.eligible = {issue}
             attempt.proved_slots = True
             attempt.non_start_reason = 'watch_launch_unconfirmed'
@@ -3189,6 +3000,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     if attempt_box and attempt_box[0].weekly_error is not None:
         res['weekly_recorded'] = False
         res['weekly_error'] = attempt_box[0].weekly_error
+        res['weekly_error_at'] = attempt_box[0].weekly_error_at
     return res
 
 
@@ -3222,8 +3034,8 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             lead_run = _verify_dev_os_lead(env)
 
         source = 'watch_start' if reserve_only else 'manual_start'
-        with _admission_attempt(env, source, issue_number if not prepare else None) as (state_dir_fd, attempt):
-            attempt_box.append(attempt)
+        with _admission_attempt(env, source, issue_number if not prepare else None,
+                                attempt_box=attempt_box) as (state_dir_fd, attempt):
             open_issues = _list_open_github_issues(env)
             issue_row = next((row for row in open_issues if row['number'] == issue_number), None)
             if not prepare and issue_row is None:
@@ -3709,6 +3521,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if attempt_box[0].weekly_error is not None:
                 body['weekly_recorded'] = False
                 body['weekly_error'] = attempt_box[0].weekly_error
+                body['weekly_error_at'] = attempt_box[0].weekly_error_at
         return 3, body
 
 

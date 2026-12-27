@@ -3314,7 +3314,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   refusal says so. At most four wait per Run, not counting CI runs that have finished (at the limit,
   `omctl tasks wake` reads them on GitHub); there is no list and no cancel. A timed wake fires on the first
   sweep after it is due (typically up to about six minutes late), before the CI-wake reads. Only the standing
-  `os` lead's timed wake waits for its lists later in the pass. The CI-wake reads run next
+  `os` lead's timed wake waits for overlap and duplicate findings later in the pass. The CI-wake reads run next
   (before slow watchers) so long sweeps cannot starve them, and once more at the end of the sweep when it has
   time left, so a run that ends during a sweep is usually mailed by that sweep (measured over 313 mails on
   5.0.597+: 1.3 minutes median delay, 8.8 minutes maximum, one over 5 minutes). Watch has 150 seconds a sweep and starts no mail in the
@@ -3323,8 +3323,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   `gh run list` call first, in each of the two looks, for all of them. Then `gh run view` reads a single wake, a run outside the
   newest 100 or one whose list call failed, the least recently asked first. A read may take six seconds; three failed
   reads end the turn, and single reads stop at half of it so the mail still fits. Failed-run job lookups are optional:
-  only within the first three reads and with no unrelated mail queued. A completed CI wake delayed more than
-  15 minutes appears on the Workboard; nobody gets a second mail about it. Asking again for a wake that still
+  only within the first three reads and with no unrelated mail queued.
+  Asking again for a wake that still
   waits or is sending changes nothing and says so. For a CI completion wake, transient Orca outages and
   receiptless or unproved replies keep the sending intent under the same `--retry-request` id for bounded
   retries; timed wakes and CI expiry notices keep Watch's standard mail delivery, except that a send Orca did not
@@ -3368,6 +3368,8 @@ when the record is read, the rows beside it are kept, and the record as found is
 fresh from that moment: waiting wakes are lost and nothing older is mailed. A sweep in which Watch
 fails or drops a mail raises the `monitor/watch` finding, and `sudo omctl host admin monitor --json`
 shows the last sweep's counts under `watch`.
+
+Watch records a missed weekly observation immediately in `watch.json` and retries from the monitor state if that write fails. If neither file can be written, the sweep reports the failure on standard error and the weekly count can miss the gap.
 
 `ce-monitor.timer` starts `ce-monitor.service` about three minutes after boot, then about every five
 minutes; a failure of `ce-telegram-relay.service` or `ce-hermes.service` starts one at once. The
@@ -3470,6 +3472,13 @@ or `/var/lib/ce-dev/monitor/state.json` (root 0600; a damaged one is kept as
 healthy), **MAINTENANCE**, **PAUSED** and **DEFERRED**, marked ✅ ℹ️ ⚠️ ❌ ❔ 🔧 ⏸ ◌ on Telegram, always
 beside the words. If dev or its network is down, nothing on dev can report it: use the out-of-band
 routes in [SECURITY.md](../secure/SECURITY.md#remote-access).
+
+If the monitor cannot read its state because of an I/O or permission error, it keeps the file
+and pending notices intact, records a weekly gap and fails the sweep. The next sweep tries
+again. While ordinary monitor alerts are blocked, the monitor asks the relay to warn you
+directly. The relay suppresses repeats for 24 hours. Check the unit with
+`systemctl status ce-monitor.service`. A missing file still starts a fresh state and malformed
+content is still set aside for diagnosis.
 
 ## The boundary probe
 
