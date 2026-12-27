@@ -15261,9 +15261,10 @@ class OwnerRequestTests(RelayCase):
             self.relay.tick_owner_requests(deliver=False)
             self.relay.tick_owner_requests(deliver=False)
             self.assertEqual(self.records.get(row['id'])['card']['edit_status'], 'correction_sending')
-            self.records.settle(row['id'], 'delivered', receipt={'stage': 'mailbox_delivered'}, final=True)
+            receipt = {'stage': 'mailbox_delivered'}
+            self.records.settle(row['id'], 'delivered', receipt=receipt, final=True)
             self.relay.tick_owner_requests(deliver=False)
-            self.records.settle(row['id'], 'delivered', detail='Refresh the delivered decline')
+            self.records.settle(row['id'], 'delivered', receipt=receipt, detail='Refresh the delivered decline')
             self.relay.tick_owner_requests(deliver=False)
             self.relay.tick_owner_requests(deliver=False)
         self.assertEqual(calls, ['editMessageText', 'sendMessage', 'editMessageText',
