@@ -1750,6 +1750,9 @@ says why there is none, and then the Director copies it by hand. An unverified p
 plan evidence stay (never moved or deleted). If the close is interrupted, retry the same command
 with the same selector and words.
 
+Closing removes the entire workspace, including spare shells. If the command names an extra tab,
+inspect it, save its work and close it first. Then repeat the close with the same approval.
+
 For older retired plans whose Analyst workspace was already closed before `close-analyst` wrote the
 marker, j3w1 can run the one-time backfill to plan first and then apply markers (marker only; never
 deletes or moves evidence, and never touches plans with a live Analyst workspace). Closing assumes
@@ -1970,15 +1973,23 @@ objective and states that the old conversation is gone. Any Analyst whose Run a 
 and tab cannot be proved gone, is named as not back and nothing starts. An Analyst whose Pod objective or plan is
 closed is skipped.
 
-Check the exact Lab workspace and former Analyst pane first. If Orca already restored the same
-provider session on the same boot (for example outside `dev.orca.maintain`, or after inspecting a held seat),
-run the re-link from the dispatcher with the recorded route and exact workspace selector.
+**Bring back one Analyst.** Check the exact Lab workspace and former Analyst pane first.
+From the dispatcher, use the saved route, scope and dispatcher with the full `id:` workspace selector.
 It re-links a live session once it is proved. If the Analyst sleeps or its tab is gone, it starts the same
 conversation again in this workspace, never a second one beside it.
 
 ```sh
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --resume --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
 ```
+
+Before sending `/exit` or closing a restored tab, recovery checks whether the owner can read the
+processes needed to rule out another copy of the conversation. The new tab checks again. If
+`analyst_session_live` names unreadable processes, save remote work, end the SSH login and repeat
+the command. Running recovery as root still leaves the new tab running as the owner.
+
+An idle shell in a separate tab stays open during recovery when its prompt is empty and it has
+no agent, Run or child process. Inspect any tab named in a refusal. In Claude, leave the input
+box visible and empty. A page title in the permissions footer is fine. Save drafts before retrying.
 
 **Route when the Analyst's owner session is gone (for example after a host reboot).** Require positive exit
 and terminal absence first; keep any live or uncertain seat held.

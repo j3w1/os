@@ -3635,6 +3635,9 @@ class AnalystFence1167Tests(unittest.TestCase):
         orca.mkdir()
         (orca / 'stat').write_text('4000 (orca) S 1 0 0 0 0 ' + '0 ' * 13 + '1')
         provider = self.stopped(pid, ['claude', '--resume', self.session])
+        (orca / 'cmdline').write_bytes(b'orca\0')
+        (orca / 'fd').mkdir()
+        (provider / 'fd').mkdir()
         (provider / 'stat').write_text(f'{pid} (claude) S 4000 2 3 4 2 ' + '0 ' * 13 + process['start_ticks'])
         (provider / 'exe').touch()
         session = self.root / '.claude' / 'sessions' / f'{pid}.json'
