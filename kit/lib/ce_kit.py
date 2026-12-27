@@ -13,7 +13,8 @@ or the one the owner typed.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
+import fcntl
 import hashlib
 import io
 import json
@@ -102,8 +103,9 @@ def uses_releases() -> bool:
 
 def release_host() -> bool:
     """A damaged release record must not switch an installed OS back to Git."""
-    version = INSTALLED / 'VERSION'
-    return uses_releases() or (version.is_file() and version.read_text().strip().startswith('0.'))
+    installed = installed_release()
+    return not (installed.get('state') == 'ok'
+                and re.fullmatch(r'[1-5]\.[0-9]{1,4}\.[0-9]{1,4}', str(installed.get('version'))))
 
 
 def published_source() -> dict:
@@ -470,6 +472,18 @@ def note(record: dict, **changes) -> dict:
     return _save(pathlib.Path(record['path']).parent, record)
 
 
+@contextmanager
+def _copy_lock(folder, *, pruning=False):
+    """Lock the directory inode across publication, exec and final readback."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if pruning else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        os.set_inheritable(fd, not pruning)
+        yield
+    finally:
+        os.close(fd)
+
+
 def prune(base: pathlib.Path, keep: int = KEEP_TREES, now_ns: int | None = None) -> list[str]:
     """Remove all but the newest `keep` trees, never one younger than PRUNE_AFTER_S."""
     now_ns = time.time_ns() if now_ns is None else now_ns
@@ -478,8 +492,9 @@ def prune(base: pathlib.Path, keep: int = KEEP_TREES, now_ns: int | None = None)
     removed = []
     for p in trees[keep:]:
         if now_ns - int(TREE_NAME.fullmatch(p.name).group(2)) > PRUNE_AFTER_S * 10**9:
-            shutil.rmtree(p, ignore_errors=True)
-            removed.append(p.name)
+            with suppress(BlockingIOError, FileNotFoundError), _copy_lock(p, pruning=True):
+                shutil.rmtree(p, ignore_errors=True)
+                removed.append(p.name)
     return removed
 
 
@@ -710,12 +725,13 @@ def require_release_base(record):
 
 
 @contextmanager
-def verified_release(tag=None, *, commit=None, expected=None, persist=False, admission=False):
+def verified_release(tag=None, *, commit=None, expected=None, persist=False, admission=False, check_only=False):
     """Only an installation keeps a protected copy. Every attempt gets fresh verified bytes."""
     import ce_protected_tree as pt
     from ce_core import os_version_key
     installed = dict(installed_release())
-    if (persist or admission) and installed['state'] != 'ok':
+    automatic = persist or admission or not check_only
+    if automatic and (installed.get('state') != 'ok' or not os_version_key(installed.get('version'))):
         raise ValueError('Cannot identify the installed release. Check the installed release record.')
     release = _select_github_release(tag)
     if commit is not None and release['commit'] != commit:
@@ -726,12 +742,6 @@ def verified_release(tag=None, *, commit=None, expected=None, persist=False, adm
         key = os_version_key(installed['version'])
         if not key or os_version_key(release['version']) < key:
             raise ValueError('Refusing a possible downgrade. Name the older release explicitly with --tag.')
-    if persist:
-        if not _reader_root():
-            raise ValueError('Only root may save a protected release.')
-        PROTECTED.mkdir(mode=0o755, exist_ok=True)
-        if not _owned(PROTECTED, True):
-            raise ValueError('Unsafe protected release folder.')
     # The verifier has a private /tmp. Admission can write only inside admin (0711). The verifier traverses it by name.
     parent = (VAR / 'admin' if admission else VAR) if _reader_root() else None
     with tempfile.TemporaryDirectory(prefix='.os-release-', dir=parent) as tmp:
@@ -764,17 +774,28 @@ def verified_release(tag=None, *, commit=None, expected=None, persist=False, adm
         record = dict(release, schema_version=1, origin='github-release', source_tree=identity['tree'],
                       path=str(tree), files=count, manifest_digest=digest, attestation=proof,
                       state='verified', reason=None, created_at=iso_now().isoformat(), base=installed)
-        if persist:
-            from ce_install import require_docker_free_kit
-            require_docker_free_kit(tree / 'kit', 'dev', required=True)
-            prune(PROTECTED)
-            target = PROTECTED / (release['commit'][:12] + '-' + str(time.time_ns()))
-            record['path'] = str(target / 'tree')
-            _save(folder, record)
-            tree.chmod(0o755)
-            folder.chmod(0o755)
+        child = tree / 'kit/lib/ce_release.py'
+        if automatic and (not child.is_file() or b'LOCKED_RELEASE_BASE = True' not in child.read_bytes().splitlines()):
+            raise ValueError('Use the verified manual procedure in MAINTAIN.md. Run no other update meanwhile.')
+        if not persist:
+            yield record
+            return
+        if not _reader_root():
+            raise ValueError('Only root may save a protected release.')
+        from ce_install import require_docker_free_kit
+        require_docker_free_kit(tree / 'kit', 'dev', required=True)
+        PROTECTED.mkdir(mode=0o755, exist_ok=True)
+        if not _owned(PROTECTED, True):
+            raise ValueError('Unsafe protected release folder.')
+        prune(PROTECTED)
+        target = PROTECTED / (release['commit'][:12] + '-' + str(time.time_ns()))
+        record['path'] = str(target / 'tree')
+        _save(folder, record)
+        tree.chmod(0o755)
+        folder.chmod(0o755)
+        with _copy_lock(folder):
             folder.rename(target)
-        yield record
+            yield record
 
 
 def release_summary(head, checkout=None) -> list[str]:
@@ -1093,7 +1114,7 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
         if (a.action != 'apply' or role != 'dev' or scope or a.only or a.missing or a.activate or a.detach
                 or a.resume_job or a.yes or a.json or a.pull or a.no_pull or a.commit):
             raise Refused('Use host update apply --check-only with only an optional --tag v0.6.N.')
-        with verified_release(a.tag) as record:
+        with verified_release(a.tag, check_only=True) as record:
             print(f"Verified {record['tag']} from {record['commit']} with GitHub build attestation.")
             print(f"Source tree {record['source_tree']}")
             print(f"Archive SHA-256 {record['archive_sha256']}   Manifest SHA-256 {record['manifest_digest']}")

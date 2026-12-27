@@ -646,7 +646,7 @@ OPTION_HELP = {
     '--activate': 'With --orca or --all, pre-answer the DRAINED the Orca part asks.',
     '--pull': 'Approve a fast-forward on a legacy checkout only.',
     '--no-pull': 'Skip the Git pull. Installed OS still verifies the published release.',
-    '--tag <v0.6.N>': 'Select a published release. Installation also requires --commit and typing that full commit. Use --check-only to verify it without installing.',
+    '--tag <v0.6.N>': 'Select a published release. Installation requires --commit and typing that full commit. Targets without the locked release check require manual installation.',
     '--check-only': 'Download and verify the release in temporary storage without installing or asking for confirmation.',
     '--commit <sha>': 'Install only the full commit you reviewed. Without this option, root asks you to type the commit.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',

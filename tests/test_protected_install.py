@@ -122,6 +122,10 @@ class ProtectedCase(unittest.TestCase):
 
 
 class LyingCheckoutTests(ProtectedCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+
     def test_a_lying_fsmonitor_and_a_dirty_tree_install_the_commit_not_the_tree(self):
         self.plant_lying_fsmonitor()
         (self.checkout / 'kit/lib/ce_demo.py').write_text('A = "planted by a worker"\n')
@@ -604,7 +608,8 @@ class ReleaseDownloadTests(unittest.TestCase):
                                   manifest_digest=old['manifest_digest'])
         for index in range(ce_kit.KEEP_TREES):
             (ce_kit.PROTECTED / ('abcdefabcdef-' + str(index + 2))).mkdir()
-        record = admin._protected(self.sha, 'maintenance fixture', maintenance=True)
+        record = admin._protected(self.sha, 'maintenance fixture', maintenance=True,
+                                  copies=self.enterContext(contextlib.ExitStack()))
         tree = pathlib.Path(record['path'])
 
         def concurrent(*args, **kwargs):
@@ -647,6 +652,19 @@ class ReleaseDownloadTests(unittest.TestCase):
                                              (tree / 'SHA256SUMS').read_bytes()).hexdigest()))
         self.installed.update(installed)
         self.assertTrue(ce_kit.release_matches(ce_kit.protected_identity(tree), self.installed))
+
+    def test_manual_bootstrap_and_old_job_boundary_are_documented(self):
+        guide = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text().split())
+        self.assertIn('Install the first release with this updater by hand', guide)
+        self.assertIn('After a manual rollback to an older updater, do not rely on detached results', guide)
+        self.assertNotIn('update apply --tag v0.6.630 --commit', guide)
+
+    def test_guard_declaration_and_legacy_exclusion_match_the_security_guide(self):
+        guide = ' '.join((ROOT / 'docs/secure/SECURITY.md').read_text().split())
+        marker = 'LOCKED_RELEASE_BASE = True'
+        self.assertIn(marker, (ROOT / 'kit/lib/ce_release.py').read_text().splitlines())
+        self.assertIn(marker, guide)
+        self.assertIn('with no other update running', guide)
 
     def test_explicit_rollback_requires_matching_commit_proof_and_owner_answer(self):
         self.installed['version'] = '0.6.631'
@@ -751,6 +769,9 @@ class ReleaseDownloadTests(unittest.TestCase):
                 jobs._save(job, state='passed', transaction='d' * 32, mail='sent', exit=0)
             receipt.return_value = {'id': 'e' * 32}
             self.assertFalse(jobs.start('install', self.sha, 'run_fixture')['ok'])
+            self.assertEqual(jobs.start('install', self.sha, 'run_fixture')['job']['state'], 'superseded')
+            receipt.return_value = None
+            self.assertEqual(jobs.start('install', self.sha, 'run_fixture')['job']['state'], 'unverified')
             receipt.return_value = {'id': job['transaction']}
             self.assertTrue(jobs.start('install', self.sha, 'run_fixture')['ok'])
             submit.assert_not_called()

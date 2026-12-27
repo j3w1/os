@@ -108,6 +108,7 @@ A tag on its own cannot install a release.
 ### First switch and manual upgrades
 
 For the supervised switch and later manual upgrades, use a separately verified archive.
+Ensure no other update runs during the entire manual procedure.
 Before executing anything in it, verify its digest and GitHub build proof for the reviewed
 tag and exact commit. Have the operator prepare the root-owned copy and record described
 below. Never use a writable checkout or run a plain installed updater for this switch.
@@ -140,8 +141,12 @@ Afterward, check `sudo omctl host update integrity` and confirm the installed
 
 ### Install a verified release on OS
 
-After the switch, use the installed updater from the owner's SSH session.
-Review the full commit on GitHub before proceeding.
+Install the first release with this updater by hand using the
+[verified manual procedure](#first-switch-and-manual-upgrades).
+The following commands require that updater on the host and a target that checks
+the starting release under the transaction lock. Earlier targets such as
+`v0.6.630` require the manual procedure with no other update running.
+Review the full commit on GitHub and use the owner's SSH session.
 
 ```bash
 omctl host update plan
@@ -153,12 +158,12 @@ commit differs, it stops. Omit `--commit` to type the full reviewed ID at the
 prompt. If another installation finishes while you decide, plan again.
 `--no-pull` still requires a verified download. Only the legacy checkout accepts `--pull`.
 
-For an explicit rollback or a retry of the installed version, substitute its tag
-and full commit together. The updater still checks the build proof and asks you
+For an explicit rollback or a retry of the installed version, replace `TAG` and
+`FULL_COMMIT` with that release’s tag and full commit. The updater still checks the build proof and asks you
 to type that commit. A later publication cannot change the selection.
 
 ```bash
-sudo omctl host update apply --tag v0.6.630 --commit FULL_COMMIT
+sudo omctl host update apply --tag TAG --commit FULL_COMMIT
 ```
 
 The approved release card checks the merged commit against main, binds the archive
@@ -167,8 +172,11 @@ Governed maintenance downloads a fresh verified copy of the installed release.
 
 From the bound OS lead session, the background form is
 `sudo omctl host update apply --no-pull --commit FULL_COMMIT --yes --detach`.
-Check `omctl host update status --json` for the job and its log. A repeated request
-after rollback reports the old job as superseded. It cannot reinstall a release.
+Check `omctl host update status --json` for the job and its log. With this updater,
+a repeat request reports a previous success as superseded if a different transaction
+is current, or unverified if the completion record cannot be matched. It does not repeat the install.
+After a manual rollback to an older updater, do not rely on detached results.
+That updater can report an earlier success. Verify the installed files directly.
 Check the installed version, full commit, tree and manifest digest in `release.json`
 and run `sudo omctl host update integrity`.
 
@@ -348,12 +356,13 @@ Unsupported drift, including a non-symlink command alias, needs an owner SSH ter
 `--activate` remains an owner SSH path. Agents must use
 `dev.release.install` for post-merge `main` dev installs (working sudo in a Director Orca tab grants no
 direct post-merge dev release install under the Standing Orders), while raw `sudo omctl host update apply`
-enforces the exact protected checkout copy rather than the `host admin` SSH principal guard.
+checks the verified archive on OS and the exact protected checkout copy on legacy hosts.
+The `host admin` SSH principal guard applies separately to administrative commands.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract does not create
 an owner CLI subcommand). The owner can review the plan separately in an SSH session.
 
-Releases of OS itself: after it is installed, do not use install.sh to deploy ordinary releases. To
-install a release, run `omctl host update plan`, then `sudo omctl host update apply --commit FULL_COMMIT`
+Do not use install.sh for ordinary releases. Once the [verified updater](#install-a-verified-release-on-os)
+is installed, run `omctl host update plan`, then `sudo omctl host update apply --commit FULL_COMMIT`
 (or `sudo omctl host update apply`, which prompts for the full commit). Add `--system`
 only when the task actually requires Arch or developer-tool maintenance; it keeps Orca running.
 `--orca` and `--all` also update Orca and ask
@@ -979,7 +988,7 @@ The accepted limits of this slice are explicit:
   A stopped relay stays stopped. The release reports a restart only after it sees a new invocation with
   a matching receipt. If that proof has yet to appear after one short grace period, the release reports
   a pending warning. On installed OS, retry with the installed tag and full commit using
-  `sudo omctl host update apply --tag v0.6.630 --commit FULL_COMMIT` with the actual values.
+  `sudo omctl host update apply --tag TAG --commit FULL_COMMIT` with the actual values.
   On a legacy host with the checkout still at the same reviewed commit, run
   `sudo omctl host update apply --no-pull` again. Even when the kit is already installed, apply
   compares the current invocation's startup receipt with the installed digest and retries

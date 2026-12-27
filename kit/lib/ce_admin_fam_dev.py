@@ -702,22 +702,17 @@ def apply_argv(tree, words, extra=()) -> list[str]:
     return [PYTHON, '-I', '-B', '-c', APPLY, str(tree), ','.join(words), 'host', 'update', 'apply', *extra, '--no-pull']
 
 
-def _protected(commit, origin, before_verify=None, *, release=None, maintenance=False) -> dict:
+def _protected(commit, origin, before_verify=None, *, release=None, maintenance=False, copies=None) -> dict:
     import ce_kit
     try:
         if ce_kit.release_host():
-            if maintenance:
-                installed = ce_kit.installed_release()
-                if installed['source_commit'] != commit:
-                    raise ValueError('The installed release changed before maintenance.')
-                with ce_kit.verified_release('v' + installed['version'], commit=commit, persist=True) as record:
-                    if record['base'] != installed or not ce_kit.release_matches(record, installed):
-                        raise ValueError('Maintenance requires the exact installed release.')
-            elif isinstance(release, dict):
-                with ce_kit.verified_release(commit=commit, expected=release, persist=True) as verified:
-                    record = verified
-            else:
+            if not maintenance and not isinstance(release, dict):
                 raise ValueError('Missing release proof. Plan the install again.')
+            installed = ce_kit.installed_release()
+            tag = 'v' + installed['version'] if maintenance and installed.get('version') else None
+            record = copies.enter_context(ce_kit.verified_release(tag, commit=commit, expected=release, persist=True))
+            if maintenance and (record['base'] != installed or not ce_kit.release_matches(record, installed)):
+                raise ValueError('Maintenance requires the exact installed release.')
         else:
             if release is not None:
                 raise ValueError('Release source changed after the plan.')
@@ -840,6 +835,11 @@ def release_plan(step, *, open_=None) -> dict:
 
 
 def release_install(step, *, open_=None) -> dict:
+    with contextlib.ExitStack() as copies:
+        return _release_install(step, copies)
+
+
+def _release_install(step, copies):
     facts = step.get('facts') or {}
     commit = facts.get('commit')
     if not SHA.fullmatch(str(commit)) or (step['args'].get('sha') and commit != step['args']['sha']):
@@ -852,9 +852,9 @@ def release_install(step, *, open_=None) -> dict:
         # _apply_from separately claims updater dispatch under Store.lock after rechecking Stop/epoch/freshness.
         record = _protected(commit, 'planned ' + str(step.get('op')),
                             lambda rec: _check_ship_binding(rec, step, claim='verifying'),
-                            release=facts.get('release'))
+                            release=facts.get('release'), copies=copies)
     else:
-        record = _protected(commit, 'planned ' + str(step.get('op')), release=facts.get('release'))
+        record = _protected(commit, 'planned ' + str(step.get('op')), release=facts.get('release'), copies=copies)
     if 'release' in facts and (record.get('manifest_digest') != facts.get('manifest_digest')
                                or record.get('source_tree') != facts.get('source_tree')
                                or installed_identity() != facts.get('installed')):
@@ -885,12 +885,17 @@ def release_install(step, *, open_=None) -> dict:
 def system_maintain(step, *, open_=None) -> dict:
     """--system over a protected copy of the installed release itself: the release part
     changes nothing, the Arch upgrade and the developer tools run, Orca keeps running."""
+    with contextlib.ExitStack() as copies:
+        return _system_maintain(step, copies)
+
+
+def _system_maintain(step, copies):
     started_at = time.time()
     facts = step.get('facts') or {}
     installed = installed_identity()
     if installed != facts.get('installed') or not SHA.fullmatch(str(installed['commit'])):
         raise StepError('installed_changed', 'The installed release changed after it was planned; nothing was changed.')
-    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')), maintenance=True)
+    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')), maintenance=True, copies=copies)
     import ce_maintenance_inputs
     selected = facts.get('selected')
     if not isinstance(selected, dict):

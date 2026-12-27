@@ -36,6 +36,9 @@ class UpdateHandoverTests(unittest.TestCase):
     `cli.resolve` the entry point uses, back to the command that was typed.
     """
 
+    def setUp(self):
+        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+
     def parse(self, *argv):
         return ce_kit.update_parser().parse_args(list(argv))
 
@@ -288,6 +291,9 @@ class CheckoutBeforeHandoverTests(unittest.TestCase):
 
     Mocked: every collaborator records the order it was reached in, and execv raises.
     """
+
+    def setUp(self):
+        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def run_update(self, argv, here=None, changes=(), pulled=False, verified=True):
         self.events = []

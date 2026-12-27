@@ -349,7 +349,7 @@ class EffectBindingTests(AdminCase):
                     status = folder / 'machine-update-status.json'
                     prepared, late_checks = [], []
 
-                    def prepare(*_, release=None, maintenance=False):
+                    def prepare(*_, release=None, maintenance=False, copies=None):
                         self.assertIsNone(release)
                         self.assertEqual(maintenance, capability == 'dev.system.maintain')
                         prepared.append(marker.exists())

@@ -393,8 +393,8 @@ def start(kind, commit, run, *, retry=None):
             if previous['state'] == 'passed':
                 receipt = _installed_transaction(commit)
                 if not receipt or not previous.get('transaction') or previous['transaction'] != receipt.get('id'):
-                    return {'ok': False, 'reason': 'The previous installation is no longer current.',
-                            'job': {**previous, 'state': 'superseded'}}
+                    return {'ok': False, 'reason': 'Cannot verify the previous job against the current installation.',
+                            'job': {**previous, 'state': 'superseded' if receipt else 'unverified'}}
             if _needs_mail(previous):
                 return _submit(previous, 'finish')
             return {'ok': previous['state'] == 'passed', 'job': _reported(previous, None)}
