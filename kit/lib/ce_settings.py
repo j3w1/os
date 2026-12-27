@@ -128,7 +128,7 @@ def _is_ipv4(value: str) -> bool:
 
 
 def _is_abs_path(value: str) -> bool:
-    if not value.startswith('/') or any(ch.isspace() or ch == '\x00' for ch in value):
+    if not value.startswith('/') or any(ch.isspace() or ch in '\x00:' for ch in value):
         return False
     parts = pathlib.PurePosixPath(value).parts
     return '..' not in parts and len(parts) >= 2
@@ -169,7 +169,7 @@ def _check_value(spec: Setting, value: Any) -> str | None:
         return None if value in spec.choices else f'{key}: must be one of {", ".join(spec.choices)}'
     if spec.kind == 'path':
         if not _is_abs_path(value):
-            return f'{key}: must be an absolute path without ".." or whitespace'
+            return f'{key}: must be an absolute path without "..", ":" or whitespace'
         return f'{key}: must not be /root' if key == 'home' and value == '/root' else None
     if spec.kind == 'address' and not spec.pattern:
         return None if _is_ipv4(value) else f'{key}: must be a valid IPv4 address'
