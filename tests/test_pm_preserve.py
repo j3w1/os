@@ -144,7 +144,7 @@ class Machine:
         e(patch.object(X, 'ask_word', side_effect=self.ask_word))
         e(patch.object(X, 'is_root', return_value=True))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
-            self.settings, age_recipient=self.recipient or ''))))
+            {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
         def popen(args, *a, **kw):
@@ -496,6 +496,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         # backup.json, written only after the read-back: the store counts no change.
         backed = self.m.backed()
         self.assertEqual(backed, {'schema_version': 1, 'store_id': self.m.store().load()['store_id'], 'generation': 1,
+                                  'repo': 'j3w1/private-state', 'branch': 'ce-password-manager',
                                   'at': backed['at'], 'commit': self.ref(X.BRANCH), 'sha256': oid})
         self.assertEqual(stat.S_IMODE((self.m.broker / 'pm/backup.json').stat().st_mode), 0o600)
         self.assertEqual(self.m.store().backup_state(1, self.m.store().load()['store_id'])['pending_changes'], 0)
@@ -540,6 +541,62 @@ class RepositoryTests(hermes_tests.ApplyCase):
         for path in seen:
             if os.path.isfile(path):
                 assert_clean(self, pathlib.Path(path).read_bytes(), path)
+
+    def switch_repository(self):
+        self.bare = self.base / 'second.git'
+        shutil.copytree(self._bare_template, self.bare)
+        self.m.settings['state_repo'] = 'j3w1/second'
+        url = self.bare.as_uri()
+        config = pr.lfs_config
+        self.stack.enter_context(patch.object(pr, 'remote_url', return_value=url))
+        self.stack.enter_context(patch.object(pr, 'lfs_config', side_effect=lambda repo: [
+            'lfs.url=' + url if arg.startswith('lfs.url=') else arg for arg in config(repo)]))
+
+    def test_switch_keeps_the_old_checkout_and_needs_a_first_backup(self):
+        self.assertEqual(self.publish()[0], 0)
+        old = self.ref(X.BRANCH)
+        self.switch_repository()
+        self.assertIsNone(X.status()['last_backup'])
+        self.assertIsNone(X.status()['backed_up'])
+        self.assertIsNone(self.m.store().backup_state(1, self.m.backed()['store_id'])['pending_changes'])
+        self.assertNotIn('apply publishes nothing', run_main()[1])
+        with self.assertRaisesRegex(X.Refused, 'inspect'):
+            run_main('restore')
+        with self.assertRaisesRegex(X.Refused, 'inspect'):
+            self.publish()
+        self.assertIsNone(self.ref(X.BRANCH))
+        self.assertEqual(P.local_head('r', X.repo_dir(), X.lane()), old)
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), old)
+        self.assertEqual(self.remote('rev-list', '--count', X.BRANCH).strip(), '1')
+        self.assertEqual(self.m.backed()['commit'], self.ref(X.BRANCH))
+
+    def test_an_unbound_receipt_is_explained_and_replaced_only_by_apply(self):
+        self.assertEqual(self.publish()[0], 0)
+        path = self.m.broker / 'pm/backup.json'
+        doc = self.m.backed()
+        for key in ('repo', 'branch'):
+            doc.pop(key, None)
+        path.write_text(json.dumps(doc))
+        self.assertIn('not bound', X.status()['backup_warning'])
+        self.assertIn('not bound', run_main()[1])
+        self.assertEqual(self.m.backed(), doc)
+        self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.m.backed()['commit'], doc['commit'])
+        self.assertIn('Nothing changed', self.publish()[1])
+
+    def test_pending_publish_cannot_follow_a_repository_switch(self):
+        self.hook()
+        with self.assertRaisesRegex(X.Refused, 'GH006'):
+            self.publish()
+        pending = X.pending_path().read_bytes()
+        self.switch_repository()
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            with self.assertRaisesRegex(X.Refused, 'inspect'):
+                self.publish()
+        self.assertEqual(X.pending_path().read_bytes(), pending)
+        self.assertIsNone(self.ref(X.BRANCH))
 
     def test_nothing_changed_publishes_nothing(self):
         self.assertEqual(self.publish()[0], 0)

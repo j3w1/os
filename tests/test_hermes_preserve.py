@@ -115,7 +115,7 @@ class PreserveRepoCase(unittest.TestCase):
         e(patch.dict(st.SKILL_SOURCES, self.sources, clear=True))
         e(patch.object(pr, 'skill_sources', return_value=dict(self.sources)))
         e(contextlib.redirect_stdout(io.StringIO()))
-        self.settings = hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
+        self.settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
 
     def tearDown(self):
         self.stack.close()
@@ -964,6 +964,27 @@ class ApplyCase(PreserveRepoCase):
         return patch.object(pr, 'git', side_effect=fake)
 
 
+class DestinationTests(ApplyCase):
+    def test_a_different_push_url_stops_before_capture(self):
+        self.assertEqual(self.apply(), 0)
+        before = self.head()
+        pr.git('r', pr.REPO_DIR, 'remote', 'set-url', '--push', 'origin', (self.base / 'other.git').as_uri())
+        with patch.object(pr, 'capture') as capture, self.assertRaisesRegex(pr.Refused, 'inspect'):
+            self.apply()
+        capture.assert_not_called()
+        self.assertEqual(self.head(), before)
+
+    def test_missing_destination_stops_before_keys_or_capture(self):
+        with patch.object(hp, 'SETTINGS', self.base / 'absent.json'), patch.object(pr, 'create_deploy_key') as create, \
+                patch.object(pr, 'inventory_as_hermes') as inventory, patch.object(pr, 'destroy_transport') as destroy:
+            for action in (pr.preserve_main, pr.recover_main, lambda _: pr.import_prepare()):
+                with self.subTest(action=action), self.assertRaisesRegex(pr.Refused, 'state_repo'):
+                    action(True)
+        create.assert_not_called()
+        inventory.assert_not_called()
+        destroy.assert_not_called()
+
+
 class DiskFullTests(ApplyCase):
     """D6 (#62 PoD#22): a full disk at every preservation phase stops by name, leaves a named and
     resumable state, and never a half-published revision: main never names an object the remote
@@ -1212,7 +1233,7 @@ for source in ('hermes', 'ce'):
     (base / ('src-' + source)).mkdir()
 st.SKILL_SOURCES.clear(); st.SKILL_SOURCES.update({'hermes': base / 'src-hermes', 'ce': base / 'src-ce'})
 pr.skill_sources = lambda: dict(st.SKILL_SOURCES)
-settings = hp.validate_settings({'age_recipient': recipient, 'lfs_cap_bytes': 64 * 1024**2})
+settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': recipient, 'lfs_cap_bytes': 64 * 1024**2})
 
 def unit(argv, **kw):
     out = io.StringIO()
@@ -1306,7 +1327,7 @@ class PreflightTests(unittest.TestCase):
     def test_a_public_state_repository_is_refused(self):
         with tempfile.NamedTemporaryFile() as key, patch.object(hp, 'DEPLOY_KEY', pathlib.Path(key.name)), \
              patch.object(pr, 'private', return_value=False), patch.object(pr, 'remote_head', return_value='a' * 40):
-            pre = pr.preflight(hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 1}))
+            pre = pr.preflight(hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': RECIPIENT, 'lfs_cap_bytes': 1}))
         self.assertIn('must be private', ' '.join(pre['problems']))
 
     def test_restore_needs_an_exact_revision(self):
@@ -1503,7 +1524,7 @@ class FirstUsePreflightTests(unittest.TestCase):
                  patch.object(pr, 'git_env', side_effect=lambda: dict(real_env(), PATH=str(stub.parent) + ':/usr/bin')), \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertFalse(preserve.exists())
-                settings = hp.validate_settings({'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
+                settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
                 result = pr.preflight(settings)
                 self.assertEqual(result['problems'], [])
                 self.assertRegex(result['remote_head'], r'[0-9a-f]{40}')
@@ -1626,8 +1647,9 @@ class LatestPreservationTests(unittest.TestCase):
             if args[:1] == ('lfs',):
                 raise AssertionError('LFS fetched before the shape check')
             return real(repo, cwd, *args, **kw)
+        self_settings = dict(hp.SETTINGS_DEFAULT, state_repo='j3w1/private-state')
         with patch.object(pr, 'git', side_effect=record), patch.object(hp, 'read_settings',
-                                                                      return_value=dict(hp.SETTINGS_DEFAULT)), \
+                                                                      return_value=self_settings), \
              patch.object(hp, 'DEPLOY_KEY', pathlib.Path(self.t.name) / 'seed/README.md'), \
              patch('getpass.getpass', side_effect=AssertionError('prompted')), \
              self.assertRaisesRegex(pr.Refused, 'not an OM Hermes preservation'):
