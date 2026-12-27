@@ -953,12 +953,147 @@ def repos_plan():
     return {'add':add,'fix':fix,'not_cloned':not_cloned,'other_base':other,'worktree_base':base}
 
 
+def _own_checkout(path):
+    """Only the exact registered clone. Never load Git includes or run checkout code."""
+    from ce_core import REPO
+    from ce_manage import read_regular_stable
+    from ce_project_create import cloned, origin_matches, remote_name, _gh
+
+    repo = path.name
+    if (not REPO.fullmatch(repo) or repo not in config()['repos'] or path != HOME/'dev'/repo
+            or path.resolve(strict=True) != path or not cloned(path)):
+        return False
+    git_config = path/'.git/config'
+    original, raw = read_regular_stable(git_config, require_single_link=True)
+    if raw is None:
+        return False
+    parsed = subprocess.run(['git', 'config', '--file', '-', '--no-includes', '--null', '--list'],
+                            input=raw, capture_output=True, cwd=HOME, timeout=5)
+    if parsed.returncode:
+        return False
+    entries = [line.partition('\n') for line in parsed.stdout.decode().split('\0') if line]
+    if any(key.startswith(('include.', 'includeif.', 'url.')) for key, _, _ in entries):
+        return False
+    origins = [value for key, _, value in entries if key == 'remote.origin.url']
+    if len(origins) != 1 or not origin_matches(origins[0], repo):
+        return False
+    # A transferred repository can still answer at the old URL.
+    rc, output = _gh('repo', 'view', remote_name(repo), '--json', 'nameWithOwner')
+    remote = json.loads(output) if not rc else None
+    if not isinstance(remote, dict) or remote.get('nameWithOwner') != remote_name(repo):
+        return False
+    current, data = read_regular_stable(git_config, require_single_link=True)
+    return (current is not None and os.path.samestat(original, current) and data == raw
+            and path.resolve(strict=True) == path and cloned(path))
+
+
+def _claude_trust(source, checkout):
+    """Splice one missing member. Decode keys and skip complete values, including nested objects."""
+    from ce_agent_questions import unique
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    obj = decoder.decode(source)
+    pos = len(source) - len(source.lstrip())
+    keys = ('projects', checkout, 'hasTrustDialogAccepted')
+    for index, key in enumerate(keys):
+        if not isinstance(obj, dict):
+            raise ValueError('Invalid Claude project settings.')
+        pos += 1  # opening brace
+        if key not in obj:
+            value = True
+            for child in reversed(keys[index+1:]):
+                value = {child: value}
+            member = json.dumps({key: value}, separators=(',', ':'))[1:-1]
+            return source[:pos] + member + (',' if obj else '') + source[pos:]
+        if index == len(keys) - 1:
+            return source  # false is an explicit refusal
+        for _ in obj:
+            pos = json.decoder.WHITESPACE.match(source, pos).end()
+            name, end = decoder.raw_decode(source, pos)
+            pos = json.decoder.WHITESPACE.match(source, source.index(':', end) + 1).end()
+            if name == key:
+                obj = obj[key]
+                break
+            _, end = decoder.raw_decode(source, pos)
+            pos = source.index(',', end) + 1
+
+
+def _codex_project(source, checkout):
+    import tomllib
+    projects = tomllib.loads(source).get('projects', {})
+    if not isinstance(projects, dict) or not isinstance(projects.get(checkout, {}), dict):
+        raise ValueError('Invalid Codex project settings.')
+    return projects.get(checkout)
+
+
+def _codex_trust(source, checkout):
+    import tomllib
+    project = _codex_project(source, checkout)
+    if project is not None and 'trust_level' in project:
+        return source
+    line = 'trust_level = "trusted"\n'
+    if project is None:
+        candidate = source + '\n[projects.' + json.dumps(checkout) + ']\n' + line
+        tomllib.loads(candidate)
+        return candidate
+    # Insert inside an existing project table only when TOML confirms the exact target.
+    offset = 0
+    for text in source.splitlines(keepends=True):
+        offset += len(text)
+        if text.lstrip().startswith('[') and checkout in text:
+            candidate = source[:offset] + '\n' + line + source[offset:]
+            try:
+                if _codex_project(candidate, checkout) == dict(project, trust_level='trusted'):
+                    return candidate
+            except tomllib.TOMLDecodeError:
+                continue
+    raise ValueError('Cannot safely extend the existing Codex project table.')
+
+
+def _trust_checkout(path):
+    from ce_install import edit_agent_config
+    from ce_manage import _open_parent_nofollow, read_regular_stable
+
+    try:
+        if not _own_checkout(path):
+            return
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        return  # An unavailable origin or owner grants nothing.
+    checkout = str(path)
+    owner = os.getuid(), os.getgid()
+    claude = HOME/'.local/state/claude/.claude.json'
+    directory = _open_parent_nofollow(claude)
+    try:
+        # Claude takes this directory lock around its own read/modify/replace.
+        lock_name = claude.name + '.lock'
+        os.mkdir(lock_name, 0o700, dir_fd=directory)
+        try:
+            edit_agent_config(claude, lambda text: _claude_trust(text, checkout), initial='{}', owner=owner)
+        finally:
+            os.rmdir(lock_name, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+    # Direct coordinator starts use the current Orca copy. Orca refreshes it from the source.
+    source = HOME/'.local/state/codex/config.toml'
+    managed = HOME/'.config/orca/codex-runtime-home/home/config.toml'
+    for file in (source, managed):
+        _, data = read_regular_stable(file, require_single_link=True)
+        entry = _codex_project((data or b'').decode(), checkout)
+        if entry is not None and entry.get('trust_level', 'trusted') != 'trusted':
+            return
+    for file in (source, managed):
+        edit_agent_config(file, lambda text: _codex_trust(text, checkout),
+                          initial='' if file == source else None, owner=owner)
+
+
 def repos_apply():
     """The one apply of `host orca repos`: add every cloned registered project Orca does not list, then set the
     never-set worktree bases. Shared by the command and by `projects clone`/`create` (#404); as j3w1 only."""
     if os.geteuid()==0:raise ValueError('Add repositories to Orca as j3w1, not root.')
     plan=repos_plan()
     for path in plan['add']:
+        _trust_checkout(pathlib.Path(path))
         _orca_json(['repo','add','--path',path])
     # Setups exist only after the repositories were added; read them again.
     plan=dict(repos_plan(),added=plan['add'])

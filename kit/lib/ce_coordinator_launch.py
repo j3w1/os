@@ -3127,7 +3127,8 @@ def _prove_agy_analyst_process(adapter, runtime, rec, pane, *, proc):
         argv = process_arguments(pdir)
         route = rec['route']
         expected, _ = profile_launch_argv('antigravity', str(executable), route['model'], route['effort'], role='analyst')
-        if len(argv) != len(expected) or argv[1:] != expected[1:]:
+        # Running Analysts from before session trust still have just --model.
+        if argv[1:] != expected[1:] and argv[1:] != expected[1:] + _analyst_agy_settings(binding['worktreePath']):
             raise Refused('analyst_launch_unverified')
         environ = _bounded_words(pdir / 'environ', MAX_ENV)
         scope = [word for word in environ if word.startswith('CE_BROWSER_SCOPE=')]
@@ -8481,6 +8482,13 @@ def _normalize_coordinator_worktree(raw):
     return path
 
 
+def _analyst_agy_settings(worktree):
+    root, _, _ = _require_analyst_folder(worktree)
+    if root.resolve(strict=True) != root:
+        raise Refused('analyst_root_invalid')
+    return ['--settings', json.dumps({'trustedWorkspaces': [str(root)]})]
+
+
 def _coordinator_agy_settings_json(worktree=None):
     """Build session-only agy --settings JSON denying MCP/URL tools, disabling the feedback survey, and pre-trusting only this task worktree."""
     import ce_core as c
@@ -10804,11 +10812,12 @@ def _screen_has_agy_startup_notice(tail) -> bool:
         return False
     joined = ' '.join(line for line in tail if isinstance(line, str))
     folded = ' '.join(joined.lower().split())
-    return 'esc to dismiss' in folded
+    return 'esc to dismiss' in folded and any(
+        notice in folded for notice in ('auto is now the default agent mode', 'introducing gemini helium'))
 
 
-def _recover_agy_startup_tui_idle(handle, *, native=None, deadline=None, wait_budget_ms=5000) -> tuple[bool, str | None]:
-    """If an agy startup overlay ('esc to dismiss') prevented tui-idle, dismiss it and re-check tui-idle once."""
+def _recover_agy_startup_tui_idle(handle, *, native=None, deadline=None, wait_budget_ms=5000) -> tuple[bool, str | None, bool]:
+    """If an agy startup overlay ('esc to dismiss') prevented tui-idle, return readiness, error and whether a dialog now blocks input."""
     def _rem():
         if deadline is None:
             return COORDINATOR_RECEIPT_CALL_TIMEOUT
@@ -10816,25 +10825,25 @@ def _recover_agy_startup_tui_idle(handle, *, native=None, deadline=None, wait_bu
 
     rem = _rem()
     if rem <= 0:
-        return False, None
+        return False, None, False
     try:
         read_rep = _local_call(
             native, 'terminal', 'read', '--terminal', handle, '--screen', '--limit', '40',
             timeout=min(COORDINATOR_RECEIPT_CALL_TIMEOUT, rem),
         )
     except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired):
-        return False, None
+        return False, None, False
     term = read_rep.get('terminal') if isinstance(read_rep, dict) else None
     if not isinstance(term, dict) or term.get('source') == 'screen-unavailable':
-        return False, None
+        return False, None, False
     if not _screen_has_agy_startup_notice(term.get('tail')):
-        return False, None
+        return False, None, False
     cleared, notice_err = _dismiss_agy_startup_notice(handle, native=native, deadline=deadline)
     if not cleared:
-        return False, notice_err
+        return False, notice_err, False
     rem = _rem()
     if rem <= 0:
-        return False, 'tui_idle_not_reached'
+        return False, 'tui_idle_not_reached', False
     re_wait_ms = max(1, min(int(wait_budget_ms or 5000), 5000))
     try:
         waited = _local_call(
@@ -10844,14 +10853,11 @@ def _recover_agy_startup_tui_idle(handle, *, native=None, deadline=None, wait_bu
         )
         wait_row = waited.get('wait') if isinstance(waited, dict) else None
         if isinstance(wait_row, dict) and wait_row.get('satisfied') is True and not wait_row.get('blockedReason'):
-            return True, None
-        return False, (
-            str(wait_row.get('blockedReason'))
-            if isinstance(wait_row, dict) and wait_row.get('blockedReason')
-            else 'tui_idle_not_reached'
-        )
+            return True, None, False
+        reason = wait_row.get('blockedReason') if isinstance(wait_row, dict) else None
+        return False, str(reason or 'tui_idle_not_reached'), bool(reason)
     except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired) as exc:
-        return False, f'tui_wait_{type(exc).__name__}'
+        return False, f'tui_wait_{type(exc).__name__}', False
 
 
 def _prompt_turn_started(send_row, *, expected_handle=None) -> tuple[bool, str | None]:
@@ -11061,6 +11067,42 @@ def _ensure_coordinator_lead_parent(worktree, project, *, native=None):
     print(f'Orca parent set to {lead_path}.', file=sys.stderr)
 
 
+def _blocked_coordinator_start(launched, reason, project, issue, lead_run, native):
+    """Hold the pane before any key or job, even if the lead wake cannot be confirmed."""
+    from ce_admin_fam_pod import send_to_run
+    from ce_redact import sanitize
+    from ce_roles_thin import placement
+
+    pane = launched['terminal']
+    handle = pane['handle']
+    reason = ' '.join(sanitize(reason)[0].split())[:240]
+    body = (f"{launched['route']['agent']} stopped at a dialog in {launched['title']} "
+            f"({handle}, {pane['tabId']}) for {project} issue {issue}. Reason: {reason}. "
+            "Ask the owner to inspect and answer the dialog in that tab. Leave it open and do not type into it.")
+    sent = False
+    try:
+        if lead_run is None:
+            # A direct CLI start need not have come from the repository lead.
+            parent = placement('lead', project)
+            lead, = (row for row in _read_standing_roles(project)
+                     if row.get('role') == 'lead' and row.get('project') == project
+                     and row.get('worktree') == parent['worktree'] and row.get('state') == 'running')
+            if not isinstance(lead.get('terminal'), str) or not HANDLE.fullmatch(lead['terminal']):
+                raise ValueError('Lead terminal unavailable.')
+            binding = _read_target_analyst_run(native, lead['terminal'])
+            lead_run = binding[0] if binding else None
+        if _valid_coordinator_run(lead_run):
+            message = send_to_run(_LocalOrcaAdapter(), lead_run, 'Coordinator start blocked', body,
+                                  wake=True, require_message_receipt=True, timeout=10)
+            sent = message['state'] == 'verified' and bool(message.get('message'))
+    except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired):
+        pass
+    return dict(launched, ok=False, confirmed=False, prompt_attempted=False, prompt_sent=False,
+                code='coordinator_prompt_unconfirmed', wait_reason=reason, reason=reason,
+                issue=issue, lead_run=lead_run, lead_notified=sent,
+                detail=body + (' Lead notified.' if sent else ' Lead mail unconfirmed. Notify the lead manually.'))
+
+
 def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, target='main',
                               wait_ms=COORDINATOR_RESUME_WAIT_MS, send_prompt=True, native=None, prepare_only=False,
                               skips=(), exception_card=None, lock_held=False, seen=()):
@@ -11108,6 +11150,7 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
         )
         wait_satisfied = False
         wait_reason = None
+        blocked = None
         if wait_budget_ms > 0:
             wait_call_timeout = min(
                 max(COORDINATOR_RECEIPT_CALL_TIMEOUT, wait_budget_ms / 1000.0 + 5.0),
@@ -11120,23 +11163,23 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
                     timeout=wait_call_timeout,
                 )
                 wait_row = waited.get('wait') if isinstance(waited, dict) else None
-                if isinstance(wait_row, dict) and wait_row.get('satisfied') is True and not wait_row.get('blockedReason'):
-                    wait_satisfied = True
-                else:
-                    wait_reason = (
-                        str(wait_row.get('blockedReason'))
-                        if isinstance(wait_row, dict) and wait_row.get('blockedReason')
-                        else 'tui_idle_not_reached'
-                    )
+                blocked = wait_row.get('blockedReason') if isinstance(wait_row, dict) else None
+                wait_satisfied = isinstance(wait_row, dict) and wait_row.get('satisfied') is True and not blocked
+                if not wait_satisfied:
+                    wait_reason = str(blocked or 'tui_idle_not_reached')
             except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired) as exc:
                 wait_reason = f'tui_wait_{type(exc).__name__}'
 
+        if blocked:
+            return _blocked_coordinator_start(launched, wait_reason, project, issue_number, lead_run, native)
         recover_error = None
-        if wait_budget_ms > 0 and not wait_satisfied and route['agent'] in ('antigravity', 'agy'):
+        if wait_reason == 'tui_idle_not_reached' and route['agent'] in ('antigravity', 'agy'):
             recover_deadline = max(confirm_deadline, time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT)
-            recovered, recover_err = _recover_agy_startup_tui_idle(
+            recovered, recover_err, blocked = _recover_agy_startup_tui_idle(
                 new_handle, native=native, deadline=recover_deadline, wait_budget_ms=wait_budget_ms,
             )
+            if blocked:
+                return _blocked_coordinator_start(launched, recover_err, project, issue_number, lead_run, native)
             if recovered:
                 wait_satisfied = True
                 wait_reason = None
@@ -14024,9 +14067,10 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
 
         prompt_sent = False
         prompt_error = None
-        if send_prompt and wait_budget_ms > 0 and not wait_satisfied and selected_route['agent'] in ('antigravity', 'agy'):
+        if (send_prompt and wait_budget_ms > 0 and wait_reason == 'tui_idle_not_reached'
+                and selected_route['agent'] in ('antigravity', 'agy')):
             recover_deadline = max(confirm_deadline, time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT)
-            recovered, recover_err = _recover_agy_startup_tui_idle(
+            recovered, recover_err, _ = _recover_agy_startup_tui_idle(
                 new_handle, native=native, deadline=recover_deadline, wait_budget_ms=wait_budget_ms,
             )
             if recovered:
@@ -16280,6 +16324,8 @@ def start(args):
             if seat == 'coordinator':
                 agy_seat = _stage_coordinator_agy_config(worktree)
                 argv += ['--agent', agy_seat['agent_name'], '--settings', agy_seat['settings_json']]
+            elif analyst:
+                argv += _analyst_agy_settings(worktree)
         else:
             argv = [*codex_start_arguments(executable, model, effort), *role_mcp_flags(seat, 'codex')]
         if analyst_recovery == 'fence-in-place':

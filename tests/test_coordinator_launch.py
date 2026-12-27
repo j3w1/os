@@ -16283,6 +16283,16 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     for detail in ('permission', pane['title'], binding['handle'], 'owner'):
                         self.assertIn(detail, body)
 
+    def test_unconfirmed_lead_mail_keeps_the_block_and_does_not_retry(self):
+        pane = dict(terminal=self._binding('/worktree'), title='Coordinator', route={'agent': 'claude'})
+        with patch.object(launch._LocalOrcaAdapter, 'orca', return_value={'ok': False}) as mail:
+            result = launch._blocked_coordinator_start(pane, 'permission', 'demo', 41, 'run_lead41', None)
+        mail.assert_called_once()
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['lead_notified'])
+        self.assertFalse(result['prompt_attempted'])
+        self.assertIn('Notify the lead', result['detail'])
+
     def test_agy_startup_notice_dismissed_with_esc_before_start_prompt_962(self):
         import ce_core as c
         import ce_roles_thin as roles_thin

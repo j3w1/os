@@ -575,6 +575,38 @@ class RepositoryTrustTests(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in (self.codex, self.claude)], before)
         self.assertFalse(self.managed.exists())
 
+    def test_existing_table_and_other_claude_entries_keep_their_bytes(self):
+        import tomllib
+        key = str(self.checkout)
+        header = f"[projects.'{key}']  # note\n"
+        self.codex.write_text(header + 'local = true\n')
+        other = b'"other":{"note":"{,}","hasTrustDialogAccepted":false}'
+        self.claude.write_bytes(b'{"projects":{' + other + b'}}')
+        orca.repos_apply()
+        self.assertEqual(tomllib.loads(self.codex.read_text())['projects'][key],
+                         {'local': True, 'trust_level': 'trusted'})
+        self.assertTrue(self.codex.read_text().startswith(header))
+        self.assertIn(other, self.claude.read_bytes())
+        self.assertTrue(json.loads(self.claude.read_bytes())['projects'][key]['hasTrustDialogAccepted'])
+
+    def test_runtime_refusal_prevents_a_conflicting_source_grant(self):
+        refusal = f"[projects.'{self.checkout}']\ntrust_level = 'untrusted'\n"
+        self.managed.write_text(refusal)
+        orca.repos_apply()
+        self.assertEqual(self.managed.read_text(), refusal)
+        self.assertFalse(self.codex.exists())
+
+    def test_no_trust_on_base_repair_or_ambiguous_origin(self):
+        with patch.object(orca, '_orca_json', return_value={
+                'repos': [{'path': str(self.checkout)}], 'setups': [{'path': str(self.checkout), 'id': 'S'}]}):
+            orca.repos_apply()
+        with (self.git / 'config').open('a') as config:
+            config.write('\turl = https://github.com/other/demo\n')
+        orca.repos_apply()
+        self.github.assert_not_called()
+        self.assertFalse(self.claude.exists())
+        self.assertFalse(self.codex.exists())
+
     def test_registration_alone_or_an_unproved_owner_never_grants_trust(self):
         for response in ((1, ''), (0, '{}'), (0, '{"nameWithOwner":"other/demo"}')):
             self.github.return_value = response
