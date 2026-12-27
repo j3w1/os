@@ -992,6 +992,187 @@ def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], 
     return expected, '\n'.join(lines) + '\n'
 
 
+def _trial_offline_repair(dexec, archive: pathlib.Path, version: str, commit: str) -> None:
+    """Exercise the guide inside the disposable host, with no network or working omctl."""
+    # Use the guide shipped in the candidate. Only the documented placeholders are filled in.
+    script = r"""
+base=/var/lib/ce-dev/release-src
+entry=/usr/local/bin/omctl
+guide=/opt/release-trial/new/os-$version/docs/run/MAINTAIN.md
+python3 -ISB - "$guide" <<'PY'
+import pathlib, re, sys
+section = pathlib.Path(sys.argv[1]).read_text().split('## When omctl itself is broken\n', 1)[1].split('\n## ', 1)[0]
+setup, saved, archive = re.findall(r'^```bash\n(.*?)^```$', section, re.M | re.S)
+for name, block in [('setup', setup), ('saved', saved), ('archive', archive)]:
+    for key in ('FOLDER', '/PATH/TO/ARCHIVE', 'SHA256', 'FULL_COMMIT', 'VERSION') if name != 'setup' else ():
+        block = block.replace(key, '"$' + key.split('/')[-1] + '"')
+    pathlib.Path('/root', name).write_text(block)
+PY
+
+break_command() {
+    rm -- "$entry" /usr/local/lib/ce-dev/bin/omctl
+    test ! -e "$entry"
+}
+refuse() {
+    if source "$1" >/root/refusal 2>&1; then
+        echo "Repair accepted $2" >&2
+        exit 1
+    fi
+    grep -F -- "$2" /root/refusal || { cat /root/refusal >&2; exit 1; }
+    test ! -e "$entry"
+    test ! -e /root/ran-installer
+}
+ARCHIVE=$1 FULL_COMMIT=$2 VERSION=$version
+break_command
+source /root/setup
+SHA256=$(printf '%064d' 0)
+refuse /root/archive 'Archive checksum mismatch'
+test -z "$(ls -A "$base")"
+SHA256=$3
+source /root/archive
+"$entry" host update integrity | grep -F PASS
+
+# Confirm the resulting installed identity and run the updater's own acceptance and cleanup.
+python3 -IB - "$FULL_COMMIT" "$ARCHIVE" "$VERSION" <<'PY'
+import hashlib, json, pathlib, sys, time
+sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
+import ce_kit as kit, ce_protected_tree as pt
+commit, archive, version = sys.argv[1:]
+manual, = kit.PROTECTED.iterdir()
+tree = manual / 'tree'
+record = kit.protected_identity(tree)
+assert record['origin'] == 'manual-archive' and record['commit'] == commit
+assert kit.release_matches(record, kit.installed_release())
+kit._require_protected_cut(tree, record)
+assert kit.verify_tree(tree)[0]
+# Keep the current release, an older manual install and a verified but canceled update.
+now = time.time_ns()
+copies = []
+for i, state in enumerate(('installed', 'installed', 'verified')):
+    sha = commit if not i else hashlib.sha1(str(i).encode()).hexdigest()
+    folder = kit.PROTECTED / (sha[:12] + '-' + str(now + i))
+    folder.mkdir()
+    target = folder / 'tree'
+    pt.unpack_archive(pathlib.Path(archive), target, 'os-' + version)
+    target.chmod(0o755)
+    meta = kit._archive_identity(target)
+    if i:
+        meta.update(commit=sha, version='0.6.630' if i == 1 else '0.6.9999', tree=sha[::-1])
+        (target/'VERSION').write_text(meta['version'] + '\n')
+        (target/'RELEASE.json').write_text(json.dumps(meta))
+        if i == 1:
+            # The first Cut tracked CLAUDE.md as a regular file.
+            (target/'CLAUDE.md').unlink()
+            (target/'CLAUDE.md').write_bytes((target/'AGENTS.md').read_bytes())
+        sums = target/'SHA256SUMS'
+        sums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' +
+                                p.relative_to(target).as_posix() + '\n' for p in sorted(target.rglob('*'))
+                                if p != sums and not p.is_symlink() and p.is_file()))
+    count, digest = pt.verify_manifest_tree(target)
+    saved = dict(record, origin='github-release', path=str(target), files=count, commit=sha,
+                 manifest_digest=digest, version=meta['version'], source_tree=meta['tree'], state=state)
+    if i == 1:
+        saved.update(origin='release')
+        for field in ('version', 'manifest_digest', 'archive_sha256'):
+            del saved[field]
+    kit._save(folder, saved)
+    copies.append(folder)
+assert kit.prune(kit.PROTECTED, now_ns=now + kit.PRUNE_AFTER_S * 10**9 + 1) == [manual.name]
+
+# Only the canceled update fits the count limit. The installed release and the
+# older copy locked for rollback each depend on a different retention rule.
+current, rollback, canceled = copies
+with kit._copy_lock(rollback):
+    expired = now + (kit.PRUNE_AFTER_S + 1) * 10**9
+    assert kit.prune(kit.PROTECTED, keep=1, now_ns=expired) == []
+    assert kit.release_matches(kit.protected_identity(current / 'tree'), kit.installed_release())
+    assert kit.protected_identity(rollback / 'tree')['origin'] == 'release'
+PY
+
+break_command
+source /root/setup > /root/copies
+read -r FOLDER listed_version listed_commit state match < /root/copies
+test "$listed_version $listed_commit $state $match" = "$VERSION $FULL_COMMIT installed matches-receipt"
+copy=$base/$FOLDER
+read -r old old_version old_commit _ < <(sed -n '2p' /root/copies)
+read -r canceled _ _ canceled_state _ < <(sed -n '3p' /root/copies)
+test "$canceled_state" = verified
+FOLDER=$canceled refuse /root/saved 'Copy differs from reviewed commit'
+chmod g+w "$copy/tree"
+refuse /root/saved 'Unsafe owner'
+chmod g-w "$copy/tree"
+chmod o+w "$copy/tree/install.sh"
+refuse /root/saved 'Unsafe owner'
+chmod o-w "$copy/tree/install.sh"
+mv "$copy/source.json" "$copy/original"
+python3 -ISB - "$copy" <<'PY'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+record = json.loads((folder/'original').read_bytes())
+record['commit'] = record['commit'][:12] + '0' * 28
+(folder/'source.json').write_text(json.dumps(record))
+PY
+refuse /root/saved 'Release identity mismatch'
+for field in version manifest_digest; do
+    python3 -ISB - "$copy" "$field" <<'PY'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+record = json.loads((folder/'original').read_bytes())
+del record[sys.argv[2]]
+(folder/'source.json').write_text(json.dumps(record))
+PY
+    refuse /root/saved 'Incomplete release record'
+done
+mv "$copy/original" "$copy/source.json"
+touch "$copy/tree/unlisted"
+refuse /root/saved 'Unexpected file list'
+rm "$copy/tree/unlisted"
+mv "$copy/tree/install.sh" "$copy/original"
+printf 'touch /root/ran-installer\n' > "$copy/tree/install.sh"
+refuse /root/saved 'sha256sum'
+mv "$copy/original" "$copy/tree/install.sh"
+source /root/saved
+"$entry" host update integrity | grep -F PASS
+
+# Recovery changes installed to verified. The matching receipt still wins next time.
+break_command
+source /root/setup > /root/copies
+read -r again _ _ state match < /root/copies
+test "$again $state $match" = "$FOLDER verified matches-receipt"
+source /root/saved
+
+# The SSH terminal must reach the conflict prompt even through the guide's here-document.
+break_command
+printf 'broken alias\n' > "$entry"
+python3 -ISB - "$FOLDER" "$FULL_COMMIT" <<'PY'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+os.write(master, b'cancel\n')
+result = subprocess.run(['bash', '-ec', 'source /root/setup; source /root/saved'],
+                        env=dict(os.environ, FOLDER=sys.argv[1], FULL_COMMIT=sys.argv[2]),
+                        stdin=slave, capture_output=True, text=True, timeout=90)
+assert result.returncode and 'Type REPLACE to continue' in result.stdout, (result.stdout, result.stderr)
+PY
+grep -Fx 'broken alias' "$entry"
+
+# Repair from the original manual record, then from an archive with that same older layout.
+break_command
+FULL_COMMIT=$old_commit FOLDER=$old VERSION=$old_version
+source /root/saved
+"$entry" host update integrity | grep -F PASS
+break_command
+ARCHIVE=/root/older.tar.gz
+tar -C "$base/$old" --transform="s,^tree,os-$VERSION," -czf "$ARCHIVE" tree
+SHA256=$(sha256sum "$ARCHIVE" | cut -d ' ' -f1)
+source /root/archive
+"$entry" host update integrity | grep -F PASS
+"""
+    dexec(['unshare', '--net', 'env', '-i', 'HOME=/root', 'PATH=/usr/bin:/usr/local/bin',
+           'version=' + version, '/usr/bin/bash', '--noprofile', '--norc', '-euo', 'pipefail',
+           '-c', script, 'trial', '/opt/release-trial/' + archive.name, commit,
+           hashlib.sha256(archive.read_bytes()).hexdigest()])
+
+
 def run_trial(
     archive_path: pathlib.Path,
     *,
@@ -1312,7 +1493,10 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
                 or govx_trial.get('ok') is not True or not str(govx_trial.get('unit')).startswith('ce-govx-')):
             raise ReleaseError('ce-govx trial did not settle to succeeded.')
 
+        # 8. Break and repair the command only after testing the original installation.
+        _trial_offline_repair(dexec, archive_path, version, commit)
         return {
+            'offline_repair': 'saved copy and local archive passed',
             'mode': mode,
             'image': image,
             'pid1': pid1,
