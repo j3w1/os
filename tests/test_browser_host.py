@@ -782,11 +782,14 @@ class StatusTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('synthetic')
                 os.utime(path, (200, 200))
+            policy = h.root / 'installed-browser-policy.json'
+            policy.write_text('{}')
+            os.utime(policy, (200, 200))
             units = {name: dict(facts, started_at_unix=100) for name, facts in self.UNITS.items()}
             reply = dict(self.CONTROLLER, control={'epoch': 7, 'mode': 'agents', 'lease': None,
                                                    'credential_flow': None})
             self.serve_status(h, {'v': 1, 'ok': True, 'status': reply})
-            with patch.object(ce_release.inst, 'DEST', installed):
+            with patch.multiple(ce_release.inst, DEST=installed, BROWSER_POLICY=policy):
                 m = self.model(h, units=units)
             c = m['controller']
             self.assertEqual((c['source'], c['mode'], c['lease'], c['credential_flow'],

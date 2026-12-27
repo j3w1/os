@@ -34,7 +34,9 @@ import ce_browser_launch as L
 import ce_ws
 
 #: The managed policy every release stages for OM Browser.
-TEMPLATE_POLICY = json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())
+RENDERED_POLICY = L.instances.browser_policy(
+    (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text(), L.instances.MAIN)
+TEMPLATE_POLICY = json.loads(RENDERED_POLICY)
 
 FAKE_CHROMIUM = r'''#!PYTHON -I
 import json, os, signal, sys
@@ -183,7 +185,7 @@ class Layout:
         if policy:
             target = self.paths['CHROMIUM_POLICY']
             target.parent.mkdir(parents=True)
-            target.write_text(json.dumps(TEMPLATE_POLICY))
+            target.write_text(RENDERED_POLICY)
             target.chmod(0o644)
             for folder in target.parents:
                 if folder == self.root:
@@ -527,6 +529,7 @@ class PreflightTests(unittest.TestCase):
     def test_the_template_policy_is_what_the_launcher_requires(self):
         """The policy every release stages passes the launcher's check, which itself requires the reviewed set. PES #149
         R12 c deliberately adds SSLErrorOverrideAllowed false: nobody clicks through a certificate error by default."""
+        self.assertNotIn('@', RENDERED_POLICY)
         self.assertEqual(L.REQUIRED_POLICY, {'NativeMessagingUserLevelHosts': False, 'SSLErrorOverrideAllowed': False})
         self.assertEqual(L.FORBIDDEN_POLICY, ('SSLErrorOverrideAllowedForOrigins',))
         self.assertFalse([k for k in L.FORBIDDEN_POLICY if k in TEMPLATE_POLICY])

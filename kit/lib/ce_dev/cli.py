@@ -32,7 +32,7 @@ HELP_FLAGS = ('--help', '-h')
 def detect_role() -> str:
     """Same source of truth as ce_core.require_host: the kernel hostname."""
     host = socket.gethostname().split('.')[0]
-    return next((role for role, name in HOSTS.items() if name == host), registry.DEV)
+    return next((role for role, name in _hosts().items() if name == host), registry.DEV)
 
 
 # ---------- resolution ----------
@@ -162,7 +162,7 @@ def _help_words(spec, rest):
 def wants_help(spec, rest) -> bool:
     """True when a help flag is for us rather than for the tool we would launch.
 
-    `agents run example.com bash --help` means bash's help, not ours: the last
+    `agents run PROJECT bash --help` means bash's help, not ours: the last
     argument is repeating and the required ones are already satisfied.
     Commands with `strict_flags=True` reject inline `--help`/`-h` so mixed or
     unsupported flags always reach strict validation (help stays at `omctl help ...`).
@@ -339,7 +339,7 @@ def usage_for(spec) -> str:
     return usage
 
 
-def help_data(path, spec, role):
+def help_data(path, spec, role, *, example_domain=None):
     base = {'schema_version': 1, 'host_role': role}
     if not path:
         base.update(kind='catalog', commands=[_descriptor(s, role) for s in registry.REGISTRY
@@ -351,13 +351,13 @@ def help_data(path, spec, role):
                 continue
             base['groups'][group] = {
                 'summary': _group_summary(group),
-                'workflows': registry.workflows_for(group, role),
+                'workflows': registry.workflows_for(group, role, example_domain=example_domain),
                 'commands': [_descriptor(s, role) for s in registry.REGISTRY
                              if s.path[0] == group]}
         return base
     if spec is None:
         base.update(kind='group', path=list(path), summary=_group_summary(path[0]),
-                    workflows=registry.workflows_for(path[0], role),
+                    workflows=registry.workflows_for(path[0], role, example_domain=example_domain),
                     commands=[_descriptor(s, role) for s in registry.REGISTRY
                               if len(s.path) == len(path) + 1 and s.path[:len(path)] == path])
         return base
@@ -436,7 +436,8 @@ def help_data(path, spec, role):
             'put the word apply right after the verb to change anything.' if spec.path in registry.AGENT_LAUNCH
             else 'end the command with the word apply to change anything.'))
     base.update(kind='command', path=list(path), summary=spec.summary, usage=usage,
-                arguments=args, operations=variants, examples=list(registry.examples_for(spec, role)),
+                arguments=args, operations=variants,
+                examples=list(registry.examples_for(spec, role, example_domain=example_domain)),
                 warnings=([spec.warning] if spec.warning else [])
                     + list(registry.HELP_NOTES.get(spec.path, ())),
                 roles=list(spec.roles), available_here=role in spec.roles,
@@ -557,7 +558,16 @@ def group_help(prefix, role: str, short=False, style: Style = PLAIN) -> str:
     return '\n'.join(lines)
 
 
-HOSTS = {registry.DEV: 'forge'}
+def _hosts():
+    from ce_core import DEV_HOST
+    return {registry.DEV: DEV_HOST}
+
+
+def __getattr__(name):
+    # The command reference reads cli.HOSTS. Keep discovery imports lightweight.
+    if name == 'HOSTS':
+        return _hosts()
+    raise AttributeError(name)
 
 
 def _mode_line(spec):
@@ -614,7 +624,7 @@ def elsewhere(spec, role, style: Style = PLAIN) -> list:
     answer with the command and where to run it, never as though it did not exist."""
     if role is None or role in spec.roles:
         return []
-    target = HOSTS.get(spec.roles[0], spec.roles[0])
+    target = _hosts().get(spec.roles[0], spec.roles[0])
     return [style.icon('next') + 'This command runs on: ' + ', '.join(spec.roles),
             'This host is ' + role + '. Run it there, for example:',
             '  ' + style.command('ssh ' + target + ' ' + ('sudo ' if spec.root is True else '')

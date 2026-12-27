@@ -24,7 +24,7 @@ import time
 import ce_browser_certs as certs
 import ce_browser_instances as instances
 from ce_browser_ui import settings
-from ce_core import VIEWER_TLS_ADDRESS, sd_notify
+from ce_core import VIEWER_NAME, VIEWER_TLS_ADDRESS, sd_notify
 
 UI_SOCKET = pathlib.Path('/run/ce-browser-api/ui-tls.sock')
 SIGNATURE = b'\r\n\r\n\0\r\nQUIT\n'
@@ -234,10 +234,10 @@ class Certificates:
 
     def contexts(self):
         doc = self.source.current()
-        if not self.ready(doc) or settings.names(doc) != [instances.UNIFIED_VIEWER_NAME]:
+        if not self.ready(doc) or settings.names(doc) != [VIEWER_NAME]:
             self.warned.warn('unusable named settings; refusing every connection')
             return {}
-        host = instances.UNIFIED_VIEWER_NAME
+        host = VIEWER_NAME
         label = certs.name_label(host)
         try:
             pair = self.current(label)

@@ -1,8 +1,8 @@
 """The ordinary domains' broker interface (PES #148): who may call what, the request shapes, the target grammar,
 the refusal codes and the limits every side shares.
 
-The ordinary domains are the five approved Infisical projects of the catalog's `domains` registry (example, j3w1,
-providers, infrastructure-runtime, historical-exposure-review). The root secrets broker is the only process that
+The ordinary domains are the five approved Infisical projects of the catalog's `domains` registry (the configured main project,
+j3w1, providers, infrastructure-runtime, historical-exposure-review). The root secrets broker is the only process that
 authenticates to them; its vault.* operations (ce_vault) list them live and create, set and delete exact keys in the
 domains whose Member grant the owner made and recorded in the catalog (schema 5 `domain_access`). The Password
 Manager's own interface is ce_pm_api; the two share the broker, its write lock, the kernel caller classification
@@ -12,7 +12,7 @@ Callers are classified from the kernel only (ce_context.classify, ce_pm_api.prin
 authority: `label` is a client's note for the journal (a Hermes operation id, a terminal), never authority. A
 request never names a project id: the broker maps the domain to its project from the catalog.
 
-Nothing here does IO except call(), the broker client.
+Domain names come from the validated deployment settings. Requests use call(), the broker client.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import json
 import re
 
 import ce_pm_api as pm
+import ce_settings
 
 # ---------- principals: the ordinary domains' caller matrix (R4) ----------
 
@@ -80,7 +81,8 @@ MAX_PURGE_ITEMS = 1000
 # ---------- the target grammar (R2) ----------
 
 #: The approved ordinary domains; `owner-recovery` is never one (it is refused as `excluded` wherever it is named).
-DOMAINS = ('example', 'j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+DOMAINS = ce_settings.vault_domains(ce_settings.core_snapshot())
+MAIN_PROJECT = DOMAINS[0]
 OWNER_RECOVERY = 'owner-recovery'
 ENVIRONMENT = re.compile(r'[a-z0-9][a-z0-9-]{0,31}\Z')
 #: Infisical folder names: letters, digits, dash and underscore. A folder listed with another name is shown in the

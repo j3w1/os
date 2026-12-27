@@ -283,7 +283,7 @@ access and the owner's configured logins. The administrator no longer starts or 
   - Residual: the token is in the gateway process's environment, so another `ce-hermes` process
     could read it through `/proc` (the same-account limit above). Anyone holding it can impersonate
     the bot to you, read what you send it and take delivery away from Hermes (a webhook, or polling
-    first), but cannot send as you, so cannot forge your instructions. Revoke it with @BotFather
+    first), but cannot send as you, so cannot impersonate you. Revoke it with @BotFather
     and store a new one.
   - Relay mode closes that residual. The gateway's Bot API endpoint is then OS's relay on loopback
     (`http://127.0.0.1:6790/bot`, pinned in the managed `telegram:` block and its `extra:`), only
@@ -363,7 +363,7 @@ So:
      code that `-I` does not stop; there are no shell hooks (`hooks:` commands fire on session and
      tool events); Telegram is the only platform, with every policy key, no webhook, and no other
      Bot API server, proxy or address (`base_url`, `base_file_url`, `proxy_url`, `fallback_ips`,
-     `local_mode`), since such a server would see the token and could forge any sender (in relay
+     `local_mode`), since such a server would see the token and could spoof any sender (in relay
      mode `base_url` and `base_file_url` must be exactly the relay); every Mixture-of-Agents preset
      and side task stays on the subscription; and there is no second Hermes profile, which the same
      gateway would serve with its own configuration, `.env` and bot.
@@ -1605,9 +1605,9 @@ coding agents. Its controller coordinates them; it does not isolate them from co
   `filename`) is not masked, and masking ends when the browser engine restarts, since it holds the values only in
   its own memory. Masking reduces accidental copies
   in transcripts and provider logs; it is not a boundary against agents reading passwords.
-- The private viewer is reachable on the owner's tailnet at `dev.example.com` through Tailscale Serve's
+- The private viewer is reachable on the owner's tailnet at the configured `web_address` through Tailscale Serve's
   TCP forwards to the root loopback TLS terminator. The name resolves only to dev's tailnet address. The terminator admits only connections the kernel names as root's (an exact netlink query for a
-  live, established socket of uid 0), because any other local process could forge the PROXY header that names the
+  live, established socket of uid 0), because any other local process could counterfeit the PROXY header that names the
   device; Tailscale SSH and a Tailscale operator stay off, since their forwards would arrive as root's. It runs as
   root without capabilities or IP sockets of its own, hidden from systemd's private bus, tailscaled's state, SSH host
   keys and shadow, and caps what one tailnet address can hold: 32 of 1024 connections, with request-head deadlines on
@@ -1837,7 +1837,7 @@ internal control interfaces, secret configuration or database administration. De
 
 ## Remote access
 
-Each registered workstation (laptop-1 or laptop-2) has its own separate keys for dev and edge.
+Each registered workstation has its own separate keys for dev and edge.
 Dev has separate keys for edge and each Windows workstation.
 Enroll public keys individually and pin each host's key before first use. The dev → edge key is limited to dev's address and cannot open
 a terminal. Diagnose login failures from the logs, never by turning off host key checking. Being on
@@ -1982,7 +1982,10 @@ exactly on every read. [SECRETS.md](SECRETS.md#password-manager) has the contrac
 **Ordinary domain writes (PES #148).** The owner, CE ADMIN AGENT units, Hermes typed rows, Orca
 agents and coding workers can list live metadata, plan and create/set/delete exact targets only
 where the owner made a Member grant and recorded it in catalog schema 5. The domain registry alone
-supplies project ids. Unknown or ambiguous targets, reserved bootstrap keys and owner-recovery are
+supplies project ids. The deployment setting `secrets.main_project` names the first ordinary project.
+The catalog must contain exactly that name and the four fixed ordinary names, with five distinct
+project IDs. The machine settings check compares names without printing the catalog.
+Unknown or ambiguous targets, reserved bootstrap keys and owner-recovery are
 refused before authentication, as is a missing writable grant. The controller/owner UI, bare
 ce-hermes account, browser/children, relay, typed executor steps and ambiguous contexts get nothing.
 Explicit ordinary get serves eligible targets and aliases privately, including notes and tags. Hermes

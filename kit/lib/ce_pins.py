@@ -308,7 +308,7 @@ def changelog_entry(version, record, land, cited, orca, hermes_cited=(), hermes=
     from ce_core import local_time
     when = local_time(record.get('created_at'))
     lead = ('Live-verified rebuild pins. `omctl host update pins` read these versions from the '
-            'installed tools on forge at ' + when + ' local time (installed release '
+            f'installed tools on {DEV_HOST} at ' + when + ' local time (installed release '
             + str(record.get('installed_release')) + '). Each changed version is newer than the '
             'reviewed pin on origin/' + target + '. This release changes no code.')
     lines = ['## ' + version + ' — ' + iso_now().date().isoformat(), '', textwrap.fill(lead, 96), '',
@@ -331,7 +331,7 @@ def commit_message(version, record, land, base, target='main') -> str:
     subject = 'Pin update ' + version + ': ' + (', '.join(names) if len(names) <= 3
                                                   else str(len(names)) + ' live-verified tool pins')
     gates_note = f'verify-release, tests/run.sh static and tests/run.sh tests {SUITE}'
-    body = ['Live-verified rebuild pins from forge, landed by `omctl host update pins`.', '']
+    body = [f'Live-verified rebuild pins from {DEV_HOST}, landed by `omctl host update pins`.', '']
     body += ['- ' + '.'.join(p['path']) + ': ' + short(p['reviewed']) + ' -> ' + short(p['candidate']) for p in land]
     body += ['', textwrap.fill('Observed live by omctl host update pins at ' + local_time(record.get('created_at'))
                                + ' on installed release ' + str(record.get('installed_release'))

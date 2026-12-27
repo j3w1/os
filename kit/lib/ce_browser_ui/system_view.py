@@ -65,13 +65,13 @@ VALID_FINDING_LEVELS = frozenset({'PASS', 'INFO', 'WARN', 'FAIL', 'UNKNOWN', 'PA
 OWNER_HINT_KEYS = frozenset({'relay/custody', 'relay/identity', 'relay/token', 'dev/release', 'admin/store'})
 
 WORKSTATION_NAMES = ce_core.WORKSTATIONS
-NODE_KEYS = ('dev', 'edge', 'laptop-1', 'laptop-2', 'fold')
-LINK_PEER_KEYS = ('laptop-1', 'laptop-2', 'fold', 'edge')
+GATEWAY_KEYS = ('edge',) if ce_core.EDGE_HOST else ()
+NODE_KEYS = ('dev', *GATEWAY_KEYS, *WORKSTATION_NAMES, 'fold')
+LINK_PEER_KEYS = (*WORKSTATION_NAMES, 'fold', *GATEWAY_KEYS)
 LINK_PEER_LABELS = {
-    'laptop-1': 'laptop-1',
-    'laptop-2': 'laptop-2',
+    **{name: name for name in WORKSTATION_NAMES},
     'fold': 'phone',
-    'edge': 'ce-edge',
+    **{key: ce_core.EDGE_HOST for key in GATEWAY_KEYS},
 }
 _TAILSCALE_IPV4_NET = ipaddress.IPv4Network('100.64.0.0/10')
 _TAILSCALE_IPV6_NET = ipaddress.IPv6Network('fd7a:115c:a1e0::/48')
@@ -384,15 +384,11 @@ def parse_tailscale_nodes(
         return _empty_tailnet()
     raw_peers = doc.get('Peer')
     peers = [p for p in raw_peers.values() if isinstance(p, dict)] if isinstance(raw_peers, dict) else []
-    names = peer_names if peer_names is not None else {
-        'edge': ui_settings.KIT_PEERS[0],
-        'laptop-1': WORKSTATION_NAMES[0],
-        'laptop-2': WORKSTATION_NAMES[1],
-    }
+    names = peer_names if peer_names is not None else LINK_PEER_LABELS
     nodes: dict[str, dict] = {
         'dev': _node_record(doc.get('Self')),
     }
-    for key in ('edge', 'laptop-1', 'laptop-2'):
+    for key in (*GATEWAY_KEYS, *WORKSTATION_NAMES):
         target = names.get(key)
         peer = _match_peer_by_name(peers, target) if isinstance(target, str) and target else None
         nodes[key] = _node_record(peer)
@@ -460,13 +456,9 @@ def resolve_tailscale_peer_targets(
         valid for raw_ip in (self_entry.get('TailscaleIPs') or ())
         if (valid := _valid_tailscale_ip(raw_ip)) is not None
     )
-    names = peer_names if peer_names is not None else {
-        'edge': ui_settings.KIT_PEERS[0],
-        'laptop-1': WORKSTATION_NAMES[0],
-        'laptop-2': WORKSTATION_NAMES[1],
-    }
+    names = peer_names if peer_names is not None else LINK_PEER_LABELS
     matched: dict[str, dict | None] = {}
-    for key in ('laptop-1', 'laptop-2', 'edge'):
+    for key in (*WORKSTATION_NAMES, *GATEWAY_KEYS):
         target = names.get(key)
         matched[key] = _match_peer_by_name(peers, target) if isinstance(target, str) and target else None
     fold_peer = _match_peer_by_address(peers, fold_address) if fold_address else None

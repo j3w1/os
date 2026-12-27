@@ -27,7 +27,7 @@ import subprocess
 import stat
 import time
 
-from ce_core import (HOME, ORCA_UNIT, REBOOT_HINT, VAR, as_owner, atomic, capture, env_values, inspectable, iso_now,
+from ce_core import (DEV_HOST, HOME, ORCA_UNIT, REBOOT_HINT, VAR, as_owner, atomic, capture, env_values, inspectable, iso_now,
                      reboot_pending, run, uidgid, update_bytes, update_progress)
 from ce_inventory import pin_value
 from ce_manage import authorize, confirm
@@ -2141,7 +2141,7 @@ def apply_tools(kit, role, only) -> int:
     the lock and the pin candidate record the named tools. Named, Hermes is built side by side and activated
     exactly as --system does it (4.3.19). Under Hermes's approved inputs the plan is the approved one."""
     if role != 'dev':
-        raise ValueError('Only forge has developer tools.')
+        raise ValueError(f'Only {DEV_HOST} has developer tools.')
     if set(only) == {'junie'}:
         return skip_junie()
     if 'junie' in only:

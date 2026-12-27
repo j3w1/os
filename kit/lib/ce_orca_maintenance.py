@@ -773,13 +773,11 @@ def _refresh_restart_progress(store, op_id: str | None, *, now: float | None = N
 
 
 def _china_hhmm(ts: float) -> str:
-    """Format an epoch timestamp as short China time (HH:MM, UTC+8)."""
+    """Show the deadline in the deployment time zone."""
     import datetime as dt
-    try:
-        from zoneinfo import ZoneInfo
-        tz = ZoneInfo('Asia/Shanghai')
-    except Exception:
-        tz = dt.timezone(dt.timedelta(hours=8))
+    from zoneinfo import ZoneInfo
+    import ce_core
+    tz = ZoneInfo(getattr(ce_core, 'TIME_ZONE', None) or ce_core._DEPLOY['time_zone'])
     return dt.datetime.fromtimestamp(float(ts), tz).strftime('%H:%M')
 
 
@@ -1570,7 +1568,7 @@ def _sudo_process(pid, row, proc) -> bool:
     a non-dumpable setuid-root sudo process returns EACCES; that branch falls back to
     inferred root-sudo identity from euid==0 (/proc/PID/status), comm=='sudo', argv[0]
     basename=='sudo', unchanged /proc/PID/stat before and after, and the caller's use_pty
-    topology. No unprivileged path can forge euid==0, though another root-owned non-dumpable
+    topology. No unprivileged path can fake euid==0, though another root-owned non-dumpable
     executable matching those visible names and topology whose /proc/PID/exe also returns
     EACCES would pass.
     """

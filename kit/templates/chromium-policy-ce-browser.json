@@ -4,7 +4,7 @@
   "SSLErrorOverrideAllowed": false,
   "URLAllowlist": ["file:///home/j3w1/Downloads/ce-browser/.ce-uploads/session-"],
   "URLBlocklist": [
-    ".dev.example.com",
+    ".@WEB_ADDRESS@",
     "file://*",
     "chrome://inspect",
     "chrome://extensions",

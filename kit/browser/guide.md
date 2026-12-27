@@ -140,12 +140,11 @@ browser UI, native dialogs and extension popups the page tools cannot reach.
 Use OS Phone through `browser_phone` for the dev phone and phone. Agent and coding worker
 shells refuse bare host `adb` commands. OS Phone keeps the two debugging identities separate.
 
-Use `browser_phone` with `connect {package: "com.example.metaapp"}` to open an app by its exact Android package.
+For example, use `browser_phone` with `connect {package: "com.example.metaapp"}` to open an app by its exact Android package.
 `status {package: "com.example.metaapp"}` reads the saved route without connecting. The defaults are:
 
 | Android package | Phone route |
 | --- | --- |
-| `com.example.metaapp` (Example app) | dev phone via ADB |
 | `com.whatsapp` (WhatsApp) | phone via ADB over Tailscale |
 | Other Android packages | phone via VNC |
 

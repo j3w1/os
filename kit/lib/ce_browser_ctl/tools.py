@@ -11,6 +11,7 @@ import re
 import time
 
 import ce_browser_instances as instances
+from ce_core import VIEWER_NAME
 
 from . import files, policy
 from .control import Refused, iso, plain_label
@@ -21,7 +22,7 @@ from .peers import AGENTS
 from .phone import FIELDS, FOLD, phone_adb_detail
 
 CDP_METHOD = re.compile(r'[A-Z][A-Za-z]+\.[a-z][A-Za-z]*\Z')
-PRIVATE_SITE = ('Owner-only pages on dev.example.com refuse agents with 403. '
+PRIVATE_SITE = (f'Owner-only pages on {VIEWER_NAME} refuse agents with 403. '
                 'That is a stop: report it, and do not look for another way in.')
 PRIVATE_SITE_REDIRECT = 'Chromium did not name the blocked destination. ' + PRIVATE_SITE
 MANAGED_NAVIGATION_BLOCK = 'net::ERR_BLOCKED_BY_ADMINISTRATOR'
