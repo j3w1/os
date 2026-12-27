@@ -20,7 +20,7 @@ import time
 from ce_core import (DEV_HOST, DEV_LAN, close_preview, gateway_health_path, edge_call, edge_preview_lock,
                      edge_raw_routes, edge_routes, edge_route, edge_route_bytes, edge_route_digest,
                      ensure_edge_preview_lock, changed_route,
-                     ENTRY as ENTRY_PATH, INSTALLED, LOCAL_REG, LOCKS, atomic,
+                     ENTRY as ENTRY_PATH, INSTALLED, LOCAL_REG, LOCKS, OWNER, atomic,
                      capture, config, inspectable, iso_now, lock, name, records, require_host, run,
                      user_dir, utc_parse, validate_manifest)
 
@@ -189,7 +189,7 @@ def unit(d) -> str:
     # Public applications do not get coding-agent profiles or cloud credentials.
     text = ('[Unit]\nDescription=OS public ephemeral preview\nAfter=network-online.target\n'
             'RequiresMountsFor=/home\n')
-    text += ('[Service]\nType=simple\nUser=j3w1\nGroup=j3w1\nSlice=ce-workloads.slice\n'
+    text += (f'[Service]\nType=simple\nUser={OWNER}\nGroup={OWNER}\nSlice=ce-workloads.slice\n'
              'Restart=no\nKillMode=control-group\nTimeoutStopSec=30\nUMask=0077\n')
     text += 'ExecStart=' + str(INSTALLED / 'bin/ce-preview-exec') + ' ' + d['id'] + '\n'
     text += '\n'.join(props) + '\n'

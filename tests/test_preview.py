@@ -18,6 +18,19 @@ import support
 import http.client
 
 
+class PreviewUnitTests(unittest.TestCase):
+    def test_unit_uses_the_configured_linux_account(self):
+        import ce_preview
+
+        preview = {'id': 'demo', 'root': '/srv/projects/demo', 'writable_paths': ['cache']}
+        default = ce_preview.unit(preview)
+        with patch.object(ce_preview, 'OWNER', 'alex', create=True):
+            alternate = ce_preview.unit(preview)
+        self.assertIn('User=j3w1\nGroup=j3w1\n', default)
+        self.assertIn('User=alex\nGroup=alex\n', alternate)
+        self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
+
+
 class PreviewCleanupTests(unittest.TestCase):
     def setUp(self):
         import ce_preview;self.mod=ce_preview;self.t=tempfile.TemporaryDirectory();self.reg=pathlib.Path(self.t.name)/'reg';self.reg.mkdir()
