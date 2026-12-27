@@ -4360,6 +4360,32 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual((code_u, res_u['state'], res_u['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_u['reason'], 'priority_unavailable')
 
+    def test_held_start_lock_dates_prepare_submit_and_finalization_without_launch(self):
+        import ce_monitor as monitor
+
+        env, _, launcher = self._build_env()
+        env.now = 1_797_177_610.0
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid',
+                       worktreePath=str(self.worktrees_root / 'os' / 'issue-896'),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        with (start_ready._start_ready_lock(env),
+              patch.object(start_ready, 'StartReadyEnv', return_value=env),
+              patch.object(start_ready.c, 'uidgid', return_value=(self.uid, self.uid))):
+            for args, code in (([], 'start_ready_busy'),
+                               (['896', json.dumps(binding), 'unused'], 'watch_launch_unconfirmed'),
+                               (['--fail', '896', 'receipt_missing'], 'watch_launch_unconfirmed')):
+                argv = ['-c', str(ROOT / 'kit/lib'), self.lead_run, *args]
+                with (self.subTest(args=args), patch.object(monitor.sys, 'argv', argv),
+                      patch.object(monitor.sys, 'path', list(monitor.sys.path)), patch('builtins.print') as printed):
+                    exec(monitor.WATCH_READY_START_CODE, {})
+                    reply = json.loads(printed.call_args.args[0])
+                    self.assertEqual((reply['ok'], reply['code']), (False, code))
+                    self.assertEqual(reply.get('weekly_error_at'), env.now)
+                    self.assertFalse(reply['weekly_recorded'])
+                    self.assertEqual(reply['weekly_error'], 'start_ready_busy')
+        launcher.assert_not_called()
+        self.assertFalse((self.state_dir / start_ready.admission.WEEKLY_COUNTERS).exists())
+
     def test_window_replies_keep_weekly_error_time_before_prepare_or_submit_can_enter(self):
         import ce_monitor as monitor
 

@@ -13191,6 +13191,98 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 
 class WatchSweepTests(WatchCase):
+    def test_transient_monitor_read_keeps_sunday_gap_and_pending_notice_for_retry(self):
+        import ce_delivery_admission as admission
+
+        week, sunday = self._fail_sunday_watch()
+        state = self.monitor.load()
+        self.monitor.enqueue(state, {'kind': 'incident'}, text_html='Original alert', dedupe_key='original-alert')
+        self.monitor.save(state)
+        path = self.monitor.state_path
+        original = path.read_bytes()
+        read = st.read_json
+        error = OSError(errno.EIO, 'temporary read failure')
+
+        def transient(target, **kwargs):
+            if target == path:
+                raise error
+            return read(target, **kwargs)
+
+        with (patch.object(st, 'read_json', side_effect=transient),
+              patch.object(self.monitor, '_watch_upkeep') as upkeep, self.assertRaises(OSError) as caught):
+            self.sweep()
+        self.assertIs(caught.exception, error)
+        upkeep.assert_not_called()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(list(path.parent.glob('state.json.unreadable-*')))
+        monday = admission.china_iso_week(self.clock())
+        self.assertNotEqual(week, monday)
+        self.assertEqual(self.record()['weekly_counters']['weeks'][monday]['gaps'], 1)
+        self.monitor = self.make()
+        self.sweep()
+        self.sweep()
+        sunday_bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((sunday_bucket['last_pass_at'], sunday_bucket['gaps']), (sunday, 1))
+        self.assertEqual([r['text_html'] for r in self.relay.notices()
+                          if r['dedupe_key'] == 'original-alert'], ['Original alert'])
+
+    def test_unreadable_monitor_alert_uses_relay_dedupe_and_preserves_the_error(self):
+        import ce_telegram_relay as relay
+        from test_telegram_relay import CLIENT, HERMES_UID, OWNER, TOKEN
+
+        directory = self.tmp / 'relay'
+        directory.mkdir(mode=0o700)
+        receiver = relay.Relay(bot_token=TOKEN, client_token=CLIENT, owner_id=OWNER, hermes_uid=HERMES_UID,
+                               state_dir=directory, clock=self.clock)
+        self.monitor.relay = receiver._op_notice
+        self.monitor.save(self.monitor.load())
+        path = self.monitor.state_path
+        read = st.read_json
+        error = PermissionError(errno.EACCES, 'monitor state')
+
+        def denied(target, **kwargs):
+            if target == path:
+                raise error
+            return read(target, **kwargs)
+
+        with (patch.object(st, 'read_json', side_effect=denied),
+              patch.object(receiver, '_send_ce', return_value={'message_id': 100}) as send):
+            for delay, deliveries in ((0, 1), (300, 1), (86400, 2)):
+                self.clock.advance(delay)
+                with self.assertRaises(PermissionError) as caught:
+                    self.monitor.sweep()
+                self.assertIs(caught.exception, error)
+                self.assertEqual(send.call_count, deliveries)
+            self.assertIn(str(path), send.call_args.args[0])
+            self.assertIn('systemctl status ce-monitor.service', send.call_args.args[0])
+            with patch.object(self.monitor, 'send', side_effect=RuntimeError('relay unavailable')):
+                with self.assertRaises(PermissionError) as caught:
+                    self.monitor.sweep()
+                self.assertIs(caught.exception, error)
+
+    def test_legacy_notice_save_failure_records_gap_without_crossing_the_send_fence(self):
+        import ce_delivery_admission as admission
+
+        state = self.monitor.load()
+        self.monitor.enqueue(state, {'kind': 'incident'}, dedupe_key='legacy',
+                             text_html='A reviewed release is waiting to be installed: sudo omctl host update plan')
+        self.monitor.enqueue(state, {'kind': 'incident'}, dedupe_key='other', text_html='Pending alert')
+        self.monitor.save(state)
+        with patch.object(self.monitor, 'save', side_effect=OSError(errno.EIO, 'save')), self.assertRaises(OSError):
+            self.monitor.sweep()
+        self.assertEqual(self.relay.notices(), [])
+        self.assertEqual(self.state()['outbox'], state['outbox'])
+        week = admission.china_iso_week(self.clock())
+        self.assertEqual(self.record()['weekly_counters']['weeks'][week]['gaps'], 1)
+        self.sweep()
+        self.assertEqual(self.texts(), ['Pending alert'])
+
+    def test_busy_owner_lock_crossing_monday_keeps_the_missing_observation_on_monday(self):
+        for case in ('busy', 'submit_busy', 'finalize_busy'):
+            with self.subTest(case=case):
+                self._owner_week_boundary(case)
+                mon.watch_change(self.store, lambda w: w.pop('weekly_counters', None), self.clock())
+
     def test_weekly_failure_is_reported_when_neither_store_can_write(self):
         log = io.StringIO()
         write = st.write_atomic
@@ -13291,7 +13383,11 @@ class WatchSweepTests(WatchCase):
         unseen = dict(ok=False, code='coordinator_tabs_unseen', eligible=1,
                       unseen={'job': 'issue-899', 'worktree': str(path)})
         none = dict(ok=True, state='none')
+        busy = dict(failed, ok=False, code='watch_launch_unconfirmed', weekly_error='start_ready_busy')
         answers = {
+            'busy': [dict(busy, code='start_ready_busy')],
+            'submit_busy': [prepared, busy],
+            'finalize_busy': [prepared, busy],
             'empty': [dict(none, **failed)],
             'refused': [dict(ok=False, code='host_memory_low', **failed)],
             'first': [dict(unseen, **failed), none],
@@ -13323,7 +13419,7 @@ class WatchSweepTests(WatchCase):
             calls.append(args)
             return answers[len(calls) - 1]
 
-        proof = (None, 'receipt_missing') if case == 'finalize' else ({'route': route}, None)
+        proof = (None, 'receipt_missing') if case.startswith('finalize') else ({'route': route}, None)
         found = dict(code='watch_inactive' if case == 'stopped' else 'old_tab', tabs=['term_old'])
         with (patch.object(self.monitor, '_watch_upkeep', return_value={'status': 'ran'}),
               patch.object(mon.os, 'geteuid', return_value=0), patch.object(pathlib.Path, 'read_text', cgroup),
@@ -13344,7 +13440,7 @@ class WatchSweepTests(WatchCase):
         self.assertEqual(len(calls), len(answers))
         if case.startswith('submit'):
             self.assertEqual(calls[-1][1], '899')
-        if case == 'finalize':
+        if case.startswith('finalize'):
             self.assertEqual(calls[-1][1], '--fail')
         if case == 'unwritable':
             self.assertNotIn(after, self.state()['pending_watch_gaps'])
@@ -13441,10 +13537,14 @@ class WatchSweepTests(WatchCase):
                 return dict(ok=True, issue=899, state='started', weekly_recorded=False, weekly_error='OSError')
             return {'ok': False, 'code': 'watch_inactive'}
 
+        failed = False
+
         def only_final_pass(path, data, *args, **kwargs):
+            nonlocal failed
             if path == self.store.root / 'watch.json':
                 bucket = json.loads(data).get('weekly_counters', {}).get('weeks', {}).get(week)
-                if bucket and not bucket['passes']:
+                if bucket and not failed:
+                    failed = True
                     raise OSError(errno.ENOSPC, 'full')
             return write(path, data, *args, **kwargs)
 
@@ -13464,6 +13564,7 @@ class WatchSweepTests(WatchCase):
             self.monitor.sweep()
         self.assertEqual(len(submitted), 1)
         self.assertEqual(submitted[0][:2], ('run_lead', '899'))
+        self.assertTrue(failed)
         bucket = self.record()['weekly_counters']['weeks'][week]
         self.assertEqual((bucket['passes'], bucket['gaps']), (1, 1))
 
