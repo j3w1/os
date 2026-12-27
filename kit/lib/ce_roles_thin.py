@@ -1672,6 +1672,11 @@ def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=
     if bring_back:
         _bring_back_exit(adapter, runtime=observed, record=record, pane=pane, exit_proof=exit_proof,
                          vanished_exit=vanished_exit)
+        # Check the actual inventory on both pre-create reads, including parked and retired cards.
+        # Once created, the replacement itself may hold this session.
+        if pane is not None and replacement is None and not _prove_session_absent(record):
+            raise _rebind_hold('process_unverified',
+                               'The previous standing-role session or handle is not positively absent.')
     if replacement is not None:
         new = rows.get(replacement['terminal'])
         if not _exact_role_pane(new, replacement) or new.get('connected') is not True:
@@ -6421,7 +6426,9 @@ def _bring_back_session(record, place, route, *, allow_running_shell: bool = Fal
                 or (obs.get('terminal'), obs.get('incarnation')) not in own
                 or (obs.get('source') != 'provider_process' and (obs.get('source') != source
                     or obs.get('agent') != route['agent'] or obs.get('orca_runtime') != record.get('orca_runtime')))):
-            raise RoleProblem('held', 'retained_binding_unproved', 'The retained session observation does not match the role.')
+            raise RoleProblem('held', 'retained_binding_unproved',
+                              'The retained session observation does not match the role. '
+                              'If an earlier switch left the old observation, close the exited tab and run bring-back from SSH.')
     if _retained_session_file(session, place, route):
         return session
     raise RoleProblem('held', 'retained_session_unproved', 'The exact retained provider session file is unavailable.')
@@ -6457,9 +6464,10 @@ def _bring_back_exit(adapter, *, runtime, record, pane, exit_proof=None, vanishe
     saved_exit = _saved_role_exit(record)
     pending_close = _valid_pending_close_exit(exit_proof, record, runtime)
     if record.get('provider_process') is not None:
-        if not (record.get('session_observation') or saved_exit or pending_close or vanished_exit) or not _rebind_prior_exited(record):
+        # A repaired seat can have a PID without an observation. A listed pane must still prove exit below.
+        if not _rebind_prior_exited(record):
             raise reason
-        if pane is None:
+        if pane is None and record.get('session_observation'):
             return
     if pane is None and (saved_exit or pending_close or vanished_exit):
         return
@@ -6979,6 +6987,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
 
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
+            if action == 'bring-back' and not runtime:
+                raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
                 rows, _ = _rebind_inventory(adapter, runtime)
                 if existing['terminal'] in rows:
@@ -7690,7 +7700,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
-        if (vanished_running or vanished_proved or listed_tab) and existing.get('boot_id') == boot:
+        if (vanished_running or vanished_proved) and existing.get('boot_id') == boot:
             if not _prove_session_absent(existing):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
@@ -7902,6 +7912,8 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
 
 def _publish_role_launch(attempt, existing, draft, action, *, exit_proof=None, reason=None):
     def publish(current):
+        if current.get('provider_session') != draft['provider_session']:
+            current.pop('session_observation', None)
         current.update(draft)
         current.pop('exit_proof', None)
         current.pop('lead_mail_hook_missing', None)

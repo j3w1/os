@@ -1267,9 +1267,11 @@ class AdmissionRaceTests(CardCase):
             return reply
 
         (self.store.root / 'empty-proc').mkdir(exist_ok=True)
+        absent = roles._prove_session_absent
         with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(roles, '_reopened_provider', side_effect=provider),
               patch.object(roles, 'standing_role_process', return_value=None),
+              patch.object(roles, '_prove_session_absent', side_effect=lambda row: absent(row, proc=self.store.root / 'empty-proc')),
               patch.object(roles, 'read_status_file', side_effect=provider_status),
               patch.object(roles, '_local_role_call', side_effect=native_call),
               patch.object(roles, 'orca_service_group_before', return_value=(111, '/ce.slice/ce-workloads.slice/orca-serve.service')), patch.object(roles, 'process_stat', return_value={}),
