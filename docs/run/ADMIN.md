@@ -1501,8 +1501,9 @@ OS skips Antigravity for coordinator starts and automatic resumes in both tiers.
 Its private namespace hides root ownership, which prevents the coordinator from using
 `git push` and `omctl`. OS reports the reason and tries Codex at step 2, then Opus
 at step 3. If neither is available the job stays on hold. An explicit Antigravity
-start or switch stops before opening a tab or closing the old one. Analysts, workers
-and reviewers do not use this coordinator namespace.
+start or switch stops before opening a tab or closing the old one. Watch also holds
+an Antigravity tab prepared by an earlier version before sending it new work.
+Analysts, workers and reviewers do not use this coordinator namespace.
 
 Direct coordinator start and resume verify that the task checkout is under its own project's lead
 in Orca. The launcher repairs a missing or different parent through Orca metadata and reports the
@@ -1693,8 +1694,8 @@ never displaced, and per-pane deduplication and the per-objective handoff cap pr
 
 **Provider enforcement.**
 - **Codex**: disables `ce-browser` via `--config mcp_servers.<name>.enabled=false` and sets `CE_BROWSER_SCOPE=none`.
-- **Antigravity** (existing seats only). The coordinator launcher isolated MCP and browser tools in a PID-preserving private Linux
-  user+mount namespace that bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
+- **Antigravity** (existing seats only). The MCP and browser restrictions use a PID-preserving private Linux
+  user and mount namespace. The launcher bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
   / `inheritMcp: false` allowlisted agent definition, and safe non-MCP OS rules/Orca hooks) over `~/.gemini/config`
   without modifying global configuration, shadows any workspace `mcp_config.json`, refuses workspace `plugins.json` and
   symlinked plugin directories, passes session-only `--settings` denying `mcp(*)`, `read_url(*)`, and `execute_url(*)`

@@ -9056,6 +9056,15 @@ def _read_coordinator_claude_usage(*, claude_reader=None, timeout=COORDINATOR_QU
         return None
 
 
+_COORDINATOR_NAMESPACE_BLOCK = 'coordinator_namespace_hides_root'
+
+
+def coordinator_skip_reason(reason):
+    if reason == _COORDINATOR_NAMESPACE_BLOCK:
+        return 'Antigravity cannot run git push or omctl because its coordinator namespace hides root ownership'
+    return reason
+
+
 def _format_selection_skips(skips):
     parts = []
     for item in skips or ():
@@ -9063,7 +9072,7 @@ def _format_selection_skips(skips):
         reasons = item.get('reasons') if isinstance(item, dict) else None
         if isinstance(r, dict):
             label = f"{r.get('agent')}/{r.get('model')}/{r.get('effort')}"
-            parts.append(f"{label}: {', '.join(reasons or ('unavailable',))}")
+            parts.append(f"{label}: {', '.join(map(coordinator_skip_reason, reasons or ('unavailable',)))}")
     return '; '.join(parts)
 
 
@@ -9239,13 +9248,14 @@ def coordinator_launch_block(route):
     # _enter_private_agy_mount_ns maps only the caller. This is specific to
     # coordinator launches, independent of the provider's quota or model.
     if route['agent'] in ('antigravity', 'agy'):
-        return 'Antigravity cannot run git push or omctl because its coordinator namespace hides root ownership'
+        # The monitor forwards only short machine-readable skip reasons.
+        return _COORDINATOR_NAMESPACE_BLOCK
     return None
 
 
 def _require_coordinator_access(route):
     if reason := coordinator_launch_block(route):
-        raise Refused('coordinator_no_eligible_route', detail=reason)
+        raise Refused('coordinator_no_eligible_route', detail=coordinator_skip_reason(reason))
 
 
 def select_coordinator_launch_route(*, refused_agents=(), refusal_kind=None, now=None,
@@ -14744,7 +14754,8 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
                 raise
             eligible = True     # A failed usage read stops no comeback: the seat ran on this route.
         if not eligible:
-            raise _hold_seat('coordinator_no_eligible_route', coordinator_launch_block(seat.route)
+            reason = coordinator_launch_block(seat.route)
+            raise _hold_seat('coordinator_no_eligible_route', coordinator_skip_reason(reason)
                              or 'The retained Antigravity route is not currently eligible.')
 
         def check_agy_absent():

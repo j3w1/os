@@ -133,7 +133,8 @@ class FallbackDrillTests(unittest.TestCase):
         self.assertIsNone(report['observed_codex']['weekly'])
         self.assertEqual(report['observed_codex']['credits'], 'unknown')
         rows = {row['role']: row for row in report['scenarios'][0]['roles']}
-        self.assertEqual(rows['coordinator-standard']['landing']['route'], NEON)
+        self.assertIsNone(rows['coordinator-standard']['landing'])
+        self.assertIn('Claude unavailable (claude quota unreadable)', rows['coordinator-standard']['held_reasons'])
         self.config['paused_agents'] = ['agy-gemini']
         rows = {row['role']: row for row in self.report()['scenarios'][0]['roles']}
         self.assertIsNone(rows['coordinator-standard']['landing'])

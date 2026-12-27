@@ -146,7 +146,7 @@ def _row(name, chain, unavailable, *, role, enabled, holds, snapshot, claude_rea
             reasons.append('route_disabled')
         if role == 'coordinator':
             if reason := launch.coordinator_launch_block(route):
-                held.append(reason)
+                held.append(launch.coordinator_skip_reason(reason))
                 if not reasons:
                     reasons.append(reason)
             elif reasons:
@@ -240,7 +240,7 @@ def _format_report(report):
             if row.get('held_reasons'):
                 desc += '  ' + '. '.join(row['held_reasons'])
             elif first and first != landing:
-                desc += (f"  {first['route']}  {', '.join(first['reasons'])}"
+                desc += (f"  {first['route']}  {', '.join(map(launch.coordinator_skip_reason, first['reasons']))}"
                          f"  last confirmed launch {first['last_launch'] or 'unobserved'}")
             lines.append(f"  {row['role']:<22} {desc}")
     lines.append('Read-only capacity estimate using provider quota readings and recorded launches.')

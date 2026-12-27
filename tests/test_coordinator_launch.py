@@ -11788,6 +11788,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                         self.assertEqual(selection['selected'], expected)
                         self.assertEqual(selection['step_index'], 2 if expected == codex else 3)
                         self.assertEqual(selection['skips'][0]['route'], neon)
+                        self.assertRegex(selection['skips'][0]['reasons'][0], r'^[a-z0-9_]{1,48}$')
                         reason = launch._format_selection_skips(selection['skips'][:1])
                         for word in ('namespace', 'root', 'git push', 'omctl'):
                             self.assertIn(word, reason)
@@ -17370,6 +17371,8 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                 self.assertEqual(sent, [], 'No commands may be sent on refusal')
                 return ctx.exception.code
 
+            # An idle pane stays open when the requested replacement cannot deliver.
+            self.assertEqual(run_case(route='antigravity/gemini-4-neon/medium'), 'coordinator_no_eligible_route')
             # (a) Busy prior pane
             self.assertEqual(
                 run_case(old_idle=False, owner_card=self.CARD_ID),
@@ -18318,7 +18321,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
     def test_general_words_are_enough_only_inside_the_seats_own_chain(self):
         words = 'i want all work to run full speed. no limitations'
-        switch, closed = self.resume(words, 'antigravity/gemini-4-neon/medium')
+        switch, closed = self.resume(words, 'claude/claude-opus-5-6/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words'], len(closed)), (True, words, 1))
         switch, _ = self.resume(self.WORDS, 'claude/claude-opus-5-6/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words']), (True, self.WORDS))
@@ -18509,7 +18512,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     self.assertEqual(ctx_w.exception.code, 'coordinator_owner_evidence_invalid')
                     self.assertEqual((closed, created, sent), ([], [], []))
 
-    @simulated_compatible_agy
     def test_a7_2_route_switch_ignores_settled_pod_display_strings_and_records_but_blocks_unsettled(self):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -18595,7 +18597,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 with self.assertRaises(launch.Refused) as ctx_blk:
                     launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_blk,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_blk,
                         pod_status_reader=lambda _: {
                             'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                             'coordinator_refusals': [],
@@ -18618,7 +18620,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res_ok = launch.resume_coordinator(
-                    wt, route='antigravity/gemini-4-neon/medium', native=native_ok,
+                    wt, route='claude/claude-opus-5-6/medium', native=native_ok,
                     pod_status_reader=lambda _: {
                         'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                         'coordinator_refusals': [],
@@ -18631,7 +18633,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertTrue(res_ok['ok'])
             self.assertEqual(closed_ok, ['term_old1095'])
 
-    @simulated_compatible_agy
     def test_route_switch_hands_over_finished_review_without_accepting_it(self):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -18766,7 +18767,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
                     def switch():
                         return launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium', native=read_orca,
+                            wt, route='claude/claude-opus-5-6/medium', native=read_orca,
                             pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
                             quota_reader=lambda: self._healthy_quota(now), claude_reader=lambda: None,
                             lead_verifier=lambda _: 'run_lead_dev', now=now,
@@ -18795,7 +18796,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertIn('a1 review not read: Review the candidate', successor_status['assignments'])
                 self.assertEqual(listing['objectives'][0]['unaccepted'], [unaccepted])
 
-    @simulated_compatible_agy
     def test_a7_3_route_switch_checks_terminal_read_draft_at_close_and_holds_on_draft_or_unreadable(self):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -18844,7 +18844,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium',
+                            wt, route='claude/claude-opus-5-6/medium',
                             native=wrapped_native,
                             pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open',
                                                          'run': 'run_1095', 'coordinator_refusals': []},
@@ -19179,7 +19179,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertEqual(prep['selection'].get('reserved_tier'), 'complex')
             self.assertEqual(closed, [old_term['handle']])
 
-    @simulated_compatible_agy
     def test_a9_10_route_switch_terminal_read_requires_string_list_tail(self):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -19223,7 +19222,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium',
+                            wt, route='claude/claude-opus-5-6/medium',
                             native=wrapped_native,
                             pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open',
                                                          'run': 'run_1095', 'coordinator_refusals': []},
@@ -21062,7 +21061,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
         self.assertIsNone(launch._quota_dead_banner(dict(term, lastOutputAt=None), 'codex', native=native, now_ms=1_020_000))
         self.assertEqual(len(screen_calls), 1)
 
-    def _run_switch(self, preview, *, draft=False, expect_ok=True, old_idle=False, route='antigravity/gemini-4-neon/medium',
+    def _run_switch(self, preview, *, draft=False, expect_ok=True, old_idle=False, route='claude/claude-opus-5-6/medium',
                     screen=None, last_output=0):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -21251,7 +21250,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                 )
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native,
+                        wt, route='claude/claude-opus-5-6/medium', native=native,
                         pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': [], **extra_status},
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21263,7 +21262,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
             return ctx.exception
 
     def _run_other_worktree_switch(self, *, preview=None, old_idle=True, other_runs=(), legacy_runs=(),
-                                   route='antigravity/gemini-4-neon/medium', run_objectives=('issue-1095',)):
+                                   route='claude/claude-opus-5-6/medium', run_objectives=('issue-1095',)):
         """The theme shape: the Run holder pane lives in job-c1n-coordinator, the objective in its own worktree."""
         import ce_core as c
         import ce_quota_handoff as qh
@@ -21594,7 +21593,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                 )
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_work,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_work,
                         pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': [], 'assignment_records': [dict(rec)]},
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21934,7 +21933,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                                                      return_value=(None, 'receipt_missing')))
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_seat, whole_seat=whole_seat,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_seat, whole_seat=whole_seat,
                         send_prompt=send_prompt,
                         pod_status_reader=status_reader,
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
