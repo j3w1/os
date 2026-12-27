@@ -107,6 +107,7 @@ STATES = ('open', 'answered', 'delivered', 'closed', 'superseded', 'expired', 'u
 OWNER_WAIT_ANSWER_STATES = ('unverified', 'verified', 'open', 'unavailable')
 _UNSET = object()
 SETTLED = ('delivered', 'closed', 'superseded', 'expired')
+CARD_REDRAW_UNCERTAIN = ('unknown', 'correction_sending')
 KINDS = ('question', 'result_owed', 'notice', 'decision')
 CONSULT_SECONDS = 30 * 60
 CARD_RECEIPT_WAIT = 90
@@ -4569,9 +4570,14 @@ class Service:
                 card = row['card']
                 if due or (not row.get('compacted_at') and not consulting(row)
                            and card['status'] not in ('not_required', 'preparing')
-                           and (row['state'] not in SETTLED or card.get('edited_state') != row['state']
+                           and (row['state'] not in SETTLED
+                                or (card.get('message_id') and card.get('edit_status') == 'unknown')
+                                or card.get('edited_state') != row['state']
                                 or card.get('edited_view') != card_view(row, now=now, store=self.admin.store))):
-                    cards.append(_with_restart_facts({**row, 'delivery_due': due}))
+                    card_row = {**row, 'delivery_due': due}
+                    if row['state'] != 'open' and card.get('message_id'):
+                        card_row['redraw_binding'] = self.requests.retirement_row_digest(row)
+                    cards.append(_with_restart_facts(card_row))
             return {'ok': True, 'requests': cards}
         if who['kind'] != 'relay':
             raise Refused('Only OS\'s Telegram relay binds an owner answer or a card.')
@@ -4638,7 +4644,7 @@ class Service:
                 reconcile_pod_drain_hold(self.admin)
             return {'ok': True, 'request': row}
         if op == 'owner.card.edited':
-            c.checked_keys(req, {'v', 'op', 'id', 'state'}, {'status', 'view'})
+            c.checked_keys(req, {'v', 'op', 'id', 'state'}, {'status', 'view', 'redraw_binding'})
             status = req.get('status', 'edited')
             if status not in ('edited', 'correction_sending', 'corrected', 'failed', 'unknown'):
                 raise Refused('Unknown card edit receipt.')
@@ -4646,11 +4652,28 @@ class Service:
                 if is_ship_confirm(row) and status in ('correction_sending', 'corrected'):
                     raise Refused('Ship confirmation cards do not send fallback correction replies.')
                 current_view = card_view(row, now=self.requests.clock(), store=self.admin.store)
+                same_view = row['state'] == req['state'] and st.canonical(req.get('view')) == st.canonical(current_view)
+                bound_redraw = 'redraw_binding' in req
+                if bound_redraw and (not same_view
+                        or req['redraw_binding'] != self.requests.retirement_row_digest(row)):
+                    raise Refused('The card changed before the redraw receipt was recorded.')
+                if status == 'correction_sending' and (
+                        not same_view or row['card'].get('edit_status') in CARD_REDRAW_UNCERTAIN):
+                    raise Refused('The card view changed or a correction may already have been sent.')
                 if (row['state'] == 'open' and current_view and current_view[0] == 'options' and status != 'edited'):
                     return  # Only confirmed edits clear a pending options refresh.
-                if row['state'] == req['state'] and st.canonical(req.get('view')) == st.canonical(current_view):
+                if same_view:
                     row['card']['edited_state'] = row['state']
-                    row['card']['edit_status'] = status
+                    prior_status = row['card'].get('edit_status')
+                    if status == 'correction_sending' and bound_redraw:
+                        # Keep the original eligible for edit-only recovery even if either reply is lost.
+                        row['card']['edit_status'] = 'unknown'
+                    elif (status in ('edited', 'failed') and prior_status in CARD_REDRAW_UNCERTAIN
+                          and not is_ship_confirm(row)):
+                        # Settle the redraw without allowing another correction on a later view.
+                        row['card']['edit_status'] = 'correction_sending'
+                    else:
+                        row['card']['edit_status'] = status
                     if current_view is not None:
                         row['card']['edited_view'] = current_view
                     else:
