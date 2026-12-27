@@ -233,21 +233,25 @@ def _diagnostic_pty_roots(targets, reply, runtime):
     worktrees = result.get('worktrees') if isinstance(result, dict) else None
     if not isinstance(worktrees, list) or result.get('truncated') is True:
         return {}
-    matches = defaultdict(list)
+    by_session = defaultdict(list)
     for tree in worktrees:
         if not isinstance(tree, dict) or not isinstance(tree.get('worktreeId'), str) or not isinstance(tree.get('sessions'), list):
             return {}
         for session in tree['sessions']:
-            if (not isinstance(session, dict) or not isinstance(session.get('sessionId'), str)
-                    or not isinstance(session.get('paneKey'), str)):
+            if not isinstance(session, dict) or not isinstance(session.get('sessionId'), str):
                 continue
-            matches[tree['worktreeId'], session['sessionId'], session['paneKey']].append(session.get('pid'))
+            by_session[tree['worktreeId'], session['sessionId']].append((session.get('paneKey'), session.get('pid')))
     roots = {}
     for handle, term in targets.items():
         pane_key = term['tabId'] + ':' + term['leafId']
-        pids = matches[term['worktreeId'], term['ptyId'], pane_key]
-        if len(pids) == 1 and type(pids[0]) is int and pids[0] > 1 and term.get('paneKey') in (None, pane_key):
-            roots[handle] = pids[0]
+        rows = by_session[term['worktreeId'], term['ptyId']]
+        if len(rows) != 1:
+            continue
+        seen_pane_key, pid = rows[0]
+        if seen_pane_key not in (None, pane_key):
+            continue
+        if type(pid) is int and pid > 1 and term.get('paneKey') in (None, pane_key):
+            roots[handle] = pid
     counts = Counter(roots.values())
     return {handle: pid for handle, pid in roots.items() if counts[pid] == 1}
 

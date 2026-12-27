@@ -253,10 +253,19 @@ class LateMailboxTests(unittest.TestCase):
                     rid = words[words.index('--id') + 1]
                     handle = words[words.index('--from') + 1]
                     events.append(('run-use', rid, handle))
-                return super().orca(*words, write=write, **options)
+                reply = super().orca(*words, write=write, **options)
+                if words[:2] == ('terminal', 'list') and reply.get('ok') and '--include-visual-layouts' in words:
+                    reply['result']['visualLayouts'] = [
+                        {'worktreePath': row['worktreePath'],
+                         'root': {'type': 'group', 'tabs': [{'tabId': row['tabId']}]}}
+                        for row in reply['result'].get('terminals') or ()
+                    ]
+                return reply
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
+            proc = base / 'proc'
+            proc.mkdir()
             store = st.Store(base / 'admin', anchor=base / 'anchor')
             store.init()
             registry = CoordinatorRegistry(base)
@@ -287,12 +296,15 @@ class LateMailboxTests(unittest.TestCase):
                 handle = draft['terminal']
                 if handle not in orca.ready:
                     raise roles._rebind_hold('process_unverified', 'Provider has not answered yet.')
-                return orca.panes[handle], 'inst', {'pid': 900, 'start_ticks': '900'}
+                pane = {key: orca.panes[handle][key] for key in roles._REBIND_PANE_KEYS}
+                return pane, 'inst', {'pid': 900, 'start_ticks': '900'}
 
             with (registry.reader(),
                   patch.object(roles.st, 'boot_id', return_value='00000000-0000-0000-0000-000000000002'),
                   patch.object(roles, 'placement', side_effect=lambda r, p=None: places[(r, p or 'os')]),
                   patch.object(roles, '_director_branch_problem', return_value=None),
+                  patch.object(roles, '_reconcile_process_observation', return_value=None),
+                  patch.object(roles, 'standing_role_process', return_value=None),
                   patch.object(roles, '_bring_back_session', side_effect=lambda rec, *_a, **_k: rec['provider_session']),
                   patch.object(roles, '_brought_back_provider', side_effect=fake_provider),
                   patch.object(roles, 'standing_role_readback',
@@ -304,8 +316,8 @@ class LateMailboxTests(unittest.TestCase):
                   patch.object(roles, 'wake_waiting_mail', return_value=''),
                   patch.object(saved, 'owner_saved_panes', return_value={'conversations': {}}),
                   patch.object(resume, 'check_no_restored_role_session', return_value=None)):
-                out = roles.recover_standing_roles(store, orca, effect_check=lambda: None, fence_in_place=True,
-                                                   start=START)
+                out = roles.recover_standing_roles(store, orca, proc=proc, effect_check=lambda: None,
+                                                   fence_in_place=True, start=START)
             self.assertTrue(out['ok'], out)
             self.assertEqual([i['status'] for i in out['items']], ['back', 'back', 'back'])
             # Director must be joined to run_dir BEFORE os lead is even created!

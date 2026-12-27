@@ -170,6 +170,7 @@
  "test_projects": 0.6,
  "test_protected_install": 3.8,
  "test_protected_tree": 1.5,
+ "test_reboot_saves_seats": 0.7,
  "test_rebuild": 0.5,
  "test_redact": 0.7,
  "test_release_build": 0.9,

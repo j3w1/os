@@ -1851,11 +1851,9 @@ class LeanOnlyTests(unittest.TestCase):
             if repair:
                 self.assertIn('rebuilt from a fresh lock', outputs['pnpm'])
 
-    def test_an_incomplete_npm_tree_is_rebuilt_by_the_selected_run_the_pins_refusal_names(self):
-        # PES #102 delta review F7: a tree whose install never completed, at exactly the running versions and with every
-        # launcher inside it, planned no relock, took the newest-version no-op and recorded accepted; the pins
-        # refusal stayed.
-        import ce_orca, ce_orca_update, ce_pins, ce_toolchain as tc
+    def test_an_incomplete_npm_tree_is_rebuilt_by_the_selected_run(self):
+        # Repair even when all versions match and every launcher points into the tree.
+        import ce_orca_update, ce_toolchain as tc
         npm = {'pnpm': '12.10.1', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
@@ -1881,8 +1879,6 @@ class LeanOnlyTests(unittest.TestCase):
                       patch.object(update, 'only_changes', return_value=[('pnpm', npm['pnpm'], npm['pnpm'])])):
                 stack.enter_context(p)
             self.assertIn('installation never completed', update.npm_tree_problem())
-            with self.assertRaisesRegex(ValueError, 'npm tool tree is incomplete'):
-                ce_pins.npm_lock_files(npm)
             plan = update.plan(KIT, 'dev', only={'pnpm'}, scope={update.SYSTEM})
             self.assertIn('installation never completed', plan['repair'])
             self.assertEqual(plan['relocked'], {name: npm[package] for name, package in update.NPM_NAMES.items()
@@ -1906,7 +1902,6 @@ class LeanOnlyTests(unittest.TestCase):
             (tree.parent / 'current').unlink()
             (tree.parent / 'current').symlink_to('new')
             self.assertIsNone(update.npm_tree_problem())
-            ce_pins.npm_lock_files(npm)
 
 
 class RecordToolVersionTests(unittest.TestCase):

@@ -107,8 +107,8 @@ class NotedReadTests(unittest.TestCase):
             self.assertEqual(self.noted(lambda: ce_core.capture(['systemctl', 'show'])), [])
 
     def test_the_agy_check_of_a_coordinator_start(self):
-        seat = dict.fromkeys(('config_dir', 'target_dir', 'mcp_config_file', 'agent_name', 'settings_json'), 'x')
-        with patch.object(cl, '_stage_coordinator_agy_config', return_value=dict(seat, workspace_mcp_files=[])), \
+        seat = dict.fromkeys(('gemini_dir', 'agent_name', 'settings_json'), 'x')
+        with patch.object(cl, '_stage_coordinator_agy_config', return_value=seat), \
                 patch.object(cl, '_cleanup_agy_seat_dir'), \
                 patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('x', 1)):
             self.assertEqual(self.noted(lambda: cl._preflight_coordinator_agy('/', 'agy')), ['agy check'])
