@@ -147,7 +147,7 @@ class PreserveRepoCase(unittest.TestCase):
         pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
         staging = pr.STAGING / os.urandom(4).hex()
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous())
+        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous('j3w1/private-state', head))
         try:
             return pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
         finally:
@@ -222,8 +222,8 @@ class PublishTests(PreserveRepoCase):
         con = sqlite3.connect(self.home / 'state.db'); con.execute("insert into messages values('x')"); con.commit(); con.close()
         staging = pr.STAGING / 'moved'
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.previous_manifest().get('components', {}))
         stale = pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
+        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', stale))
         with self.assertRaisesRegex(pr.Refused, 'moved'):
             pr.publish('j3w1/private-state', 'main', stale, staging, result, self.settings)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), owner)
@@ -340,7 +340,7 @@ class RuntimeChurnTests(PreserveRepoCase):
         self.gateway_cycle(2)
         staging = pr.STAGING / 'cycle'
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.capture_previous())
+        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', self.remote('rev-parse', 'main').strip()))
         self.assertTrue(result['components'])
         self.assertEqual({n for n, c in result['components'].items() if not c.get('reused')}, set())
         rules = {e['rule'] for e in result['excluded']}
@@ -375,7 +375,7 @@ class RuntimeChurnTests(PreserveRepoCase):
         self.gateway_cycle(1)
         staging = pr.STAGING / 'no-runtime'
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.capture_previous())
+        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', None))
         carried = {p for c in result['components'].values() for p in c['paths']} | {r['path'] for r in result['readable']}
         self.assertEqual(carried & set(st.RUNTIME), set())
         self.assertIn('channel_aliases.json', result['components']['supporting']['paths'])
@@ -660,7 +660,7 @@ class ProvenanceReviewTests(SkillCase):
         pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
         staging = pr.STAGING / os.urandom(4).hex()
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.capture_previous())
+        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', head))
         edit(result)
         with self.assertRaises(pr.Refused):
             pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
@@ -773,13 +773,14 @@ class ProvenanceRecheckTests(unittest.TestCase):
         for prev in ({'reconstructible': {}, 'components': []}, {'stock_earlier': [{'path': 'skills/a'}]},
                      {'reconstructible': [None, 'x']}):
             with self.subTest(prev), patch.object(pr, 'previous_manifest', return_value=prev):
-                out = pr.capture_previous()
+                out = pr.capture_previous('r', None)
                 self.assertIsInstance(out['components'], dict)
                 self.assertEqual(out['proven'], {}, 'a malformed entry proves nothing')
         with patch.object(pr, 'previous_manifest', return_value={'stock_earlier': [{'path': 'skills/a'}]}), \
              self.assertRaises(pr.Refused):
             pr.verify_stock_earlier([{'path': 'skills/a', 'sha256': None, 'source': None}],
-                                    {'skills-earlier': {'paths': ['skills/a']}}, set())
+                                    {'skills-earlier': {'paths': ['skills/a']}}, set(),
+                                    pr.capture_previous('r', None)['proven'])
 
 
 class ProvenanceWiringTests(unittest.TestCase):
