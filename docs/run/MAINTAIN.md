@@ -1031,7 +1031,7 @@ if the newest green commit differs from the commit on which Cut started. A dry r
 that green commit. Cut builds one versioned archive and runs the required container trials before
 publishing it with GitHub build provenance.
 
-Start each OS pull request body with `## ELI5` (what the change brings, in plain words),
+Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).
 
 Use the reviewed source and its exact commit. Never infer acceptance from a prepared archive,
@@ -1064,8 +1064,9 @@ The lead decides routing per this standard.
 
 - Start from heads with no open findings.
 - Group by shared files, and plan slices that are truly independent.
-- The slice is the unit of review, cap, merge and close. A ready slice never waits for its siblings
-  to merge. OS releases follow the [evening release](#os-evening-release) rules.
+- The slice is the unit of review, cap, ship and close. A ready slice never waits for its siblings.
+  For OS, each slice can merge on its own and goes into the next eligible
+  [evening release](#os-evening-release).
 - The ledger closes after its members, never before.
 - A member closes on install plus a live check wherever mocks can't show the behaviour. Its Pod job ends at the
   release; the live check stays as a [box on the issue](../agents/ROLES.md#completion-and-evidence-led-cleanup).
