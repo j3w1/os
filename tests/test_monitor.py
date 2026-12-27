@@ -13191,6 +13191,72 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 
 class WatchSweepTests(WatchCase):
+    def _fail_sunday_watch(self, *, interrupt=False):
+        import ce_delivery_admission as admission
+
+        self.clock.t = 1_797_177_300.0
+        sunday = self.clock()
+        self.monitor._record_watch_pass(sunday - 300)
+        self.monitor.save(dict(self.monitor.load(), last_sweep={'at': mon.iso(sunday - 300)}))
+        self.monitor._watch_upkeep = self.monitor.watch
+        with patch.object(mon, 'watch_change', side_effect=OSError(errno.ENOSPC, 'full')):
+            if interrupt:
+                with patch.object(self.monitor, 'collect', side_effect=SystemExit), self.assertRaises(SystemExit):
+                    self.monitor.sweep()
+                self.assertEqual(self.state()['last_sweep']['at'], mon.iso(sunday - 300))
+            else:
+                self.monitor.sweep()
+        self.monitor = self.make()
+        return admission.china_iso_week(sunday), sunday
+
+    def test_restart_before_last_sweep_save_recovers_actual_sunday_failure(self):
+        week, sunday = self._fail_sunday_watch(interrupt=True)
+        with patch.object(self.monitor, '_watch_start_ready') as launch:
+            self.sweep()
+            launch.assert_not_called()
+        bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((bucket['last_pass_at'], bucket['gaps']), (sunday, 1))
+        self.assertNotIn('pending_watch_gaps', self.state())
+
+    def test_failed_monday_recovery_survives_a_healthy_sweep_and_ambiguous_retry(self):
+        week, sunday = self._fail_sunday_watch()
+        write = st.write_atomic
+
+        def interrupt_write(path, data, *args, **kwargs):
+            if path == self.store.root / 'watch.json':
+                if after_replace:
+                    write(path, data, *args, **kwargs)
+                raise OSError(errno.ENOSPC, 'full')
+            return write(path, data, *args, **kwargs)
+
+        for after_replace in (False, True):
+            with patch.object(st, 'write_atomic', side_effect=interrupt_write):
+                self.sweep()
+            self.assertEqual(self.state()['pending_watch_gaps'], {week: sunday})
+            self.monitor = self.make()
+        self.sweep()
+        self.assertNotIn('pending_watch_gaps', self.state())
+        self.sweep()
+        bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((bucket['passes'], bucket['gaps']), (2, 1))
+
+    def test_interrupted_watch_persists_before_upkeep_and_bounds_pending_weeks(self):
+        import ce_delivery_admission as admission
+
+        now = self.clock()
+        week = admission.china_iso_week(now)
+        old = now - 7 * 86400 * admission.WEEKLY_MAX_WEEKS
+        bad = {week: True, 'mismatch': now, 'broken': [], admission.china_iso_week(old): old}
+        self.monitor.save(dict(self.monitor.load(), pending_watch_gaps=bad))
+        with patch.object(self.monitor, '_watch_upkeep', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.monitor.sweep()
+        self.assertEqual(self.state()['pending_watch_gaps'], {week: now})
+        self.assertNotIn('weekly_counters', self.record())
+        self.monitor = self.make()
+        self.sweep()
+        self.assertEqual(self.record()['weekly_counters']['weeks'][week]['gaps'], 1)
+        self.assertNotIn('pending_watch_gaps', self.state())
+
     def test_weekly_gap_survives_failed_watch_writes_and_restart_without_replaying_a_committed_pass(self):
         import ce_delivery_admission as admission
 
