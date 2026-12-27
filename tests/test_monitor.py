@@ -3899,6 +3899,10 @@ class WatchStandstillTests(WatchCase):
                     page['pageInfo'] = {'hasNextPage': True}
                 reply = {'data': {'search': page, 'repository': {
                     'defaultBranchRef': getattr(self, 'default_ref', None)}}}
+                for head in re.findall(r'h([a-f0-9]{40}):object', ' '.join(args)):
+                    check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get('j3w1/fixture', [])
+                                  if r['headSha'] == head), None)
+                    reply['data']['repository']['h' + head] = {'oid': head, 'statusCheckRollup': self.rollup(check)}
                 return 0, json.dumps([reply] if '--slurp' in args else reply).encode(), b''
             return original(args, **kwargs)
 
@@ -3949,6 +3953,15 @@ class WatchStandstillTests(WatchCase):
         self.logs.append(dict(self.logs[0], objective=name, run=row.run, source=None, last_at=self.stamp(T0),
                               worktree=str(support.git_repo(self.tmp / name)), branch=row.branch))
         return row
+
+    @staticmethod
+    def rollup(check):
+        if not check:
+            return None
+        context = dict(id=f"{check['databaseId']}-{check['attempt']}", status=check['status'].upper(),
+                       completedAt=check['updatedAt'] if check['status'] == 'completed' else None)
+        return dict(state='SUCCESS' if context['completedAt'] else 'PENDING',
+                    contexts={'totalCount': 1, 'nodes': [context]})
 
     def dependency(self):
         from ce_pod_reads import Wait
@@ -4097,6 +4110,115 @@ class WatchStandstillTests(WatchCase):
         self.watch(1)
         self.watch(7200)
         self.assertEqual(len(self.notices()), 2)
+
+    def owner_card(self, run='run_second', letter='a'):
+        return dict(id='oq-' + letter * 24, kind='question', source={'answer_run': run},
+                    state='open', created_at=T0 - 120, epoch=self.epoch)
+
+    def test_unknown_send_stays_frozen_until_receipt_even_when_group_changes(self):
+        self.item(41)
+        self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_new'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False) as receipt:
+            self.passes()
+            self.watch(1)
+            self.assertEqual(self.outcome.call_count, 2)
+            self.item(42)
+            self.watch(1)
+            self.assertEqual(self.outcome.call_count, 2)
+            receipt.return_value = True
+            self.watch(1)
+        self.assertEqual(self.record()['rows'], {})
+        self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 3)
+        self.assertIn('#42', self.notices()[-1])
+        self.assertNotIn('#41', self.notices()[-1])
+
+    def test_search_outage_never_fans_out_or_claims_unchecked_work_is_quiet(self):
+        for number in range(20, 25):
+            self.add_job(f'job-{number}', number)
+            self.logs[-1]['last_at'] = self.stamp(T0 - 5000)
+        self.search['pageInfo']['hasNextPage'] = True
+        self.watch(0)
+        self.assertFalse([c for c in self.orca.calls if c[:3] == ('gh', 'run', 'list')])
+        self.assertFalse(self.notices())
+
+    def test_local_release_issue_reaches_its_owner_request(self):
+        from ce_pod_reads import Wait
+        self.orca.objectives[0] = dataclasses.replace(self.job, pr=28, waits=(Wait('task','release','#23',T0),))
+        self.add_job('second', 45)
+        self.logs[1]['source'] = dict(kind='issue', repository='j3w1/fixture', number=23)
+        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+            self.watch(0)
+        self.assertIn('PR 28 is held by PR 45', self.notices()[0])
+
+    def test_foreign_qualified_number_never_links_to_a_local_pr(self):
+        from ce_pod_reads import Wait
+        self.dependency()
+        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+            for value in ('j3w1/pod#23', 'unrelated/pr-23', 'surpr23'):
+                self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked',value,T0),))
+                self.watch(1)
+            self.assertFalse(self.notices())
+            self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked','j3w1/fixture#23',T0),))
+            self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_unique_local_branch_proves_pr_for_both_ownership_and_blockers(self):
+        blocker = self.dependency()
+        self.orca.objectives[1] = dataclasses.replace(blocker, pr=None)
+        self.item(23, pr=True)
+        self.search['nodes'][0].update(headRefName=blocker.branch)
+        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+            self.watch(0)
+        body, = self.notices()
+        self.assertIn('PR 28 is held by PR 23', body)
+        self.assertNotIn('Nobody on it', body)
+
+    def test_each_independent_owner_question_is_reported_once(self):
+        self.dependency()
+        cards = [self.owner_card(), self.owner_card(letter='b')]
+        with patch('ce_owner_requests.Requests.rows', return_value=cards):
+            self.watch(0)
+            cards.pop(0)
+            self.watch(1)
+        body, = self.notices()
+        self.assertEqual(body.count('question since'), 2)
+
+    def test_joining_and_leaving_a_shared_tree_cannot_restart_quiet_notices(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.watch(0)
+        self.add_job('second', 23, tree=self.job.worktree)
+        self.logs[1]['worktree'] = self.logs[0]['worktree']
+        self.watch(3600)
+        self.assertEqual(sum('task ·' in body for body in self.notices()), 1)
+        self.orca.objectives.pop()
+        self.logs.pop()
+        self.watch(3600)
+        self.assertEqual(sum('task ·' in body for body in self.notices()), 1)
+
+    def test_closing_an_unmerged_pr_preserves_finished_head_check_identity(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        head = support.git(self.logs[0]['worktree'], 'rev-parse', 'HEAD').stdout.strip()
+        self.item(23, pr=True)
+        self.search['nodes'][0].update(headRefName=self.job.branch, headRefOid=head)
+        check = dict(status='completed', headSha=head, databaseId=123, attempt=1, updatedAt=self.stamp(T0))
+        self.orca.ci_by_repo = {'j3w1/fixture': [check]}
+        self.search['nodes'][0]['commits']['nodes'][0]['commit']['statusCheckRollup'] = self.rollup(check)
+        self.watch(0)
+        self.search.update(nodes=[], issueCount=0)
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_healthy_reread_clears_failure_before_it_is_mailed(self):
+        self.watch(0)
+        self.queries.clear()
+        self.search['pageInfo']['hasNextPage'] = True
+        self.before_reread = lambda: self.search['pageInfo'].update(hasNextPage=False)
+        self.watch(3600)
+        self.assertFalse(self.notices('run_director'))
+        self.assertFalse(any('failed' in body.lower() for body in self.notices()))
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
 
     def test_blocker_is_immediate_and_once_per_card_not_per_waiter(self):
         blocker = self.dependency()
