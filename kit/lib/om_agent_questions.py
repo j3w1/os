@@ -20,11 +20,16 @@ ENTRYPOINT = '/usr/local/lib/om/bin/om-agent-question-hook'
 # No tool input is ever interpolated into this fixed command.
 COMMAND_MARKER = ': ce-dev-managed-question-hook; '
 # Exact unmarked command shipped in 4.6.196. Keep this spelling for migration.
-LEGACY_COMMAND = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+LEGACY_COMMAND = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+                  'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
+                  '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                  '/usr/local/lib/ce-dev/bin/ce-agent-question-hook; fi')
+PREVIOUS_MARKER = ': ce-devbox-managed-question-hook; '
+CURRENT_COMMAND = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                   'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
                   '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
                   '/usr/local/lib/om/bin/om-agent-question-hook; fi')
-COMMAND = COMMAND_MARKER + LEGACY_COMMAND.replace('/usr/local/lib/om/bin/om-agent-question-hook', ENTRYPOINT)
+COMMAND = COMMAND_MARKER + CURRENT_COMMAND
 CODEX_MARKER = 'OS managed questions (#450): '
 MAX_MAIL_EVENT = 8 * 1024 * 1024
 
@@ -37,7 +42,7 @@ def settings():
 def mail_settings():
     return {'matcher': '^Bash$', 'hooks': [
         {'type': 'command', 'command': COMMAND_MARKER + ': mail-check; '
-         + LEGACY_COMMAND.replace(ENTRYPOINT, ENTRYPOINT + ' --mail-check'), 'timeout': 5}]}
+         + CURRENT_COMMAND.replace(ENTRYPOINT, ENTRYPOINT + ' --mail-check'), 'timeout': 5}]}
 
 
 def _shell_command_lines(command):

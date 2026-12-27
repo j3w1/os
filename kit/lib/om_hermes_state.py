@@ -1846,7 +1846,7 @@ class DeliveryRetirementRefused(ValueError):
 
 
 def retire_delivery(home: pathlib.Path = HERMES_HOME) -> dict:
-    """After the gateway stops, remove only CE's old om_delivery extension, as om-hermes.
+    """After the gateway stops, remove only CE's old ce_delivery extension, as om-hermes.
 
     Upstream retains unknown status keys, so the first pristine write alone cannot retire it.
     The caller holds the management/cutover fences; this helper also refuses a live identity
@@ -1900,9 +1900,9 @@ def retire_delivery(home: pathlib.Path = HERMES_HOME) -> dict:
             if raw != compact:
                 raise DeliveryRetirementRefused('format')
             result = {'action': 'absent', 'before': meta(before, len(doc))}
-            if 'om_delivery' not in doc:
+            if 'ce_delivery' not in doc:
                 return result
-            record = doc['om_delivery']
+            record = doc['ce_delivery']
             if (not isinstance(record, dict) or set(record) != {'v', 'pid', 'start_time'}
                     or type(record['v']) is not int or record['v'] != 1
                     or type(record['pid']) is not int or record['pid'] <= 0
@@ -1924,7 +1924,7 @@ def retire_delivery(home: pathlib.Path = HERMES_HOME) -> dict:
                     raise DeliveryRetirementRefused('unsafe') from None
                 if ticks == start_time:
                     raise DeliveryRetirementRefused('live')
-            payload = json.dumps({k: v for k, v in doc.items() if k != 'om_delivery'},
+            payload = json.dumps({k: v for k, v in doc.items() if k != 'ce_delivery'},
                                  separators=(',', ':'), ensure_ascii=False).encode('utf-8')
             temp = None
             try:
@@ -1948,7 +1948,7 @@ def retire_delivery(home: pathlib.Path = HERMES_HOME) -> dict:
                         os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
                         temp = None
                         os.fsync(directory)
-                        return {'action': 'retired', 'removed': ['om_delivery'], 'before': result['before'],
+                        return {'action': 'retired', 'removed': ['ce_delivery'], 'before': result['before'],
                                 'after': meta(os.fstat(target.fileno()), len(doc) - 1)}
                 finally:
                     if temp is not None:

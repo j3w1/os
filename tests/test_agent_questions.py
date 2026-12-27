@@ -327,6 +327,28 @@ class QuestionHookTests(unittest.TestCase):
 
 
 class QuestionHookInstallTests(unittest.TestCase):
+    def test_original_commands_migrate_but_owner_and_near_match_survive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            path = home / '.local/state/claude/settings.json'
+            path.parent.mkdir(parents=True)
+            keep = ['owner command', ': ce-devbox-managed-question-hook-extra; leave this']
+            commands = [*keep, hook.LEGACY_COMMAND, ': ce-dev-managed-question-hook; old',
+                        ': ce-devbox-managed-question-hook; old']
+            group = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in commands]}
+            path.write_text(json.dumps({'hooks': {'PreToolUse': [group]},
+                                        'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')}}))
+            self.configure(home)
+            changed = json.loads(path.read_bytes())
+            mail = (': ce-dev-managed-question-hook; : mail-check; '
+                    'if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+                    'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
+                    '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                    '/usr/local/lib/om/bin/om-agent-question-hook --mail-check; fi')
+            self.assertEqual([h['command'] for row in changed['hooks']['PreToolUse'] for h in row['hooks']],
+                             [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')])
+            self.assertEqual(changed['env']['CLAUDE_CODE_TMPDIR'], str(home / '.cache/om/claude'))
+
     def configure(self, home):
         with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
                 patch.object(inst, 'uidgid', return_value=(1000, 1000)), \
@@ -371,7 +393,7 @@ class QuestionHookInstallTests(unittest.TestCase):
             self.assertEqual(mail_guard['matcher'], '^Bash$')
             self.assertEqual(mail_guard['hooks'][0]['command'],
                              hook.COMMAND_MARKER + ': mail-check; '
-                             + hook.LEGACY_COMMAND.replace(hook.ENTRYPOINT, hook.ENTRYPOINT + ' --mail-check'))
+                             + hook.CURRENT_COMMAND.replace(hook.ENTRYPOINT, hook.ENTRYPOINT + ' --mail-check'))
             added = doc['hooks']['PreToolUse'][-1]
             self.assertEqual(added['matcher'], '^AskUserQuestion$')
             self.assertEqual(added['hooks'][0]['onFailure'], 'block')
@@ -453,10 +475,10 @@ class QuestionHookInstallTests(unittest.TestCase):
             owner = {'type': 'command', 'command': 'owner-check'}
             previous = dict(hook.settings()['hooks'][0], command=': ce-dev-managed-question-hook; /earlier/entrypoint')
             # Exact unmarked command shipped in 4.6.196 (bd23a38).
-            legacy_command = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
-                              'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-                              '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
-                              '/usr/local/lib/om/bin/om-agent-question-hook; fi')
+            legacy_command = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+                              'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
+                              '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                              '/usr/local/lib/ce-dev/bin/ce-agent-question-hook; fi')
             legacy = dict(hook.settings()['hooks'][0], command=legacy_command)
             group = dict(hook.settings(), hooks=[owner, previous, legacy])
             claude.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))

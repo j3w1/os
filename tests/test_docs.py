@@ -1092,7 +1092,7 @@ class StandingOrdersTests(unittest.TestCase):
             self.assertEqual(len(parts), 3, name)
             self.assertEqual(name, '/'.join(parts))
             self.assertEqual(parts[0], 'docs')
-            self.assertIn(parts[1], ('build', 'run', 'agents', 'site', 'secure', 'reference'))
+            self.assertIn(parts[1], ('build', 'run', 'agents', 'browser', 'secure', 'reference'))
             self.assertRegex(parts[2], r'^[A-Z][A-Z-]*\.md$')
             if prefix != '/home/j3w1/dev/os/':
                 self.assertIn('/'.join(parts[1:]), RUNTIME_POLICY_DOCUMENTS, 'only these documents are installed')
@@ -2427,7 +2427,7 @@ class LinkTests(unittest.TestCase):
         if tracked.returncode != 0:
             self.skipTest('not a git checkout')
         paths = tracked.stdout.rstrip('\0').split('\0')
-        folders = {'build', 'run', 'agents', 'site', 'secure', 'reference'}
+        folders = {'build', 'run', 'agents', 'browser', 'secure', 'reference'}
         guide_names = sorted({pathlib.PurePosixPath(p).name for p in paths
                               if p.startswith('docs/') and p.endswith('.md')})
         flat_guide = re.compile(r'docs/(?:' + '|'.join(map(re.escape, guide_names)) + r')(?![\w-])')

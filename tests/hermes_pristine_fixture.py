@@ -349,7 +349,7 @@ class NativeFixture:
         self.wait(lambda: bool(self.fake.called('getMe')))
         if self.release_in_use == self.release:
             doc = json.loads((self.profile / 'gateway_state.json').read_text())
-            check('om_delivery' not in doc and doc.get('code_sha') == self.native_commit())
+            check('ce_delivery' not in doc and doc.get('code_sha') == self.native_commit())
             self.native_code_checks += 1
 
     def native_commit(self):

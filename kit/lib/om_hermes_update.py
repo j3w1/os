@@ -1153,7 +1153,7 @@ def _retire_delivery(j, release):
             raise ValueError('retirement result unavailable')
         # Only the helper's metadata contract enters the journal, never arbitrary JSON fields or values.
         if metadata['action'] == 'retired':
-            if set(metadata) != {'action', 'removed', 'before', 'after'} or metadata['removed'] != ['om_delivery']:
+            if set(metadata) != {'action', 'removed', 'before', 'after'} or metadata['removed'] != ['ce_delivery']:
                 raise ValueError('retirement metadata invalid')
         elif set(metadata) not in ({'action'}, {'action', 'before'}):
             raise ValueError('retirement metadata invalid')

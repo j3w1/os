@@ -5095,13 +5095,13 @@ def hermes_runtime(home=None, *, runner=None, wall=None):
                 turn_elapsed = int(elapsed)
     return {'busy': busy, 'phase': phase, 'activity_age_s': int(age), 'no_activity_s': no_activity,
             'pid': doc['pid'], 'start_time': ticks, 'started_at': started_at,
-            'active_agents': doc['active_agents'], 'pristine_code': 'om_delivery' not in doc,
+            'active_agents': doc['active_agents'], 'pristine_code': 'ce_delivery' not in doc,
             'code_sha': doc.get('code_sha') if isinstance(doc.get('code_sha'), str)
                 and re.fullmatch('[a-fA-F0-9]{40}', doc['code_sha']) else None,
-            'om_delivery_binds_record': isinstance(doc.get('om_delivery'), dict)
-                and type(doc['om_delivery'].get('pid')) is int and doc['om_delivery']['pid'] == doc['pid']
-                and type(doc['om_delivery'].get('start_time')) is int and doc['om_delivery']['start_time'] == ticks,
-            'delivery_supported': bool(doc.get('start_time')) and doc.get('om_delivery') == {
+            'om_delivery_binds_record': isinstance(doc.get('ce_delivery'), dict)
+                and type(doc['ce_delivery'].get('pid')) is int and doc['ce_delivery']['pid'] == doc['pid']
+                and type(doc['ce_delivery'].get('start_time')) is int and doc['ce_delivery']['start_time'] == ticks,
+            'delivery_supported': bool(doc.get('start_time')) and doc.get('ce_delivery') == {
                 'v': 1, 'pid': doc['pid'], 'start_time': doc.get('start_time')},
             'provider_wait_s': provider_wait,
             'request_message_id': request_message_id, 'turn_elapsed_s': turn_elapsed,

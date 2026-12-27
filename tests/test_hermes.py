@@ -2433,7 +2433,7 @@ class DeliveryRetirementTests(unittest.TestCase):
 
     def write(self, doc=None, *, raw=None, mode=0o600):
         if raw is None:
-            raw = json.dumps(doc if doc is not None else {'om_delivery': self.delivery},
+            raw = json.dumps(doc if doc is not None else {'ce_delivery': self.delivery},
                              separators=(',', ':'), ensure_ascii=False).encode('utf-8')
         if self.path.exists():
             self.path.chmod(0o600)
@@ -2462,21 +2462,21 @@ class DeliveryRetirementTests(unittest.TestCase):
     def test_only_om_delivery_is_removed_and_all_other_bytes_and_modes_survive(self):
         fields = {'pid': 2147483646, 'start_time': 456, 'gateway_state': 'stopped',   # above any pid_max
                   'updated_at': '2026-10-23T12:00:00Z', 'code_sha': 'a' * 40,
-                  'unicode': 'Avery ☀', 'nested': {'om_delivery': 'keep', 'x': [None, True, 1.25]},
+                  'unicode': 'Avery ☀', 'nested': {'ce_delivery': 'keep', 'x': [None, True, 1.25]},
                   'text': 'quotes " and \\ and newline\n'}
         expected = json.dumps(fields, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
         for position in (0, 3, len(fields)):
             for mode in (0o400, 0o600, 0o640):
                 with self.subTest(position=position, mode=oct(mode)):
                     pairs = list(fields.items())
-                    pairs.insert(position, ('om_delivery', self.delivery))
+                    pairs.insert(position, ('ce_delivery', self.delivery))
                     raw = self.write(dict(pairs), mode=mode)
                     before = self.path.stat()
                     result = st.retire_delivery(self.home)
                     self.assertEqual(self.path.read_bytes(), expected)
                     self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), mode)
                     self.assertNotEqual(self.path.stat().st_ino, before.st_ino)
-                    self.assertEqual(result, {'action': 'retired', 'removed': ['om_delivery'],
+                    self.assertEqual(result, {'action': 'retired', 'removed': ['ce_delivery'],
                                              'before': {'size': len(raw), 'mode': oct(mode), 'nlink': 1,
                                                         'keys': len(fields) + 1},
                                              'after': {'size': len(expected), 'mode': oct(mode), 'nlink': 1,
@@ -2587,13 +2587,13 @@ class DeliveryRetirementTests(unittest.TestCase):
         self.assertEqual(other.read_bytes(), raw)
 
     def test_oversized_state_is_refused(self):
-        raw = self.write({'om_delivery': self.delivery, 'padding': 'x' * 65536})
+        raw = self.write({'ce_delivery': self.delivery, 'padding': 'x' * 65536})
         before = self.path.stat()
         self.refused('unsafe')
         self.unchanged(raw, before)
 
     def test_exact_size_bound_is_allowed(self):
-        doc = {'om_delivery': self.delivery, 'padding': ''}
+        doc = {'ce_delivery': self.delivery, 'padding': ''}
         base = len(json.dumps(doc, separators=(',', ':'), ensure_ascii=False).encode('utf-8'))
         doc['padding'] = 'x' * (65536 - base)
         self.assertEqual(len(self.write(doc)), 65536)
@@ -2644,26 +2644,26 @@ class DeliveryRetirementTests(unittest.TestCase):
             ('start_time', (False, -1, 0.0, '0'))) for value in values]
         for record in records:
             with self.subTest(record=record):
-                raw = self.write({'om_delivery': record})
+                raw = self.write({'ce_delivery': record})
                 before = self.path.stat()
                 self.refused('malformed')
                 self.unchanged(raw, before)
 
     def test_live_record_pid_and_real_start_ticks_are_refused(self):
-        raw = self.write({'om_delivery': dict(self.delivery, pid=os.getpid(), start_time=self.ticks())})
+        raw = self.write({'ce_delivery': dict(self.delivery, pid=os.getpid(), start_time=self.ticks())})
         before = self.path.stat()
         self.refused('live')
         self.unchanged(raw, before)
 
     def test_live_top_level_record_process_is_refused_even_with_a_stale_extension(self):
         raw = self.write({'pid': os.getpid(), 'start_time': self.ticks(), 'gateway_state': 'running',
-                          'om_delivery': self.delivery})
+                          'ce_delivery': self.delivery})
         before = self.path.stat()
         self.refused('live')
         self.unchanged(raw, before)
 
     def test_reused_pid_with_different_start_ticks_can_be_retired(self):
-        self.write({'om_delivery': dict(self.delivery, pid=os.getpid(), start_time=self.ticks() + 1)})
+        self.write({'ce_delivery': dict(self.delivery, pid=os.getpid(), start_time=self.ticks() + 1)})
         self.assertEqual(st.retire_delivery(self.home)['action'], 'retired')
 
     def test_unreadable_process_is_not_treated_as_exited(self):
@@ -2738,7 +2738,7 @@ class DeliveryRetirementTests(unittest.TestCase):
                 self.unchanged(raw, before)
 
     def test_directory_fsync_failure_refuses_after_replace_without_a_second_write(self):
-        self.write({'om_delivery': self.delivery, 'keep': 'fixture'})
+        self.write({'ce_delivery': self.delivery, 'keep': 'fixture'})
         original_fsync = os.fsync
         original_replace = os.replace
 

@@ -104,7 +104,23 @@ class LegacyNames(unittest.TestCase):
             text = re.sub(r'(service:ce-dev|orca/ce-(?:director|lead))(?![\w-])', '', text)
             allowed = EXTERNAL | FORMATS | {'ce-edge-route', 'ce-edge-'}
             if rel == 'tools/move-layout.py':
-                allowed |= MIGRATION
+                allowed |= MIGRATION | {'ce-monitor', 'ce-om-projection', 'ce-om-projection-inputs'}
+            if rel == 'tools/move_agents.py':
+                allowed |= {'ce-dev', 'ce-browser', 'ce-browser-mcp'}
+            if rel in ('kit/lib/om_agent_questions.py', 'tests/test_agent_questions.py'):
+                # Previously shipped hook bytes and the removed managed marker.
+                allowed |= {'CE_DEV_OWNER_SESSION', 'CE_AGENT_UNIT', 'CE_CONTEXT', 'ce-agent-question-hook',
+                            'ce-devbox-managed-question-hook', 'ce-dev'}
+            if rel == 'tests/test_agent_questions.py':
+                allowed |= {'ce-devbox-managed-question-hook-extra'}
+            if rel == 'kit/lib/om_install.py':
+                allowed |= {'ce-dev'}  # Old standard temporary folder and policy pointer.
+            if rel in ('kit/lib/om_admin.py', 'kit/lib/om_hermes_state.py', 'kit/lib/om_hermes_update.py',
+                       'tests/test_hermes.py', 'tests/test_hermes_update.py', 'tests/test_admin.py',
+                       'tests/hermes_pristine_fixture.py'):
+                allowed |= {'ce_delivery'}  # Retired extension key in the gateway's saved record.
+            if rel == 'docs/browser/BROWSER-UI.md':
+                allowed |= {'ce-edge-1'}  # Example of an invalid suffixed gateway identity.
             if rel == 'kit/lib/ce_release.py' or rel == 'SHA256SUMS':
                 allowed |= {'ce_release'}
             if rel.startswith('tests/'):
@@ -176,6 +192,11 @@ class MoveTests(unittest.TestCase):
         target.symlink_to(self.root / 'missing')
         self.enterContext(patch.object(self.move, 'paths', return_value=[(old, target)]))
         self.enterContext(patch.object(self.move, 'fresh_login'))
+        self.enterContext(patch.object(self.move, 'ACCESS', ()))
+        self.enterContext(patch.object(self.move, 'UNITS', self.root / 'systemd'))
+        self.enterContext(patch.object(self.move, 'plan_files'))
+        self.enterContext(patch.object(self.move, 'role_plan'))
+        self.enterContext(patch.object(self.move.move_agents, 'main'))
         self.enterContext(patch.object(self.move.om_settings, 'load', return_value=dict(home='/home/test', linux_user='test')))
         self.enterContext(patch.object(self.move.om_settings, 'check_not_invented'))
         with self.assertRaisesRegex(ValueError, 'Target exists'):
@@ -270,6 +291,115 @@ class MoveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'did not unmount'):
                 m.quiesce(dict(active=['old.mount'], download_mount=['old', 'new']))
             control.assert_called_once_with('stop', ['old.mount'])
+
+
+
+    def test_archived_lead_has_no_git_step_and_live_missing_seat_stops(self):
+        import json
+        m = self.move
+        roles = self.root / 'roles'
+        roles.mkdir()
+        record = roles / 'lead-sample.json'
+        row = dict(role='lead', project='sample', state='retired', terminal=None, pending=None,
+                   worktree=str(self.root / 'worktrees/sample/lead'), branch='orca/ce-lead')
+        record.write_text(json.dumps(row))
+        original = record.read_bytes()
+        state = dict(home=str(self.root), edits=[])
+        with patch.object(m, 'ROLES', roles), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'OLD', self.root), patch.object(m, 'git') as git_step:
+            m.role_plan(state)
+            self.assertEqual(state['records_without_folder'], ['sample'])
+            self.assertEqual(state['branches'], [])
+            self.assertEqual(record.read_bytes(), original)
+            for change in (dict(state='running'), dict(terminal='term_active'), dict(state='unknown')):
+                record.write_text(json.dumps(dict(row, **change)))
+                with self.assertRaisesRegex(ValueError, 'missing lead folder'):
+                    m.role_plan(state)
+            git_step.assert_not_called()
+
+    def test_agent_entries_go_forward_back_forward_without_replacing_owner_changes(self):
+        import json
+        import os
+        import tomllib
+        a = self.move.move_agents
+        state = dict(home=str(self.root), uid=os.getuid())
+        before = a.old_hooks()
+        owner = dict(matcher='Bash', hooks=[dict(type='command', command='owner-command')])
+        group = [owner, before[0], before[1], before[3]]
+        settings = dict(env={'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+                        hooks={'PreToolUse': group})
+        original = dict(command='/usr/bin/python3', args=['-I', a.OLD])
+        other = dict(original, args=['-I', a.OLD, '--instance', 'sample'])
+        servers = {'ce-browser': original, 'neighbour': other, 'personal': {'command': '/opt/example'}}
+        for file in a.FILES:
+            path = self.root / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if file == a.CLAUDE:
+                path.write_text(json.dumps(settings))
+            elif path.suffix == '.toml':
+                path.write_text('# keep\n' + ''.join(
+                    f'[mcp_servers.{key}]\ncommand = "{val["command"]}"\nargs = {json.dumps(val.get("args", []))}\n'
+                    for key, val in servers.items()))
+            else:
+                path.write_text(json.dumps({'mcpServers': servers, 'preferences': 'unrelated'}))
+            path.chmod(0o600)
+        for mode in ('plan', 'forward', 'back', 'plan', 'forward'):
+            a.main(state, mode)
+            if mode == 'plan':
+                self.assertNotIn('owner-command', json.dumps(state))
+                self.assertNotIn('unrelated', json.dumps(state))
+                continue
+            forward = mode == 'forward'
+            for file in a.FILES:
+                path = self.root / file
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                if file == a.CLAUDE:
+                    doc = json.loads(path.read_bytes())
+                    self.assertIn(owner, doc['hooks']['PreToolUse'])
+                    self.assertEqual(doc['env']['CLAUDE_CODE_TMPDIR'],
+                                     str(self.root / ('.cache/om/claude' if forward else '.cache/ce-dev/claude')))
+                    if not forward:
+                        self.assertEqual(doc['hooks']['PreToolUse'], group)
+                        self.assertEqual(doc['changed'], 1)
+                    doc['changed'] = 1
+                    path.write_text(json.dumps(doc))
+                    continue
+                if path.suffix == '.toml':
+                    self.assertTrue(path.read_text().startswith('# keep\n'))
+                    entries = tomllib.loads(path.read_text())['mcp_servers']
+                else:
+                    entries = json.loads(path.read_bytes())['mcpServers']
+                key = 'om-browser' if forward else 'ce-browser'
+                self.assertEqual(set(entries), {key, 'neighbour', 'personal'})
+                self.assertEqual(entries[key]['args'], ['-I', a.NEW if forward else a.OLD])
+                self.assertEqual(entries['neighbour']['args'], ['-I', a.NEW if forward else a.OLD, '--instance', 'sample'])
+                self.assertEqual(entries['personal']['command'], '/opt/example')
+        path = self.root / a.CLAUDE
+        doc = json.loads(path.read_bytes())
+        doc['env']['CLAUDE_CODE_TMPDIR'] = '/owner-choice'
+        path.write_text(json.dumps(doc))
+        with patch('sys.stderr', new_callable=__import__('io').StringIO) as error:
+            a.main(state, 'back')
+        self.assertIn('CLAUDE_CODE_TMPDIR', error.getvalue())
+        self.assertEqual(json.loads(path.read_bytes())['env']['CLAUDE_CODE_TMPDIR'], '/owner-choice')
+        self.assertIn('ce-browser', json.loads((self.root / a.FILES[1]).read_bytes())['mcpServers'])
+
+    def test_agent_write_refuses_a_concurrent_edit_and_unknown_old_paths(self):
+        import os
+        a = self.move.move_agents
+        path = self.root / a.CLAUDE
+        path.parent.mkdir(parents=True)
+        path.write_text('{}')
+        path.chmod(0o600)
+        info, raw = a.read(path, os.getuid())
+        path.write_text('{"new": true}')
+        with self.assertRaises(ValueError):
+            a.write(path, info, raw, '{"other":true}')
+        self.assertEqual(path.read_text(), '{"new": true}')
+        path.write_text('{"custom":"/usr/local/lib/ce-dev/unknown"}')
+        with self.assertRaisesRegex(ValueError, 'Agent fields') as error:
+            a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
+        self.assertNotIn('unknown', str(error.exception))
 
 
 if __name__ == '__main__':

@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 TREE = Path(__file__).resolve().parents[1]
 BASE = TREE.parent
 sys.path.insert(0, str(TREE / 'kit/lib'))
+sys.path.insert(1, str(TREE / 'tools'))
+import move_agents
 import om_settings
 import om_protected_tree as protected
 import om_manage
@@ -52,6 +54,8 @@ DATA = Path('/var/lib/om')
 BIN = Path('/usr/local/bin/omctl')
 LINK = BIN.with_name('ce-dev')
 JOURNAL = BASE / 'move.json'
+ROLES = Path('/var/lib/ce-dev/admin/roles')
+SWEEPS = ('ce-monitor.service', 'ce-om-projection.service', 'ce-om-projection-inputs.service')
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
 
@@ -247,7 +251,7 @@ def preflight(proof):
     def inspect(action):
         try:
             return action()
-        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
             errors.append(str(exc))
     state['original_login'] = inspect(lambda: fresh_login(state))
     inspect(lambda: run(BIN, 'host', 'update', 'integrity'))
@@ -317,6 +321,8 @@ def preflight(proof):
         state['alias'] = os.readlink(LINK)
     inspect(lambda: plan_files(state, check))
     inspect(lambda: role_plan(state))
+    state['uid'] = inspect(lambda: pwd.getpwnam(state['owner']).pw_uid)
+    inspect(lambda: move_agents.main(state, 'plan'))
     if 'download_mount' in state:
         check(any(u.endswith('.mount') for u in state['active']), 'Downloads mount has no active managed unit.')
     require(not errors, 'Preflight refused:\n' + '\n'.join(dict.fromkeys(errors)))
@@ -345,6 +351,7 @@ def plan_files(state, check):
     targets = set()
     for key, digest in files.items():
         path = Path(key)
+        require(all(path != home / rel for rel in move_agents.FILES), 'Agent settings in managed inventory.')
         require(path.is_absolute() and '..' not in path.parts and
                 any(path.is_relative_to(p) for p in (Path('/etc'), Path('/usr/local'), home, Path('/home/ce-hermes'))),
                 'Unexpected managed path. Review the inventory before moving.')
@@ -377,6 +384,9 @@ def plan_files(state, check):
         if '@.' in old:
             continue
         active = run('systemctl', 'show', '-p', 'ActiveState', '--value', old, read=True).strip()
+        if old in SWEEPS:
+            check(active in ('active', 'activating', 'deactivating', 'inactive'), f'Failed scheduled unit: {old}')
+            continue
         check(active in ('active', 'inactive'), f'Unit is not settled: {old}')
         if active == 'active':
             state['active'].append(old)
@@ -455,7 +465,21 @@ def control(action, units):
 
 
 def quiesce(state):
-    control('stop', state['active'])
+    triggers = [u for u in state['active'] if u.endswith(('.timer', '.path'))]
+    if triggers:
+        control('stop', triggers)
+    sweeps = [u for u in SWEEPS if u in dict(state['units'])]
+    if sweeps:
+        # Order a single bounded barrier after the oneshots. Never start or interrupt them.
+        try:
+            subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(sweeps),
+                            '/usr/bin/true'], env=ENV, timeout=60, check=True)
+        except subprocess.TimeoutExpired:
+            pass
+        for unit in sweeps:
+            require(run('systemctl', 'show', '-p', 'ActiveState', '--value', unit, read=True).strip() == 'inactive',
+                    'Scheduled job did not finish: ' + unit)
+    control('stop', [u for u in state['active'] if u not in triggers])
     if 'download_mount' in state:
         require(not os.path.ismount(state['download_mount'][0]), 'Downloads did not unmount.')
     control('disable', state['enabled'])
@@ -546,6 +570,8 @@ def forward(state, proof):
         require((Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19] == start,
                 'Original SSH connection lost. Return with --back.')
     once(state, 'stop', lambda: quiesce(state))
+    if state.get('agent_fields'):
+        once(state, 'agents', lambda: move_agents.main(state, 'forward'))
     for kind, old, new, number in state['accounts']:
         once(state, kind + ':' + old, lambda: account_move(kind, old, new, number))
     for a, b, *identity in state['moves']:
@@ -562,6 +588,8 @@ def forward(state, proof):
         once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
         require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
     once(state, 'install', lambda: install(proof))
+    if state.get('agent_fields'):
+        once(state, 'agent-readback', lambda: move_agents.main(state, 'installed'))
     once(state, 'compatibility', compatibility)
     require(records(state['home'], DATA) == state['records'], 'Saved record count or content changed.')
     units = dict(state['units'])
@@ -576,7 +604,8 @@ def git(state, folder, *args):
 
 def role_plan(state):
     state['branches'] = []
-    for path in sorted(Path('/var/lib/ce-dev/admin/roles').glob('*.json')):
+    state['records_without_folder'] = []
+    for path in sorted(ROLES.glob('*.json')):
         require(om_kit._owned(path, False), 'Untrusted role record.')
         seat = json.loads(path.read_bytes())
         if seat.get('role') == 'lead':
@@ -585,6 +614,12 @@ def role_plan(state):
             folder = Path(state['home']) / 'worktrees' / project / 'lead'
             old, new = 'orca/ce-lead', ('os/lead' if project == 'os' else 'os/' + project + '-lead')
             require(seat['worktree'] == str(folder) and folder.resolve() == folder, 'Unexpected lead path.')
+            if not exists(folder):
+                require(seat.get('state') in ('parked', 'retired', 'unstarted') and not seat.get('pending')
+                        and not seat.get('terminal') and seat['branch'] == old, 'Unproved missing lead folder.')
+                state['records_without_folder'].append(project)
+                state['edits'].append(str(path))
+                continue
             require(seat['branch'] == old == git(state, folder, 'branch', '--show-current'), 'Unexpected lead branch.')
             require(not git(state, folder, 'branch', '--list', new), 'Lead branch already exists.')
             state['branches'].append([str(folder), old, new])
@@ -696,6 +731,8 @@ def back(state):
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
     if 'files' in attempted or any(step.startswith('edit:') for step in attempted):
         once(state, 'back-restore', lambda: restore(state))
+    if 'agents' in attempted:
+        once(state, 'back-agents', lambda: move_agents.main(state, 'back'))
     if 'access' in attempted:
         original = BASE / 'original-sshd'
         if exists(original):

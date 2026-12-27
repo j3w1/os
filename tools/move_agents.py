@@ -1,0 +1,238 @@
+#!/usr/bin/env python3 -IB
+"""One-time, field-level changes for the layout move. Never store agent documents in the journal."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import tomllib
+
+import om_agent_questions as hooks
+import om_browser_agents as browser
+import om_install as install
+import om_manage as managed
+
+OLD = '/usr/local/lib/ce-dev/bin/ce-browser-mcp'
+NEW = browser.ADAPTER
+CLAUDE = '.local/state/claude/settings.json'
+FILES = (CLAUDE, '.local/state/claude/.claude.json', '.local/state/codex/config.toml',
+         '.gemini/config/mcp_config.json')
+PLUGIN = '.gemini/config/plugins/ce-dev'
+OLD_PATH = re.compile(r'/(?:usr/local/lib|etc|\.cache)/ce-dev(?:box)?/')
+MARKERS = (hooks.COMMAND_MARKER, hooks.PREVIOUS_MARKER)
+
+
+def read(path, uid):
+    info, raw = managed.read_regular_stable(path, require_single_link=True)
+    if info and (info.st_uid != uid or info.st_mode & 0o022):
+        raise ValueError('unsafe settings')
+    return info, raw
+
+
+def write(path, before, raw, text):
+    if text.encode() == raw:
+        return
+    parent = managed._open_parent_nofollow(path)
+    temp = '.layout-' + secrets.token_hex(12)
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(text.encode())
+            stream.flush()
+            os.fchown(fd, before.st_uid, before.st_gid)
+            os.fchmod(fd, stat.S_IMODE(before.st_mode))
+            os.fsync(fd)
+        current, latest = read(path, before.st_uid)
+        if current != before or latest != raw or os.stat(path.name, dir_fd=parent, follow_symlinks=False) != before:
+            raise ValueError('settings changed')
+        os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        os.fsync(parent)
+    finally:
+        if os.path.exists(path.with_name(temp)):
+            os.unlink(temp, dir_fd=parent)
+        os.close(parent)
+
+
+def old_hooks():
+    variants = []
+    for group, prefix in ((hooks.settings(), ''), (hooks.mail_settings(), ': mail-check; ')):
+        command = hooks.LEGACY_COMMAND
+        if prefix:
+            command = command.replace('; fi', ' --mail-check; fi')
+        for marker in (*MARKERS, ''):
+            value = marker + prefix + command
+            if marker == hooks.PREVIOUS_MARKER:
+                value = value.replace('/ce-dev/', '/ce-devbox/')
+            variants.append(dict(group, hooks=[dict(group['hooks'][0], command=value)]))
+    return variants
+
+
+def claude(doc, home, fields, back, warn):
+    env = doc.get('env', {})
+    key = 'CLAUDE_CODE_TMPDIR'
+    old, new = (str(home / '.cache' / folder / 'claude') for folder in ('ce-dev', 'om'))
+    if back:
+        if fields.get('temp'):
+            if env.get(key) == new:
+                env[key] = old
+            elif env.get(key) != old:
+                warn(key)
+    elif env.get(key) == old:
+        fields['temp'] = True
+        env[key] = new
+    groups = doc.get('hooks', {}).get('PreToolUse', [])
+    previous = old_hooks()
+    current = [hooks.mail_settings(), hooks.settings()]
+    if back:
+        if fields.get('hooks'):
+            if all(groups.count(item) == 1 for item in current):
+                groups[:] = [item for item in groups if item not in current]
+                for index, kind in fields['hooks']:
+                    groups.insert(index, previous[kind])
+            elif not all(previous[kind] in groups for _, kind in fields['hooks']):
+                warn('PreToolUse')
+        return
+    matches = [[index, previous.index(item)] for index, item in enumerate(groups) if item in previous]
+    if matches:
+        if any(item in groups for item in current):
+            raise ValueError('new hooks already present')
+        fields['hooks'] = matches
+        groups[:] = [row for row in groups if row not in previous] + current
+
+
+def servers(doc, text, toml, fields, back, warn):
+    entries = doc.get('mcp_servers' if toml else 'mcpServers', {})
+    src, dst = ('om-browser', 'ce-browser') if back else ('ce-browser', 'om-browser')
+    before, after = (NEW, OLD) if back else (OLD, NEW)
+    remaining = set(fields.get('servers', []))
+    for name, entry in list(entries.items()):
+        if not isinstance(entry, dict):
+            raise ValueError('invalid server')
+        args = entry.get('args', [])
+        tag = 'main' if name == src else hashlib.sha256(name.encode()).hexdigest()
+        if back and tag not in remaining:
+            continue
+        if not isinstance(args, list) or args[:2] != ['-I', before]:
+            continue
+        external = len(args) == 4 and args[2] == '--instance' and re.fullmatch('[a-z][a-z0-9-]{0,62}', args[3])
+        managed_entry = (entry.get('command') == browser.COMMAND and not entry.get('env')
+                         and entry.get('type', 'stdio') == 'stdio' and not entry.get('disabled', False)
+                         and entry.get('enabled', True) is True
+                         and set(entry) <= {'command','args','type','enabled','disabled','env'})
+        if not managed_entry or (not external and (name != src or len(args) != 2 or dst in entries)):
+            if back:
+                continue
+            raise ValueError('unknown browser entry')
+        target = name if external else dst
+        if toml:
+            header = re.compile(r'(?m)^\s*\[mcp_servers\.(["\x27]?)' + re.escape(name) + r'\1\]\s*(?:#.*)?$')
+            match = header.search(text)
+            if not match:
+                raise ValueError('unknown server table')
+            start = match.start()
+            end = re.search(r'(?m)^[ \t]*\[', text[match.end():])
+            limit = match.end() + end.start() if end else len(text)
+            section = text[start:limit].replace('mcp_servers.' + name + ']', 'mcp_servers.' + target + ']', 1)
+            section = section.replace('"' + name + '"]', '"' + target + '"]', 1)
+            section = section.replace("'" + name + "']", "'" + target + "']", 1)
+            if section.count(before) != 1:
+                raise ValueError('ambiguous adapter')
+            text = text[:start] + section.replace(before, after) + text[limit:]
+        entries[target] = entries.pop(name)
+        args[1] = after
+        if back:
+            remaining.remove(tag)
+        else:
+            fields.setdefault('servers', []).append(tag)
+    if remaining:
+        warn('browser adapter')
+    if toml and tomllib.loads(text) != doc:
+        raise ValueError('unexpected TOML edit')
+    return text
+
+
+def transform(path, home, raw, fields, back, warn):
+    text = raw.decode()
+    toml = path.suffix == '.toml'
+    doc = tomllib.loads(text) if toml else json.loads(text, object_pairs_hook=hooks.unique)
+    if path == home / CLAUDE:
+        claude(doc, home, fields, back, warn)
+    else:
+        text = servers(doc, text, toml, fields, back, warn)
+    if not toml and doc != json.loads(raw):
+        text = json.dumps(doc, ensure_ascii=False, indent=2) + '\n'
+    if not back and OLD_PATH.search(text):
+        raise ValueError('unknown old path')
+    return text
+
+
+def plugin(home, uid, fields, mode):
+    old = home / PLUGIN
+    new = home / install.AGY_PLUGIN_DIR
+    if mode == 'plan' and os.path.lexists(new):
+        raise ValueError('plugin target exists')
+    path = new if mode == 'back' else old
+    if not os.path.lexists(path):
+        return
+    if path.resolve() != path or sorted(p.name for p in path.iterdir()) != ['plugin.json', 'rules']:
+        raise ValueError('unknown plugin')
+    if sorted(p.name for p in (path / 'rules').iterdir()) != ['AGENTS.md']:
+        raise ValueError('unexpected plugin rules')
+    root = Path('/etc/ce-dev')
+    manifest = install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
+    policy = (root / 'AGENTS.md').read_text().rstrip() + '\n\n' + (root / 'PROFILES.md').read_text()
+    for name, prior in (('plugin.json', manifest), ('rules/AGENTS.md', policy)):
+        info, raw = read(path / name, uid)
+        if mode == 'plan' and raw != prior.encode():
+            raise ValueError('unrecognized plugin file')
+        if mode == 'back' and raw != prior.encode():
+            if hashlib.sha256(raw).hexdigest() != fields.get(name):
+                raise ValueError('changed plugin field')
+            write(path / name, info, raw, prior)
+    if mode == 'plan':
+        fields['plugin'] = True
+    else:
+        fd = managed._open_parent_nofollow(path)
+        try:
+            managed._renameat2(fd, path.name, (old if mode == 'back' else new).name, managed._RENAME_NOREPLACE)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def main(state, mode):
+    home, uid = Path(state['home']), state['uid']
+    plan = state.setdefault('agent_fields', {})
+    issues = []
+    for rel in (*FILES, PLUGIN):
+        if mode != 'plan' and rel not in plan:
+            continue
+        fields = plan.get(rel, {}) if mode == 'back' else {}
+        try:
+            if rel == PLUGIN:
+                if mode == 'installed':
+                    for name in ('plugin.json', 'rules/AGENTS.md'):
+                        plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
+                    continue
+                plugin(home, uid, fields, mode)
+            elif mode != 'installed':
+                info, raw = read(home / rel, uid)
+                if raw is None and mode == 'plan':
+                    continue
+                text = transform(home / rel, home, raw, fields, mode == 'back', issues.append)
+                if mode != 'plan':
+                    if mode == 'forward' and fields and fields != plan[rel]:
+                        raise ValueError('agent field changed')
+                    write(home / rel, info, raw, text)
+            if mode == 'plan' and fields:
+                plan[rel] = fields
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            issues.append(rel)
+    if issues:
+        detail = 'Agent fields require attention: ' + ', '.join(issues)
+        if mode != 'back':
+            raise ValueError(detail) from None
+        print(detail, file=__import__('sys').stderr)
+

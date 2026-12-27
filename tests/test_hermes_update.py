@@ -516,7 +516,7 @@ class GatewayRecordMachine(Machine):
                 existing = None
             record = {**existing, **record} if isinstance(existing, dict) else record
         else:
-            record['om_delivery'] = {'v': 1, 'pid': record['pid'], 'start_time': record['start_time']}
+            record['ce_delivery'] = {'v': 1, 'pid': record['pid'], 'start_time': record['start_time']}
         path.write_text(json.dumps(record, separators=(',', ':'), ensure_ascii=False))
         self.writes.append(('B8' if pristine else 'B6', sorted(record)))
 
@@ -547,7 +547,7 @@ class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
         hp.CURRENT.symlink_to(old); hp.STAGED.symlink_to(new); m.release_running = old
         hp.HERMES_HOME.mkdir(parents=True)
         m.write_record(old)                       # B6 is running: its record carries om_delivery
-        self.assertIn('om_delivery', json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text()))
+        self.assertIn('ce_delivery', json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text()))
         props = lambda: (0, 'LoadState=loaded\nActiveState=active\nMainPID=' + str(os.getpid())
                          + '\nInvocationID=' + 'a' * 32 + '\n', '')
         status = PristineCutoverTests.status()
@@ -578,7 +578,7 @@ class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
             self.assertEqual(result['pristine'], 'PASS')
             self.assertEqual(pathlib.Path(os.readlink(hp.CURRENT)), new)
             record = json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text())
-            self.assertNotIn('om_delivery', record, 'only CE ever wrote this key; B8 never writes it back')
+            self.assertNotIn('ce_delivery', record, 'only CE ever wrote this key; B8 never writes it back')
             self.assertEqual((record['pid'], record['code_sha']), (os.getpid(), PIN['commit']))
             self.assertTrue(old.exists(), 'the patched runtime stays as rollback')
 
@@ -660,7 +660,7 @@ class JoinedPristineProofTests(unittest.TestCase):
                 'start_time': GatewayRecordMachine.ticks(os.getpid())}, True),
                 ({'v': 1, 'pid': os.getpid() + 1, 'start_time': 0}, False)):
             with self.subTest(extension=extension), GatewayRecordMachine() as m, self.native(m) as (new, path):
-                path.write_text(json.dumps(dict(json.loads(path.read_text()), om_delivery=extension)))
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), ce_delivery=extension)))
                 spool = hp.HERMES_HOME / 'pending_messages'; spool.mkdir()
                 (spool / 'synthetic.json').write_text('never opened')
                 with self.assertRaises(upd.PristineProofError) as caught:
@@ -675,7 +675,7 @@ class JoinedPristineProofTests(unittest.TestCase):
             old = m.release(PIN, build=hp.BUILD - 1)
             m.write_record(old)
             doc = json.loads(path.read_text())
-            del doc['om_delivery']
+            del doc['ce_delivery']
             path.write_text(json.dumps(doc, separators=(',', ':')))
             with self.assertRaises(upd.PristineProofError) as caught:
                 PRISTINE_RUNNING(new)
@@ -735,10 +735,10 @@ class PristineActivationWiringTests(unittest.TestCase):
         def retire(home):
             path = home / 'gateway_state.json'
             doc = json.loads(path.read_text())
-            del doc['om_delivery']
+            del doc['ce_delivery']
             path.write_text(json.dumps(doc, separators=(',', ':')))
             meta = {'size': path.stat().st_size, 'mode': '0o600', 'nlink': 1, 'keys': len(doc)}
-            return {'action': 'retired', 'removed': ['om_delivery'], 'before': meta, 'after': meta}
+            return {'action': 'retired', 'removed': ['ce_delivery'], 'before': meta, 'after': meta}
         helper = stack.enter_context(patch.object(om_hermes_state, 'retire_delivery', side_effect=retire, create=True))
         return old, new, stack, saves, helper
 

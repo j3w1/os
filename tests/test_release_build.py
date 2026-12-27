@@ -337,7 +337,7 @@ class BuildArchiveTests(unittest.TestCase):
             (repo / 'site/pages').mkdir(parents=True)
             (repo / 'site/pages/start.html').write_text('<h1>Start</h1>\n')
             (repo / 'site/package.json').write_text('{}\n')
-            (repo / 'docs/site').mkdir(parents=True)
+            (repo / 'docs/browser').mkdir(parents=True)
             (repo / 'docs/browser/BROWSER.md').write_text('# Browser\n')
             _git(repo, 'add', '-A')
             _git(repo, 'commit', '-q', '-m', 'Track both site sources and browser guides')

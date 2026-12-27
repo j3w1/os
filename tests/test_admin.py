@@ -2693,7 +2693,7 @@ db.close()
             self.assertEqual((runtime['pid'], runtime['start_time'], runtime['started_at']), (400, 12300, 1791200723))
             self.assertEqual((runtime['busy'], runtime['active_agents'], runtime['pristine_code']), (False, 0, True))
             for marker in (None, {}, {'v': 1, 'pid': 400, 'start_time': 12300}):
-                state.write_text(json.dumps(dict(doc, om_delivery=marker)))
+                state.write_text(json.dumps(dict(doc, ce_delivery=marker)))
                 self.assertFalse(adm.hermes_runtime(self.home, wall=lambda: 1791201600)['pristine_code'])
             state.write_text(json.dumps(dict(doc, start_time=12299)))
             self.assertIsNone(adm.hermes_runtime(self.home, wall=lambda: 1791201600)['busy'])
@@ -2738,7 +2738,7 @@ db.close()
                     ({'v': 1, 'pid': True, 'start_time': 12300}, False),
                     ({'v': 1, 'pid': 400, 'start_time': 12299}, False)):
                 with self.subTest(extension=extension):
-                    (self.home / adm.GATEWAY_STATE).write_text(json.dumps(dict(doc, om_delivery=extension)))
+                    (self.home / adm.GATEWAY_STATE).write_text(json.dumps(dict(doc, ce_delivery=extension)))
                     runtime = adm.hermes_runtime(self.home, wall=lambda: 1791201600)
                     self.assertIs(runtime['om_delivery_binds_record'], binds)
                     self.assertFalse(runtime['pristine_code'])
@@ -3246,7 +3246,7 @@ class StopAndResumeTests(AdminCase):
                                         ({'v': 1, 'pid': 399, 'start_time': 123}, False),
                                         ({'v': 1, 'pid': 400, 'start_time': 122}, False)):
                 state.write_text(json.dumps({'gateway_state': 'running', 'active_agents': 0, 'pid': 400,
-                    'start_time': 123, 'updated_at': '2026-10-05T12:00:00+00:00', 'om_delivery': delivery}))
+                    'start_time': 123, 'updated_at': '2026-10-05T12:00:00+00:00', 'ce_delivery': delivery}))
                 with patch.object(adm, '_systemd', return_value=(0, props, '')), \
                         patch.object(pathlib.Path, 'read_text', return_value='400 (python) ' + '0 ' * 19 + '123'), \
                         patch.object(adm.time, 'time', return_value=1791201600):

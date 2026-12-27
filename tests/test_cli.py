@@ -432,7 +432,7 @@ class RegistryIntegrityTests(unittest.TestCase):
     def test_task_add_help_describes_only_the_new_add_option(self):
         add = registry.by_path(('tasks', 'add'))
         self.assertIn('--branch-prefix <prefix>', registry.HELP_OPTIONS[add.path])
-        self.assertIn('orca/internet-circle', cli.leaf_help(add))
+        self.assertIn('om/internet-circle', cli.leaf_help(add))
         self.assertIn('--branch-prefix', cli.leaf_help(add))
         for path in (('tasks', 'list'), ('tasks', 'remove')):
             self.assertNotIn('--branch-prefix <prefix>', registry.HELP_OPTIONS[path])
