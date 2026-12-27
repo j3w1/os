@@ -12,9 +12,9 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
-import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import support  # noqa: F401
 from support import ROOT, tool
@@ -815,7 +815,7 @@ class ShipSiteReminderTests(unittest.TestCase):
         prefix = 'site: check start, fix, turn, reach, server, parts ('
 
         def _http_404(url):
-            raise urllib.error.HTTPError(url, 404, 'Not Found', hdrs=None, fp=None)
+            raise HTTPError(url, 404, 'Not Found', hdrs=None, fp=None)
 
         def _multiline_err(_url):
             raise OSError('dns\nlookup failed')
