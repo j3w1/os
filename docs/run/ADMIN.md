@@ -3363,6 +3363,8 @@ fresh from that moment: waiting wakes are lost and nothing older is mailed. A sw
 fails or drops a mail raises the `monitor/watch` finding, and `sudo omctl host admin monitor --json`
 shows the last sweep's counts under `watch`.
 
+Watch records a missed weekly observation immediately in `watch.json` and retries from the monitor state if that write fails. If neither file can be written, the sweep reports the failure on standard error and the weekly count can miss the gap.
+
 `ce-monitor.timer` starts `ce-monitor.service` about three minutes after boot, then about every five
 minutes; a failure of `ce-telegram-relay.service` or `ce-hermes.service` starts one at once. The
 lead and work upkeep inside a sweep still runs at most every ten minutes. The monitor follows no Pod

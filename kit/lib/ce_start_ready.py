@@ -1162,10 +1162,12 @@ def _classify_refusal_non_start(code: str | None) -> str:
 
 
 @contextlib.contextmanager
-def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_only=False):
+def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_only=False, attempt_box=None):
     """Serialize decisions and journal their outcomes under the existing reservation lock."""
     attempt = AdmissionAttempt(candidate)
     with _start_ready_lock(env) as dir_fd:
+        if attempt_box is not None:
+            attempt_box.append(attempt)  # Window refusals also run the weekly writer before returning.
         refusal = None
         try:
             if not record_only and source in ('watch_start', 'watch_restart'):
@@ -2917,8 +2919,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     attempt_box: list[AdmissionAttempt] = []
     res: dict[str, Any] = fail
     try:
-        with _admission_attempt(env, 'watch_start', issue, count_pass=True) as (fd, attempt):
-            attempt_box.append(attempt)
+        with _admission_attempt(env, 'watch_start', issue, attempt_box=attempt_box) as (fd, attempt):
             attempt.eligible = {issue}
             attempt.proved_slots = True
             attempt.non_start_reason = 'watch_launch_unconfirmed'
@@ -3018,8 +3019,8 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             lead_run = _verify_dev_os_lead(env)
 
         source = 'watch_start' if reserve_only else 'manual_start'
-        with _admission_attempt(env, source, issue_number if not prepare else None) as (state_dir_fd, attempt):
-            attempt_box.append(attempt)
+        with _admission_attempt(env, source, issue_number if not prepare else None,
+                                attempt_box=attempt_box) as (state_dir_fd, attempt):
             open_issues = _list_open_github_issues(env)
             issue_row = next((row for row in open_issues if row['number'] == issue_number), None)
             if not prepare and issue_row is None:

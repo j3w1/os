@@ -13251,6 +13251,21 @@ class WatchSweepTests(WatchCase):
         with patch.object(st, 'write_atomic', side_effect=fail_marker):
             self._owner_week_boundary('lookup', crash=True)
 
+    def test_owner_gap_reports_when_both_writes_fail_before_tab_lookup(self):
+        write = st.write_atomic
+        log = io.StringIO()
+
+        def fail_both(path, data, *args, **kwargs):
+            if path == self.store.root / 'watch.json' and 'weekly_counters' in json.loads(data):
+                raise OSError(errno.ENOSPC, 'weekly write')
+            if path == self.monitor.state_path and len(json.loads(data).get('pending_watch_gaps', {})) == 2:
+                raise OSError(errno.EIO, 'monitor state')
+            return write(path, data, *args, **kwargs)
+
+        with patch.object(st, 'write_atomic', side_effect=fail_both), contextlib.redirect_stderr(log):
+            self._owner_week_boundary('unwritable', crash=True)
+        self.assertIn('weekly gap could not be saved in either store', log.getvalue())
+
     def test_owner_window_refusals_crossing_monday_keep_their_week(self):
         for case in ('frozen', 'unreadable', 'submit_frozen', 'submit_unreadable'):
             with self.subTest(case=case):
@@ -13280,6 +13295,7 @@ class WatchSweepTests(WatchCase):
             'refused': [dict(ok=False, code='host_memory_low', **failed)],
             'first': [dict(unseen, **failed), none],
             'lookup': [dict(unseen, **failed)],
+            'unwritable': [dict(unseen, **failed)],
             'frozen': [dict(ok=False, code='window_frozen', **failed)],
             'unreadable': [dict(ok=False, code='window_unreadable', **failed)],
             'submit_frozen': [prepared, dict(ok=False, code='window_frozen', **failed)],
@@ -13313,7 +13329,7 @@ class WatchSweepTests(WatchCase):
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'),
               patch.object(self.monitor, '_look_at_stuck_jobs', return_value=([], [])),
               patch.object(self.monitor, '_look_for_old_tabs', return_value=found,
-                           side_effect=SystemExit if case == 'lookup' else None),
+                           side_effect=SystemExit if case in ('lookup', 'unwritable') else None),
               patch.object(self.monitor, '_name_held_restarts'),
               patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
               patch.object(launch, '_verify_coordinator_replacement', return_value=proof),
@@ -13329,6 +13345,9 @@ class WatchSweepTests(WatchCase):
             self.assertEqual(calls[-1][1], '899')
         if case == 'finalize':
             self.assertEqual(calls[-1][1], '--fail')
+        if case == 'unwritable':
+            self.assertNotIn(after, self.state()['pending_watch_gaps'])
+            return
         if case == 'lookup':
             self.assertEqual(self.record()['weekly_counters']['weeks'][after]['gaps'], 1)
             self.assertNotIn(after, self.state()['pending_watch_gaps'])

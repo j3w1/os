@@ -7884,7 +7884,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     pending[week] = at
         # An older mark may already be committed. It must not hide this sweep if writes fail.
         state['pending_watch_gaps'] = {**pending, admission.china_iso_week(now): now}
-        self.save(state)
+        try:
+            self.save(state)
+        except (OSError, st.StoreError):
+            self._record_watch_pass(now, gap=True, pending=pending)
+            raise  # The flushed outbox must be durable before Watch proceeds.
         return pending
 
     def _record_watch_pass(self, now, *, gap=False, count_pass=True, pending=None):
@@ -10243,16 +10247,25 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
                     gap = True
                 if in_monitor_service:
+                    import ce_delivery_admission as admission
+                    owner_gap_week = None
+
                     def note_accounting_gap(at):
-                        import ce_delivery_admission as admission
-                        week = admission.china_iso_week(at)
+                        nonlocal owner_gap_week
+                        owner_gap_week = admission.china_iso_week(at)
+                        if self._record_watch_pass(at, gap=True, pending=pending):
+                            pending.clear()
+                            return
+                        week = owner_gap_week
                         pending[week] = max(at, pending.get(week, 0))
                         marks = state['pending_watch_gaps']
                         marks[week] = max(pending[week], marks.get(week, 0))
                         if len(marks) > admission.WEEKLY_MAX_WEEKS:
                             del marks[min(marks)]
-                        with contextlib.suppress(OSError, st.StoreError):
+                        try:
                             self.save(state)
+                        except (OSError, st.StoreError):
+                            print('ce-monitor: weekly gap could not be saved in either store', file=sys.stderr)
 
                     try:
                         with admission_budget(seconds=180):
@@ -10275,11 +10288,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     step_done('restart')
                     from ce_start_ready import _classify_refusal_non_start
                     start = state['watch']['coordinator_start']
-                    # Owner write errors are already dated. Do not charge the sweep's
-                    # starting week for a refusal reported after the week changed.
-                    gap = (not any(at >= now for at in pending.values()) and (
-                        start.get('queue_state') == 'unavailable' or
-                        (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable')))
+                    if owner_gap_week is not None:
+                        # The immediate write covered its week. Only a distinct sweep week still needs a pass.
+                        gap = None if owner_gap_week == admission.china_iso_week(now) else False
+                    else:
+                        gap = (start.get('queue_state') == 'unavailable' or
+                               (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable'))
                     try:
                         state['watch']['delivery_pressure'] = self._watch_delivery_pressure(admin_state.get('epoch'))
                     except Exception as error:
