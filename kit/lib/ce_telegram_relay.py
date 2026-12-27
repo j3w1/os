@@ -6745,6 +6745,8 @@ class Relay:
         state, mid = row['state'], card['message_id']
         receipt = {'v': 1, 'op': 'owner.card.edited', 'id': row['id'], 'state': state,
                    **({'view': view} if view is not None else {})}
+        if 'redraw_binding' in row:
+            receipt['redraw_binding'] = row['redraw_binding']
         dynamic = is_ship_confirm(row)
         now = self._clock() if dynamic else None
         text = self._owner_text(row, now=now) if dynamic else self._owner_text(row)
