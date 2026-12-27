@@ -56,6 +56,10 @@ ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
 # documents installed into /usr/local/lib/ce-dev/docs. When in doubt, a file belongs here.
 INSTALLER_FILE_PATTERNS = (
     'install.sh',
+    'VERSION',
+    '.github/workflows/cut-release.yml',
+    '.github/workflows/ship-release.yml',
+    '.github/workflows/pr.yml',
     'kit/**',
     'settings.example.toml',
     'machines/**',
@@ -420,7 +424,8 @@ def select_green_commit(
 
 def is_installer_file(path: str) -> bool:
     """Return True if a repository-relative POSIX path matches INSTALLER_FILE_PATTERNS."""
-    norm = path.strip().lstrip('./')
+    # Preserve the leading dot in .github when matching workflow paths.
+    norm = path.strip().removeprefix('./')
     if not norm:
         return False
     for pattern in INSTALLER_FILE_PATTERNS:

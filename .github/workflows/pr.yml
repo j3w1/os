@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       modules: ${{ steps.select.outputs.modules }}
+      recovery: ${{ steps.select.outputs.recovery }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,7 +32,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, subprocess, sys
+          import os, pathlib, re, runpy, subprocess, sys
           sys.path.insert(0, 'kit/lib')
           from ce_ci_plan import release_focus_plan
 
@@ -40,6 +41,8 @@ jobs:
               ['git', 'diff', '--no-renames', '--name-only', '-z', os.environ['BASE'], 'HEAD'],
               capture_output=True)
           paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else set()
+          is_installer_file = runpy.run_path('tools/build-release.py')['is_installer_file']
+          recovery = not paths or any(map(is_installer_file, paths))
           modules = []
           if paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in paths):
               plan = release_focus_plan(pathlib.Path('.'), paths, narrow=True)
@@ -48,6 +51,7 @@ jobs:
                   modules = sorted(plan)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('modules=' + ','.join(modules), file=out)
+              print('recovery=' + str(recovery).lower(), file=out)
           PY
 
   checks:
@@ -56,10 +60,39 @@ jobs:
     with:
       modules: ${{ needs.plan.outputs.modules }}
 
+  recovery:
+    name: Recovery install in a container
+    needs: plan
+    if: ${{ needs.plan.outputs.recovery == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Require a swap-free runner for recovery
+        run: |
+          set -euo pipefail
+          sudo swapoff -a || { echo "::error::Could not disable runner swap"; exit 1; }
+          if ! awk '{print} NR == 1 && $1 == "Filename" {header=1} END {exit !(header && NR == 1)}' /proc/swaps; then
+            echo "::error::Recovery requires a readable /proc/swaps with only the header"
+            exit 1
+          fi
+      - name: Build and try the proposed merge without publishing
+        run: |
+          set -euo pipefail
+          version=0.6.630  # Disposable trial identity only.
+          archive="$RUNNER_TEMP/os-$version.tar.gz"
+          python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$version" --out "$archive"
+          python3 tools/build-release.py run-trial --commit "$GITHUB_SHA" --version "$version" --archive "$archive"
+
   verify:
     name: PR checks passed
     if: ${{ !cancelled() }}
-    needs: [plan, checks]
+    needs: [plan, checks, recovery]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -67,4 +100,13 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           CHECKS: ${{ needs.checks.result }}
-        run: test "$PLAN" = success && test "$CHECKS" = success
+          REQUIRED: ${{ needs.plan.outputs.recovery }}
+          TRIAL: ${{ needs.recovery.result }}
+        run: |
+          set -euo pipefail
+          test "$PLAN" = success
+          test "$CHECKS" = success
+          case "$REQUIRED:$TRIAL" in
+            true:success|false:skipped) ;;
+            *) echo "::error::Unexpected recovery trial result ($REQUIRED:$TRIAL)"; exit 1 ;;
+          esac

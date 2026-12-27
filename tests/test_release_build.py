@@ -712,6 +712,71 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('publish-prerelease', raw)
         self.assertIn('--expected-commit "$PREV_SHA"', raw)
 
+    def test_every_trial_requires_a_swap_free_runner_before_docker(self):
+        cut = self._load_workflow('cut-release.yml')['jobs']
+        pr = self._load_workflow('pr.yml')['jobs']
+        guards = []
+        for job in (cut['trial_update'], cut['trial_recovery'], pr['recovery']):
+            scripts = [s.get('run', '') for s in job['steps']]
+            guard = next(s for s in scripts if 'sudo swapoff -a' in s)
+            trial = next(s for s in scripts if 'tools/build-release.py run-trial' in s)
+            self.assertLess(scripts.index(guard), scripts.index(trial))
+            guards.append(guard)
+        self.assertEqual(len(set(guards)), 1)
+        header = 'Filename Type Size Used Priority\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            swaps = pathlib.Path(tmp) / 'swaps'
+            for command, table, ok in [('true', header, True), ('false', header, False),
+                                       ('true', header + '/swapfile file 100 0 -2\n', False),
+                                       ('true', '', False), ('true', 'invalid\n', False)]:
+                with self.subTest(command=command, table=table):
+                    swaps.write_text(table)
+                    script = guards[0].replace('sudo swapoff -a', command).replace('/proc/swaps', 'swaps')
+                    result = subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, ok)
+                    self.assertIn('Filename' if ok else '::error::', result.stdout)
+
+    def test_pr_selects_recovery_on_installer_changes_and_unreadable_diff(self):
+        plan = self._load_workflow('pr.yml')['jobs']['plan']
+        script = next(s['run'] for s in plan['steps'] if s.get('id') == 'select')
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            _git(repo, 'init', '-q')
+            for directory in ('tools', 'kit'):
+                (repo / directory).symlink_to(ROOT / directory)
+            _git(repo, 'commit', '--allow-empty', '-qm', 'base')
+            output = repo / 'output'
+            for path, base, expected in [('README.md', 'HEAD^', 'false'),
+                                         ('settings.example.toml', 'HEAD^', 'true'),
+                                         ('.github/workflows/pr.yml', 'HEAD^', 'true'),
+                                         ('other.md', SHA_B, 'true')]:
+                with self.subTest(path=path):
+                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / path).touch()
+                    _git(repo, 'add', path)
+                    _git(repo, 'commit', '-qm', 'change')
+                    output.write_text('')
+                    subprocess.run(['bash', '-e', '-c', script], cwd=repo, check=True,
+                                   env=dict(os.environ, BASE=base, GITHUB_OUTPUT=str(output)))
+                    self.assertIn('recovery=' + expected, output.read_text().splitlines())
+
+    def test_pr_gate_requires_the_selected_trial_and_existing_checks(self):
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertIn('recovery', jobs['verify']['needs'])
+        self.assertIn("needs.plan.outputs.recovery == 'true'", jobs['recovery']['if'])
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['TRIAL'], '${{ needs.recovery.result }}')
+        self.assertEqual(gate['env']['REQUIRED'], '${{ needs.plan.outputs.recovery }}')
+        for required in ('true', 'false', ''):
+            for trial in ('success', 'failure', 'cancelled', 'skipped', ''):
+                for plan, checks in [('success', 'success'), ('failure', 'success'), ('success', 'failure')]:
+                    env = dict(PLAN=plan, CHECKS=checks, REQUIRED=required, TRIAL=trial)
+                    with self.subTest(**env):
+                        result = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                        allowed = (plan == checks == 'success' and
+                                   (required, trial) in {('true', 'success'), ('false', 'skipped')})
+                        self.assertEqual(result.returncode == 0, allowed)
+
     def test_cut_only_publishes_the_commit_github_will_attest(self):
         steps = self._load_workflow('cut-release.yml')['jobs']['resolve']['steps']
         step = next(s for s in steps if s.get('id') == 'check_provenance')
