@@ -16756,58 +16756,53 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 self.assertEqual(monitor._watch_ready_unit('code', timeout=1, native=native),
                                  answer if accepted else {'ok': False, 'code': 'reservation_unknown'})
 
-    def test_reservation_uses_existing_project_write_unit_and_pins_reply(self):
+    def test_watch_start_uses_existing_project_write_unit_and_checks_reply(self):
         import ce_hermes_broker as hb
 
         monitor = mon.Monitor(store=Mock())
+        monitor.store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
+        monitor.store.foreign.return_value = False
         run_id = 'run_1234567890abcdef'
-        expected = {'ok': True, 'issue': 883, 'state': 'reserved', 'lead_run': run_id}
-        with patch.object(mon.os, 'geteuid', return_value=0), \
-                patch.object(monitor, '_dev_os_lead_run', return_value=run_id) as lead, \
+        expected = {'ok': True, 'state': 'none'}
+        with patch.object(monitor, '_dev_os_lead_run', return_value=run_id) as lead, \
                 patch.object(hb, 'HOME', mon.c.HOME), \
                 patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod-test')}, clear=False), \
                 patch.object(hb, 'project_props', return_value=hb.observe_props()) as project, \
                 patch.object(hb, 'owner_unit', return_value=(0, json.dumps(expected).encode(), b'')) as unit:
-            self.assertEqual(monitor._reserve_ready_issue(883), expected)
+            self.assertEqual(monitor._watch_start_ready(8), expected)
             lead.assert_called_once_with()
             project.assert_called_once_with('os')
             argv, props, environ = unit.call_args.args
-            self.assertEqual(argv[:5], ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_READY_RESERVE_CODE])
-            self.assertEqual(argv[5:], [str(mon.c.INSTALLED / 'lib'), '883', run_id])
+            self.assertEqual(argv[:5], ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_READY_START_CODE])
+            self.assertEqual(argv[5:], [str(mon.c.INSTALLED / 'lib'), run_id])
             self.assertEqual(props, hb.observe_props())
             self.assertEqual(unit.call_args.kwargs['kind'], 'task')
-            self.assertEqual(unit.call_args.kwargs['timeout'], mon.WATCH_READY_RESERVE_TIMEOUT)
+            self.assertEqual(unit.call_args.kwargs['timeout'], 120)
             self.assertEqual(environ['POD_STATE_HOME'], str(hb.HOME / '.local/state/pod-test'))
 
             for rc, raw in (
                 (None, b''), (1, json.dumps(expected).encode()),
                 (0, b'failure'), (0, b' ' * 4097),
-                (0, json.dumps(dict(expected, issue=884)).encode()),
-                (0, json.dumps(dict(expected, lead_run='run_other')).encode()),
             ):
                 with self.subTest(rc=rc, response_size=len(raw)):
                     unit.return_value = (rc, raw, b'')
-                    self.assertEqual(monitor._reserve_ready_issue(883)['code'], 'reservation_unknown')
+                    self.assertEqual(monitor._watch_start_ready(8)['code'], 'reservation_unknown')
             unit.return_value = (0, b'{"ok":false,"code":"issue_held"}', b'')
-            self.assertEqual(monitor._reserve_ready_issue(883)['code'], 'issue_held')
+            self.assertEqual(monitor._watch_start_ready(8)['code'], 'issue_held')
 
-    def test_reservation_refuses_before_entering_unit_without_watch_lead_or_visible_pod_state(self):
+    def test_watch_start_refuses_before_entering_unit_without_lead_or_visible_pod_state(self):
         import ce_hermes_broker as hb
 
         monitor = mon.Monitor(store=Mock())
-        with patch.object(mon.os, 'geteuid', return_value=0) as uid, \
-                patch.object(monitor, '_dev_os_lead_run') as lead, \
+        monitor.store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
+        monitor.store.foreign.return_value = False
+        with patch.object(monitor, '_dev_os_lead_run', return_value=None) as lead, \
                 patch.object(hb, 'owner_unit') as unit:
-            uid.return_value = 1000
-            self.assertEqual(monitor._reserve_ready_issue(883)['code'], 'watch_required')
-            uid.return_value = 0
-            self.assertEqual(monitor._reserve_ready_issue(True)['code'], 'invalid_issue')
-            lead.return_value = None
-            self.assertEqual(monitor._reserve_ready_issue(883)['code'], 'lead_run_unknown')
+            self.assertEqual(monitor._watch_start_ready(8)['code'], 'lead_run_unknown')
             lead.return_value = 'run_1234567890abcdef'
             for state, code in (('relative/path', 'pod_state_home_invalid'), ('/tmp/pod', 'pod_state_home_inaccessible')):
                 with self.subTest(state=state), patch.dict(os.environ, {'POD_STATE_HOME': state}, clear=False):
-                    self.assertEqual(monitor._reserve_ready_issue(883)['code'], code)
+                    self.assertEqual(monitor._watch_start_ready(8)['code'], code)
             unit.assert_not_called()
 
     def test_real_native_owner_unit_invocation_shape_and_no_root_log_open(self):
