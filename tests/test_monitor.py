@@ -3897,7 +3897,8 @@ class WatchStandstillTests(WatchCase):
                 page = dict(self.search, nodes=nodes[:100], issueCount=len(nodes))
                 if len(nodes) > 100:
                     page['pageInfo'] = {'hasNextPage': True}
-                reply = {'data': {'search': page}}
+                reply = {'data': {'search': page, 'repository': {
+                    'defaultBranchRef': getattr(self, 'default_ref', None)}}}
                 return 0, json.dumps([reply] if '--slurp' in args else reply).encode(), b''
             return original(args, **kwargs)
 
@@ -3954,6 +3955,60 @@ class WatchStandstillTests(WatchCase):
         self.orca.objectives[0] = dataclasses.replace(self.job, pr=28,
             waits=(Wait('task', 'parked', 'after-pr-23', T0 - 200),))
         return self.add_job('second', 23)
+
+    def branch_check(self, conclusion, *, head='a', age=60, branch='main', pr=28, running=False):
+        self.default_ref = {'name': branch, 'target': {
+            'oid': head * 40,
+            'associatedPullRequests': {'nodes': [dict(number=pr, mergeCommit={'oid': head * 40})]},
+            'checkSuites': {'totalCount': 1, 'nodes': [{
+                'status': 'IN_PROGRESS' if running else 'COMPLETED', 'branch': {'name': branch},
+                'conclusion': conclusion, 'updatedAt': self.stamp(self.clock() - age)}]}}}
+
+    def test_default_branch_red_is_immediate_even_when_the_job_has_closed(self):
+        self.logs[0].update(closed=True, state='closed')
+        self.orca.objectives.clear()
+        self.branch_check('FAILURE', branch='trunk')
+        self.watch(0)
+        self.watch(1)
+        body, = self.notices()
+        self.assertIn('trunk is red since 22:12', body)
+        self.assertIn('PR 28', body)
+
+    def test_second_failed_run_on_same_head_is_not_another_notice(self):
+        self.branch_check('FAILURE')
+        self.watch(0)
+        self.branch_check('FAILURE', age=5)
+        self.watch(20)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_green_and_cancelled_default_branch_runs_say_nothing(self):
+        for conclusion in ('SUCCESS', 'CANCELLED'):
+            self.branch_check(conclusion)
+            self.watch(0)
+        self.assertFalse(self.notices())
+
+    def test_new_failing_default_head_is_reported_even_in_same_hour(self):
+        self.branch_check('FAILURE')
+        self.watch(0)
+        self.branch_check('FAILURE', head='b', pr=29)
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('PR 29', self.notices()[1])
+
+    def test_red_reminder_once_after_an_hour_without_a_running_check(self):
+        self.branch_check('FAILURE', age=0)
+        self.watch(0)
+        suites = self.default_ref['target']['checkSuites']
+        self.watch(3599)
+        suites['nodes'].append(dict(suites['nodes'][0], status='IN_PROGRESS', conclusion=None))
+        suites['totalCount'] = 2
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+        suites['nodes'].pop()
+        suites['totalCount'] = 1
+        self.watch(1)
+        self.watch(7200)
+        self.assertEqual(len(self.notices()), 2)
 
     def test_blocker_is_immediate_and_once_per_card_not_per_waiter(self):
         blocker = self.dependency()
@@ -4019,6 +4074,32 @@ class WatchStandstillTests(WatchCase):
         self.watch(3600)
         self.assertEqual(len(self.notices()), 2)
         self.assertFalse(self.notices('run_coord') + self.notices('run_director'))
+
+    def test_five_rewritten_notes_and_waits_do_not_advance_a_quiet_job(self):
+        from ce_pod_reads import Wait, fold_objective_stream
+        entries = [dict(self.logs[0], kind='objective', id='task', at=self.stamp(T0 - 4000))]
+        for n in range(6):
+            if n:
+                at = self.stamp(self.clock())
+                entries.extend([dict(kind='objective', note=f'note-{n}', at=at),
+                                dict(kind='fact', fact='wait', type='parked', value=f'wait-{n}', at=at)])
+                self.orca.objectives[0] = dataclasses.replace(
+                    self.job, waits=(Wait('task', 'parked', f'wait-{n}', self.clock()),))
+            data = ''.join(json.dumps(entry) + '\n' for entry in entries)
+            self.logs[0] = fold_objective_stream(io.BytesIO(data.encode()), namespace='j3w1--fixture')
+            self.watch(3601 if n else 0)
+            self.assertEqual(len(self.notices()), 1)
+
+    def test_agent_questions_do_not_mean_a_person_is_blocking_a_job(self):
+        self.dependency()
+        with self.lead_db:
+            self.lead_db.execute("INSERT INTO runs VALUES ('run_second','term_second',NULL,0)")
+            self.lead_db.execute("INSERT INTO messages VALUES ('in','run_second','term_worker','run:run_second',"
+                                 "'question',NULL,?,NULL,NULL)", (self.stamp(T0 - 300),))
+            self.lead_db.execute("INSERT INTO messages VALUES ('out','run_lead','term_second','run:run_lead',"
+                                 "'question',NULL,?,NULL,NULL)", (self.stamp(T0 - 200),))
+        self.watch(0)
+        self.assertFalse(self.notices())
 
     def test_running_worker_check_and_open_card_keep_quiet_job_off_the_list(self):
         self.logs[0]['last_at'] = self.stamp(T0 - 4000)
