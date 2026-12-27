@@ -14386,7 +14386,7 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
     import ce_orca_resume as resume
     import ce_pod_reads
     import ce_seat_report as sr
-    from ce_admin_fam_pod import terminal_inventory_snapshot
+    from ce_admin_fam_pod import terminal_inventory_snapshot, worktree_inventory_snapshot
     from ce_roles_thin import RoleProblem, _reopened_provider
 
     guard = sr._NativeGuard(native)
@@ -14431,6 +14431,11 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
     by_run, claims, seats, found = collections.defaultdict(list), collections.defaultdict(set), [], {}
     for row in rows:
         by_run[row.run or object()].append(row)
+    worktrees = None
+    if any(len(jobs) > 1 for jobs in by_run.values()):
+        wts, wt_rt, _ = worktree_inventory_snapshot(guard)
+        if wts is not None and wt_rt == runtime:
+            worktrees = wts
     unproved = (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
     for run_id, jobs in by_run.items():
         for job in jobs:
@@ -14440,7 +14445,7 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             continue
         try:
             run = sr._read_run(guard, run_id, runtime, {})
-            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'])
+            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'], worktrees=worktrees)
         except unproved as error:
             record_skip(jobs[0], f'error:{type(error).__name__}')
             continue

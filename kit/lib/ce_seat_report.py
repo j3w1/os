@@ -269,8 +269,10 @@ def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tup
             continue
         if res.get('endpointId') is not None and res['endpointId'] != expected_runtime:
             # A worker of an earlier Orca start in a reply of this one. Its handle names no tab any more: say so, go on.
-            old.append({'handle': res.get('terminalHandle') or row.get('agentTerminalHandle'),
-                        'worktree_id': res.get('worktreeId'), 'run': row.get('runId')})
+            if (row.get('terminalState') == 'active'
+                    or row.get('dispatchStatus') in ('dispatched', 'running', 'active')):
+                old.append({'handle': res.get('terminalHandle') or row.get('agentTerminalHandle'),
+                            'worktree_id': res.get('worktreeId'), 'run': row.get('runId')})
             continue
         valid_h = {h for h in handles if isinstance(h, str) and roles.HANDLE.fullmatch(h)}
         proj = row.get('projection')

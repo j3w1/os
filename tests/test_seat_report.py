@@ -2864,6 +2864,33 @@ class SeatReportTests(unittest.TestCase):
             self.assertEqual(seat_rogue['detail'], 'live_coordinator_launch_unproved', seat_rogue)
             self.assertEqual(seat_rogue['handles'], [rogue_tab['handle']], seat_rogue)
 
+            # Prior-runtime reclaimable worker must NOT enter workers['old'] or hide a rogue tab.
+            prior_reclaimable_page = (0, _envelope({
+                'workers': [{
+                    'runId': run, 'terminalState': 'reclaimable', 'dispatchStatus': 'completed',
+                    'workerState': 'succeeded', 'agentTerminalHandle': 'term_old-reclaimable',
+                    'resource': {
+                        'terminalHandle': 'term_old-reclaimable', 'worktreeId': tree['id'],
+                        'endpointId': '00000000-0000-4000-8000-000000000000',
+                        'endpointIncarnation': 'pty-old:inc-old',
+                    },
+                    'projection': {'workspace': {'id': tree['id']}},
+                }],
+                'scope': {'source': 'all'},
+                'page': {'limit': 100, 'total': 1, 'hasMore': False, 'nextCursor': None},
+            }, rt=RT1), b'')
+            transport_prior = MockTransport(
+                terminals=[coord_tab, rogue_tab], worktrees=[tree],
+                runs={run: _run_reply(run, coord_tab['handle'])},
+                worker_pages_by_state={'active': [active_page], 'reclaimable': [prior_reclaimable_page]},
+                objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs},
+            )
+            _, out_prior, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport_prior)
+            seat_prior, = json.loads(out_prior)['seats']
+            self.assertEqual(seat_prior['status'], 'UNKNOWN', seat_prior)
+            self.assertEqual(seat_prior['detail'], 'live_coordinator_launch_unproved', seat_prior)
+            self.assertEqual(seat_prior['handles'], [rogue_tab['handle']], seat_prior)
+
     def test_ambiguous_joins_report_exact_involved_records(self):
         """#964 c2: ambiguous worktree, run, and workspace joins name the exact records involved."""
         # 1) Ambiguous worktree join (#691 pattern): two open objectives share one worktree.
