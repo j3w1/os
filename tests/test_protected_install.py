@@ -375,6 +375,39 @@ class IdentityTests(ProtectedCase):
         self.assertEqual(len(removed), 3)
         self.assertEqual(sorted(p.name for p in base.iterdir()), sorted(names[:3] + ['not-a-tree']))
 
+    def test_pruning_keeps_one_copy_of_the_installed_release_after_newer_failures(self):
+        base = ce_kit.PROTECTED
+        installed = self.tmp / 'installed'
+        installed.mkdir()
+        recent = 10**19
+        expired = recent - (ce_kit.PRUNE_AFTER_S + 1) * 10**9
+
+        def stage(commit, timestamp):
+            with patch.object(ce_kit.time, 'time_ns', return_value=timestamp):
+                record = ce_kit.materialize_release(self.checkout, commit, 'approved')
+            return pathlib.Path(record['path'])
+
+        duplicate = stage(self.head, expired)
+        original = stage(self.head, expired + 1)
+        (installed / ce_kit.RELEASE_FILE).write_text(json.dumps(inst.release_document(original)))
+
+        with patch.object(ce_kit, 'INSTALLED', installed), patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()):
+            attempts = []
+            for n in range(4):
+                commit = self.commit('kit/lib/ce_demo.py', f'A = {n + 2}\n', f'Attempt {n + 1}')
+                tree = stage(commit, expired + 2 + n)
+                with self.assertRaisesRegex(ValueError, 'install failed'):
+                    ce_kit._install_noted(tree, Mock(side_effect=ValueError('install failed')))
+                attempts.append(tree)
+
+            young_commit = self.commit('kit/lib/ce_demo.py', 'A = 6\n', 'Recent attempt')
+            young = stage(young_commit, recent - (ce_kit.PRUNE_AFTER_S // 2) * 10**9)
+            removed = ce_kit.prune(base, now_ns=recent)
+            self.assertTrue(original.is_dir(), 'cleanup removed the only retained copy of the installed release')
+            self.assertEqual(ce_kit.protected_identity(original)['commit'], ce_kit.installed_release()['source_commit'])
+            self.assertEqual(set(removed), {duplicate.parent.name, *(tree.parent.name for tree in attempts[:2])})
+            self.assertEqual(set(base.iterdir()), {tree.parent for tree in [original, young, *attempts[2:]]})
+
 
 class ReleaseDownloadTests(unittest.TestCase):
     def setUp(self):
