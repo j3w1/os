@@ -5040,6 +5040,142 @@ class WatchCheckoutNewerTests(WatchCase):
             # Hold is still intact (not cleared by unknown gate error).
             self.assertIn('checkout_newer', self.record())
 
+    def test_installed_release_change_invalidates_cached_update_status_before_judging(self):
+        release_file = self.tmp / 'release.json'
+        release_file.write_text(json.dumps({
+            'version': '0.6.631',
+            'source_commit': '1' * 40,
+            'source_tree': '2' * 40,
+        }))
+        self.monitor._release_file = release_file
+        self.monitor._gate_reader = lambda: None
+        self.monitor._release_job_reader = lambda: []
+        self.monitor._commit_is_ancestor = lambda anc, desc: False
+        self.monitor.collectors = None
+        calls = []
+
+        def fake_update_status():
+            calls.append(len(calls) + 1)
+            rel = json.loads(release_file.read_text())
+            if rel['version'] == '0.6.631':
+                doc = self._checkout_doc(
+                    checkout_commit='3' * 40, installed='0.6.631', checkout='0.6.632',
+                    source_state='CHECKOUT_NEWER',
+                )
+            else:
+                doc = self._checkout_doc(
+                    checkout_commit='3' * 40, installed='0.6.632', checkout='0.6.632',
+                    source_state='CURRENT',
+                )
+            return mon.update_status_findings(doc)
+
+        with (patch.object(self.monitor, 'default_collectors', return_value={'update-status': fake_update_status}),
+              patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead')):
+            res0 = self.monitor.sweep()  # sweep 0: fresh CHECKOUT_NEWER (0.6.631)
+            self.assertEqual(len(calls), 1)
+            rec0 = self.monitor.load()['keys']['dev/release']
+            self.assertEqual((rec0['phase'], rec0['bad']), ('pending', 1))
+            self.assertNotIn('detected dev/release', res0['events'])
+
+            # Simulate installing 0.6.632 before the next cadence tick.
+            release_file.write_text(json.dumps({
+                'version': '0.6.632',
+                'source_commit': '3' * 40,
+                'source_tree': '4' * 40,
+            }))
+            self.clock.t += 300
+            res1 = self.monitor.sweep()  # sweep 1: release.json changed -> must re-read freshly before judging
+            self.assertEqual(len(calls), 2)
+            rec1 = self.monitor.load()['keys']['dev/release']
+            self.assertEqual((rec1['phase'], rec1['bad']), ('ok', 0))
+            self.assertNotIn('detected dev/release', res1['events'])
+
+            # Legacy collector_cache entry without installed_stamp also refreshes cleanly.
+            state = self.monitor.load()
+            state['collector_cache']['update-status'].pop('installed_stamp', None)
+            self.monitor.save(state)
+            self.clock.t += 300
+            self.monitor.sweep()  # sweep 2: missing installed_stamp -> refreshes and stamps
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(
+                self.monitor.load()['collector_cache']['update-status']['installed_stamp'],
+                ['0.6.632', '3' * 40, '4' * 40],
+            )
+
+    def test_cached_update_status_counts_as_one_round_across_replays(self):
+        release_file = self.tmp / 'release.json'
+        release_file.write_text(json.dumps({
+            'version': '0.6.631',
+            'source_commit': '1' * 40,
+            'source_tree': '2' * 40,
+        }))
+        self.monitor._release_file = release_file
+        self.monitor._gate_reader = lambda: None
+        self.monitor._release_job_reader = lambda: []
+        self.monitor._commit_is_ancestor = lambda anc, desc: False
+        self.monitor.collectors = None
+        calls = []
+        doc = self._checkout_doc(
+            checkout_commit='3' * 40, installed='0.6.631', checkout='0.6.632',
+            source_state='CHECKOUT_NEWER',
+        )
+
+        def fake_update_status():
+            calls.append(len(calls) + 1)
+            return mon.update_status_findings(doc)
+
+        with (patch.object(self.monitor, 'default_collectors', return_value={'update-status': fake_update_status}),
+              patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead')):
+            for i in range(mon.COLLECTOR_CADENCE['update-status']):
+                if i:
+                    self.clock.t += 300
+                res = self.monitor.sweep()
+                rec = self.monitor.load()['keys']['dev/release']
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(rec['bad'], 1)
+                self.assertEqual(rec['phase'], 'pending')
+                self.assertEqual(rec['recent'], 'b')
+                self.assertNotIn('detected dev/release', res['events'])
+
+    def test_really_behind_release_still_opens_after_fresh_rounds(self):
+        release_file = self.tmp / 'release.json'
+        release_file.write_text(json.dumps({
+            'version': '0.6.631',
+            'source_commit': '1' * 40,
+            'source_tree': '2' * 40,
+        }))
+        self.monitor._release_file = release_file
+        self.monitor._gate_reader = lambda: None
+        self.monitor._release_job_reader = lambda: []
+        self.monitor._commit_is_ancestor = lambda anc, desc: False
+        self.monitor.collectors = None
+        calls = []
+        doc = self._checkout_doc(
+            checkout_commit='3' * 40, installed='0.6.631', checkout='0.6.632',
+            source_state='CHECKOUT_NEWER',
+        )
+
+        def fake_update_status():
+            calls.append(len(calls) + 1)
+            return mon.update_status_findings(doc)
+
+        cadence = mon.COLLECTOR_CADENCE['update-status']
+        total_sweeps = cadence * (mon.WARN_SWEEPS - 1) + 1
+        with (patch.object(self.monitor, 'default_collectors', return_value={'update-status': fake_update_status}),
+              patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead')):
+            last_res = None
+            for i in range(total_sweeps):
+                if i:
+                    self.clock.t += 300
+                last_res = self.monitor.sweep()
+                if i == total_sweeps - 2:
+                    before = self.monitor.load()['keys']['dev/release']
+                    self.assertEqual((before['phase'], before['bad']), ('pending', mon.WARN_SWEEPS - 1))
+            rec = self.monitor.load()['keys']['dev/release']
+            self.assertEqual(len(calls), mon.WARN_SWEEPS)
+            self.assertEqual((rec['phase'], rec['bad']), ('open', mon.WARN_SWEEPS))
+            self.assertIn('detected dev/release', last_res['events'])
+
     def test_checkout_newer_retry_accounting_retargeting_and_judge_to_publish_hint(self):
         checkout_commit = 'a' * 40
         cut_commit = 'b' * 40
