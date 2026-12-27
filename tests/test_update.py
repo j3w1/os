@@ -36,6 +36,9 @@ class UpdateHandoverTests(unittest.TestCase):
     `cli.resolve` the entry point uses, back to the command that was typed.
     """
 
+    def setUp(self):
+        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+
     def parse(self, *argv):
         return ce_kit.update_parser().parse_args(list(argv))
 
@@ -289,6 +292,9 @@ class CheckoutBeforeHandoverTests(unittest.TestCase):
     Mocked: every collaborator records the order it was reached in, and execv raises.
     """
 
+    def setUp(self):
+        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+
     def run_update(self, argv, here=None, changes=(), pulled=False, verified=True):
         self.events = []
 
@@ -433,12 +439,13 @@ class UpdateCommandTests(unittest.TestCase):
                 with self.assertRaises(SystemExit), patch('sys.stderr', new_callable=io.StringIO):
                     ce_kit.update_parser().parse_args(argv)
 
-    def test_release_tag_is_advertised_only_for_check_only(self):
+    def test_release_tag_is_advertised_for_check_and_apply(self):
         path = ('host', 'update', 'apply')
         operations = cli.help_data(path, registry.by_path(path), DEV)['operations']
         flags = {op['when']['--check-only']: {o['name'].split()[0] for o in op['options']} for op in operations}
         self.assertEqual(flags['present'], {'--check-only', '--tag'})
-        self.assertTrue({'--check-only', '--tag'}.isdisjoint(flags['omitted']))
+        self.assertNotIn('--check-only', flags['omitted'])
+        self.assertIn('--tag', flags['omitted'])
         self.assertIn('--commit', flags['omitted'])
 
     def test_update_apply_is_declared_mutating_without_a_gate(self):
@@ -1079,7 +1086,8 @@ class DetachedInstallTests(unittest.TestCase):
             self.assertEqual(job['transaction'], before['id'])
             self.assertEqual(job['controller_units'], [MAIN.unit('-controller')])
 
-        with (patch.object(self.jobs, '_installed_transaction', side_effect=[None, before, before, after, after]),
+        # Replaying the completed retry also reads back its pinned transaction.
+        with (patch.object(self.jobs, '_installed_transaction', side_effect=[None, before, before, after, after, after]),
               patch.object(self.jobs, '_execute', side_effect=execute),
               patch.object(self.jobs, '_check_projects', side_effect=projects),
               patch.object(self.jobs, '_retry_controllers', side_effect=restart) as controllers,
