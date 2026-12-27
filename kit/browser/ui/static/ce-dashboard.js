@@ -1393,7 +1393,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
   if (entry.kind === 'card') {
     const c = entry.data;
     const focusPrefix = stableFocusKey('card', c.proof ? c.proof.slice(0, 16) : (c.workId || String(c.openedAtMs)));
-    const rowAttr = c.workId ? ` data-dashboard-row="${C.esc(c.workId)}" tabindex="-1"` : '';
+    const rowAttr = c.workId ? ` data-dashboard-row="${C.esc(c.workId)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1"` : '';
     const expiresAttr = c.expiresAtMs ? ` data-card-expires="${c.expiresAtMs}"` : '';
     const time = chinaWhen(c.openedAtMs, nowMs);
     if (c.isSignin) {
@@ -1440,7 +1440,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
     const partsHtml = s.parts.length
       ? `<div class="part-list wait-card-parts">${stepParts(s.parts, { focusPrefix, disarmed })}</div>`
       : '';
-    return `<article class="wait-card" data-wait-kind="step" data-dashboard-row="owner:${C.esc(s.id)}" tabindex="-1">
+    return `<article class="wait-card" data-wait-kind="step" data-dashboard-row="owner:${C.esc(s.id)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1">
       <div class="wait-card-top">${C.kindInline('steps', 'Owner step')}<span>${C.esc(time)}${isOldest ? ' · oldest' : ''}</span></div>
       <div class="wait-card-title">${C.iss(s.title)}</div>
       ${metaBits ? `<div class="wait-card-meta">${C.rmR(C.raw(C.esc(metaBits)))}</div>` : ''}
@@ -1450,7 +1450,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
   }
   const w = entry.data;
   const focusPrefix = stableFocusKey('work', w.id);
-  const rowAttr = w.id ? ` data-dashboard-row="${C.esc(w.id)}" tabindex="-1"` : '';
+  const rowAttr = w.id ? ` data-dashboard-row="${C.esc(w.id)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1"` : '';
   const time = Number.isFinite(w.openedAtMs) ? chinaWhen(w.openedAtMs, nowMs) : '';
   const openBtn = w.href
     ? `<a class="wait-act" data-focus-id="${C.esc(focusPrefix)}:open" href="${C.url(w.href)}" target="_blank" rel="noopener noreferrer">${C.ic('ext', 'ic-sm')}<span>Open item</span></a>`

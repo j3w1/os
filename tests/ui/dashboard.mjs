@@ -592,6 +592,101 @@ async function checkRowLinks(browser) {
       await context.close();
     }
   }
+
+  // Waiting-card <article> focus preservation across concurrent answers redraw and periodic refresh (#22)
+  resetHandlers();
+  const baseWaitingBoard = baseBoard();
+  boardRead = {
+    ...baseWaitingBoard,
+    work: [
+      ...baseWaitingBoard.work,
+      { id: 'os#758', repo: sample.repo, item: 'Waiting card item', stage: 'you', status: 'Waiting on you' },
+      { id: 'os#759', repo: sample.repo, item: 'Waiting work item', stage: 'you', status: 'Waiting on you', next: 'Approve rollout' },
+    ],
+    build: [{
+      ...baseWaitingBoard.build[0],
+      needs_you: {
+        ...baseWaitingBoard.build[0].needs_you,
+        cards: [
+          {
+            ...baseWaitingBoard.build[0].needs_you.cards[0],
+            work_id: 'os#758',
+          },
+        ],
+      },
+    }],
+  };
+  {
+    const { page, context, diagnostics } = await openPage(browser, [1440, 900], false);
+    try {
+      await page.clock.install({ time: new Date(FIXTURE_CLOCK.iso) });
+      // Hold answers on initial load so board draws & reveals #row=os#758 first, then answers triggers a trailing redraw
+      let releaseAnswers;
+      const holdAnswers = new Promise(resolve => { releaseAnswers = resolve; });
+      answersHandler = (_url, reply) => { holdAnswers.then(() => reply()); };
+      await page.goto(pageUrl + '&load=wait-focus#row=' + encodeURIComponent('os#758'), { waitUntil: 'load' });
+      await page.waitForFunction(() => document.querySelector('[data-wait-kind="card"][data-dashboard-row="os#758"][aria-current="true"]') !== null);
+      const cardRow = page.locator('[data-wait-kind="card"][data-dashboard-row="os#758"]');
+      assert.ok(await cardRow.getAttribute('data-focus-id'), 'card waiting article must carry data-focus-id');
+      assert.equal(await cardRow.evaluate(n => document.activeElement === n), true, 'initial #row= reveal must focus card waiting article');
+
+      // Release concurrent answers fetch -> trailing redraw must replace DOM and preserve keyboard focus on the card <article>
+      const beforeAnswers = await cardRow.evaluateHandle(n => n);
+      answersHandler = null;
+      releaseAnswers();
+      await page.waitForFunction(
+        prev => !prev.isConnected && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''),
+        beforeAnswers,
+      );
+      await beforeAnswers.dispose();
+      assert.equal(await cardRow.evaluate(n => document.activeElement === n), true, 'card waiting article must keep focus across concurrent answers redraw');
+
+      // Periodic refresh must preserve focus on card, step, and work waiting <article> elements
+      for (const [kind, targetId] of [
+        ['card', 'os#758'],
+        ['step', 'owner:example-step-11'],
+        ['work', 'os#759'],
+      ]) {
+        const article = page.locator(`[data-wait-kind="${kind}"][data-dashboard-row="${targetId}"]`);
+        assert.equal(await article.count(), 1, `expected ${kind} waiting article ${targetId}`);
+        const focusId = await article.getAttribute('data-focus-id');
+        assert.ok(focusId && focusId.startsWith(`${kind}:`), `${kind} waiting article must carry ${kind}: data-focus-id`);
+        await article.focus();
+        assert.equal(await article.evaluate(n => document.activeElement === n), true);
+        const beforeRefresh = await article.evaluateHandle(n => n);
+        await page.clock.fastForward(30000);
+        await page.waitForFunction(
+          prev => !prev.isConnected && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''),
+          beforeRefresh,
+        );
+        await beforeRefresh.dispose();
+        assert.equal(
+          await page.locator(`[data-wait-kind="${kind}"][data-dashboard-row="${targetId}"]`).evaluate(n => document.activeElement === n),
+          true,
+          `${kind} waiting article must keep keyboard focus across periodic refresh`,
+        );
+      }
+
+      // If a focused waiting card disappears on refresh, focus falls back to wait-scroll instead of document.body
+      const workArticle = page.locator('[data-wait-kind="work"][data-dashboard-row="os#759"]');
+      await workArticle.focus();
+      boardRead = {
+        ...boardRead,
+        work: boardRead.work.filter(r => r.id !== 'os#759'),
+      };
+      await page.clock.fastForward(30000);
+      await page.waitForFunction(() => document.querySelector('[data-wait-kind="work"][data-dashboard-row="os#759"]') === null
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute('data-focus-id')),
+        'wait-scroll',
+        'removing a focused waiting article must fall back to wait-scroll',
+      );
+      assert.deepEqual(diagnostics.all(), []);
+    } finally {
+      await context.close();
+    }
+  }
 }
 
 // ---- Scenario 2: C30 queue & holds + D49 single-bucket + Unknown != queued ----
