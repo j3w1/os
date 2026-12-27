@@ -6139,6 +6139,9 @@ def read_coordinator_launch(terminal, placement):
 
 def _print_refusal(code, *, role='coordinator', agent=None, detail=None):
     """Print a stable refusal code and safe recovery hint without echoing input/env/provider output."""
+    if code == 'coordinator_no_eligible_route' and detail == coordinator_skip_reason(_COORDINATOR_NAMESPACE_BLOCK):
+        print(f'{code}: {detail}', file=sys.stderr)
+        return
     hint = REFUSAL_HINTS.get(code)
     if hint:
         print(f'{code}: {hint}', file=sys.stderr)
@@ -14729,7 +14732,7 @@ def _owner_pod_config(adapter):
         return None
 
 
-def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, record_close,
+def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, record_close, display_name,
                                effect_check=None, proc):
     """Start the seat behind its fence, using a fresh conversation for Antigravity.
 
@@ -14741,22 +14744,26 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
     from ce_roles_thin import _rebind_live_process, agent_executable, live_terminal, require_idle_shell
 
     had_tab = pane is not None
+    selection = None
     fresh_agy = seat.route['agent'] == 'antigravity'
     if fresh_agy:
         if had_tab and pane.get('agentIdentity'):
             raise _hold_seat('rebind_launch_unverified', 'A live Antigravity pane is held for inspection.')
-        try:
-            eligible, _ = _assess_kept_coordinator_route(seat.route, reserved_tier=seat.receipt.get('reserved_tier'),
-                                                         pod_config_reader=lambda: _owner_pod_config(adapter),
-                                                         coming_back=True)
-        except Refused as unread:
-            if unread.code != 'coordinator_quota_unreadable':
-                raise
-            eligible = True     # A failed usage read stops no comeback: the seat ran on this route.
-        if not eligible:
-            reason = coordinator_launch_block(seat.route)
-            raise _hold_seat('coordinator_no_eligible_route', coordinator_skip_reason(reason)
-                             or 'The retained Antigravity route is not currently eligible.')
+        if coordinator_launch_block(seat.route):
+            selection = select_coordinator_recovery_route(
+                _receipt_recovery_route(seat.receipt, objective=seat.objective, run=seat.run),
+                pod_config_reader=lambda: _owner_pod_config(adapter))
+        else:
+            try:
+                eligible, _ = _assess_kept_coordinator_route(seat.route, reserved_tier=seat.receipt.get('reserved_tier'),
+                                                             pod_config_reader=lambda: _owner_pod_config(adapter),
+                                                             coming_back=True)
+            except Refused as unread:
+                if unread.code != 'coordinator_quota_unreadable':
+                    raise
+                eligible = True     # A failed usage read stops no comeback on the same provider.
+            if not eligible:
+                raise _hold_seat('coordinator_no_eligible_route', 'The retained Antigravity route is not currently eligible.')
 
         def check_agy_absent():
             prior = seat.receipt['process']
@@ -14771,6 +14778,12 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
             check_agy_absent()
             check_no_restored_role_session(adapter, str(seat.worktree))
             check_run(tab)
+
+        if selection:
+            # The disconnected tab itself can still appear in Orca's agent list.
+            # Check for live processes now, and the full list again before start.
+            check_agy_absent()
+            check_run(pane)
     else:
         check_fresh_start = check_run
     lead_run = _seat_lead_run(seat, pane)  # read before the exit, which may take the pane away
@@ -14798,17 +14811,23 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         if closed:
             record_close(closed)
     card, switch, tier = (seat.receipt.get(key) for key in ('exception_card', 'route_switch', 'reserved_tier'))
-    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=seat.receipt.get('tier'),
+    route, title, step_tier = seat.route, seat.title, seat.receipt.get('tier')
+    if selection:
+        # A fresh in-chain start never inherits another provider's approval.
+        route, card, switch, tier = selection['selected'], None, None, None
+        title = _coordinator_tab_title(seat.project, route, display_name)
+        step_tier = selection.get('reserved_tier')
+    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=step_tier,
                  resume_session=seat.session,
                  objective=seat.objective, run=seat.run, lead_run=lead_run,
                  before_effect=check_fresh_start, effect_check=effect_check)
-    executable = agent_executable(seat.route['agent'])
+    executable = agent_executable(route['agent'])
     if pane is not None and pane.get('connected') is True:
         require_idle_shell(adapter, pane, seat.runtime, proc=proc)
         import ce_core as c
-        resolved = _resolve_coordinator_executable(seat.route['agent'], executable, owner_uid=c.uidgid()[0])
+        resolved = _resolve_coordinator_executable(route['agent'], executable, owner_uid=c.uidgid()[0])
         binding, code = coordinator_terminal_binding(pane), 'fenced_in_place'
-        _start_coordinator_in_pane(seat.worktree, binding, seat.route, resolved, seat.title, call=call, adapter=adapter,
+        _start_coordinator_in_pane(seat.worktree, binding, route, resolved, title, call=call, adapter=adapter,
                                    proc=proc, fail_code='coordinator_launch_unproved', **bound)
     else:
         if not had_tab and not fresh_agy:
@@ -14816,7 +14835,7 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         if agent_tabs():
             raise _hold_seat('pane_changed', 'An agent tab opened in this worktree during the recovery.')
         # In root recovery only the owner pane should stage the Antigravity configuration and prove isolation.
-        binding = _launch_coordinator_pane(seat.worktree, seat.route, executable=executable, native=call,
+        binding = _launch_coordinator_pane(seat.worktree, route, executable=executable, native=call,
                                            preflight_agy=not fresh_agy or os.geteuid() != 0, adapter=adapter,
                                            record_close=record_close, proc=proc, **bound)['terminal']
         code = 'fenced_session_resumed'
@@ -14825,13 +14844,18 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         call('terminal', 'wait', '--terminal', binding['handle'], '--for', 'tui-idle', '--timeout-ms',
              str(COORDINATOR_FENCE_WAIT_MS), timeout=COORDINATOR_FENCE_WAIT_MS / 1000 + 5)
     receipt, gap = _verify_coordinator_replacement(
-        seat.worktree, binding, seat.route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
-        exception_card=card, expected_route_switch=switch)
+        seat.worktree, binding, route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
+        exception_card=card, expected_route_switch=switch, expected_reserved_tier=step_tier if selection else None)
     if receipt is None:
         raise _hold_seat('coordinator_relaunch_unverified', f'The fenced start has no verified receipt yet ({gap}).')
     pane = live_terminal(adapter, binding['handle'], seat.runtime) or {}
+    if selection:
+        if (not receipt.get('provider_session') or receipt.get('objective') != seat.objective
+                or receipt.get('run') != seat.run or receipt.get('route_switch') is not None):
+            raise _hold_seat('coordinator_relaunch_unverified', 'The replacement session or job binding is unproved.')
+        seat = dataclasses.replace(seat, receipt=receipt, session=receipt['provider_session'], title=title)
     _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
-    return pane, 'fenced_fresh_session' if fresh_agy else code
+    return pane, 'fenced_fresh_session' if fresh_agy else code, seat, selection
 
 
 def _own_live_tabs(live, receipt, *, proc):
@@ -15167,6 +15191,7 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         if holder not in {tab['handle'] for tab in rest if tab.get('connected') is False and _coordinator_tabs(seat).own(tab)}:
             check_run(pane)
         code, implement_hold, goes_on, noted = 'already_live', None, row, seat.run in begun
+        selection = None
         try:
             if not live:
                 raise _hold_seat('rebind_launch_unverified', 'No live coordinator.')
@@ -15199,9 +15224,9 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                     live_seat=(pane['handle'], lambda: _prove_coordinator_process(
                                         adapter, seat, pane, fenced=False, proc=proc)) if live else None)
             check_run(pane)
-            pane, code = fence_in_place_coordinator(adapter, seat, pane, agent_tabs=providers, check_run=check_run,
-                                                    record_close=closed,
-                                                    effect_check=effect_check, proc=proc)
+            pane, code, seat, selection = fence_in_place_coordinator(
+                adapter, seat, pane, agent_tabs=providers, check_run=check_run, record_close=closed,
+                display_name=space['raw'].get('displayName'), effect_check=effect_check, proc=proc)
         item.update(handle=pane['handle'], fenced=True)
 
         @contextlib.contextmanager
@@ -15212,7 +15237,7 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         reassociate_run(adapter, seat.in_pane(pane), seat.run, former=former, generation=seat.generation,
                         guard=still_fenced)
         item.update(associated=True)
-        update_coordinator_launch_metadata(worktree, coordinator_terminal_binding(pane), provider_session=session,
+        update_coordinator_launch_metadata(worktree, coordinator_terminal_binding(pane), provider_session=seat.session,
                                            objective=row.objective, run=row.run, effect_check=effect_check)
         item.update(status='fresh' if code == 'fenced_fresh_session' else 'back', code=code)
         notes = [f'It starts no new work: {implement_hold}'] if implement_hold else []
@@ -15226,8 +15251,13 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             except RoleProblem as left:
                 notes.append(str(left).replace(', so nothing was started', ''))
         if code != 'already_live':
-            prompted, gap = _send_coordinator_prompt(pane['handle'], f'pod resume --objective {goes_on.objective}',
-                                                     agent=route['agent'], native=_orca_caller(adapter, seat.runtime))
+            prompt = f'pod resume --objective {goes_on.objective}'
+            if selection:
+                prompt = _coordinator_resume_prompt(goes_on.objective, seat.route, selection, prior_route=route,
+                                                    run_id=seat.run)
+                notes.append(_format_selection_skips(selection['skips']))
+            prompted, gap = _send_coordinator_prompt(pane['handle'], prompt, agent=seat.route['agent'],
+                                                     native=_orca_caller(adapter, seat.runtime))
             if not prompted:
                 notes.append(f'It was not told to run pod resume ({gap}).')
         if left := wake_waiting_mail(adapter, seat.run, pane['handle'], seat.runtime):
