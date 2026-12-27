@@ -259,13 +259,17 @@ function offlineSockets() {
   window.WebSocket = FixtureSocket;
 }
 
-async function withPage(browser, origin, path, [width, height], { touch = false, sockets = false, captureIntervals = false, label = path } = {}, fn) {
+async function withPage(browser, origin, path, [width, height], {
+  touch = false, sockets = false, captureIntervals = false, label = path, progress,
+} = {}, fn) {
   const violations = [];
+  progress?.('create context');
   const context = await createGuardedContext(browser, origin, {
     viewport: { width, height }, colorScheme: 'dark', reducedMotion: 'reduce',
     hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
   }, { onViolation: v => violations.push(v) });
   try {
+    progress?.('prepare page');
     const page = await context.newPage();
     const diagnostics = attachPageDiagnostics(page, { originViolations: violations });
     await context.addInitScript(frozenClockScript());
@@ -280,12 +284,16 @@ async function withPage(browser, origin, path, [width, height], { touch = false,
         };
       });
     }
+    progress?.('navigate');
     await page.goto(origin + path);
+    progress?.('wait for page readiness');
     await waitForPageReady(page);
+    progress?.('check tabs');
     const out = await fn(page, context);
     assert.deepEqual(diagnostics.all(), [], `${label}: unexpected diagnostics`);
     return out;
   } finally {
+    progress?.('close context');
     await context.close();
   }
 }
@@ -469,8 +477,9 @@ async function proveWorkTabs(browser, srv) {
   ];
   for (const viewport of [[1440, 900], [411, 793]]) {
     for (const path of routes) {
+      const progress = step => console.error(`Workboard tabs ${viewport.join('x')} ${path}: ${step}`);
       await withPage(browser, srv.origin, path, viewport, {
-        touch: viewport[0] === 411, captureIntervals: path === '/previews',
+        touch: viewport[0] === 411, captureIntervals: path === '/previews', progress,
       }, async (page, context) => {
         const nav = page.getByRole('navigation', { name: 'Work views', exact: true });
         const expectedHref = new URL(path, srv.origin).pathname.split('/').slice(0, 2).join('/');
@@ -484,22 +493,30 @@ async function proveWorkTabs(browser, srv) {
         assert.equal(await nav.locator('a[href="/steps"] .cnt.has-wait').count(), 1, path);
         if (path === '/previews') {
           const system = nav.locator('a[href="/system"]');
+          progress('focus System tab');
           await system.focus();
           const build = { ...snapshot.build[0], system_count: 2 };
           srv.setTabBoard({ ...snapshot, build: [build] });
           try {
+            progress('trigger board refresh');
             await page.evaluate(() => window.__refreshCallbacks.forEach(refresh => refresh()));
+            progress('wait for refreshed count');
             await system.filter({ hasText: '2' }).waitFor();
             assert.equal(await system.evaluate(link => link === document.activeElement), true);
 
+            progress('Control-click System tab and wait for popup');
             const [destination] = await Promise.all([
               context.waitForEvent('page'),
               system.click({ modifiers: ['Control'] }),
             ]);
+            progress('wait for popup URL');
             await destination.waitForURL(srv.origin + '/system');
+            progress('bring popup to front');
             await destination.bringToFront();
             // The Workboard proof's subprocess deadline bounds this readiness wait.
+            progress('wait for popup readiness');
             await waitForPageReady(destination, { timeout: 0 });
+            progress('check active tab in popup');
             assert.equal(await destination.locator('a.sub-tab[href="/system"][aria-current="page"]').count(), 1);
           } finally {
             srv.setTabBoard(snapshot);
@@ -511,13 +528,16 @@ async function proveWorkTabs(browser, srv) {
 }
 
 async function run() {
+  const workboardTabs = process.argv[2] === 'workboard-tabs';
+  if (workboardTabs) console.error('Workboard tabs: start fixture server');
   const srv = await startFixtureServer();
   const { server, origin } = srv;
   const { chromium } = loadPlaywright();
+  if (workboardTabs) console.error('Workboard tabs: launch Chromium');
   const browser = await chromium.launch({ executablePath: chromiumExecutable() });
   const report = {};
   try {
-    if (process.argv[2] === 'workboard-tabs') {
+    if (workboardTabs) {
       await proveWorkTabs(browser, srv);
       return;
     }
@@ -1383,7 +1403,9 @@ async function run() {
 
     console.log(JSON.stringify(report, null, 2));
   } finally {
+    if (workboardTabs) console.error('Workboard tabs: close Chromium');
     await browser.close();
+    if (workboardTabs) console.error('Workboard tabs: close fixture server');
     server.closeAllConnections?.();
     server.close();
   }
