@@ -2497,7 +2497,7 @@ class DrainCardTests(CardCase):
         self.drain_list_dir.mkdir(exist_ok=True)
         stack.enter_context(patch.object(om, 'DRAIN_LIST_DIR', self.drain_list_dir))
 
-    def _one_tap(self, seats, *, failed_source=None, runtime=None, reason=REASON):
+    def _one_tap(self, seats, *, failed_source=None, runtime=None, reason=REASON, client_ref='card-1'):
         import ce_orca_maintenance as om
         sources = {name: {'ok': name != failed_source, 'code': None, 'detail': None}
                    for name in ('roles', 'terminals', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')}
@@ -2510,7 +2510,44 @@ class DrainCardTests(CardCase):
               patch('ce_neighbour_restart.restart_blocker', return_value=None),
               patch.object(adm.families, 'planner', return_value=lambda args, ctx: dict(PLANNED['dev.system.maintain']))):
             return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True},
-                                reason=reason)
+                                reason=reason, client_ref=client_ref)
+
+    def test_settled_restart_cards_do_not_block_a_reader_with_the_old_binding_keys(self):
+        import ce_seat_report as sr
+        from ce_work.status import _live_owner_card
+
+        parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        confirm = decisions.confirm
+
+        def old_confirm(value):
+            if value['capability'] == 'dev.system.maintain' and value['args'].get('reboot'):
+                decisions.exact(value['binding'], {'down', 'runtime', 'count', 'names', 'digest', 'rows'})
+            return confirm(value)
+
+        for state in ('delivered', 'expired'):
+            with self.subTest(state=state):
+                card = self._one_tap([parked], client_ref='restart-' + state)['card']
+                row = self.shown(card)
+                if state == 'delivered':
+                    self.tap(row, option=1)
+                    self.deliver(card)
+                else:
+                    self.now += 3600
+                    self.requests.expire()
+                saved = self.requests.get(card)
+                self.assertEqual(saved['state'], state)
+                self.assertEqual(saved['decision']['binding']['inactive_seats'], ['os lead'])
+                with patch.object(decisions, 'confirm', side_effect=old_confirm):
+                    with self.assertRaises(q.Refused):
+                        decisions.validate(saved['decision'])
+                    self.assertIsNone(_live_owner_card(saved, saved['epoch'], self.now))
+                    self.assertEqual(self.admin.reconcile().unreadable, 0)
+                    other = self.propose('dev.reboot', client_ref='other-' + state)['card']
+                    listed = self.as_relay({'v': 1, 'op': 'owner.cards'})['requests']
+                    self.assertIn(other, [item['id'] for item in listed])
+                    self.assertEqual(self.shown(other)['card']['status'], 'sent')
+                    self.assertEqual(self.requests.get(card)['decision'], saved['decision'])
 
     def test_one_tap_claim_publishes_when_package_count_pushes_names_over_limit(self):
         import ce_orca_maintenance as om
