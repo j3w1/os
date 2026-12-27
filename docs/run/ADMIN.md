@@ -835,8 +835,8 @@ who updates the objective they coordinate.
 
 Run `pod status --all --json` to see recorded waits across repositories.
 Watch mails the lead when a dependency reaches an open owner card or question, when an unowned
-pull request finishes its checks, or when the newest completed check on the default branch fails or
-times out. Each failing head gets one immediate notice and one reminder if it stays red for an hour
+pull request finishes its checks, or when a default-branch check fails or times out.
+Watch uses the latest completed result for each workflow, or each app for checks without a workflow. Each failing head gets one immediate notice and one reminder if it stays red for an hour
 with nothing running. The hourly list includes new quiet jobs, finished jobs whose tab is still open
 after ten minutes, unowned issues and unowned pull requests without checks. A job qualifies after an hour without a Pod record when
 it has no running worker, active check on its head, or open card. Changing a note or wait does

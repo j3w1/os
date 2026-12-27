@@ -3962,6 +3962,7 @@ class WatchStandstillTests(WatchCase):
             'associatedPullRequests': {'nodes': [dict(number=pr, mergeCommit={'oid': head * 40})]},
             'checkSuites': {'totalCount': 1, 'nodes': [{
                 'status': 'IN_PROGRESS' if running else 'COMPLETED', 'branch': {'name': branch},
+                'id': 'suite-a', 'app': {'id': 'actions'}, 'workflowRun': {'workflow': {'id': 'a'}},
                 'conclusion': conclusion, 'updatedAt': self.stamp(self.clock() - age)}]}}}
 
     def test_default_branch_red_is_immediate_even_when_the_job_has_closed(self):
@@ -3994,6 +3995,36 @@ class WatchStandstillTests(WatchCase):
         self.watch(1)
         self.assertEqual(len(self.notices()), 2)
         self.assertIn('PR 29', self.notices()[1])
+
+    def test_later_green_workflow_does_not_clear_another_workflows_failure(self):
+        self.branch_check('FAILURE')
+        suites = self.default_ref['target']['checkSuites']
+        suites['nodes'].append(dict(suites['nodes'][0], id='suite-b', workflowRun={'workflow': {'id': 'b'}},
+                                    conclusion='SUCCESS', updatedAt=self.stamp(T0)))
+        suites['totalCount'] = 2
+        self.watch(0)
+        self.assertIn('main is red', self.notices()[0])
+
+    def test_later_green_rerun_clears_its_own_workflow_failure(self):
+        self.branch_check('FAILURE')
+        suites = self.default_ref['target']['checkSuites']
+        suites['nodes'].insert(0, dict(suites['nodes'][0], id='rerun-a', conclusion='SUCCESS', updatedAt=self.stamp(T0)))
+        suites['totalCount'] = 2
+        self.watch(0)
+        self.assertFalse(self.notices())
+
+    def test_checks_without_workflows_are_grouped_by_app(self):
+        self.branch_check('TIMED_OUT')
+        suites = self.default_ref['target']['checkSuites']
+        failed = suites['nodes'][0]
+        failed.update(workflowRun=None, app={'id': 'a'})
+        passed = dict(failed, id='suite-b', conclusion='SUCCESS', updatedAt=self.stamp(T0))
+        suites.update(nodes=[failed, passed], totalCount=2)
+        self.watch(0)
+        self.assertFalse(self.notices())
+        passed['app'] = {'id': 'b'}
+        self.watch(1)
+        self.assertIn('main is red', self.notices()[0])
 
     def test_only_latest_finished_default_suite_counts(self):
         self.branch_check('TIMED_OUT', age=20)

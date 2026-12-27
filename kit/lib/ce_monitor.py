@@ -1103,7 +1103,8 @@ def _open_work(native, repo):
     query = """query($q:String!, $endCursor:String, $owner:String!, $name:String!) {
       repository(owner:$owner,name:$name) { defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
-        checkSuites(first:100) { totalCount nodes { branch { name } status conclusion updatedAt } }
+        checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
+          workflowRun { workflow { id } } app { id } } }
       } } } }
       search(query:$q,type:ISSUE,first:100,after:$endCursor) {
         issueCount pageInfo { hasNextPage endCursor } nodes { __typename
@@ -6304,9 +6305,13 @@ class Monitor:
                 else:
                     runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name]
                     finished = [r for r in runs if r['status'] == 'COMPLETED']
-                    latest = max(finished, key=_ci_updated_at, default=None)
-                    if latest and latest['conclusion'] in ('FAILURE', 'TIMED_OUT'):
-                        key, at = 'red:' + target['oid'], _ci_updated_at(latest)
+                    latest = {}
+                    for suite in sorted(finished, key=_ci_updated_at):
+                        workflow = (suite.get('workflowRun') or {}).get('workflow')
+                        latest[(workflow or suite.get('app') or suite)['id']] = suite
+                    failures = [s for s in latest.values() if s['conclusion'] in ('FAILURE', 'TIMED_OUT')]
+                    if failures:
+                        key, at = 'red:' + target['oid'], min(map(_ci_updated_at, failures))
                         pr = next((p['number'] for p in target['associatedPullRequests']['nodes']
                                    if (p['mergeCommit'] or {}).get('oid') == target['oid']), None)
                         text = f'{name} is red since {format_china_time(at, now)}' + (f', after PR {pr} was merged' if pr else '')
