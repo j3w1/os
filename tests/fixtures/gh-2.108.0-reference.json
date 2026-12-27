@@ -1,6 +1,7 @@
 {
   "read": [
     "alias list",
+    "attestation verify",
     "auth status",
     "cache list",
     "config get",
@@ -69,7 +70,6 @@
     "attestation",
     "attestation download",
     "attestation trusted-root",
-    "attestation verify",
     "auth",
     "auth login",
     "auth logout",

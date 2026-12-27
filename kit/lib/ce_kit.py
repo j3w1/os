@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from contextlib import nullcontext
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -23,6 +24,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from ce_core import HOME, INSTALLED, MANIFEST_FILE, OWNER, RELEASE_FILE, VAR, atomic, iso_now, object_id
@@ -286,6 +288,10 @@ LOCAL_NETWORKS = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/1
                   '127.0.0.0/8', '::1/128', 'fc00::/7', 'fe80::/10')
 SHA1 = re.compile(r'[0-9a-f]{40}\Z')
 TREE_NAME = re.compile(r'([0-9a-f]{12})-([0-9]+)\Z')
+RELEASE_REPO = 'j3w1/os'
+RELEASE_WORKFLOW = RELEASE_REPO + '/.github/workflows/cut-release.yml'
+RELEASE_TAG_RE = re.compile(r'v(0\.6\.(?:0|[1-9][0-9]{0,3}))\Z')
+ASSET_DIGEST_RE = re.compile(r'sha256:([0-9a-f]{64})\Z')
 
 
 def _reader_root() -> bool:
@@ -531,6 +537,175 @@ def verify_tree(root) -> tuple[bool, str]:
     return ok, text
 
 
+def _release_read(argv, timeout, *, purpose):
+    # The network reader returns bytes through stdout without a writable staging directory.
+    command = owner_net_argv(argv, runtime=timeout, env=('XDG_CACHE_HOME=/tmp',) if _reader_root() else ())
+    try:
+        reply = _run_bytes(command, b'', timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f'{purpose} failed ({type(exc).__name__}). Nothing installed.') from None
+    if reply.returncode:
+        raise ValueError(f'{purpose} failed (exit {reply.returncode}). Nothing installed.')
+    return reply.stdout
+
+
+def _public_bytes(url, *, archive=False):
+    import ce_protected_tree as pt
+    limit = pt.MAX_ARCHIVE if archive else 8 * 1024 * 1024
+    return _release_read(['/usr/bin/curl', '--disable', '--fail', '--silent', '--location',
+                          '--proto', '=https', '--max-filesize', str(limit), url],
+                         180 if archive else 10, purpose='GitHub release download' if archive else 'GitHub release lookup')
+
+
+def _release_api(path):
+    return json.loads(_public_bytes(f'https://api.github.com/repos/{RELEASE_REPO}/{path}'))
+
+
+def release_ref(name):
+    ref = _release_api('git/ref/' + name)
+    obj = ref.get('object') if isinstance(ref, dict) else None
+    if (not isinstance(obj, dict) or ref.get('ref') != 'refs/' + name or obj.get('type') != 'commit'
+            or not isinstance(obj.get('sha'), str) or not SHA1.fullmatch(obj['sha'])):
+        raise ValueError('Expected a GitHub ref pointing to a commit: ' + name)
+    return obj['sha']
+
+
+def _release_tag(text):
+    if not isinstance(text, str) or not RELEASE_TAG_RE.fullmatch(text):
+        raise argparse.ArgumentTypeError('--tag must be a release tag like v0.6.630')
+    return text
+
+
+def release_catalog():
+    """Return published versions, including pre-releases, in descending OS version order."""
+    from ce_core import os_version_key
+    versions = []
+    for page in range(1, 101):
+        rows = _release_api(f'releases?per_page=100&page={page}')
+        if not isinstance(rows, list):
+            raise ValueError('GitHub release list unavailable.')
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get('draft')) is not bool:
+                raise ValueError('Malformed GitHub release.')
+            if not row['draft'] and RELEASE_TAG_RE.fullmatch(str(row.get('tag_name'))):
+                versions.append(row)
+        if len(rows) < 100:
+            return sorted(versions, key=lambda row: os_version_key(row['tag_name']), reverse=True)
+    raise ValueError('Incomplete GitHub release list.')
+
+
+def _select_github_release(tag=None):
+    if tag is None:
+        releases = release_catalog()
+        if not releases:
+            raise ValueError('No published OS release found.')
+        release = releases[0]
+        tag = release['tag_name']
+    else:
+        if not RELEASE_TAG_RE.fullmatch(tag):
+            raise ValueError('Invalid OS release tag.')
+        release = _release_api('releases/tags/' + tag)
+    if not isinstance(release, dict) or release.get('draft') is not False or release.get('tag_name') != tag:
+        raise ValueError('Missing, draft or mismatched release for ' + tag)
+    name = f'os-{tag[1:]}.tar.gz'
+    assets = release.get('assets')
+    if (not isinstance(assets, list) or len(assets) != 1 or not isinstance(assets[0], dict)
+            or assets[0].get('name') != name or assets[0].get('state') != 'uploaded'):
+        raise ValueError('Expected exactly one uploaded archive named ' + name)
+    digest = ASSET_DIGEST_RE.fullmatch(str(assets[0].get('digest')))
+    if not digest:
+        raise ValueError('Missing or invalid release SHA-256 for ' + name)
+    return dict(tag=tag, version=tag[1:], commit=release_ref('tags/' + tag), archive_name=name,
+                archive_sha256=digest[1])
+
+
+def _verify_provenance(archive, release):
+    # gh enforces certificate claims, including the source commit, independently of the predicate.
+    argv = ['/usr/bin/gh', 'attestation', 'verify', str(archive), '--hostname', 'github.com',
+            '--repo', RELEASE_REPO, '--signer-workflow', RELEASE_WORKFLOW,
+            '--source-ref', UPSTREAM_REF, '--source-digest', release['commit'],
+            '--deny-self-hosted-runners', '--format', 'json']
+    proofs = json.loads(_release_read(argv, 120, purpose='GitHub build attestation'))
+    for proof in proofs if isinstance(proofs, list) else ():
+        result = proof.get('verificationResult') if isinstance(proof, dict) else None
+        statement = result.get('statement') if isinstance(result, dict) else None
+        subjects = statement.get('subject') if isinstance(statement, dict) else None
+        if isinstance(subjects, list) and any(
+                isinstance(s, dict) and isinstance(s.get('digest'), dict)
+                and s['digest'].get('sha256') == release['archive_sha256'] for s in subjects):
+            return
+    raise ValueError('GitHub build attestation does not cover this archive.')
+
+
+def _archive_identity(tree):
+    meta = tree / 'RELEASE.json'
+    version = tree / 'VERSION'
+    if meta.is_symlink() or version.is_symlink() or not meta.is_file() or not version.is_file():
+        raise ValueError('Expected regular RELEASE.json and VERSION files.')
+    data = json.loads(meta.read_bytes())
+    if (not isinstance(data, dict) or set(data) != {'schema_version', 'version', 'commit', 'tree'}
+            or type(data['schema_version']) is not int or data['schema_version'] != 1
+            or not isinstance(data['version'], str) or data['version'] != version.read_text().strip()
+            or not data['version'] or not all(isinstance(data[k], str) and SHA1.fullmatch(data[k])
+                                             for k in ('commit', 'tree'))):
+        raise ValueError('Invalid Cut archive identity.')
+    return data
+
+
+def _require_protected_cut(tree, record):
+    # Identity comes from the protected record read before verify_tree updates its status.
+    try:
+        meta = _archive_identity(tree)
+        if (record is not None and record.get('path') == str(tree) and record.get('schema_version') == 1
+                and record['commit'] == meta['commit'] and record['source_tree'] == meta['tree']):
+            return
+    except (OSError, ValueError):
+        pass
+    raise ValueError('The Cut archive needs a matching root-owned source.json and VERSION before installation.')
+
+
+def check_release(tag=None):
+    """Verify a published release as data and remove all temporary files before returning."""
+    import ce_protected_tree as pt
+    from ce_core import os_version_key
+    release = _select_github_release(tag)
+    installed = installed_release()
+    if tag is None and installed['state'] == 'ok':
+        key = os_version_key(installed['version'])
+        if not key or os_version_key(release['version']) < key:
+            raise ValueError('Refusing a possible downgrade. Name the older release explicitly with --tag.')
+    # A confined verifier has a private /tmp, so its input must be visible outside /tmp.
+    parent = VAR if _reader_root() else None
+    with tempfile.TemporaryDirectory(prefix='.os-release-', dir=parent) as tmp:
+        folder = pathlib.Path(tmp)
+        archive = folder / release['archive_name']
+        url = f"{UPSTREAM}/releases/download/{release['tag']}/{archive.name}"
+        data = _public_bytes(url, archive=True)
+        if hashlib.sha256(data).hexdigest() != release['archive_sha256']:
+            raise ValueError('Release archive SHA-256 mismatch. Nothing unpacked or installed.')
+        archive.write_bytes(data)
+        if _reader_root():
+            archive.chmod(0o644)
+            folder.chmod(0o711)
+        _verify_provenance(archive, release)
+        if archive.read_bytes() != data:
+            raise ValueError('Archive changed during verification.')
+        tree = folder / 'tree'
+        try:
+            # Use the exact bytes we hashed, even if the temporary name changes afterward.
+            pt.unpack_archive(io.BytesIO(data), tree, 'os-' + release['version'])
+            count, digest = pt.verify_manifest_tree(tree)
+        except pt.Unverified as exc:
+            raise ValueError('Invalid release archive: ' + str(exc)) from None
+
+        identity = _archive_identity(tree)
+        if identity['version'] != release['version'] or identity['commit'] != release['commit']:
+            raise ValueError('Archive version or commit differs from the attested tag.')
+        if _select_github_release(release['tag']) != release:
+            raise ValueError('Release tag or asset changed during verification.')
+    return dict(release, source_tree=identity['tree'], manifest_digest=digest, files=count)
+
+
 def release_summary(head, checkout=None) -> list[str]:
     """What the owner is about to install, from verified objects and root-owned code: the version over
     the installed release, and the paths it changes. Lines for the terminal; never the reason to
@@ -683,6 +858,8 @@ def update_parser() -> argparse.ArgumentParser:
     ap.add_argument('--only', type=_only)
     # The commit root installs on dev, named in full (#62 F-1); the terminal asks for it otherwise.
     ap.add_argument('--commit', type=_full_commit)
+    ap.add_argument('--tag', type=_release_tag)
+    ap.add_argument('--check-only', action='store_true')
     pull = ap.add_mutually_exclusive_group()
     pull.add_argument('--pull', action='store_true')
     pull.add_argument('--no-pull', action='store_true')
@@ -755,6 +932,10 @@ def relaunch_argv(a, no_pull: bool = False) -> list:
         argv.append('--no-pull')
     elif a.pull:
         argv.append('--pull')
+    if a.check_only:
+        argv.append('--check-only')
+    if a.tag:
+        argv += ['--tag', a.tag]
     if a.commit:
         # The handover answers it; a child that hands over again is told the same commit.
         argv += ['--commit', a.commit]
@@ -837,6 +1018,19 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     from ce_machine_update import ORCA
     scope = scope_of(a)
     root = here or INSTALLED
+    if a.check_only:
+        if (a.action != 'apply' or role != 'dev' or scope or a.only or a.missing or a.activate or a.detach
+                or a.resume_job or a.yes or a.json or a.pull or a.no_pull or a.commit):
+            raise Refused('Use host update apply --check-only with only an optional --tag v0.6.N.')
+        record = check_release(a.tag)
+        print(f"Verified {record['tag']} from {record['commit']} with GitHub build attestation.")
+        print(f"Source tree {record['source_tree']}")
+        print(f"Archive SHA-256 {record['archive_sha256']}   Manifest SHA-256 {record['manifest_digest']}")
+        print('No copy was kept. Nothing was installed.')
+        return 0
+    if a.tag:
+        raise Refused('Use --tag only with --check-only and install by hand from the verified protected tree '
+                      'with sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull.')
     if a.resume_job and not a.detach:
         raise Refused('--resume-job requires --detach and the commit of the recorded install job.')
     if a.detach:
@@ -951,8 +1145,13 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
         # source afterwards, and a checkout invocation never passed through the
         # handover at all. Cheap enough to repeat, and the only run that certifies
         # what is installed is this one.
+        metadata = root.parent / 'RELEASE.json'
+        direct_cut = a.no_pull and root != INSTALLED and (metadata.exists() or metadata.is_symlink())
+        record = protected_identity(root.parent) if direct_cut else None
         if not verified_source(root.parent, 'the source being installed'):
             raise ValueError('Source checkout failed release verification; nothing installed.')
+        if direct_cut:
+            _require_protected_cut(root.parent, record)
     if a.action == 'plan':
         p = ce_release.plan(role, scope=scope)
         if a.json:

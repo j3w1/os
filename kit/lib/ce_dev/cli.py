@@ -406,18 +406,23 @@ def help_data(path, spec, role):
                              'options': [{'name': option, 'description': effect}], 'effect': effect})
     else:
         cases = (({}, []),)
-        if spec.path == ('tasks', 'roles', 'temporary'):
+        if spec.path == ('host', 'update', 'apply'):
+            cases = (({'--check-only': 'omitted'}, []), ({'--check-only': 'present'}, ['--check-only']))
+        elif spec.path == ('tasks', 'roles', 'temporary'):
             cases = (({'--record': 'omitted'}, []), ({'--record': 'present'}, ['--record']))
         elif spec.path == ('tasks', 'afk'):
             cases = (({'ACTION': 'status or omitted'}, []), ({'ACTION': 'on'}, ['on']),
                      ({'ACTION': 'off'}, ['off']), ({'ACTION': 'select'}, ['select']))
         for when, tokens in cases:
             op = registry.operation(spec, tokens)
+            options = op['options']
+            if when.get('--check-only') == 'omitted':
+                options = [o for o in options if o.split()[0] not in ('--tag', '--check-only')]
             variants.append({'when': when, 'mutates': op['mutates'],
                              'requires_apply': op['gated'] and not spec.internal,
                              'supports_json': op['json'],
                              'options': [{'name': o, 'description': registry.option_description(spec.path, o, role)}
-                                         for o in op['options']], 'effect': op['effect']})
+                                         for o in options], 'effect': op['effect']})
     for variant in variants:
         action = variant['when'].get('ACTION')
         if action:
@@ -590,6 +595,10 @@ def _mode_line(spec):
 
 
 def _safety_rows(spec):
+    if spec.path == ('host', 'update', 'apply'):
+        return [('ok', 'With --check-only, verify without installing. No sudo or terminal needed.'),
+                ('sudo', 'Installation needs sudo and a terminal for any unanswered prompts.'),
+                ('json', 'No --json output.')]
     rows = [_mode_line(spec)]
     if spec.root is True:
         rows.append(('sudo', 'Needs an owner shell (sudo).'))

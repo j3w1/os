@@ -137,7 +137,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
 | `omctl host update accept` | Accept the dev kit or restore its exact prior kit. (plan then `apply`) | `--json` | sudo |
 | `omctl host update accept plan` | Inspect dev kit acceptance and the next recovery step. | `--json` | sudo |
-| `omctl host update apply` | Install and reconcile the reviewed OS release. (mutating verb) | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--detach`, `--resume-job <job>` | sudo |
+| `omctl host update apply` | Install and reconcile the reviewed OS release. (mutating verb) | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--tag <v0.6.N>`, `--check-only`, `--detach`, `--resume-job <job>` | sudo |
 | `omctl host update integrity` | Verify installed source and generated configuration. | — | either |
 | `omctl host update pins` | Publish reviewed tool versions. (mutating verb) | — | j3w1 |
 | `omctl host update plan` | Show release changes without modifying the machine. | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--json`, `--no-pull`, `--commit <sha>` | either |
@@ -389,7 +389,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `host update accept plan`: `sudo omctl host update accept plan`, `sudo omctl host update accept plan --json`
 - `host update accept`: `sudo omctl host update accept apply`
 - `host update plan`: `omctl host update plan`, `omctl host update plan --system`, `omctl host update plan --orca --json`, `omctl host update plan --all`
-- `host update apply`: `sudo omctl host update apply`, `sudo omctl host update apply --system`, `sudo omctl host update apply --orca`, `sudo omctl host update apply --all`, `sudo omctl host update apply --no-pull --commit 0123456789abcdef0123456789abcdef01234567 --yes --detach`
+- `host update apply`: `sudo omctl host update apply`, `omctl host update apply --check-only`, `sudo omctl host update apply --system`, `sudo omctl host update apply --orca`, `sudo omctl host update apply --all`, `sudo omctl host update apply --no-pull --commit 0123456789abcdef0123456789abcdef01234567 --yes --detach`
 - `host update status`: `omctl host update status`, `omctl host update status --json`
 - `host update integrity`: `sudo omctl host update integrity`
 - `host update pins`: `omctl host update pins`
@@ -665,13 +665,19 @@ sudo omctl host update apply [OPTIONS]
 
 **Runs on:** dev
 
-- Needs an owner shell (sudo).
+- Installation needs sudo. The --check-only option needs neither sudo nor a terminal.
 - Changes state directly after its own verification; preview with the matching plan command.
-- Needs a real terminal.
+- Installation needs a terminal for any unanswered prompts.
+
+> With --check-only, verify a GitHub release in temporary storage. No copy is kept and nothing is installed.
 
 > Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, verifies the checkout, promotes source atomically, reconciles generated configuration and stages changed Orca policy. It does not update Arch or developer tools, and it never restarts Orca; a staged policy is reported as pending activation. On dev it restarts a running Telegram relay that runs older code than the one installed.
 
 > --system then upgrades Arch (PACKAGES) and the developer tools (INSTALL) with Orca running; new sessions use the updated owner tools. --orca activates staged policy and updates Orca itself; it asks DRAINED once, which --activate may pre-answer. --all does both. --yes never answers DRAINED or REPLACE.
+
+**--check-only=omitted** — Install and reconcile the reviewed OS release. Changes state directly. Options: `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--detach`, `--resume-job <job>`.
+
+**--check-only=present** — Download and verify the release in temporary storage without installing or asking for confirmation. Read only. Options: `--check-only`, `--tag <v0.6.N>`.
 
 | Option | Meaning |
 |---|---|
@@ -685,6 +691,8 @@ sudo omctl host update apply [OPTIONS]
 | `--pull` | Approve a fast-forward of the source checkout. |
 | `--no-pull` | Do not pull the source checkout. |
 | `--commit <sha>` | On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it. |
+| `--tag <v0.6.N>` | With --check-only, verify a specific published release, including an older version. |
+| `--check-only` | Download and verify the release in temporary storage without installing or asking for confirmation. |
 | `--detach` | Start the installation in a transient unit and mail the result to the caller’s bound Orca Run. |
 | `--resume-job <job>` | With a detached dev install, resume pending checks or service activation for the exact job and installed commit. |
 
@@ -692,6 +700,7 @@ sudo omctl host update apply [OPTIONS]
 
 ```bash
 sudo omctl host update apply
+omctl host update apply --check-only
 sudo omctl host update apply --system
 sudo omctl host update apply --orca
 sudo omctl host update apply --all
