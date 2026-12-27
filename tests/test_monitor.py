@@ -11258,6 +11258,24 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.watch(60)
         self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'])
 
+    def test_late_wake_keeps_an_earlier_uncertain_send_on_deferral(self):
+        self.afk_review()
+        self.watch(0)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(600)
+        key, = [k for k, v in self.record()['rows'].items() if (v.get('afk_meta') or {}).get('late')]
+        sent = self.record()['rows'][key]['send']
+        with (patch.object(self.monitor, '_release_wait_issue_unheld', side_effect=[True, None]),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=None)):
+            self.watch(60)
+        self.assertEqual(self.record()['rows'][key]['send'], sent)
+        with (patch.object(self.monitor, '_release_wait_issue_unheld', return_value=False),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=True)):
+            self.watch(60)
+        self.assertIn(key, self.record()['seen'])
+        self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+
     def test_afk_selection_between_scan_and_mail_cancels_escalation(self):
         requests, row, window, select = self.afk_review()
         self.watch(0)

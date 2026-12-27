@@ -5546,10 +5546,16 @@ class Monitor:
                     raise _PodAfkUnknown()
                 return not live
 
+            new_alert = (row.get('afk_meta') or {}).get('late') and not row.get('send')
             try:
                 sent = self.watch_mail(native, key, row, save, final or not valid, pod_afk_gone)
             except _PodAfkUnknown:
-                reconcile_pod_afk()
+                # The last validation can defer after saving intent but before calling Orca.
+                # Only this new intent is known unsent. Keep earlier attempts for reconciliation.
+                if new_alert and row.pop('send', None):
+                    save('rows', key, row)
+                else:
+                    reconcile_pod_afk()
                 return
             except (OSError, st.StoreError, Refusal) as error:
                 done['problem'] = 'mail ' + type(error).__name__
