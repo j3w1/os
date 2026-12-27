@@ -322,6 +322,30 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.assertEqual(plan.source_sha, expected['source_commit'][:12])
         self.assertEqual(plan.changes, [])
 
+    def test_installed_os_status_requires_public_commit_evidence_even_when_version_matches(self):
+        installed = ce_kit.installed_release()
+        installed['version'] = '0.6.631'
+        release = dict(version=installed['version'], commit=installed['source_commit'])
+        with patch.object(ce_kit, 'installed_release', return_value=installed), \
+                patch.object(ce_kit, 'source_root', side_effect=AssertionError('unexpected checkout')), \
+                patch.object(ce_kit, 'source_state', side_effect=AssertionError('unexpected local comparison')), \
+                patch.object(ce_kit, '_select_github_release', return_value=release) as select:
+            def read():
+                return rel.status_model(self.installed, role='dev')['release']
+            self.assertEqual(read()['source_state'], 'CURRENT')
+            select.return_value = dict(release, commit='a' * 40)
+            self.assertEqual(read()['source_state'], 'CHECKOUT_DIVERGED')
+            select.return_value = dict(release, commit='b' * 40, version='0.6.632')
+            self.assertEqual(read()['source_state'], 'CHECKOUT_NEWER')
+            rendered = rel.render_status(rel.status_model(self.installed, role='dev'))
+            self.assertIn('newer release available', rendered)
+            self.assertNotIn('checkout newer', rendered)
+            select.side_effect = OSError('offline')
+            unavailable = read()
+            self.assertEqual(unavailable['release_lookup'], 'not checked')
+            self.assertEqual(unavailable['source_state'], 'UNKNOWN')
+            self.assertIsNone(unavailable['pending_source'])
+
     def test_tests_only_release_records_identity_without_recopying_source(self):
         inodes = {p.relative_to(self.installed): p.stat().st_ino
                   for p in self.installed.rglob('*') if p.is_file() and p.name not in inst.INSTALLED_ONLY}
