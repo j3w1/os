@@ -87,17 +87,40 @@ def is_role_guide(rel):
     return path.parent == pathlib.PurePath('templates/roles') and path.suffix == '.md'
 
 
+def render_policy_identity(text):
+    """Resolve the owner references in a shipped policy document."""
+    import ce_settings
+    settings = ce_settings.core_snapshot()
+    defaults = ce_settings.fallback_values()
+    source_home = re.escape(defaults['home'])
+    source_owner = re.escape(defaults['owner_name'])
+    # Older guide sources spell out the default identity. Product names,
+    # workboard labels and link anchors use the same spelling as identifiers.
+    identity = (
+        rf'(?P<home>{source_home}(?=/))'
+        rf'|(?P<owner_name>(?<![\w-]){source_owner}(?![\w-]| [Tt]heme\b))'
+    )
+    return re.sub(identity, lambda match: settings[match.lastgroup], text)
+
+
+def render_agent_policy(text):
+    return with_owner_rules(render_policy_identity(text))
+
+
 def source_text(rel, source):
     """Render installed role guides identically for promotion and drift comparison."""
     text = source.read_text()
     if is_role_guide(rel):
-        return with_owner_rules(text)
+        return render_agent_policy(text)
     return text
 
 
 def agent_load_set():
     """Exact source load set for providers that do not support Claude imports."""
-    return with_owner_rules((DEST/'templates/AGENTS.md').read_text()).rstrip()+'\n\n'+(DEST/'templates/PROFILES.md').read_text()
+    templates = DEST / 'templates'
+    policy = render_agent_policy((templates / 'AGENTS.md').read_text())
+    profiles = render_policy_identity((templates / 'PROFILES.md').read_text())
+    return policy.rstrip() + '\n\n' + profiles
 
 
 def not_installed(rel):
@@ -1095,8 +1118,8 @@ def dev_configure():
     # would leave the line twice in a file the kit already owns end to end.
     for f in ('.bashrc','.profile','.bash_profile','.zprofile'):append_owner(HOME/f,line,line)
     configure_shell()
-    policy=with_owner_rules((DEST/'templates/AGENTS.md').read_text());managed_write(str(AUTHORITY),policy)
-    managed_write(str(PROFILES_CARD),(DEST/'templates/PROFILES.md').read_text())
+    policy=render_agent_policy((DEST/'templates/AGENTS.md').read_text());managed_write(str(AUTHORITY),policy)
+    managed_write(str(PROFILES_CARD), render_policy_identity((DEST/'templates/PROFILES.md').read_text()))
     agent_policy_references()
     claude_policy_import()
     agy_policy_plugin()
