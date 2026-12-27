@@ -53,8 +53,8 @@ class FallbackDrillTests(unittest.TestCase):
                           for scenario in report['scenarios'])
         self.assertEqual(set(standard), expected)
         self.assertEqual(set(both), expected)
-        self.assertEqual(standard['coordinator-standard']['landing']['route'], NEON)
-        self.assertEqual(standard['coordinator-complex']['landing']['route'], 'antigravity/gemini-4-neon/high')
+        self.assertEqual(standard['coordinator-standard']['landing']['route'], 'claude/claude-opus-5-6/medium')
+        self.assertEqual(standard['coordinator-complex']['landing']['route'], 'claude/claude-opus-5-6/high')
         self.assertEqual(standard['scout-fast']['landing']['route'], SONNET)
         self.assertEqual(both['scout-fast']['landing']['route'], HYDROGEN)
         self.assertIsNotNone(both['scout-fast']['landing']['last_launch'])
@@ -70,12 +70,28 @@ class FallbackDrillTests(unittest.TestCase):
         self.assertEqual(standard['landing']['route'], 'claude/claude-opus-5-6/medium')
 
     def test_claude_quota_never_holds_other_providers(self):
-        expected = [[row['landing'] for row in scenario['roles']] for scenario in self.report()['scenarios']]
+        def workers(report):
+            return [[row['landing'] for row in scenario['roles'] if row['role'] in drill.PROFILES]
+                    for scenario in report['scenarios']]
+
+        expected = workers(self.report())
         for remaining in (15, 1, 0):
             self.snapshot['pools']['claude-max'] = pool(remaining)
             with self.subTest(remaining=remaining):
-                self.assertEqual([[row['landing'] for row in scenario['roles']]
-                                  for scenario in self.report()['scenarios']], expected)
+                report = self.report()
+                self.assertEqual(workers(report), expected)
+                for scenario in report['scenarios']:
+                    standard, complex_row = scenario['roles'][:2]
+                    for row, effort in ((standard, 'medium'), (complex_row, 'high')):
+                        if remaining:
+                            self.assertEqual(row['landing']['route'], f'claude/claude-opus-5-6/{effort}')
+                        else:
+                            self.assertIsNone(row['landing'])
+                if not remaining:
+                    text = drill._format_report(dict(report, history_complete=True))
+                    self.assertIn('Simulated unavailable codex', text)
+                    self.assertIn('Antigravity cannot run git push', text)
+                    self.assertIn('Claude unavailable', text)
 
     def test_codex_outage_with_held_gemini_uses_claude_until_it_is_empty(self):
         self.config['paused_agents'] = ['agy-gemini']

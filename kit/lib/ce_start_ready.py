@@ -2830,6 +2830,8 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
     if not holds.get('ok'):
         raise StartReadyRefused('pod_config_unreadable', 'Pod pause and drain holds could not be verified.')
     _check_pod_role_holds(config)
+    if reason := launch.coordinator_launch_block(route):
+        raise StartReadyRefused('prepared_route_held', reason)
     held = set(holds['paused_agents']) | set(holds['soft_drained_agents'])
     if held.intersection(qh._coordinator_hold_targets(route)):
         raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is paused or draining.')

@@ -1228,6 +1228,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(cl, '_prove_agy_coordinator_process', side_effect=prove, create=True),
                       patch.object(cl, '_assess_kept_coordinator_route',
                                    return_value=(case != 'route unavailable', None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy'),
                       patch.object(roles, '_rebind_live_process',
                                    return_value={'start_ticks': '3'} if case == 'old process live' else None)):
@@ -1326,6 +1327,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                 with (patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     _, item = self.recover()
                     self.assertEqual(len(self.created()), 1)
@@ -1375,6 +1377,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                       patch.object(desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', return_value={'pid': 3999}),
                       patch.object(cl, '_assess_kept_coordinator_route', return_value=(True, None)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy')):
                     report, item = self.recover()
                 if case == 'exact':

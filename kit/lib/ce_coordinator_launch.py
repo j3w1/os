@@ -9235,6 +9235,19 @@ def _coordinator_worktree_issue(worktree):
     return project, number, tier
 
 
+def coordinator_launch_block(route):
+    # _enter_private_agy_mount_ns maps only the caller. This is specific to
+    # coordinator launches, independent of the provider's quota or model.
+    if route['agent'] in ('antigravity', 'agy'):
+        return 'Antigravity cannot run git push or omctl because its coordinator namespace hides root ownership'
+    return None
+
+
+def _require_coordinator_access(route):
+    if reason := coordinator_launch_block(route):
+        raise Refused('coordinator_no_eligible_route', detail=reason)
+
+
 def select_coordinator_launch_route(*, refused_agents=(), refusal_kind=None, now=None,
                                     pod_config_reader=None, quota_reader=None, claude_reader=None,
                                     chain=None, tier='standard'):
@@ -9258,6 +9271,7 @@ def select_coordinator_launch_route(*, refused_agents=(), refusal_kind=None, now
     decision_now = time.time() if now is None else now
     decision = qh.select_coordinator_route(
         chain=chain,
+        launch_block=coordinator_launch_block,
         holds=holds,
         quota_snapshot=quota,
         claude_reading=claude_reading,
@@ -9996,6 +10010,8 @@ def _assess_kept_coordinator_route(route, *, reserved_tier=None, now=None,
     import ce_quota_handoff as qh
     from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
+    if coordinator_launch_block(route):
+        return False, None
     route_tier = coordinator_route_tier(route)
     tier = (
         reserved_tier if reserved_tier in ('standard', 'complex')
@@ -10807,6 +10823,8 @@ def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='mai
         "```",
         f"Route: {route_str} ({route_desc}).",
     ]
+    if skipped:
+        lines.append(f"Skipped {skipped}.")
     if isinstance(lead_run, str) and lead_run:
         lines.append(f"Lead Run: {lead_run}")
     return '\n'.join(lines)
@@ -11445,6 +11463,7 @@ def _verify_explicit_route_eligible(route, *, raw_pod_config, now=None, quota_re
     """Enforce Pod pause/drain holds and quota/credits for `--route`."""
     import ce_quota_handoff as qh
 
+    _require_coordinator_access(route)
     now_val = None if now is None else float(now)
     holds = (
         raw_pod_config
@@ -14725,7 +14744,8 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
                 raise
             eligible = True     # A failed usage read stops no comeback: the seat ran on this route.
         if not eligible:
-            raise _hold_seat('coordinator_no_eligible_route', 'The retained Antigravity route is not currently eligible.')
+            raise _hold_seat('coordinator_no_eligible_route', coordinator_launch_block(seat.route)
+                             or 'The retained Antigravity route is not currently eligible.')
 
         def check_agy_absent():
             prior = seat.receipt['process']
@@ -15690,6 +15710,7 @@ def _launch_coordinator_pane(worktree, route, *, executable, exception_card=None
     reserved_detail = reserved_role_worktree_reason(worktree, check_git=True)
     if reserved_detail is not None:
         raise Refused('reserved_role_worktree', detail=reserved_detail)
+    _require_coordinator_access(route)
     try:
         project, task = direct_worktree(worktree)
         if not _is_registered_repo(project):
@@ -16217,6 +16238,8 @@ def start(args):
         if mcp is True or scope not in (None, browser_env['CE_BROWSER_SCOPE']):
             raise Refused('seat_browser_scope_fixed')
         route = None if use_auto else {'agent': ce_agents.normalize(agent), 'model': model, 'effort': effort}
+        if not analyst and route is not None:
+            _require_coordinator_access(route)
         if analyst_recovery == 'resume' and analyst_workspace is None and route['agent'] != 'claude':
             raise Refused('analyst_workspace_invalid', detail='Exact-session recovery requires a proved Claude session.')
         if exception_card is not None:

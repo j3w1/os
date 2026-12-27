@@ -1328,7 +1328,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['issue'], 896)
         self.assertEqual(res['goal'], 'Deliver #896')
         self.assertNotIn('worktree_reused', res)
-        self.assertEqual(res['route'], {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'})
+        self.assertEqual(res['route'], {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})
         self.assertTrue(res['load']['available'])
         self.assertEqual(res['slots']['free_build_slots'], 16)
         self.assertIn(
@@ -1338,7 +1338,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         launcher.assert_called_once_with(
             self.worktrees_root / 'os' / 'issue-896',
-            {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
+            {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
             issue_number=896,
             lead_run=self.lead_run,
             target='main',
@@ -1853,9 +1853,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
                        worktreePath=worktree, tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
-        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='antigravity')
+        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][0]
+        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][1]
         receipt = {'placement': placement, 'tier': 'standard', 'route': route}
         digest = start_ready.watch_receipt_digest(receipt)
         path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
@@ -1886,9 +1886,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         record = json.loads(path.read_text())
         binding = dict(handle=record['terminal_handle'], incarnationId=record['incarnation_id'], worktreeId='child',
                        worktreePath=record['worktree'], tabId='tab', leafId='leaf', ptyId='pty')
-        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='antigravity')
+        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][0]
+        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][1]
         receipt = dict(placement=placement, tier='standard', route=route)
         record.update(source='watch', terminal=binding, prepared=True, tier='standard', route=route)
         path.write_text(json.dumps(record))
@@ -1917,9 +1917,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
                        worktreePath=worktree, tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
-        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='antigravity')
+        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][0]
+        route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][1]
         receipt = {'placement': placement, 'tier': 'standard', 'route': route}
         digest = start_ready.watch_receipt_digest(receipt)
         path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
@@ -2035,9 +2035,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
                        worktreePath=worktree, tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
-        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='antigravity')
+        shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        route = roles.COORDINATOR_ROUTES_BY_TIER['complex'][0]
+        route = roles.COORDINATOR_ROUTES_BY_TIER['complex'][1]
         receipt = {'placement': placement, 'tier': 'complex', 'route': route}
         path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
         saved = dict(json.loads(path.read_text()), source='watch', terminal=binding, prepared=True,
@@ -2072,7 +2072,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             journal = json.loads((self.state_dir / 'delivery-refusals.json').read_text())
             self.assertEqual(journal[-1]['candidate'], 897)
             env.memory_reader = healthy
-            with patch.object(start_ready, '_read_pod_config', return_value=_pod_config(paused=['agy-gemini'])):
+            with patch.object(start_ready, '_read_pod_config', return_value=_pod_config(paused=['codex'])):
                 native.side_effect = [{'terminal': shown}, {'worktrees': []}]
                 native.reset_mock()
                 self.assertEqual(submit(digest)['code'], 'prepared_route_held')
@@ -2097,10 +2097,20 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                                             'prompt': {'stages': ['input_accepted', 'turn_started'],
                                                        'observation': 'turn_started'}}}]
             self.assertEqual(submit(digest), {'ok': True, 'issue': 896, 'state': 'started'})
-            self.assertIn('Coordinator launch tier: complex. Route: antigravity/gemini-4-neon/high',
+            self.assertIn('Coordinator launch tier: complex. Route: codex/gpt-6.3-astra/high',
                           native.call_args.args[native.call_args.args.index('--text') + 1])
             self.assertEqual(json.loads(path.read_text())['state'], 'launched')
 
+    def test_prepared_antigravity_coordinator_cannot_take_a_new_job(self):
+        import ce_roles_thin as roles
+
+        env, _, _ = self._build_env()
+        with self.assertRaises(start_ready.StartReadyRefused) as refusal:
+            start_ready._check_prepared_route(env, roles.COORDINATOR_DEFAULT_ROUTES[0], _pod_config())
+        self.assertEqual(refusal.exception.code, 'prepared_route_held')
+        self.assertIn('namespace', str(refusal.exception))
+
+    @patch('ce_coordinator_launch.coordinator_launch_block', new=lambda route: None)
     def test_submit_watch_start_agy_dismisses_notice_and_requires_turn_started_962(self):
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles
@@ -4119,8 +4129,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'handle': 'term_prep942', 'incarnationId': 'inc-942', 'ptyId': 'pty-942',
             'worktreeId': 'wt-942', 'worktreePath': str(wt_942), 'tabId': 'tab-942', 'leafId': 'leaf-942',
         }
-        shown = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'antigravity'}
-        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        shown = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         placement = ['inst-942', None, None]
         receipt = {'placement': placement, 'tier': 'standard', 'route': route}
         digest = start_ready.watch_receipt_digest(receipt)
@@ -4168,7 +4178,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         ts = 1_796_788_800.0
         wk = start_ready.admission.china_iso_week(ts)
         counters_path = self.state_dir / start_ready.admission.WEEKLY_COUNTERS
-        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
 
         store = MagicMock()
         store.state.return_value = {'setup': True, 'mode': 'normal', 'epoch': 8}
@@ -4244,7 +4254,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
         # 3. Full prepare -> host receipt -> submit success MUST record exactly +1 pass and 0 additional never-started!
         wt_947, bind_947 = make_binding(947)
-        shown_947 = {**bind_947, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'antigravity'}
+        shown_947 = {**bind_947, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
         placement_947 = ['inst-947', None, None]
         receipt_947 = {'placement': placement_947, 'tier': 'standard', 'route': route}
         env3, _, _ = self._build_env(
@@ -4515,8 +4525,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'handle': 'term_prep965', 'incarnationId': 'inc-965', 'ptyId': 'pty-965',
             'worktreeId': 'wt-965', 'worktreePath': str(wt_965), 'tabId': 'tab-965', 'leafId': 'leaf-965',
         }
-        shown = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'antigravity'}
-        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        shown = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         placement = ['inst-965', None, None]
         receipt = {'placement': placement, 'tier': 'standard', 'route': route}
         digest = start_ready.watch_receipt_digest(receipt)
@@ -4603,8 +4613,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'handle': 'term_prep970', 'incarnationId': 'inc-970', 'ptyId': 'pty-970',
             'worktreeId': 'wt-970', 'worktreePath': str(wt_970), 'tabId': 'tab-970', 'leafId': 'leaf-970',
         }
-        live = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'antigravity'}
-        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        live = {**binding, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
 
         # 1. Real prepare_watch_start creates the prepared record AND real worktree directory on disk!
         env_prep, _, _ = self._build_env(
