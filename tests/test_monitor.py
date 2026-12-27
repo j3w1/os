@@ -21341,6 +21341,132 @@ class RetiredBadAddressEntriesTests(WatchCase):
         self.assertFalse([call for call in self.outcome.call_args_list if 'undelivered' in str(call)])
         self.assertEqual(sorted(p.name for p in self.store.root.iterdir()), aside)    # not treated as damage
 
+    def test_pod_afk_falls_back_to_director_at_once_when_lead_cannot_select(self):
+        import ce_afk
+        from ce_owner_requests import POD_AFK_DELAY, Requests
+        from ce_pod_reads import Row, Wait
+
+        requests = Requests(self.store, clock=self.clock)
+        sender = self.orca.live['term_coord']
+        for case, asker_run, lead_run in (
+            ('lead_missing', 'run_coord', None),
+            ('lead_is_asker', 'run_lead', 'run_lead'),
+        ):
+            with self.subTest(case=case):
+                row = requests.create(
+                    thread={'project': 'fixture', 'task': 'task', 'route': 'standalone', 'host': 'local',
+                            'terminal': 'term_coord', 'incarnation': sender['incarnationId']},
+                    source={'kind': 'orca', 'observed': dict(sender, worktreePath=self.FIXTURE + '/task'),
+                            'answer_run': asker_run},
+                    reference='director-fallback-' + case, question='How should review continue?',
+                    options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
+                    _pod_card={'objective': 'task-' + case, 'kind': 'review-cap', 'excluded': [],
+                               'failed_reviews': ['j3w1--fixture/task#1']},
+                )
+                self.orca.objectives = [Row(
+                    objective='task-' + case, repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+                    branch='orca/task', run=asker_run, target='main',
+                    waits=(Wait(objective='task-' + case, type='owner', value=row['id'], at=self.clock()),),
+                )]
+                self.outcome.reset_mock()
+                self.outcome.return_value = {'state': 'verified', 'message': 'msg_dir_' + case}
+                with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+                      patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
+                      patch.object(self.monitor, '_project_lead_run', return_value=lead_run),
+                      patch.object(self.monitor, 'answer_alert_target', return_value='run:run_director')):
+                    self.clock.advance(POD_AFK_DELAY)
+                    ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+                    self.watch(0)
+                select_calls = [
+                    call for call in self.outcome.call_args_list
+                    if call.args[1] == 'run:run_director' and 'Pod AFK select' in call.args[2]
+                    and 'omctl tasks afk select --card ' + row['id'] in call.args[3]
+                ]
+                self.assertEqual(len(select_calls), 1)
+                self.assertIn('Director', requests.get(row['id'])['afk_wait']['reason'])
+
+    def test_pod_afk_tells_asker_in_one_line_when_no_lead_or_director_can_select(self):
+        import ce_afk
+        from ce_owner_requests import POD_AFK_DELAY, Requests
+        from ce_pod_reads import Row, Wait
+
+        requests = Requests(self.store, clock=self.clock)
+        sender = self.orca.live['term_coord']
+        row = requests.create(
+            thread={'project': 'fixture', 'task': 'task', 'route': 'standalone', 'host': 'local',
+                    'terminal': 'term_coord', 'incarnation': sender['incarnationId']},
+            source={'kind': 'orca', 'observed': dict(sender, worktreePath=self.FIXTURE + '/task'),
+                    'answer_run': 'run_coord'},
+            reference='wait-notice-once', question='How should review continue?',
+            options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
+            _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
+                       'failed_reviews': ['j3w1--fixture/task#1']},
+        )
+        self.orca.objectives = [Row(
+            objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+            branch='orca/task', run='run_coord', target='main',
+            waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
+        )]
+        self.outcome.reset_mock()
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_wait_notice'}
+        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
+              patch.object(self.monitor, '_project_lead_run', return_value=None),
+              patch.object(self.monitor, 'answer_alert_target', return_value=None)):
+            self.clock.advance(POD_AFK_DELAY)
+            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            self.watch(0)
+            self.watch(0)
+        notices = [
+            call for call in self.outcome.call_args_list
+            if call.args[1] == 'run:run_coord' and row['id'] in call.args[3]
+        ]
+        self.assertEqual(len(notices), 1)
+        self.assertNotIn('\n', notices[0].args[3].strip())
+        self.assertIn('waiting', notices[0].args[3].lower())
+
+    def test_pod_afk_director_cannot_select_card_it_asked_itself(self):
+        import ce_afk
+        from ce_owner_requests import POD_AFK_DELAY, Requests
+        from ce_pod_reads import Row, Wait
+
+        requests = Requests(self.store, clock=self.clock)
+        sender = self.orca.live['term_coord']
+        row = requests.create(
+            thread={'project': 'fixture', 'task': 'task', 'route': 'standalone', 'host': 'local',
+                    'terminal': 'term_coord', 'incarnation': sender['incarnationId']},
+            source={'kind': 'orca', 'observed': dict(sender, worktreePath=self.FIXTURE + '/task'),
+                    'answer_run': 'run_director'},
+            reference='director-self-ask', question='How should review continue?',
+            options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
+            _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
+                       'failed_reviews': ['j3w1--fixture/task#1']},
+        )
+        self.orca.objectives = [Row(
+            objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+            branch='orca/task', run='run_director', target='main',
+            waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
+        )]
+        self.outcome.reset_mock()
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_dir_wait'}
+        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
+              patch.object(self.monitor, '_project_lead_run', return_value=None),
+              patch.object(self.monitor, 'answer_alert_target', return_value='run:run_director')):
+            self.clock.advance(POD_AFK_DELAY)
+            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            self.watch(0)
+        self.assertFalse([
+            call for call in self.outcome.call_args_list
+            if 'Pod AFK select' in call.args[2]
+        ])
+        notices = [
+            call for call in self.outcome.call_args_list
+            if call.args[1] == 'run:run_director' and row['id'] in call.args[3]
+        ]
+        self.assertEqual(len(notices), 1)
+        self.assertNotIn('\n', notices[0].args[3].strip())
+
 
 if __name__ == '__main__':
     unittest.main()
