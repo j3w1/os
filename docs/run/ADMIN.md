@@ -2731,7 +2731,10 @@ Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a
 2 minutes old and AFK is active, Watch sends the project's lead the exact
 `omctl tasks afk select` command for that card, revision and AFK window. The broker
 checks that the selecting seat is distinct from the asker. Watch then wakes the existing
-Pod Run holder with the exact command to record the delegated recommendation.
+Pod Run holder with the exact command to record the delegated recommendation. If either step is
+ten minutes late, Watch checks again before waking the Director once for that step.
+The ten minutes start when the step becomes eligible, after any question or tap delay.
+An issue hold prevents the alert. If no other lead can select, the Director still hears about the delay.
 
 Watch closes a review card when Pod shows the current delegated decision for that objective,
 Run, action and AFK window. An unreadable status, a different or superseded decision, or a

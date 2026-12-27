@@ -2292,7 +2292,7 @@ class Requests:
             prior = pod_afk_selection(row, card, window)
             if prior is not None:
                 return card if prior['selector'] == selector else None
-            row['afk_selection'] = {'card': card, 'window': window_id, 'selector': selector}
+            row['afk_selection'] = {'card': card, 'window': window_id, 'selector': selector, 'at': self.clock()}
             self._save(row)
             return card
 
