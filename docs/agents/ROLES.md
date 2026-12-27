@@ -610,7 +610,7 @@ tap on an ordinary [confirmation card](#concierge-intake-and-direct-routing) the
 j3w1's own SSH command).
 `dev.release.install` is also on the confirmation list and refused under standing duty and generic delivered handover
 requests, and follows its own ship card rule: the Director proposes a root-sealed `Ship it` / `Decline` card (`oq-…`)
-for the exact candidate SHA. After the lead merges the PR, the Director requests the one
+for the exact candidate SHA. After the PR merges, the Director requests the one
 post-merge dev install with the exact merged SHA and `"authority":{"request":"oq-…"}` through `ce-govr`.
 Distinguish that governed typed enforcement from the operating rule: plain agent questions and working sudo in
 a Director Orca tab grant no direct post-merge install under the Standing Orders, even though raw
@@ -817,7 +817,10 @@ finishes the job without being asked, in this order:
 
 ## Records, questions and results
 
-**Issue and pull request bodies.** Every issue and pull request body starts with `## ELI5`, in any repository an agent files to. Only the body has this heading, once; a comment starts with one plain sentence and no ELI5 heading. A typed Wait comment keeps its bold label first. Use this order for the body:
+**Issue and pull request bodies.** Every issue and pull request body starts with `## ELI5`, in any repository an agent files to. Only the body has this heading, once; a comment starts with one plain sentence and no ELI5 heading. A typed Wait comment keeps its bold label first.
+
+For OS pull requests, use the [short template](../../.github/pull_request_template.md) and the
+plain issue references described below. For other pull requests and for issues, use this order:
 1. `## ELI5`: 2 to 4 short sentences, no file names, code, error strings or jargon. Say what is wrong or what changes, and what j3w1 notices. Write issue numbers as `#N (Short name)`.
 2. `## Problem`: the technical facts and evidence.
 3. `## What changes` (issue) or `## What changed` (pull request), with `### Before` and `### After` when behavior changes.
