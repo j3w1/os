@@ -18,7 +18,7 @@ from ce_owner_requests import (
     render_owner_html, text, validate_authored_options, validate_decision_options,
 )
 from ce_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
-from ce_pod_reads import NAME as POD_OBJECTIVE, RUN as POD_RUN, loads as pod_loads, valid_status_decisions
+from ce_pod_reads import NAME as POD_OBJECTIVE, loads as pod_loads, valid_status_decisions
 from ce_redact import credential_literals
 from ce_telegram_relay import exchange
 from ce_work.parts import (MAX_PARTS, add_part_arguments, part_credential_literals, part_texts, validate_card_size,
@@ -51,60 +51,6 @@ _REVIEW_CAP_OPTION_MEANINGS = {
     'One more round': 'run one more review round on this branch.',
     'Park': 'stop work on this branch for now.',
 }
-
-
-def _caller_run_for_handle(handle: str):
-    orca_cli = os.environ.get('ORCA_CLI_COMMAND') or 'orca'
-    try:
-        result = subprocess.run(
-            [orca_cli, 'orchestration', 'run-current', '--environment', 'local', '--full', '--json'],
-            check=True, capture_output=True, text=True, timeout=15,
-        )
-        payload = json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-        return False
-    if not isinstance(payload, dict) or payload.get('ok') is not True:
-        return False
-    res = payload.get('result')
-    if not isinstance(res, dict) or 'run' not in res:
-        return False
-    run = res['run']
-    if run is None:
-        return None
-    if not isinstance(run, dict):
-        return False
-    if run.get('coordinator_handle') != handle:
-        return None
-    run_id = run.get('id')
-    return run_id if isinstance(run_id, str) and POD_RUN.fullmatch(run_id) else False
-
-
-def _require_pod_job_holder(status, *, kind: str) -> None:
-    handle = os.environ.get('ORCA_TERMINAL_HANDLE')
-    if not handle:
-        return
-    objective = status.get('objective') if isinstance(status, dict) else None
-    label = objective if isinstance(objective, str) and objective else 'this objective'
-    valid_open = isinstance(status, dict) and status.get('state') == 'open'
-    job_run = status.get('run') if valid_open else None
-    if not isinstance(job_run, str) or not POD_RUN.fullmatch(job_run):
-        raise Refused(
-            f"Could not read an open job Run from Pod status for {label}; no {kind} card was saved or sent. "
-            'Confirm the objective is open with a recorded Run and ask from its coordinator seat.'
-        )
-    caller_run = _caller_run_for_handle(handle)
-    if caller_run is False:
-        raise Refused(
-            f"Could not read this seat's current Orca Run for {label}; no {kind} card was saved or sent. "
-            f"Ask from the job's coordinator seat holding {job_run}."
-        )
-    if caller_run != job_run:
-        held = caller_run or 'no Run'
-        raise Refused(
-            f"Ask {kind} for {label} from its coordinator seat holding {job_run} "
-            f'(this seat holds {held}); mail that coordinator to run omctl tasks ask. '
-            'Nothing was saved or sent.'
-        )
 
 
 def _short_words(value: str, limit: int = 36) -> str:
@@ -508,7 +454,6 @@ def main(args=None):
                     result = subprocess.run(['pod', 'status', '--local', '--json'], check=True,
                                             capture_output=True, text=True, timeout=15)
                     status = pod_loads(result.stdout)
-                _require_pod_job_holder(status, kind='review-cap')
                 parsed.question, parsed.option, parsed.recommend, legacy_review = review_cap_card(
                     status, parsed.question, parsed.recommend,
                     plain_summary=parsed.plain_summary, known_limit=parsed.known_limit,
@@ -522,19 +467,6 @@ def main(args=None):
             parser.error('--plain-summary, --known-limit, --second-cap and --no-split require --kind review-cap.')
         elif parsed.question is None:
             parser.error('The following arguments are required: question')
-        if parsed.kind == 'pod-scope':
-            try:
-                status = pod_card
-                if status is None and os.environ.get('ORCA_TERMINAL_HANDLE'):
-                    result = subprocess.run(['pod', 'status', '--local', '--json'], check=True,
-                                            capture_output=True, text=True, timeout=15)
-                    status = pod_loads(result.stdout)
-                if status is not None:
-                    _require_pod_job_holder(status, kind='pod-scope')
-            except Refused as error:
-                parser.error(str(error))
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-                parser.error('Could not read Pod status in this worktree.')
     literal = None
     bold_readback_only = False
     format_refusal = None

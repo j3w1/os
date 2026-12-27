@@ -2656,82 +2656,6 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertEqual(director_ordinary['request']['source']['answer_run'], 'run_director')
         self.assertNotIn('pod_card', director_ordinary['request'])
 
-    def test_cli_review_cap_check_refuses_mismatched_run_or_unreadable_run_before_send(self):
-        from subprocess import CompletedProcess
-
-        base_status = {
-            'objective': 'issue-193', 'state': 'open',
-            'source': 'j3w1/os#193 Fixture review-cap objective',
-            'review_rounds': {'failed': 2, 'cap': 2},
-            'open_required_findings': ['a1.1 kit/a.py: Fix it', 'a2.1 kit/b.py: Fix it too'],
-            'pending_decisions': [{
-                'kind': 'review_cap',
-                'failed_reviews': ['j3w1--os/issue-193#1', 'j3w1--os/issue-193#2'],
-            }],
-        }
-        args = [
-            'ask', 'review-193', '--kind', 'review-cap', '--second-cap',
-            '--plain-summary', 'Two fixes needed before shipping.', '--afk-exclusions', 'none', '--check', '--json',
-        ]
-        env = {'ORCA_TERMINAL_HANDLE': ATTRIBUTION['handle'], 'ORCA_PANE_KEY': ATTRIBUTION['pane']}
-
-        def fake_run(pod_status, current_run):
-            def _run(argv, **kw):
-                if argv[:1] == ['pod']:
-                    return CompletedProcess(argv, 0, stdout=json.dumps(pod_status))
-                if 'run-current' in argv:
-                    run_obj = {'id': current_run, 'coordinator_handle': ATTRIBUTION['handle']} if current_run else None
-                    return CompletedProcess(argv, 0, stdout=json.dumps({'ok': True, 'result': {'run': run_obj}}))
-                raise AssertionError(argv)
-            return _run
-
-        # Mismatched Run: lead seat cannot ask a review-cap card for coordinator's job.
-        with patch.dict(os.environ, env), \
-                patch.object(cli.subprocess, 'run', side_effect=fake_run({**base_status, 'run': 'run_coord'}, 'run_lead')), \
-                patch.object(cli, 'exchange') as exchange, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit) as exited:
-                cli.main(args)
-        self.assertEqual(exited.exception.code, 2)
-        self.assertIn('run_coord', err.getvalue())
-        self.assertIn('coordinator', err.getvalue().lower())
-        exchange.assert_not_called()
-
-        # Unreadable/missing job Run in Pod status: refuse without guessing.
-        with patch.dict(os.environ, env), \
-                patch.object(cli.subprocess, 'run', side_effect=fake_run(base_status, 'run_coord')), \
-                patch.object(cli, 'exchange') as exchange, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit) as exited:
-                cli.main(args)
-        self.assertEqual(exited.exception.code, 2)
-        self.assertIn('Run', err.getvalue())
-        exchange.assert_not_called()
-
-        # Unreadable orca run-current in CLI: refuse without guessing.
-        def bad_orca(argv, **kw):
-            if argv[:1] == ['pod']:
-                return CompletedProcess(argv, 0, stdout=json.dumps({**base_status, 'run': 'run_coord'}))
-            return CompletedProcess(argv, 0, stdout='not-json')
-
-        with patch.dict(os.environ, env), \
-                patch.object(cli.subprocess, 'run', side_effect=bad_orca), \
-                patch.object(cli, 'exchange') as exchange, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit) as exited:
-                cli.main(args)
-        self.assertEqual(exited.exception.code, 2)
-        self.assertIn('Orca Run', err.getvalue())
-        exchange.assert_not_called()
-
-        # Matching Run: check passes without sending.
-        with patch.dict(os.environ, env), \
-                patch.object(cli.subprocess, 'run', side_effect=fake_run({**base_status, 'run': 'run_coord'}, 'run_coord')), \
-                patch.object(cli, 'exchange') as exchange, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.main(args), 0)
-        exchange.assert_not_called()
-
     def test_closed_or_dropped_objective_refused_and_exact_retry_short_circuits(self):
         # Closed or dropped objective is refused even if caller still holds the historical Run.
         self.native.current_run = 'run_coord'
@@ -2757,9 +2681,7 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertTrue(retried['ok'])
         self.assertEqual(retried['request']['id'], created['request']['id'])
 
-    def test_pod_scope_refuses_non_holder_in_broker_and_cli(self):
-        from subprocess import CompletedProcess
-
+    def test_pod_scope_refuses_non_holder_in_broker(self):
         self.native.current_run = 'run_lead'
         self.native.pod_objective = lambda objective, **kw: {
             'objective': objective, 'state': 'open', 'run': 'run_coord',
@@ -2778,44 +2700,6 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertIn('run_coord', str(raised.exception))
         relay.assert_not_called()
         self.assertEqual(self.requests.rows(), [])
-
-        env = {'ORCA_TERMINAL_HANDLE': ATTRIBUTION['handle'], 'ORCA_PANE_KEY': ATTRIBUTION['pane']}
-        pod_status = {'objective': 'issue-193', 'state': 'open', 'run': 'run_coord'}
-
-        def fake_run(argv, **kw):
-            if argv[:1] == ['pod']:
-                return CompletedProcess(argv, 0, stdout=json.dumps(pod_status))
-            return CompletedProcess(argv, 0, stdout=json.dumps({
-                'ok': True, 'result': {'run': {'id': 'run_lead', 'coordinator_handle': ATTRIBUTION['handle']}},
-            }))
-
-        with patch.dict(os.environ, env), \
-                patch.object(cli.subprocess, 'run', side_effect=fake_run), \
-                patch.object(cli, 'exchange') as exchange, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit) as exited:
-                cli.main(['ask', 'scope-193', 'Keep or cut?', '--kind', 'pod-scope',
-                          '--option', 'Cut', '--option', 'Keep', '--recommend', '1', '--check', '--json'])
-        self.assertEqual(exited.exception.code, 2)
-        self.assertIn('run_coord', err.getvalue())
-        exchange.assert_not_called()
-
-        # --kind pod-scope still enforces missing-question and review-cap-only flag guards.
-        for bad_args, expected in (
-            (['ask', 'scope-193', '--kind', 'pod-scope', '--option', 'Cut', '--option', 'Keep', '--recommend', '1'],
-             'question'),
-            (['ask', 'scope-193', 'Keep or cut?', '--kind', 'pod-scope', '--plain-summary', 'Summary.',
-              '--option', 'Cut', '--option', 'Keep', '--recommend', '1'],
-             '--kind review-cap'),
-        ):
-            with self.subTest(bad_args=bad_args), \
-                    patch.object(cli, 'exchange') as exchange, \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-                with self.assertRaises(SystemExit) as exited:
-                    cli.main(bad_args)
-            self.assertEqual(exited.exception.code, 2)
-            self.assertIn(expected, err.getvalue())
-            exchange.assert_not_called()
 
 
 if __name__ == '__main__':
