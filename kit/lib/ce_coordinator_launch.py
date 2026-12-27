@@ -11098,7 +11098,7 @@ def _blocked_coordinator_start(launched, reason, project, issue, lead_run, nativ
     except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired):
         pass
     return dict(launched, ok=False, confirmed=False, prompt_attempted=False, prompt_sent=False,
-                code='coordinator_prompt_unconfirmed', wait_reason=reason, reason=reason,
+                code='coordinator_start_unconfirmed', wait_reason=reason, reason=reason,
                 issue=issue, lead_run=lead_run, lead_notified=sent,
                 detail=body + (' Lead notified.' if sent else ' Lead mail unconfirmed. Notify the lead manually.'))
 

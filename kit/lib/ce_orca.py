@@ -3,7 +3,7 @@
 omctl projects orca-default PATH   compares Orca's own default worktree folder
 (settings.workspaceDir) with PATH. It never changes it: Orca accepts that only from its Settings.
 """
-import argparse,ipaddress,json,os,pathlib,stat,subprocess,sys,time
+import argparse,contextlib,ipaddress,json,os,pathlib,stat,subprocess,sys,time
 from ce_core import (DEV_HOST, HOME,ORCA_DROPINS,ORCA_ROOT,ORCA_UNIT,ROLLBACK,VAR,atomic,boot_id,capture,config,
                      inspectable,iso_now,local_time,require_host,run,uidgid,user_dir,take_apply,lock)
 from ce_dev.style import echo
@@ -1018,40 +1018,129 @@ def _claude_trust(source, checkout):
             pos = source.index(',', end) + 1
 
 
-def _codex_project(source, checkout):
-    import tomllib
-    projects = tomllib.loads(source).get('projects', {})
+def _codex_trust(source, checkout):
+    """Only accept an insertion if parsing proves exactly the intended change."""
+    import re, tomllib
+
+    expected = tomllib.loads(source)
+    projects = expected.setdefault('projects', {})
     if not isinstance(projects, dict) or not isinstance(projects.get(checkout, {}), dict):
         raise ValueError('Invalid Codex project settings.')
-    return projects.get(checkout)
+    new = checkout not in projects
+    entry = projects.get(checkout, {})
+    if 'trust_level' in entry:
+        return source if entry['trust_level'] == 'trusted' else None
+    key = json.dumps(checkout)
+    line = 'trust_level = "trusted"'
+    # A sealed inline table needs its new member inside the braces.
+    parent = projects if new else entry
+    inline = (key + ' = {' + line + '}' if new else line) + (', ' if parent else '')
+    entry['trust_level'] = 'trusted'
+    projects[checkout] = entry
 
+    def insertions():
+        if new:
+            yield len(source), '\n[projects.' + key + ']\n' + line + '\n'
+        else:
+            for header in re.finditer(r'(?m)^[ \t]*\[.*$', source):
+                if checkout in header[0]:
+                    yield header.end(), '\n' + line + '\n'
+        name = 'projects' if new else re.escape(checkout)
+        for match in re.finditer(name + r"""["']?[ \t]*=[ \t]*\{""", source):
+            yield match.end(), inline
 
-def _codex_trust(source, checkout):
-    import tomllib
-    project = _codex_project(source, checkout)
-    if project is not None and 'trust_level' in project:
-        return source
-    line = 'trust_level = "trusted"\n'
-    if project is None:
-        candidate = source + '\n[projects.' + json.dumps(checkout) + ']\n' + line
-        tomllib.loads(candidate)
-        return candidate
-    # Insert inside an existing project table only when TOML confirms the exact target.
-    offset = 0
-    for text in source.splitlines(keepends=True):
-        offset += len(text)
-        if text.lstrip().startswith('[') and checkout in text:
-            candidate = source[:offset] + '\n' + line + source[offset:]
-            try:
-                if _codex_project(candidate, checkout) == dict(project, trust_level='trusted'):
-                    return candidate
-            except tomllib.TOMLDecodeError:
-                continue
+    for offset, addition in insertions():
+        candidate = source[:offset] + addition + source[offset:]
+        try:
+            if tomllib.loads(candidate) == expected:
+                return candidate
+        except tomllib.TOMLDecodeError:
+            continue
     raise ValueError('Cannot safely extend the existing Codex project table.')
 
 
+@contextlib.contextmanager
+def _claim_settings(directory, path, original, raw, stage):
+    """Verify the entry we actually moved. A new save always wins the live name."""
+    from ce_manage import _read_regular_at, _renameat2, _RENAME_NOREPLACE
+
+    ours, updated = _read_regular_at(directory, stage, path, require_single_link=True)
+    published = False
+
+    def verify():
+        # A writer with an open descriptor can still change the moved inode.
+        prior, saved = _read_regular_at(directory, held, path, require_single_link=True)
+        if prior is None or not os.path.samestat(original, prior) or saved != raw:
+            raise ValueError('Settings changed while adding trust: ' + str(path))
+        if published:
+            active, data = _read_regular_at(directory, path.name, path, require_single_link=True)
+            if active is None or not os.path.samestat(ours, active) or data != updated:
+                raise ValueError('Settings changed while publishing trust: ' + str(path))
+
+    def publish():
+        nonlocal published
+        _renameat2(directory, stage, path.name, _RENAME_NOREPLACE)
+        published = True
+        os.fsync(directory)
+
+    held = stage + '.prior'
+    _renameat2(directory, path.name, held, _RENAME_NOREPLACE)
+    try:
+        verify()
+        yield publish, verify
+    except BaseException:
+        # A later file conflicted. Withdraw our own grant only, never a later save.
+        if published:
+            undo = stage + '.undo'
+            _renameat2(directory, path.name, undo, _RENAME_NOREPLACE)
+            try:
+                live, data = _read_regular_at(directory, undo, path, require_single_link=True)
+                if live is None or not os.path.samestat(ours, live) or data != updated:
+                    raise ValueError('Concurrent save retained. Earlier settings at ' + str(path.with_name(held)))
+            except BaseException:
+                _renameat2(directory, undo, path.name, _RENAME_NOREPLACE)
+                raise
+            os.unlink(undo, dir_fd=directory)
+        try:
+            _renameat2(directory, held, path.name, _RENAME_NOREPLACE)
+        except OSError:
+            raise ValueError('Settings changed again. Earlier save retained at ' + str(path.with_name(held))) from None
+        raise
+    else:
+        os.unlink(held, dir_fd=directory)
+
+
+def _publish_settings(changes):
+    """Stage all edits before claiming any name. Never exchange an unchecked file for a grant."""
+    import secrets
+    from ce_browser import _write_new
+    from ce_manage import MAX_MANAGED_BYTES, _open_parent_nofollow
+
+    def discard(directory, stage):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(stage, dir_fd=directory)
+
+    with contextlib.ExitStack() as stack:
+        staged = []
+        for path, (original, raw, updated) in changes.items():
+            if updated.encode() == raw:
+                continue
+            if len(updated.encode()) > MAX_MANAGED_BYTES:
+                raise ValueError('Updated settings exceed maximum inspectable size: ' + str(path))
+            directory = _open_parent_nofollow(path)
+            stack.callback(os.close, directory)
+            stage = '.' + path.name + '.ce-' + secrets.token_hex(12)
+            _write_new(directory, stage, updated, (os.getuid(), os.getgid()))
+            stack.callback(discard, directory, stage)
+            staged.append((directory, path, original, raw, stage))
+        commits = [stack.enter_context(_claim_settings(*change)) for change in staged]
+        for publish, _ in commits:
+            publish()
+        for _, verify in commits:
+            verify()
+
+
 def _trust_checkout(path):
-    from ce_install import edit_agent_config
     from ce_manage import _open_parent_nofollow, read_regular_stable
 
     try:
@@ -1060,31 +1149,46 @@ def _trust_checkout(path):
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
         return  # An unavailable origin or owner grants nothing.
     checkout = str(path)
-    owner = os.getuid(), os.getgid()
-    claude = HOME/'.local/state/claude/.claude.json'
-    directory = _open_parent_nofollow(claude)
-    try:
-        # Claude takes this directory lock around its own read/modify/replace.
-        lock_name = claude.name + '.lock'
-        os.mkdir(lock_name, 0o700, dir_fd=directory)
-        try:
-            edit_agent_config(claude, lambda text: _claude_trust(text, checkout), initial='{}', owner=owner)
-        finally:
-            os.rmdir(lock_name, dir_fd=directory)
-    finally:
-        os.close(directory)
-
-    # Direct coordinator starts use the current Orca copy. Orca refreshes it from the source.
     source = HOME/'.local/state/codex/config.toml'
     managed = HOME/'.config/orca/codex-runtime-home/home/config.toml'
-    for file in (source, managed):
-        _, data = read_regular_stable(file, require_single_link=True)
-        entry = _codex_project((data or b'').decode(), checkout)
-        if entry is not None and entry.get('trust_level', 'trusted') != 'trusted':
+    claude = HOME/'.local/state/claude/.claude.json'
+
+    with contextlib.ExitStack() as stack:
+        # Claude takes this directory lock around its own read/modify/replace.
+        paths = [source, managed]
+        try:
+            directory = _open_parent_nofollow(claude)
+        except FileNotFoundError:
+            print('Skipping missing Claude settings directory.', file=sys.stderr)
+        else:
+            stack.callback(os.close, directory)
+            lock_name = claude.name + '.lock'
+            os.mkdir(lock_name, 0o700, dir_fd=directory)
+            stack.callback(os.rmdir, lock_name, dir_fd=directory)
+            paths.append(claude)
+
+        files = {file: read_regular_stable(file, require_single_link=True) for file in paths}
+        # Orca rebuilds its copy from the source. Do not seed over recoverable settings.
+        if not (files[source][1] or b'').strip() and files[managed][0] is not None:
+            print('Recover the missing or blank Codex source before adding trust.', file=sys.stderr)
             return
-    for file in (source, managed):
-        edit_agent_config(file, lambda text: _codex_trust(text, checkout),
-                          initial='' if file == source else None, owner=owner)
+        changes = {}
+        refused = False
+        for file, (original, raw) in files.items():
+            if not raw or not raw.strip():
+                if file != managed or original is not None:
+                    print('Skipping missing or blank agent settings: ' + str(file), file=sys.stderr)
+                continue
+            transform = _claude_trust if file == claude else _codex_trust
+            updated = transform(raw.decode(), checkout)
+            if updated is None:
+                refused = True
+            else:
+                changes[file] = original, raw, updated
+        if refused:  # A refusal in either Codex file applies to both.
+            changes.pop(source, None)
+            changes.pop(managed, None)
+        _publish_settings(changes)
 
 
 def repos_apply():

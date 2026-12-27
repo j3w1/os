@@ -628,6 +628,31 @@ class RepositoryTrustTests(unittest.TestCase):
                         self.assertNotIn('"trusted"', other.read_text())
                         self.assertNotIn(':true', other.read_text())
 
+    def test_save_during_publication_withdraws_only_our_earlier_grant(self):
+        import ce_manage
+        rename = ce_manage._renameat2
+        refusal = f"[projects.'{self.checkout}']\ntrust_level = 'untrusted'\n"
+        for second_save in (False, True):
+            with self.subTest(second_save=second_save):
+                self.codex.write_text('# source\n')
+                self.managed.write_text('# runtime\n')
+                self.claude.write_text('{}')
+
+                def save_at_publication(fd, src, dst, flags):
+                    if (dst == self.managed.name and os.path.samestat(os.fstat(fd), self.managed.parent.stat())
+                            and not self.managed.exists()):
+                        self.managed.write_text(refusal)
+                        if second_save:
+                            self.codex.write_text('# later owner save\n')
+                    rename(fd, src, dst, flags)
+
+                with patch.object(ce_manage, '_renameat2', side_effect=save_at_publication), \
+                        self.assertRaises((OSError, ValueError)):
+                    orca.repos_apply()
+                self.assertEqual(self.managed.read_text(), refusal)
+                self.assertEqual(self.codex.read_text(), '# later owner save\n' if second_save else '# source\n')
+                self.assertEqual(self.claude.read_text(), '{}')
+
     def test_missing_or_blank_source_never_supplants_runtime_settings(self):
         self.managed.write_bytes(b'model = "runtime"\n')
         self.claude.write_bytes(b'{"theme":"dark"}')

@@ -1025,38 +1025,31 @@ def codex_updates_disabled(source):
 
 def configure_codex_updates(path, *, seed=False):
     """Apply the startup setting with the same guarded file primitives as REPLACE."""
-    def update(source):
-        if seed and not source.strip():
-            raise ValueError('Blank Codex source configuration; inspect/preserve managed settings first.')
-        return codex_updates_disabled(source)
-    edit_agent_config(path, update, initial='# Canonical Codex configuration.\n' if seed else None)
-
-
-def edit_agent_config(path, update, *, initial=None, owner=None):
-    """Change only the bytes selected by update, preserving any concurrent replacement."""
     from ce_browser import _write_new
     from ce_manage import MAX_MANAGED_BYTES, _open_parent_nofollow, _read_regular_at, _renameat2_exchange
     import uuid
     try:
         dir_fd = _open_parent_nofollow(path)
     except FileNotFoundError:
-        if initial is None:
+        if not seed:
             return
         raise
 
-    stage = '.' + path.name + '.ce-' + uuid.uuid4().hex
+    stage = '.config.toml.ce-' + uuid.uuid4().hex
     discard_stage = True
     try:
         original, raw = _read_regular_at(dir_fd, path.name, path, require_single_link=True)
-        if original is None and initial is None:
+        if original is None and not seed:
             return
-        source = initial if raw is None else raw.decode('utf-8')
-        updated = update(source)
+        source = '# Canonical Codex configuration.\n' if raw is None else raw.decode('utf-8')
+        if seed and not source.strip():
+            raise ValueError('Blank Codex source configuration; inspect/preserve managed settings first.')
+        updated = codex_updates_disabled(source)
         if updated == source:
             return
         if len(updated.encode('utf-8')) > MAX_MANAGED_BYTES:
-            raise ValueError('Updated configuration exceeds maximum inspectable size: ' + str(path))
-        _write_new(dir_fd, stage, updated, owner or uidgid())
+            raise ValueError('Updated Codex configuration exceeds maximum inspectable size: ' + str(path))
+        _write_new(dir_fd, stage, updated, uidgid())
         if original is None:
             os.link(stage, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
             return
@@ -1068,9 +1061,9 @@ def edit_agent_config(path, update, *, initial=None, owner=None):
         try:
             before, saved = _read_regular_at(dir_fd, stage, displaced, require_single_link=True)
         except (OSError, ValueError) as error:
-            raise ValueError(f'Cannot verify the displaced configuration preserved at {displaced}') from error
+            raise ValueError(f'Cannot verify the displaced Codex configuration preserved at {displaced}') from error
         if before is None or (before.st_dev, before.st_ino) != (original.st_dev, original.st_ino) or saved != raw:
-            raise ValueError(f'Configuration changed during reconciliation. Concurrent save preserved at {displaced}')
+            raise ValueError(f'Codex configuration changed during reconciliation. Concurrent save preserved at {displaced}')
         discard_stage = True
     finally:
         try:

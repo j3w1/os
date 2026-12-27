@@ -436,9 +436,14 @@ that its Git origin names the owner's repository and that GitHub still reports t
 owner and name. An unreadable owner or a path through a symbolic link grants no trust.
 An already listed project gets no new trust from a worktree base repair.
 
-OS records just that checkout in the owner's Codex settings and any existing Orca runtime
-copy, and in Claude's project settings. An explicit refusal stays in place. If Claude holds
-its settings lock, let the save finish and repeat the apply.
+OS records just that checkout in existing Codex and Claude settings. It skips missing or
+blank files and preserves explicit refusals. If Orca has a runtime copy but the Codex source
+is missing or blank, OS grants no trust. Recover the intended settings before starting Codex
+so that a refresh cannot replace the only copy.
+
+OS checks the proposed edits before writing. If Claude holds its settings lock, let the
+save finish and repeat the apply. A competing save takes priority. If two saves collide
+during recovery, the error names the retained file so you can compare the changes.
 
 Antigravity gets session settings for one verified folder only. A coordinator gets its task
 worktree and an Analyst gets the Analysts folder. OS refuses Antigravity for leads because
