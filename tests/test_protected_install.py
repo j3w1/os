@@ -400,8 +400,10 @@ class IdentityTests(ProtectedCase):
                     ce_kit._install_noted(tree, Mock(side_effect=ValueError('install failed')))
                 attempts.append(tree)
 
-            young = stage(self.head, recent)
+            young_commit = self.commit('kit/lib/ce_demo.py', 'A = 6\n', 'Recent attempt')
+            young = stage(young_commit, recent - (ce_kit.PRUNE_AFTER_S // 2) * 10**9)
             removed = ce_kit.prune(base, now_ns=recent)
+            self.assertTrue(original.is_dir(), 'cleanup removed the only retained copy of the installed release')
             self.assertEqual(ce_kit.protected_identity(original)['commit'], ce_kit.installed_release()['source_commit'])
             self.assertEqual(set(removed), {duplicate.parent.name, *(tree.parent.name for tree in attempts[:2])})
             self.assertEqual(set(base.iterdir()), {tree.parent for tree in [original, young, *attempts[2:]]})
