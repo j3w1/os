@@ -2577,5 +2577,132 @@ class PriorAnswerLookupTests(unittest.TestCase):
             self.assertEqual(q.read_relay_ingress_snapshot(root), [])
 
 
+class ReviewCapAskerGuardTests(unittest.TestCase):
+    setUp = fixtures.RequestCase.setUp
+
+    def _pod_ask_req(self, reference='review-193', objective='issue-193'):
+        return {
+            'v': 1, 'op': 'owner.ask', 'reference': reference,
+            'question': '<b>Review decision</b>\n\nTwo fixes needed before shipping.',
+            'html': True,
+            'options': ['Split and retry', 'One more round', 'Park'],
+            'recommend': 0,
+            'sender': dict(ATTRIBUTION),
+            'pod_card': {
+                'objective': objective, 'kind': 'review-cap', 'excluded': [],
+                'failed_reviews': ['j3w1--fixture/issue-193#1', 'j3w1--fixture/issue-193#2'],
+            },
+            'afk': {'types': ['progress', 'progress', 'stop'], 'excluded': []},
+        }
+
+    def test_review_cap_asked_by_non_holder_lead_is_refused_before_save_or_send(self):
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+            self.service.internal(self._pod_ask_req(), WHO, Peer())
+        msg = str(raised.exception)
+        self.assertIn('issue-193', msg)
+        self.assertIn('run_coord', msg)
+        self.assertIn('coordinator', msg.lower())
+        relay.assert_not_called()
+        self.assertEqual(self.requests.rows(), [])
+
+    def test_review_cap_with_unreadable_job_run_is_refused_without_guessing(self):
+        self.native.current_run = 'run_coord'
+        for status in (None, {'objective': 'issue-193', 'state': 'open', 'run': None}):
+            with self.subTest(status=status):
+                self.native.pod_objective = lambda objective, _s=status, **kw: _s
+                with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+                    self.service.internal(self._pod_ask_req(), WHO, Peer())
+                msg = str(raised.exception)
+                self.assertIn('Run', msg)
+                relay.assert_not_called()
+                self.assertEqual(self.requests.rows(), [])
+
+    def test_review_cap_asked_by_job_coordinator_succeeds_and_ordinary_lead_card_stays_untouched(self):
+        self.native.current_run = 'run_coord'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        reply = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(reply['ok'])
+        self.assertEqual(reply['request']['source']['answer_run'], 'run_coord')
+        self.assertEqual(reply['request']['pod_card']['objective'], 'issue-193')
+
+        # Ordinary card of a lead without a job does not touch Pod and succeeds as before.
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('pod_objective called'))
+        ordinary = self.service.internal({
+            'v': 1, 'op': 'owner.ask', 'reference': 'lead-ordinary',
+            'question': '<b>Ordinary choice</b>\n\n<b>TL;DR</b> Pick one.\n\nKeep or change?',
+            'html': True,
+            'options': ['Keep', 'Change'], 'recommend': 0, 'sender': dict(ATTRIBUTION),
+        }, WHO, Peer())
+        self.assertTrue(ordinary['ok'])
+        self.assertEqual(ordinary['request']['source']['answer_run'], 'run_lead')
+
+    def test_cli_review_cap_check_refuses_mismatched_run_or_unreadable_run_before_send(self):
+        from subprocess import CompletedProcess
+
+        base_status = {
+            'objective': 'issue-193', 'state': 'open',
+            'source': 'j3w1/os#193 Fixture review-cap objective',
+            'review_rounds': {'failed': 2, 'cap': 2},
+            'open_required_findings': ['a1.1 kit/a.py: Fix it', 'a2.1 kit/b.py: Fix it too'],
+            'pending_decisions': [{
+                'kind': 'review_cap',
+                'failed_reviews': ['j3w1--os/issue-193#1', 'j3w1--os/issue-193#2'],
+            }],
+        }
+        args = [
+            'ask', 'review-193', '--kind', 'review-cap', '--second-cap',
+            '--plain-summary', 'Two fixes needed before shipping.', '--afk-exclusions', 'none', '--check', '--json',
+        ]
+        env = {'ORCA_TERMINAL_HANDLE': ATTRIBUTION['handle'], 'ORCA_PANE_KEY': ATTRIBUTION['pane']}
+
+        def fake_run(pod_status, current_run):
+            def _run(argv, **kw):
+                if argv[:1] == ['pod']:
+                    return CompletedProcess(argv, 0, stdout=json.dumps(pod_status))
+                if 'run-current' in argv:
+                    run_obj = {'id': current_run, 'coordinator_handle': ATTRIBUTION['handle']} if current_run else None
+                    return CompletedProcess(argv, 0, stdout=json.dumps({'ok': True, 'result': {'run': run_obj}}))
+                raise AssertionError(argv)
+            return _run
+
+        # Mismatched Run: lead seat cannot ask a review-cap card for coordinator's job.
+        with patch.dict(os.environ, env), \
+                patch.object(cli.subprocess, 'run', side_effect=fake_run({**base_status, 'run': 'run_coord'}, 'run_lead')), \
+                patch.object(cli, 'exchange') as exchange, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(args)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn('run_coord', err.getvalue())
+        self.assertIn('coordinator', err.getvalue().lower())
+        exchange.assert_not_called()
+
+        # Unreadable/missing job Run in Pod status: refuse without guessing.
+        with patch.dict(os.environ, env), \
+                patch.object(cli.subprocess, 'run', side_effect=fake_run(base_status, 'run_coord')), \
+                patch.object(cli, 'exchange') as exchange, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exited:
+                cli.main(args)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn('Run', err.getvalue())
+        exchange.assert_not_called()
+
+        # Matching Run: check passes without sending.
+        with patch.dict(os.environ, env), \
+                patch.object(cli.subprocess, 'run', side_effect=fake_run({**base_status, 'run': 'run_coord'}, 'run_coord')), \
+                patch.object(cli, 'exchange') as exchange, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(args), 0)
+        exchange.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
