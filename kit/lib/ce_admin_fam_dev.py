@@ -1288,11 +1288,54 @@ def plan_reboot(args, ctx) -> dict:
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
 
 
+#: How long reading the coordinators' conversations may hold up a reboot.
+REBOOT_SAVE_S = 60
+
+
+def _save_coordinators(store, op_id) -> tuple[str | None, list[str]]:
+    """Save which conversation each coordinator is in, as before an Orca stop: (the record, the seats it could not save).
+
+    It never raises: the reboot goes ahead without it. A coordinator with no live tab had nothing to save."""
+    window, found, saved, why = None, {}, set(), {}
+    with contextlib.suppress(Exception):
+        import ce_admin_store as st
+        import ce_orca_resume
+        import ce_orca_window
+        from ce_admin_fam_pod import Native
+        st.boot_id()        # Unreadable, the record could not be bound to the end of this boot: save nothing.
+        with st.admission_budget(seconds=REBOOT_SAVE_S):
+            found = ce_orca_resume.capture_coordinators(Native('os', store=store), diagnostics=why)
+        if found:
+            with ce_orca_window.capture_diagnostics_scope(why):
+                window = ce_orca_window.step(lambda: ce_orca_window.maintenance(store, op_id), 'restart', op_id,
+                                             'reboot', lead_settings=found, ends_agents=True)
+            if window:
+                saved = {row['handle'] for row in ce_orca_resume.load(window['id'])['entries']
+                         if row['kind'] == 'coordinator'}
+    read = why.get('coordinators') or {'status': 'error'}
+    left = [name.rpartition('/')[2].replace(':', '/') for name, reason in (read.get('skipped') or {}).items()
+            if reason != 'pane_unavailable']
+    left += [row['project'] + '/' + row['binding']['objective']['objective'] for handle, row in found.items()
+             if handle not in saved]
+    return (window or {}).get('id'), left or (['every coordinator'] if read['status'] == 'error' else [])
+
+
+def _withdraw_save(record) -> None:
+    """The reboot was refused, so its seats run on and nothing may read what it saved."""
+    if record:
+        import ce_orca_resume
+        with contextlib.suppress(OSError, ValueError):
+            ce_orca_resume.withdraw(record)
+
+
 def _dispatch_reboot(store, op_id, steps=(), *, mark_one_tap: bool = False) -> None:
     from ce_admin_exec import dispatch
+    rp_store = store if store is not None else (_reboot_store() if isinstance(op_id, str) and op_id else None)
+    record, unsaved = _save_coordinators(rp_store, op_id) if rp_store is not None else (None, [])
     try:
-        dispatch(REBOOT_EFFECT)     # the exact effect: everything before it changed nothing
+        dispatch(REBOOT_EFFECT)     # the exact effect: everything before it only read and saved
     except OSError:
+        _withdraw_save(record)
         raise StepError('dispatch', 'OS could not record the reboot before asking systemd, so it asked nothing.', definite=True) from None
     if mark_one_tap and store is not None:
         import ce_core as c
@@ -1300,14 +1343,17 @@ def _dispatch_reboot(store, op_id, steps=(), *, mark_one_tap: bool = False) -> N
                                       s.__setitem__('last_one_tap_reboot', {'op_id': op_id, 'boot_id': c.boot_id()})))
     with contextlib.suppress(Exception):
         import ce_orca_maintenance as om
-        rp_store = store if store is not None else (_reboot_store() if isinstance(op_id, str) and op_id else None)
         if rp_store is not None:
             now_r = time.time()
             om._refresh_restart_progress(rp_store, op_id, now=now_r)
-            if not mark_one_tap:  # The one-tap relay edit ran before its final checks.
+            if unsaved:
+                steps = [*(['✅ Packages updated'] if mark_one_tap else []),
+                         '⚠️ Not saved, may need a hand after the reboot: ' + ', '.join(unsaved)]
+            if unsaved or not mark_one_tap:  # The one-tap relay edit ran before its final checks.
                 om._emit_restart_progress(rp_store, op_id, title='Restarting dev', steps=steps,
                                           back_by_ts=now_r + om.RESTART_SUPPRESS_MAX_S, kind='reboot')
     if (p := _run(['systemctl', 'reboot'], timeout=60)).returncode != 0:
+        _withdraw_save(record)
         raise StepError('reboot', 'systemctl reboot exited ' + str(p.returncode) + ': ' + _tail(_text(p))[-200:])
 
 

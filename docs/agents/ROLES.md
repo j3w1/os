@@ -673,6 +673,11 @@ many jobs it holds: it comes back once, in the folder that the launch record of 
 its jobs wait, for a check, an issue, a release or j3w1, and goes on waiting there. Two coordinators that name one folder are both held. When Orca or Pod gives no answer to
 a read, or a process check runs out of time, that seat waits and is asked for again. A refused read counts as an answer.
 
+Before an Orca stop and directly before a reboot (`dev.reboot` and the one-tap window) OS saves which conversation each
+live coordinator is in, once per Run. At a reboot this takes about a minute at most and never stops it: the progress message
+names each seat that was not saved and may need a hand. What a reboot saved is not read until the machine has really
+started again.
+
 For each seat it does the same:
 
 1. It proves in `/proc` that the seat's conversation runs nowhere. Orca's words `exited` and `unverifiable`

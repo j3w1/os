@@ -146,6 +146,11 @@ def save(manifest: dict, *, root=None) -> None:
     st.write_atomic(path, raw, mode=0o600)
 
 
+def withdraw(ident: str) -> None:
+    """Remove what a reboot saved when that reboot was refused: a version before `reboot_from` would read it."""
+    _path(ident).unlink(missing_ok=True)
+
+
 def _manifests(root) -> list[dict]:
     import ce_orca_window
     if not ce_orca_window.present(root):
@@ -157,7 +162,10 @@ def _manifests(root) -> list[dict]:
         os.close(directory)
     if len(names) > 1000:
         raise Hold('recovery_inventory_limit')
-    return [load(name[:-5], root=root) for name in names]
+    found = [load(name[:-5], root=root) for name in names]
+    # What a reboot saved says nothing until that reboot has happened: its seats still run.
+    return [manifest for manifest in found
+            if 'reboot_from' not in manifest or manifest['reboot_from'] != st.boot_id()]
 
 
 def _manual_hold(item: dict) -> bool:
@@ -588,6 +596,8 @@ def capture(window: dict | None, intent: dict, *, native=None, root=None, lead_s
         'captured_at': time.time(),
         'ready': None,
     }
+    if intent.get('effect') == 'reboot':
+        manifest['reboot_from'] = intent['boot_id']
     if capture_diagnostics is not None:
         manifest['capture_diagnostics'] = copy.deepcopy(capture_diagnostics)
     manifest['seal'] = st.digest([_entry_binding(row) for row in manifest['entries']])

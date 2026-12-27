@@ -15,7 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
 from test_coordinator_recovery_1166 import (  # noqa: E402
-    OLD, OTHER_RUN, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk,
+    CLAUDE, OLD, OTHER_RUN, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv,
 )
 import ce_coordinator_launch as cl  # noqa: E402
 import ce_pod_reads as pod_reads  # noqa: E402
@@ -96,6 +96,53 @@ class OneRunOneSeatTests(CoordinatorDesk):
         out = recover_restored_coordinators(self.desk)
         self.assertEqual([(item['status'], item['code']) for item in out['items']], [('held', 'duplicate_worktree_objectives')] * 2)
         self.assertEqual((self.desk.sent(), self.desk.closed(), self.desk.uses(), self.created()), ([], [], [], []))
+
+    def seated(self, **bound):
+        """The coordinator in its live tab before a stop, started for issue-1166 unless `bound` says otherwise."""
+        self.desk.pane(OLD, str(self.worktree))
+        self.desk.provider(OLD, fenced_argv(CLAUDE, SESSION))
+        self.desk.run(RUN, OLD, 4, 'tab1:leaf1')
+        self.live_receipt(OLD, **{'objective': 'issue-1166', 'run': RUN, **bound})
+
+    def saved(self):
+        return [(handle, entry['binding']['objective']['objective'], entry['worktree'], entry['session'])
+                for handle, entry in cl.sealed_coordinator_evidence(self.desk).items()]
+
+    def test_a_coordinator_with_several_jobs_on_one_run_is_saved_once(self):
+        self.seated()
+        self.job('job-two')
+        self.job('another-job', folder='another-job')
+        self.assertEqual(self.saved(), [(OLD, 'issue-1166', str(self.worktree), SESSION)])
+
+    def test_a_second_live_tab_with_a_launch_record_of_the_run_saves_neither(self):
+        self.seated()
+        self.job('job-two')
+        self.desk.pane('term_twin-1', str(self.worktree), tabId='tab2', leafId='leaf2')
+        self.live_receipt('term_twin-1', objective='job-two', run=RUN)
+        self.assertEqual(self.saved(), [])
+        real = cl._valid_coordinator_record
+        twin = lambda record: (record or {}).get('terminal', {}).get('handle') == 'term_twin-1'
+        with patch.object(cl, '_valid_coordinator_record', side_effect=lambda record: not twin(record) and real(record)):
+            self.assertEqual(self.saved(), [])  # A record of a live tab that cannot be read may claim the Run too.
+        self.desk.panes.pop('term_twin-1')      # The record of a tab that is gone stays behind after every return.
+        self.assertEqual(self.saved(), [(OLD, 'issue-1166', str(self.worktree), SESSION)])
+
+    def test_a_launch_record_of_a_folder_that_no_job_names_is_not_saved(self):
+        self.seated()
+        self.moved('job-folder')
+        self.job('job-two', folder='job-two')
+        self.assertEqual(self.saved(), [])
+
+    def test_a_launch_record_of_a_job_that_the_run_does_not_hold_is_not_saved(self):
+        self.seated(objective='earlier-job')
+        self.job('job-two')
+        self.assertEqual(self.saved(), [])
+
+    def test_two_runs_that_name_one_folder_are_not_saved(self):
+        self.seated()
+        self.job('job-two', run=OTHER_RUN)
+        self.desk.run(OTHER_RUN, 'term_other-1', 4, 'tab-other:leaf-other')
+        self.assertEqual(self.saved(), [])
 
     def coordinators(self, count):
         """That many coordinators, each on a Run of its own; the recovery step itself is replaced by the test."""

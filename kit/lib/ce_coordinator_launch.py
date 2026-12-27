@@ -14491,7 +14491,9 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
 
     An entry joins the objective Pod has open, the live pane its Run names, that pane's own launch receipt and the one
     conversation its provider proves. Receipts from before they named a session have no other proof once Orca restarts.
-    This only reads, and a coordinator without the whole join is left out."""
+    One Run is one entry, however many jobs it holds, for the job and folder that the recovery will name it by.
+    This only reads, and a coordinator without the whole join is left out. While it runs, `diagnostics` names every
+    seat as not read, so a read that is cut off still says whom it left out."""
     import collections
 
     import ce_core as c
@@ -14506,13 +14508,13 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 if not (isinstance(row.repository, str) and ce_pod_reads.FOLDER_NAMESPACE.fullmatch(row.repository))]
     rows, skipped = [], {}
 
-    def record_skip(row, reason):
+    def seat_key(row):
         repo = row.repository if isinstance(row.repository, str) and row.repository else None
         obj = row.objective if isinstance(row.objective, str) and row.objective else None
-        if repo and obj:
-            key = f'{repo}:{obj}'
-        else:
-            key = obj or repo or f'unreadable-{len(skipped) + 1}'
+        return f'{repo}:{obj}' if repo and obj else obj or repo or f'unreadable-{len(skipped) + 1}'
+
+    def record_skip(row, reason):
+        key = seat_key(row)
         if key in skipped:
             key = f'{key}#{len(skipped) + 1}'
         skipped[key] = reason
@@ -14530,24 +14532,46 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             else:
                 diagnostics.update(status='empty', reason='no_open_objectives', open=0, captured=0)
         return {}
+    if diagnostics is not None:
+        diagnostics.update(status='empty', reason='unfinished', open=len(all_rows), captured=0,
+                           skipped={**skipped, **{seat_key(row): 'not_read' for row in rows}})
     listed, runtime, _ = terminal_inventory_snapshot(guard)
     workers = sr._active_workers_by_handle(guard, runtime)[0] if listed is not None else None
     if workers is None:
         if diagnostics is not None:
-            diagnostics.update(status='empty', reason='inventory_unavailable', open=len(all_rows), captured=0,
-                               **({'skipped': skipped} if skipped else {}))
+            diagnostics.update(reason='inventory_unavailable')
         return {}
     tabs = {tab['handle']: tab for tab in guard.terminal_frame['result']['terminals']}
-    worktrees = collections.Counter(os.path.normpath(row.worktree or '') for row in rows)
-    runs, found = collections.Counter(row.run for row in rows), {}
+    by_run, claims, seats, found = collections.defaultdict(list), collections.defaultdict(set), [], {}
     for row in rows:
+        by_run[row.run or object()].append(row)
+    unproved = (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
+    for run_id, jobs in by_run.items():
+        for job in jobs:
+            claims[os.path.normpath(job.worktree or '')].add(run_id)
+        if not jobs[0].run:
+            record_skip(jobs[0], 'worktree_or_run_invalid')
+            continue
         try:
-            worktree, project = _normalize_coordinator_worktree(row.worktree), row.repository.rpartition('/')[2]
-            if (worktree is None or worktrees[str(worktree)] != 1 or runs[row.run] != 1
+            run = sr._read_run(guard, run_id, runtime, {})
+            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'])
+        except unproved as error:
+            record_skip(jobs[0], f'error:{type(error).__name__}')
+            continue
+        claims[os.path.normpath(home or '')].add(run_id)
+        seats.append((row, home, run))
+    for row, home, run in seats:
+        try:
+            worktree, project = _normalize_coordinator_worktree(home), row.repository.rpartition('/')[2]
+            jobs = by_run[row.run]
+            folders = {_normalize_coordinator_worktree(job.worktree) for job in jobs} - {None}
+            if (worktree not in folders or len(claims[str(worktree)]) != 1
                     or reserved_role_worktree_reason(worktree, branch=row.branch)):
                 record_skip(row, 'worktree_or_run_invalid')
                 continue
-            run = sr._read_run(guard, row.run, runtime, {})
+            if run['state'] not in ('live', 'ended'):
+                record_skip(row, 'run_unreadable')
+                continue
             pane = tabs.get(run['coordinator_handle']) if run['state'] == 'live' else None
             if (pane is None or pane['handle'] in workers['by_handle'] or pane.get('connected') is not True
                     or pane.get('orphaned') is True or pane.get('executionHostId') != 'local'
@@ -14556,6 +14580,16 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 continue
             receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run,
                                                 run_holder=pane['handle'])
+            # With several jobs the launch record must name one of them, and no other tab may claim the Run, unless Orca
+            # says that it is not live. The records of tabs that are gone stay behind after every return.
+            if len(jobs) > 1:
+                others = {coordinator_status_path(folder, handle) for folder in folders for handle, tab in tabs.items()
+                          if handle != pane['handle'] and tab.get('connected') is not False}
+                if receipt.get('objective') not in {job.objective for job in jobs} or any(
+                        path in others and (not _valid_coordinator_record(record) or record.get('run') == row.run)
+                        for folder in folders for path, record in _coordinator_receipts(folder, '.coordinator')):
+                    record_skip(row, 'launch_record_unproved')
+                    continue
             binding, route = coordinator_terminal_binding(pane), receipt['route']
             if (receipt['terminal'] != binding or pane.get('agentIdentity') != route['agent']
                     or route['agent'] not in ('claude', 'codex')):
@@ -14576,9 +14610,10 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 found[pane['handle']] = entry
             else:
                 record_skip(row, 'binding_or_session_mismatch')
-        except (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        except unproved as error:
             record_skip(row, f'error:{type(error).__name__}')
     if diagnostics is not None:
+        diagnostics.clear()
         if found and not skipped:
             diagnostics.update(status='ok', open=len(all_rows), captured=len(found))
         elif found:
