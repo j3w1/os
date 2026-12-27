@@ -193,8 +193,7 @@ def review_cap_card(status, reason, recommendation, *, plain_summary, known_limi
         options.append('One more round')
     options.append('Park')
 
-    repeated = second_cap or failed > cap
-    if narrow or (repeated and recommendation is None):
+    if narrow or second_cap or failed > cap:
         automatic = 'Fix this one point and ship' if narrow else 'Park' if no_split else 'Split and retry'
         number = str(options.index(automatic) + 1)
         if recommendation is not None and recommendation != number:
@@ -204,8 +203,6 @@ def review_cap_card(status, reason, recommendation, *, plain_summary, known_limi
         raise Refused('Give the reason as QUESTION and mark a generated choice with --recommend N.')
     elif not re.fullmatch(r'[1-9][0-9]{0,9}', str(recommendation)) or not 1 <= int(recommendation) <= len(options):
         raise Refused('--recommend must name an offered option (one-based: 1 is the first).')
-    elif repeated and options[int(recommendation) - 1] not in ('Split and retry', 'One more round'):
-        raise Refused('At a repeated cap, recommend only Split and retry or One more round.')
 
     rec_index = int(recommendation) - 1
     option_lines = []

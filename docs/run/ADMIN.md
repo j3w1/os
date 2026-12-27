@@ -2350,11 +2350,7 @@ star on the recommendation.
   a round focused on that point, followed by shipping through the usual gates.
 - For a repeated cap decision on the same issue, add `--second-cap`. The command also detects a
   failed round beyond the cap. With multiple findings, it recommends **Split and retry**, or
-  **Park** when you pass `--no-split` because the work cannot be split. To choose the star yourself
-  with multiple findings, give a reason in the question position and pass `--recommend N`.
-  Only **Split and retry** and **One more round** qualify, and only when offered. For example,
-  `omctl tasks ask review-82 "Both fixes need the same change." --kind review-cap --second-cap --plain-summary "Two checks failed on the same input." --recommend 2 --afk-exclusions none --json`
-  recommends **One more round**.
+  **Park** when you pass `--no-split` because the work cannot be split.
 - Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If j3w1
   chooses it, use his words to record the applicable Pod waiver before proceeding.
 - When the case supplies no automatic recommendation, put your reason in the quoted question
@@ -2437,8 +2433,8 @@ census, and never retire a live sender:
 - The current verified Director runs `omctl tasks resolve-request REQUEST --reason "…" --json` to retire
   it (`state = superseded`, `orphan_retirement` audit record with the fresh census exit proof and reason;
   returns a narrow retirement receipt without exposing the answer text or Telegram metadata).
-  The same command can retire an older open AFK review card with a recorded Pod answer and the
-  same proof that the sender has gone. A selection or a claim alone is insufficient.
+  The same command can retire an older open AFK review card with the same proof that the sender
+  has gone. OS checks the answer again in Pod. A selection, claim or old timestamp alone is insufficient.
 The monitor keeps the original send request while its outcome is uncertain and checks its receipt
 before sending to a replacement Director Run.
 
@@ -2733,6 +2729,8 @@ Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a
 checks that the selecting seat is distinct from the asker. Watch then wakes the existing
 Pod Run holder with the exact command to record the delegated recommendation. If either step is
 ten minutes late, Watch checks again before waking the Director once for that step.
+The ten minutes start when the step becomes eligible, after any question or tap delay.
+An issue hold prevents the alert. If no other lead can select, the Director still hears about the delay.
 
 Watch closes a review card when Pod shows the current delegated decision for that objective,
 Run, action and AFK window. An unreadable status, a different or superseded decision, or a

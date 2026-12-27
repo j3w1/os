@@ -317,29 +317,6 @@ class TaskTests(unittest.TestCase):
         self.assertIn('The lead can review both paths together.', card['question'])
         self.assertIn('Both retry limits would stay until the next cut.', card['question'])
 
-    def test_repeated_cap_only_accepts_a_reasoned_offered_progress_choice(self):
-        status = {
-            'objective': 'issue-82', 'state': 'open', 'review_rounds': {'failed': 3, 'cap': 2},
-            'open_required_findings': ['a2.1 First limit', 'a4.1 Next limit'],
-            'pending_decisions': [{'kind': 'review_cap', 'failed_reviews': ['a2', 'a4']}],
-        }
-        reason = 'Both fixes need the same change.'
-        for number, choice in (('1', 'Split and retry'), ('2', 'One more round')):
-            card = self.review_cap(status, '--recommend', number, '--afk-exclusions', 'none', reason=reason)
-            self.assertEqual(card['options'][card['recommend']], choice)
-            self.assertIn(reason, card['question'])
-            self.assertEqual(card['pod_card']['failed_reviews'], ['a2', 'a4'])
-        explicit = {**status, 'review_rounds': {'failed': 2, 'cap': 2}}
-        card = self.review_cap(explicit, '--second-cap', '--no-split', '--recommend', '1', reason=reason)
-        self.assertEqual(card['options'][card['recommend']], 'One more round')
-        for number, why, limit, no_split in (
-                ('1', None, None, False), ('2', '  ', None, False), ('3', reason, None, False),
-                ('1', reason, 'Retries stay limited.', False), ('2', reason, None, True),
-                ('4', reason, None, False), ('0', reason, None, False)):
-            with self.subTest(number=number, why=why, limit=limit, no_split=no_split), self.assertRaises(cli.Refused):
-                cli.review_cap_card(status, why, number, plain_summary='Two findings remain.',
-                                    known_limit=limit, second_cap=False, no_split=no_split)
-
     def test_scope_card_carries_typed_binding_for_its_recommended_option(self):
         from ce_dev import cli as public
         from subprocess import CompletedProcess

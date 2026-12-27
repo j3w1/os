@@ -4672,6 +4672,17 @@ class OrphanedAnswerTests(RoleAnswerReadbackTests):
             retire()
         # Older Watch versions stamped the matching Pod answer but left the card open.
         self.requests.update(row['id'], lambda item: item.update(afk_recorded_at=self.now))
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective='task', run='run_task', decisions=[decision])
+        self.native.pod_objective = lambda *args, **kwargs: shown
+        # The same action from the last round cannot confirm a new, still pending cap.
+        shown['pending_decisions'] = [dict(kind='review_cap', failed_reviews=card['failed_reviews'])]
+        with self.assertRaises(q.Refused):
+            retire()
+        shown.pop('pending_decisions')
+        with patch.object(self.native, 'pod_objective', return_value=None), self.assertRaises(q.Refused):
+            retire()
+        self.assertEqual(self.requests.get(row['id'])['state'], 'open')
         self.native.terminals['term_task'] = sender
         with self.assertRaisesRegex(q.Refused, 'local census'):
             retire()

@@ -3959,6 +3959,62 @@ class WatchIdleLeadTests(WatchCase):
             self.assertEqual(coord['state'], 'working')
             self.assertFalse(self.stalled_mail())
 
+    def test_project_waits_for_exact_worker_reports_and_counts_last_completion(self):
+        self.stalled_project()
+        row, = self.orca.objectives
+        self.orca.objectives = [dataclasses.replace(row, unaccepted=(
+            ('a1', 'task_first', 'ctx_first'), ('a2', 'task_second', 'ctx_second')))]
+        db = self.lead_db
+        db.executescript("""
+            CREATE TABLE dispatch_contexts(id, run_id, task_id, status);
+            CREATE TABLE worker_dispatches(dispatch_id, state);
+            CREATE TABLE messages(run_id, to_handle, type, payload, created_at);
+            INSERT INTO dispatch_contexts VALUES ('ctx_first','run_coord','task_first','completed'),
+                                                  ('ctx_second','run_coord','task_second','dispatched');
+            INSERT INTO worker_dispatches VALUES ('ctx_first','succeeded'), ('ctx_second','running');
+        """)
+
+        def report(name, when):
+            payload = dict(dispatchId='ctx_' + name, taskId='task_' + name, outcome='succeeded')
+            with db:
+                db.execute("INSERT INTO messages VALUES ('run_coord','run:run_coord','worker_done',?,?)",
+                           (json.dumps(payload), dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat()))
+
+        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
+            report('first', self.clock() - 2000)
+            self.watch(0)
+            self.assertFalse(self.stalled_mail())
+            with db:
+                db.execute("UPDATE dispatch_contexts SET status='completed'")
+                db.execute("UPDATE worker_dispatches SET state='succeeded'")
+            self.watch(0)
+            self.assertFalse(self.stalled_mail())
+            report('second', self.clock())
+            self.watch(1799)
+            self.assertFalse(self.stalled_mail())
+            self.watch(1)
+            self.assertEqual(len(self.stalled_mail()), 1)
+
+    def test_project_tracks_holder_in_another_worktree_at_send(self):
+        coord = self.stalled_project()
+        row, = self.orca.objectives
+        self.orca.objectives = [dataclasses.replace(row, worktree=self.FIXTURE + '/other-task')]
+        deliver = self.monitor.watch_mail
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'project idle' in mail['subject']:
+                coord['state'] = 'working'
+            return deliver(native, key, mail, *args, **kwargs)
+
+        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=True):
+            with patch.object(self.monitor, 'watch_mail', side_effect=before_send):
+                self.watch(0)
+            self.assertEqual(coord['state'], 'working')
+            self.assertFalse(self.stalled_mail())
+            coord.update(state='idle', stateStartedAt=self.clock() * 1000)
+            self.watch(1800)
+            self.assertEqual(len(self.stalled_mail()), 1)
+
     def test_last_objective_closes_without_done_mail(self):
         self.watch(0)
         self.assertEqual(self.idle_mail(), [])
@@ -11140,6 +11196,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         requests, row = self._pod_afk_waiting_card()
         for patcher in (patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')),
+                        patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), None)),
                         patch.object(self.monitor, '_project_lead_run', return_value='run_lead'),
                         patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
                         patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
@@ -11180,6 +11237,67 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         for call in self.late_mail():
             self.assertTrue(call.kwargs['wake'])
             self.assertIn(row['id'], call.args[3])
+
+    def test_afk_late_clock_starts_after_question_pause(self):
+        from ce_owner_requests import AFK_QUESTION_DELAY
+
+        requests, row, window, select = self.afk_review()
+        requests.claim_card(row['id'])
+        fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
+        requests.bind_card(row['id'], **fixed)
+        for number in (1, 2):
+            if number == 2:
+                self.assertIsNotNone(select())
+            child = requests.record_discussion(
+                **fixed, answer='Why?', source=dict(kind='telegram', message_id=20 + number,
+                                                   update_id=30 + number, date=int(self.clock())))
+            requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
+                                                             'request_id': child['delivery']['retry_id']})
+            self.watch(AFK_QUESTION_DELAY)
+            self.watch(599)
+            self.assertEqual(len(self.late_mail()), number - 1)
+            self.watch(1)
+            self.assertEqual(len(self.late_mail()), number)
+
+    def test_unavailable_selector_alerts_director_without_self_selection(self):
+        self.afk_review()
+        with patch.object(self.monitor, '_pod_afk_lead_state', return_value=None):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        with patch.object(self.monitor, '_project_lead_run', return_value='run_coord'):
+            self.watch(1)
+        self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'])
+        self.assertFalse([s for _, s in self.mails() if 'Pod AFK select' in s])
+
+    def test_proved_absent_lead_still_escalates(self):
+        self.afk_review()
+        with patch.object(self.monitor, '_project_lead_run', return_value=None):
+            self.watch(600)
+            self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+
+    def test_issue_hold_added_before_afk_alert_blocks_only_director_mail(self):
+        self.afk_review()
+        deliver, call = self.monitor.watch_mail, self.orca.call
+        labels = []
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'Pod AFK late' in mail['subject']:
+                labels.append({'name': 'on-hold:j3w1'})
+            return deliver(native, key, mail, *args, **kwargs)
+
+        def read(argv, **kwargs):
+            if argv[:3] == ['gh', 'issue', 'view']:
+                return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
+            return call(argv, **kwargs)
+
+        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+              patch.object(self.orca, 'call', side_effect=read),
+              patch.object(self.monitor, 'watch_mail', side_effect=before_send)):
+            self.watch(600)
+        self.assertTrue(labels)
+        self.assertFalse(self.late_mail())
+        self.assertEqual([to for to, s in self.mails() if 'Pod AFK select' in s], ['run:run_lead'])
 
     def test_afk_selection_between_scan_and_mail_cancels_escalation(self):
         requests, row, window, select = self.afk_review()
@@ -11238,6 +11356,41 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             current = requests.get(row['id'])
             self.assertEqual(current['state'], 'closed' if reply is status else 'open')
             self.assertEqual(bool(current.get('afk_recorded_at')), reply is status)
+
+    def test_afk_closure_distinguishes_earlier_question_and_back_from_new_input(self):
+        from ce_owner_requests import AFK_QUESTION_DELAY
+
+        for action in ('earlier', 'back', 'newer'):
+            with self.subTest(action=action):
+                self._clear_requests()
+                requests, row, window, select = self.afk_review()
+                requests.claim_card(row['id'])
+                fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
+                requests.bind_card(row['id'], **fixed)
+                card = select()
+                if action == 'back':
+                    for index, button in enumerate(('q', 'b')):
+                        requests.card_followup(**fixed, action=button, source=dict(
+                            kind='telegram', message_id=10, update_id=20 + index, date=int(self.clock())))
+                else:
+                    child = requests.record_discussion(**fixed, answer='Why?', source=dict(
+                        kind='telegram', message_id=20, update_id=30, date=int(self.clock())))
+                    requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
+                                                                     'request_id': child['delivery']['retry_id']})
+                self.clock.advance(AFK_QUESTION_DELAY)
+                self.assertIsNotNone(requests.claim_pod_afk(
+                    row['id'], project=card['project'], run=card['run'], claimant='term_coord',
+                    objective=card['objective'], action=card['kind'], scope=None,
+                    failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+                if action == 'newer':
+                    self.clock.advance(1)
+                    requests.record_discussion(**fixed, answer='What changed?', source=dict(
+                        kind='telegram', message_id=21, update_id=31, date=int(self.clock())))
+                decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+                shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+                with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
+                    self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+                self.assertEqual(requests.get(row['id'])['state'], 'open' if action == 'newer' else 'closed')
 
     def test_watch_marks_a_claimed_card_only_when_pod_shows_that_answer(self):
         from ce_owner_requests import POD_AFK_DELAY, pod_afk_card
