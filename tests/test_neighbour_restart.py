@@ -135,7 +135,7 @@ class Restart(unittest.TestCase):
         self.refused('peer')
         self.assertEqual(self.requests, [])
 
-    def maintain(self):
+    def maintain(self, *, apply=None):
         """From package acceptance through the actual window to a mocked systemctl."""
         installed = {'version': '1', 'commit': 'a' * 40}
         selected = {'resolved': {}, 'packages': {'snapshot': 'snap'}, 'recipes': {}}
@@ -146,7 +146,7 @@ class Restart(unittest.TestCase):
               patch.object(dev, '_protected', return_value={'path': str(self.root)}),
               patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': selected}}),
               patch('ce_maintenance_inputs.verify'), patch('secrets.token_hex', return_value='attempt'),
-              patch.object(dev, '_apply_from', return_value=(0, 'ok')),
+              patch.object(dev, '_apply_from', return_value=(0, 'ok'), side_effect=apply),
               patch.object(dev, '_json', side_effect=[accepted, {}]),
               patch('ce_core.reboot_pending', return_value=True), patch('ce_core.boot_id', return_value='boot'),
               patch.object(dev, '_reboot_store', return_value=self.store),
@@ -156,7 +156,7 @@ class Restart(unittest.TestCase):
               patch.object(window, '_live_window_seats', return_value=[
                   {'run': 'run_one', 'label': 'Director', 'handle': 'term_one'}]),
               patch.object(window, 'send_window_mail') as self.mail,
-              patch.object(window, '_check_never_cut', return_value=None),
+              patch.object(window, '_check_never_cut', return_value=None) as self.never_cut,
               patch.object(window, 'drain_census', return_value=self.binding) as self.census,
               patch.object(window, 'release_holds', return_value=[]) as self.release,
               patch('ce_admin_exec.dispatch') as self.dispatch,
@@ -190,6 +190,62 @@ class Restart(unittest.TestCase):
             self.maintain()
         self.dispatch.assert_not_called()
         self.release.assert_called_once()
+
+    def assert_late_refusal(self, reply, reason, *, apply=None):
+        self.serve(IDLE, reply)
+        self.assertTrue(self.preflight()['ok'])
+        with self.assertRaisesRegex(dev.StepError, reason):
+            self.maintain(apply=apply)
+        self.assertEqual(self.requests, [QUESTION, QUESTION])
+        self.dispatch.assert_not_called()
+        self.run_command.assert_not_called()
+        self.release.assert_called_once()
+        self.assertNotIn('one_tap_window', self.state)
+        self.assertNotIn('last_one_tap_reboot', self.state)
+        self.assertEqual(self.mail.call_args.args[2], 'free_go_on')
+
+    def test_administration_stops_during_reply(self):
+        def stop():
+            self.state.update(mode='stopped', epoch=2)
+            return IDLE
+
+        self.assert_late_refusal(stop, 'Administration stopped')
+
+    def test_window_expires_during_reply(self):
+        with patch('time.time', return_value=1000) as clock:
+            def packages(*args, **kwargs):
+                clock.return_value += 45 * 60 - 5
+                return 0, 'ok'
+
+            def reply():
+                clock.return_value += 10
+                return IDLE
+
+            self.assert_late_refusal(reply, '45 minutes', apply=packages)
+
+    def test_package_lock_appears_during_reply(self):
+        def reply():
+            self.never_cut.return_value = 'pacman transaction lock held'
+            return IDLE
+
+        self.assert_late_refusal(reply, 'pacman transaction lock')
+
+    def test_work_starts_during_progress_edit(self):
+        self.store.root = self.root
+        window.record_restart_progress(self.store, message_id=42, action='system',
+                                       op_id='op-123456789abc', pre_boot_id='boot')
+        edits = []
+
+        def relay(request):
+            edits.append((request['op'], request['message_id'], self.census.called, self.dispatch.called))
+            return {'ok': True}
+
+        with (patch('ce_admin._relay_control', side_effect=relay),
+              patch('ce_core.config', return_value={'repos': []}),
+              patch('ce_admin.POLICY', self.root / 'policy.json')):
+            self.assert_late_refusal(lambda: BUSY if edits else IDLE, 'sending an order')
+        self.assertEqual(edits, [('notice.edit', 42, False, False)])
+        self.assertNotIn('restart_progress', self.state)
 
     def test_idle_at_both_checks(self):
         self.serve(IDLE, IDLE)
