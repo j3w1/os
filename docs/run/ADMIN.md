@@ -969,17 +969,22 @@ unknown. The fixed provider read and Orca MainPID read each take at most five se
 the remaining budget. The final join rechecks actual projection freshness and process identity.
 An uncertain read cleanup remains `read_cleanup_unknown` and starts no further native read.
 This bounds the leaf read; the surrounding terminal/Run/epoch brackets retain their own limits.
-When Claude forks a running Director or lead into a background session, the next role status
-check can update its session and PID together. OS refreshes the inventory and verifies the
-fork's status line for the unique inventory PID, its exact worktree and the live process chain
-through Claude's background PTY host to the previously recorded provider. Every process in that
-chain must belong to the owner and carry the bound terminal and pane. Each role process publishes
-its own status line so the prior process can keep refreshing without overwriting the fork's proof.
-If a callback cannot be attributed to its Claude process, the reader needs a fresh projection.
-A missing link or a competing session leaves the previous binding in place. This includes a fork
-served by a spare or shared daemon whose launch cannot be traced to the recorded provider.
-Any role status check can record this verified move.
-The Director can continue in the same tab without running a command.
+
+In Claude Code, pressing Left Arrow on an empty input line or using `/bg` moves the
+conversation into the background. Role status reports `role_process_duplicate` when it
+finds both processes. To disable the Left Arrow shortcut, run
+`claude -p "/config leftArrowOpensAgents=false"` as the owner. This is a global Claude
+setting. Keep `disableAgentView` off because OS reads `claude agents --json`.
+
+If a background copy caused the duplicate, write a handoff note first. Identify the
+background copy's ID in `claude agents --json`, then run `claude stop ID` followed by
+`claude rm ID` without force. Avoid Esc in the Claude agent list because it exits Claude
+in that tab. For recovery by adoption, exit Claude normally and leave the role tab open.
+Get the owner's approval and follow the [tab adoption procedure](#manual-role-recovery)
+from that shell.
+Read the role status again with `omctl tasks roles director status --json` or
+`omctl tasks roles lead PROJECT status --json`.
+
 A fresh positive mismatch or native limit records one coalesced owner notice per
 invocation, code and administration epoch in Needs you, and pending deliveries
 name it. The same record admits one model-free Telegram notice and keeps its
