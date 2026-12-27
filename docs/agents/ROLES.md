@@ -27,6 +27,7 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 | Issue and pull request bodies | [Records, questions and results](#records-questions-and-results) |
 | Names and presentation | [Names and presentation](#names-and-presentation) |
 | Release install and confirmation words | [Install a release on dev](../run/MAINTAIN.md#install-a-release-on-dev), [The confirmation words](../run/MAINTAIN.md#the-confirmation-words) |
+| OS merges and releases | [OS pull requests](#os-pull-requests), [OS evening release](../run/MAINTAIN.md#os-evening-release) |
 | Tasks, worktrees, health, previews and secrets | [Work status reports](../run/ADMIN.md#work-status-reports), [Tasks and worktrees](../run/PROJECTS.md#tasks-and-worktrees), [Project health](../run/PROJECTS.md#check-project-health), [Preview contract](../run/PREVIEWS.md#contract), [Ordinary secrets](../secure/SECRETS.md#ordinary-domains-discover-select-plan-apply), [Default changes](../secure/SECRETS.md#default-changes) |
 
 **Orders about how to work.** An order about how to work (model, speed, order of jobs) is followed by working that way, never by building something. New code for it needs j3w1's card first.
@@ -75,6 +76,12 @@ When j3w1 states a standing rule, the receiving seat files the issue or candidat
 in its [single home](MODEL-STRATEGY.md#rule-home-map), replacing any previous version, and replies with the file
 and line (or issue) where it lives. Memory may hold only a pointer line
 (`pending #N (name) → anchor; read it before sending X`), deleted once the change is installed.
+
+### OS pull requests
+
+Put one change in each OS pull request. The coordinator squash-merges it after the
+required checks pass and an independent reviewer approves it. A normal merge needs
+no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.md#os-evening-release).
 
 ## Owner defaults
 
@@ -613,7 +620,7 @@ tap on an ordinary [confirmation card](#concierge-intake-and-direct-routing) the
 j3w1's own SSH command).
 `dev.release.install` is also on the confirmation list and refused under standing duty and generic delivered handover
 requests, and follows its own ship card rule: the Director proposes a root-sealed `Ship it` / `Decline` card (`oq-…`)
-for the exact candidate SHA. After the lead merges the PR, the Director requests the one
+for the exact candidate SHA. After the PR merges, the Director requests the one
 post-merge dev install with the exact merged SHA and `"authority":{"request":"oq-…"}` through `ce-govr`.
 Distinguish that governed typed enforcement from the operating rule: plain agent questions and working sudo in
 a Director Orca tab grant no direct post-merge install under the Standing Orders, even though raw
@@ -830,7 +837,10 @@ finishes the job without being asked, in this order:
 
 ## Records, questions and results
 
-**Issue and pull request bodies.** Every issue and pull request body starts with `## ELI5`, in any repository an agent files to. Only the body has this heading, once; a comment starts with one plain sentence and no ELI5 heading. A typed Wait comment keeps its bold label first. Use this order for the body:
+**Issue and pull request bodies.** Every issue and pull request body starts with `## ELI5`, in any repository an agent files to. Only the body has this heading, once; a comment starts with one plain sentence and no ELI5 heading. A typed Wait comment keeps its bold label first.
+
+For OS pull requests, use the [short template](../../.github/pull_request_template.md) and the
+plain issue references described below. For other pull requests and for issues, use this order:
 1. `## ELI5`: 2 to 4 short sentences, no file names, code, error strings or jargon. Say what is wrong or what changes, and what j3w1 notices. Write issue numbers as `#N (Short name)`.
 2. `## Problem`: the technical facts and evidence.
 3. `## What changes` (issue) or `## What changed` (pull request), with `### Before` and `### After` when behavior changes.
