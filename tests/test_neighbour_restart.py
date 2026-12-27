@@ -186,3 +186,7 @@ class Restart(unittest.TestCase):
         transaction.assert_called_once()
         self.read.assert_not_called()
         self.assertEqual(self.requests, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
