@@ -17,11 +17,13 @@ import unittest
 from unittest.mock import patch
 
 import support
-from support import ROOT
+from support import ROOT, git
+import test_claude_link as links
 import ce_browser_instances as instances
 import ce_core as c
 import ce_install as inst
 import ce_policy as p
+import ce_protected_tree as pt
 
 
 class RecoveryBootstrapTests(unittest.TestCase):
@@ -1934,6 +1936,43 @@ class BrowserStagingTests(unittest.TestCase):
         import ce_browser_download_cap as cap
         self.assertIn(str(cap.MOUNT_UNIT_PATH), docs)
         self.assertIn(str(cap.UDEV_RULE_PATH), docs)
+
+
+class RulesLinkInstallTests(links.LinkFixture):
+    def test_unpack_and_install_with_and_without_link(self):
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/ce_demo.py': 'V = 1\n',
+                'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+                'kit/bin/omctl': '#!/usr/bin/env python3\nprint("ok")\n',
+                **{'docs/' + n: 'Policy\n' for n in inst._inventory.RUNTIME_POLICY_DOCUMENTS}}
+        for label, extra, symlink in (('link', {}, ('CLAUDE.md', 'AGENTS.md')), ('regular', {'CLAUDE.md': '@AGENTS.md\n'}, None)):
+            with self.subTest(label=label):
+                repo = self.make_repo({**base, **extra}, symlink=symlink)
+                os.chmod(repo / 'kit/bin/omctl', 0o755)
+                git(repo, 'add', 'kit/bin/omctl')
+                git(repo, 'commit', '-q', '--allow-empty', '-m', 'exec bit')
+                head = git(repo, 'rev-parse', 'HEAD').stdout.strip()
+                out = tmp / ('out-' + label)
+                chmods, real_chmod = [], os.chmod
+                with patch.object(pt.os, 'chmod', side_effect=lambda p, m, *a, **k: (chmods.append(pathlib.Path(p)), real_chmod(p, m, *a, **k))[1]):
+                    pt.materialize(repo, head, out, as_root=False)
+                self.assertEqual((out / 'CLAUDE.md').is_symlink(), symlink is not None)
+                if symlink is not None:
+                    self.assertEqual(os.readlink(out / 'CLAUDE.md'), 'AGENTS.md')
+                    self.assertNotIn(out / 'CLAUDE.md', chmods)
+                else:
+                    self.assertEqual((out / 'CLAUDE.md').read_bytes(), b'@AGENTS.md\n')
+                mode_before = stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode)
+                self.assertNotIn('CLAUDE.md', inst.source_files(out / 'kit'))
+                dest, bindir = tmp / ('inst-' + label), tmp / ('bin-' + label)
+                bindir.mkdir()
+                with (patch.object(inst, 'KIT', out / 'kit'), patch.object(inst, 'DEST', dest),
+                      patch.object(inst, 'ROLLBACK', tmp / ('rb-' + label)), patch.object(inst, 'BINDIR', bindir)):
+                    inst._sync_source('dev')
+                self.assertEqual((dest / 'lib/ce_demo.py').read_text(), 'V = 1\n')
+                self.assertFalse((dest / 'CLAUDE.md').exists() or (dest / 'CLAUDE.md').is_symlink())
+                self.assertEqual((out / 'AGENTS.md').read_bytes(), b'rules\n')
+                self.assertEqual(stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode), mode_before)
 
 
 class NotInstalledTests(unittest.TestCase):

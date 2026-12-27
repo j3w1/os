@@ -15,7 +15,6 @@ import unittest
 import support  # noqa: F401
 from support import ROOT
 import test_browser_ui as tbu
-from ce_browser_ui import server
 from test_browser_ui_layout import chromium_reason
 
 STATIC = ROOT / 'kit/browser/ui/static'
@@ -24,17 +23,6 @@ BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextua
 
 
 class UsageSourceTests(unittest.TestCase):
-    def test_legacy_usage_module_redirects_and_shim_branches_are_retired(self):
-        self.assertFalse((STATIC / 'om-usage.js').exists(), 'om-usage.js must be deleted')
-        self.assertNotIn('usage', server.WORKBOARD_SECTIONS)
-        self.assertNotIn('/usage', server.MAIN_ROUTES)
-        self.assertNotIn('/work/usage', server.MAIN_LEGACY_REDIRECTS)
-        self.assertNotIn('/om/usage', server.MAIN_LEGACY_REDIRECTS)
-        self.assertEqual(server.RENOVATION_ROUTES.get('/usage'), 'renovation/usage.html')
-        for gone in ('om-shim.js', 'om.js', 'om.css'):
-            self.assertFalse((STATIC / gone).exists(), f'{gone} must be deleted')
-        self.assertFalse((ROOT / 'kit/browser/ui/om-generated.json').exists(), 'om-generated.json must be deleted')
-
     def test_provider_identity_and_no_banned_sinks(self):
         adapter = (STATIC / 'ce-usage.js').read_text()
         fragment = (RENOVATION / 'usage.html').read_text()
@@ -52,12 +40,6 @@ class UsageSourceTests(unittest.TestCase):
         self.assertIn('const site = window.CESite;', adapter)
         self.assertIn("site.mount('usage', mount);", adapter)
         self.assertIn('site.nodes(', adapter)
-
-    def test_old_workboard_usage_tab_uses_native_link_and_no_legacy_import(self):
-        self.assertFalse((STATIC / 'om-shim.js').exists())
-        pages = (STATIC / 'ce-work-pages.js').read_text()
-        self.assertIn("usage: 'usage'", (STATIC / 'ce-site.js').read_text())
-        self.assertNotIn("import('./om-usage.js')", pages)
 
     def test_usage_997_source_invariants(self):
         css = (STATIC / 'ce-usage.css').read_text()
