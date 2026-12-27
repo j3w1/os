@@ -154,6 +154,25 @@ class CodexFolderTrustTests(unittest.TestCase):
         (self.task / '.git').write_bytes((self.lead / '.git').read_bytes())
         self.assertFalse(self.grants(self.coordinator()))
 
+    def test_origin_changed_during_github_lookup_does_not_grant_trust(self):
+        def new_origin(args, **kwargs):
+            self.assertEqual(args[-5:], ['repo', 'view', self.remote, '--json', 'nameWithOwner'])
+            support.git(self.root, 'remote', 'set-url', 'origin', 'https://github.com/other/os.git')
+            return 0, json.dumps({'nameWithOwner': self.remote})
+
+        self.github.side_effect = new_origin
+        self.assertFalse(self.grants(self.coordinator()))
+        self.github.assert_called_once()
+
+    def test_custom_active_codex_home_and_ambiguous_origin(self):
+        active = self.home / 'another-profile'
+        active.mkdir()
+        (active / 'config.toml').write_text(f"[projects.'{self.task}']\ntrust_level='untrusted'\n")
+        with patch.dict(os.environ, CODEX_HOME=str(active)):
+            self.assertFalse(self.grants(self.coordinator()))
+        support.git(self.root, 'config', '--add', 'remote.origin.url', 'https://github.com/other/os.git')
+        self.assertFalse(self.grants(self.coordinator()))
+
     def test_readback_accepts_old_argv_and_only_the_exact_new_grant(self):
         argv = self.coordinator()
         self.assertTrue(launch.allowed_argv(argv, worktree=self.task))

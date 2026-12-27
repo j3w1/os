@@ -894,6 +894,55 @@ def _accepted_pending_director_argvs(draft: dict) -> list[list[str]]:
             for seconds in STATUSLINE_INTERVALS for autocompact in (True, False)]
 
 
+def _codex_folder_args(folder):
+    # CLI dotted keys split on every dot. Keep the entire path in a TOML string value's table.
+    key = json.dumps(str(folder), ensure_ascii=False)
+    return ['--config', 'projects={' + key + '={trust_level="trusted"}}']
+
+
+def codex_folder_trust(project, worktree):
+    """Grant only this launch, after verifying provenance and both Codex homes."""
+    import tomllib
+    from ce_manage import read_regular_stable
+    from ce_project_create import owned_project_folder, root_of
+
+    if not owned_project_folder(project, worktree):
+        return []
+    folder = pathlib.Path(worktree)
+    homes = {c.HOME/'.local/state/codex', c.HOME/'.config/orca/codex-runtime-home/home'}
+    if active := os.environ.get('CODEX_HOME'):
+        homes.add(pathlib.Path(active))
+    try:
+        for home in homes:
+            _, raw = read_regular_stable(home/'config.toml', require_single_link=True)
+            if raw is None:
+                continue
+            projects = tomllib.loads(raw.decode()).get('projects', {})
+            if not isinstance(projects, dict):
+                return []
+            for key in (str(folder), str(root_of(project))):
+                entry = projects.get(key, {})
+                if not isinstance(entry, dict) or entry.get('trust_level', 'trusted') != 'trusted':
+                    return []
+    except (OSError, ValueError, RecursionError):
+        return []
+    return _codex_folder_args(folder)
+
+
+def _launch_provider_argv(row):
+    argv = provider_argv(row)
+    if row['role'] == 'lead' and row['requested_route']['agent'] == 'codex':
+        argv += codex_folder_trust(row['project'], row['worktree'])
+    return argv
+
+
+def without_codex_folder_args(argv, worktree):
+    """Match the optional suffix against the observed cwd, without redoing a network lookup."""
+    if worktree and argv[-2:] == _codex_folder_args(worktree):
+        return argv[:-2]
+    return argv
+
+
 def provider_argv(row: dict, body: str = '') -> list[str]:
     """Build exact provider CLI argv with HQ-2 MCP/deny flags & FF-2 Director card hooks."""
     projection = provider_launch_projection(row)
@@ -2232,8 +2281,10 @@ def _reopened_provider(pane, *, role, allow_missing_scope=False, allow_unfenced=
         raise _rebind_hold('process_unverified', 'The native provider process evidence is unavailable or changed.') from None
 
 
-def _rebind_invocation(role, agent, argv):
+def _rebind_invocation(role, agent, argv, *, worktree=None):
     """Consume only known option forms for fenced standing-role launches."""
+    if role == 'lead' and agent == 'codex':
+        argv = without_codex_folder_args(argv, worktree)
     variants = _accepted_role_mcp_flags(role, agent)
     if agent == 'claude':
         boolean_flags = {'--strict-mcp-config', '--dangerously-skip-permissions'}
@@ -2441,7 +2492,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                     if '=' in val:
                         cfg_keys.add(val.partition('=')[0])
             if not cfg_keys <= {'model', 'model_reasoning_effort', 'tui.status_line'}:
-                observed_inv, _ = _rebind_invocation(record['role'], agent, argv)
+                observed_inv, _ = _rebind_invocation(record['role'], agent, argv, worktree=pane['worktreePath'])
         if observed_inv is not None and observed_inv != session:
             raise _rebind_hold('session_mismatch', 'The live provider session differs from the retained role session.')
 
@@ -2509,7 +2560,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                                'The live pane does not positively prove the retained role session.')
         return identity['session']
 
-    observed, options = _rebind_invocation(record['role'], agent, argv)
+    observed, options = _rebind_invocation(record['role'], agent, argv, worktree=pane['worktreePath'])
     sample = None
     if agent == 'claude':
         sample = _rebind_claude_status(record, options.get('--settings'), process)
@@ -2969,7 +3020,9 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
                           and route['agent'] == 'claude' and isinstance(record.get('status_nonce'), str)
                           and NONCE_RE.fullmatch(record['status_nonce']))):
             expected = _role_launch_record('bring-back', record, place, route, session, record['status_nonce'])
-            fenced_relaunch = arguments[1:] == provider_argv(expected)[1:]
+            observed_args = (without_codex_folder_args(arguments, place['worktree'])
+                             if role == 'lead' and route['agent'] == 'codex' else arguments)
+            fenced_relaunch = observed_args[1:] == provider_argv(expected)[1:]
             if not fenced_relaunch and route['agent'] == 'claude':
                 fenced_relaunch = arguments[1:] == _claude_provider_args(
                     expected, provider_launch_projection(expected), status_interval=LEGACY_STATUSLINE_REFRESH_SECONDS)
@@ -4821,7 +4874,8 @@ def standing_role_process(record, *, tty=None, proc=pathlib.Path('/proc'), deadl
                     prefix = expected_args[:-len(flags)] if flags else expected_args
                     accepted_args = [[*prefix, *variant] for variant in _accepted_role_mcp_flags(record['role'], 'codex')]
                     codex_nonce = [word for word in entry['environ'] if word.startswith(ROLE_LAUNCH_NONCE + '=')]
-                    if (argv[1:] not in accepted_args
+                    observed_args = without_codex_folder_args(argv, record['worktree']) if record['role'] == 'lead' else argv
+                    if (observed_args[1:] not in accepted_args
                             or (expected_args[:2] != ['resume', record['provider_session']] and process != previous
                                 and (not record.get('status_nonce')
                                      or codex_nonce != [ROLE_LAUNCH_NONCE + '=' + record['status_nonce']]))):
@@ -5911,7 +5965,7 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
             env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
             for name in (*projection['remove_env'], 'CE_DEV_OWNER_SESSION'):
                 env.pop(name, None)
-            argv = provider_argv(draft)
+            argv = _launch_provider_argv(draft)
             if route['agent'] == 'codex':
                 from ce_coordinator_launch import Refused, codex_runtime_paths
 
@@ -7857,7 +7911,7 @@ def _role_launch_command(draft, *, environment=None, remove_env=()):
         env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
     env_prefix = ['/usr/bin/env', *(arg for key in (*projection['remove_env'], *remove_env) for arg in ('-u', key)),
                   *(key + '=' + value for key, value in env.items())]
-    return shlex.join([*env_prefix, *provider_argv(draft)])
+    return shlex.join([*env_prefix, *_launch_provider_argv(draft)])
 
 
 def _role_launch_record(action, existing, place, route, session_id, nonce):
@@ -8718,7 +8772,7 @@ def _standing_launch_drifted(record, pane, argv, *, proc):
     if role == 'director' and director_catalog_gaps(record, argv):
         return True
     try:
-        _rebind_invocation(role, route['agent'], argv)
+        _rebind_invocation(role, route['agent'], argv, worktree=pane['worktreePath'])
         _reopened_provider(pane, role=role, proc=proc)
     except RoleProblem as problem:
         if problem.code == 'rebind_launch_unverified':

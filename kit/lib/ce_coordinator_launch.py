@@ -429,13 +429,16 @@ def _identity(value):
             and _valid_start_ticks(value['start_ticks']))
 
 
-def allowed_argv(argv):
+def allowed_argv(argv, *, worktree=None):
     """Validate coordinator provider argv shapes (Codex, isolated Antigravity, & Claude with MCP-deny flags)."""
     import shlex
     if (not isinstance(argv, list) or not 2 < len(argv) <= 32 or any(not isinstance(a, str) or not a or '\0' in a
             or len(a) > 16384 for a in argv) or not os.path.isabs(argv[0])):
         return False
     agent = pathlib.Path(argv[0]).name
+    if agent == 'codex':
+        from ce_roles_thin import without_codex_folder_args
+        argv = without_codex_folder_args(argv, worktree)
     flag_count = len(CODEX_NO_MCP_FLAGS)
     if agent == 'codex' and argv[1:2] == ['resume']:
         if len(argv) not in (9, 9 + flag_count) or not UUID.fullmatch(argv[2]):
@@ -16365,6 +16368,9 @@ def start(args):
             )
             if handoff is None:
                 raise Refused(fail_code)
+            if agent == 'codex':
+                from ce_roles_thin import codex_folder_trust
+                argv += codex_folder_trust(coord_project, worktree)
             if handoff.get('resume_session'):
                 session = handoff['resume_session']
                 if agent == 'claude':

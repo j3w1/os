@@ -428,7 +428,17 @@ Trusted-owner access does not make it an approved checkout root. `omctl host che
 | `WARN` | A repository without its own base would fall back to the default outside the approved layout |
 | `FAIL` | Content already sits outside the approved worktree layout |
 
-### Antigravity workspace trust and blocked coordinator starts
+### Workspace trust and blocked coordinator starts
+
+For a Codex coordinator or lead, OS can pass a `projects` setting on the command line
+for just the launch folder. This leaves the owner's and Orca's Codex files unchanged.
+The existing rules for choosing a lead's provider still apply.
+
+OS checks that the canonical checkout is registered, its Git origin matches the owner's
+repository and GitHub still reports that owner and name. For a task folder, both Git
+links must connect it to that checkout. OS leaves the trust decision to Codex if a check
+fails, the settings are unreadable or the checkout or task has an explicit refusal in
+either Codex home. Analysts and workers receive no Codex trust setting from this launcher.
 
 Antigravity gets session settings for one verified folder only. A coordinator gets its task
 worktree and an Analyst gets the Analysts folder. OS refuses Antigravity for leads because
