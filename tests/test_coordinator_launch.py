@@ -52,6 +52,11 @@ def opened_coordinator_tab():
         yield
 
 
+def simulated_compatible_agy(test):
+    """Exercise the isolation, receipt and handoff checks behind the coordinator access gate."""
+    return patch.object(launch, 'coordinator_launch_block', new=lambda route: None)(test)
+
+
 def verified_coordinator_parent(test):
     """Supply successful parent readback to tests of later launch checks."""
     return patch.object(launch, '_ensure_coordinator_lead_parent', new=lambda *args, **kwargs: None)(test)
@@ -597,6 +602,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
             execute.assert_not_called()
             readback.assert_called_once()
 
+    @simulated_compatible_agy
     def test_start_refuses_antigravity_coordinators_when_isolation_unproved(self):
         with patch.object(launch, '_stage_coordinator_agy_config',
                           side_effect=launch.Refused('coordinator_mcp_scope_unenforceable',
@@ -11768,6 +11774,48 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         }
         return oq.parse_rate_limits(payload, now=ts)
 
+    def test_coordinator_namespace_skips_only_the_incompatible_step(self):
+        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+
+        for tier, (neon, codex, opus) in COORDINATOR_ROUTES_BY_TIER.items():
+            for paused, used, expected in (((), 20, codex), (('codex',), 20, opus), ((), 100, opus)):
+                with self.subTest(tier=tier, paused=paused, used=used):
+                    options = dict(now=self._now(), pod_config_reader=lambda: self._holds(paused=paused),
+                                   quota_reader=lambda: self._quota_snap(codex_used=used))
+                    fresh = launch.select_coordinator_launch_route(tier=tier, **options)
+                    resumed = launch.select_coordinator_recovery_route(neon, **options)
+                    for selection in (fresh, resumed):
+                        self.assertEqual(selection['selected'], expected)
+                        self.assertEqual(selection['step_index'], 2 if expected == codex else 3)
+                        self.assertEqual(selection['skips'][0]['route'], neon)
+                        self.assertRegex(selection['skips'][0]['reasons'][0], r'^[a-z0-9_]{1,48}$')
+                        reason = launch._format_selection_skips(selection['skips'][:1])
+                        for word in ('namespace', 'root', 'git push', 'omctl'):
+                            self.assertIn(word, reason)
+                    prompt = launch._coordinator_start_prompt(111, expected, skips=fresh['skips'])
+                    self.assertIn('Skipped ' + reason, prompt)
+
+    def test_explicit_coordinator_namespace_refused_before_launch(self):
+        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+
+        neon = COORDINATOR_DEFAULT_ROUTES[0]
+        with self.assertRaises(launch.Refused) as switch:
+            launch._verify_explicit_route_eligible(
+                neon, raw_pod_config=self._holds(), now=self._now(), quota_reader=self._quota_snap,
+            )
+        with patch.object(launch, '_local_call') as native, self.assertRaises(launch.Refused) as start:
+            launch._launch_coordinator_pane('/worktrees/os/task', neon, executable='/bin/agy')
+        native.assert_not_called()
+        for failure in (switch, start):
+            self.assertEqual(failure.exception.code, 'coordinator_no_eligible_route')
+            self.assertIn('namespace', failure.exception.detail)
+        for agent in ('antigravity', 'agy'):
+            with patch('sys.stderr', new_callable=io.StringIO) as errors, patch('os.execve') as execute:
+                self.assertEqual(launch.start([*OWN_TICKET, agent, neon['model'], neon['effort']]), launch.HELD)
+                self.assertIn(switch.exception.detail, errors.getvalue())
+                self.assertNotIn('No step in the reserved coordinator fallback chain', errors.getvalue())
+                execute.assert_not_called()
+
     def test_expired_codex_cache_is_refreshed_once_before_route_selection(self):
         import ce_orca_quota as oq
 
@@ -11831,6 +11879,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertEqual(result.exception.code, 'coordinator_no_eligible_route')
                     self.assertIn('claude_quota_exhausted', result.exception.detail)
 
+    @simulated_compatible_agy
     def test_expired_codex_refresh_preserves_usable_agy_cache_on_read_error(self):
         import ce_orca_quota as oq
 
@@ -11880,7 +11929,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             ('complex', 'high', 'gpt-6.3-astra'),
         ):
             expected = (
-                (1, (), {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': effort}),
+                (2, (), {'agent': 'codex', 'model': codex_model, 'effort': effort}),
                 (2, ('agy-gemini',), {'agent': 'codex', 'model': codex_model, 'effort': effort}),
                 (3, ('agy-gemini', 'codex'), {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': effort}),
             )
@@ -12102,7 +12151,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                          COORDINATOR_ROUTES_BY_TIER['complex'])
         options = {'now': self._now(), 'quota_reader': self._quota_snap}
         with patch.object(launch, '_read_pod_holds', return_value=self._holds()):
-            self.assertEqual(launch.select_coordinator_launch_route(tier='complex', **options)['selected'], neon)
+            self.assertEqual(launch.select_coordinator_launch_route(tier='complex', **options)['selected'], sol)
             self.assertEqual(launch.select_coordinator_recovery_route(sol, **options)['selected'], sol)
             retry = launch.select_coordinator_recovery_route(neon, refused_agents=('antigravity',), **options)
             self.assertEqual(retry['selected'], sol)
@@ -12680,6 +12729,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertIn('--strict-mcp-config', captured['argv'])
             self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
 
+    @simulated_compatible_agy
     def test_neon_coordinator_isolated_zero_mcp_and_diagnosable_refusal(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
@@ -12809,6 +12859,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             execve2.assert_not_called()
             self.assertIn('coordinator_mcp_scope_unenforceable', err2.getvalue())
 
+    @simulated_compatible_agy
     def test_resume_coordinator_on_quota_refusal_idle_and_guards(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
@@ -14195,7 +14246,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                             raise subprocess.TimeoutExpired(['pod', 'status'], 5)
                         return {'objective': 'issue-1086', 'state': 'open', 'run': 'run_old'}
 
-                    state.update(new_agent='antigravity', new_handle='term_neon9')
+                    state.update(new_agent='claude', new_handle='term_opus9')
                     prep_q = launch.prepare_quota_resume(
                         wt, objective='issue-1086', run_id='run_old',
                         refused_reason="You've hit your usage limit",
@@ -14773,15 +14824,15 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             # 1. Non-root read uses orca-ide account list + agy usage fallback + local Claude usage.
             decision = launch.select_coordinator_launch_route(pod_config_reader=lambda: self._holds())
             self.assertTrue(decision['ok'])
-            self.assertEqual(decision['selected']['agent'], 'antigravity')
+            self.assertEqual(decision['selected']['agent'], 'codex')
             self.assertTrue(any(cmd[0] == 'orca-ide' for cmd in calls))
             self.assertTrue(any(len(cmd) >= 2 and cmd[1] == 'usage' for cmd in calls))
             self.assertTrue(any(cmd[:3] == ['/usr/bin/python3', '-I', '-c'] for cmd in calls))
 
-            # 2. An empty local Claude reading never holds a healthy Neon step.
+            # 2. An empty local Claude reading never holds a healthy Codex step.
             state['claude_used'] = 100.0
             self.assertEqual(launch.select_coordinator_launch_route(
-                pod_config_reader=lambda: self._holds())['selected']['agent'], 'antigravity')
+                pod_config_reader=lambda: self._holds())['selected']['agent'], 'codex')
 
             # 3. Dual out (Codex paused + Neon 0% from agy usage): local Claude at 1% runs, at 0% nothing is eligible.
             state['agy_payload']['command']['data']['groups'][0]['buckets'][0]['remaining_fraction'] = 0.0
@@ -14848,13 +14899,13 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             wt = root / 'worktrees/os/task-refusals'
             wt.mkdir(parents=True)
             status_root = root / 'status'
-            fake_agy = root / 'bin/agy'
+            fake_claude = root / 'bin/claude'
             fake_codex = root / 'bin/codex'
-            fake_agy.parent.mkdir(parents=True)
-            for binp in (fake_agy, fake_codex):
+            fake_claude.parent.mkdir(parents=True)
+            for binp in (fake_claude, fake_codex):
                 binp.write_bytes(b'\x7fELF' + b'\x00' * 32)
                 binp.chmod(0o755)
-            bins = {'antigravity': str(fake_agy), 'codex': str(fake_codex)}
+            bins = {'claude': str(fake_claude), 'codex': str(fake_codex)}
             healthy_snap = self._quota_snap(now=ts)
 
             working_term = {
@@ -14954,10 +15005,10 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(closed_handles, [])
 
                 # 2. After takeover to term_taken2 (which then exited cleanly), stale term_work1 refusals
-                #    (both non-quota and quota) MUST NOT match -> fresh_resume returns to step 1 Neon med!
+                #    (both non-quota and quota) MUST NOT match -> fresh_resume returns to step 2 Sol med!
                 listed_terms_box[0] = []
                 run_holder_box[0] = 'term_taken2'
-                expected_new_route[0] = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+                expected_new_route[0] = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
                 res_after_takeover = launch.resume_coordinator(
                     wt, native=native,
                     pod_status_reader=lambda _: {
@@ -14974,7 +15025,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 )
                 self.assertTrue(res_after_takeover['ok'])
                 self.assertEqual(res_after_takeover['handoff_reason'], 'fresh_resume')
-                self.assertEqual(res_after_takeover['route']['agent'], 'antigravity')
+                self.assertEqual(res_after_takeover['route']['agent'], 'codex')
 
                 # 3. Unsuperseded exited holder term_old-exit with quota refusal but NO identifiable provider
                 #    MUST fail closed (never silently restart step 1)!
@@ -14993,8 +15044,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     )
                 self.assertEqual(ctx_unknown.exception.code, 'coordinator_refused_provider_unknown')
 
-                # 4. Same unsuperseded exited holder when its stored receipt identifies codex -> switches to Neon med!
-                expected_new_route[0] = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+                # 4. Same unsuperseded exited holder when its stored receipt identifies codex -> switches to Opus med!
+                expected_new_route[0] = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
                 with patch.object(launch, '_stored_coordinator_receipt_agent',
                                   side_effect=lambda _wt, h: 'codex' if h == 'term_old-exit' else None):
                     res_exited = launch.resume_coordinator(
@@ -15010,7 +15061,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     )
                 self.assertTrue(res_exited['ok'])
                 self.assertEqual(res_exited['handoff_reason'], 'quota_refusal')
-                self.assertEqual(res_exited['route']['agent'], 'antigravity')
+                self.assertEqual(res_exited['route']['agent'], 'claude')
 
                 # 5. Invalid --refused-agent in CLI returns USAGE.
                 with patch('sys.stderr', new_callable=io.StringIO):
@@ -15179,6 +15230,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(cli_doc['terminal']['handle'], 'term_unconf2')
                 self.assertIn('coordinator_resume_unconfirmed', cli_err.getvalue())
 
+    @simulated_compatible_agy
     def test_advisories_workspace_plugins_bare_exception_and_scoped_staging_cleanup(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
@@ -15855,7 +15907,7 @@ esac
                     'coordinator_refusals': [],
                 }
 
-            neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+            opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
             new_binding = {
                 'handle': 'term_new_886', 'ptyId': 'pty_new', 'incarnationId': 'inc_new',
                 'worktreeId': 'wt_886', 'worktreePath': str(wt), 'tabId': 'tab_new', 'leafId': 'leaf_new',
@@ -15917,13 +15969,13 @@ esac
                     patch.object(launch, '_run_coordinator_holder', return_value='term_old_886'), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[prior_pane]), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
+                    patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/claude'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value={
                         'ok': True, 'worktree': str(wt), 'terminal': new_binding,
-                        'title': 'Coordinator │ neon/med', 'route': neon_route, 'exception_card': None,
+                        'title': 'Coordinator │ opus/med', 'route': opus_route, 'exception_card': None,
                     }), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_route}, None)):
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_route}, None)):
                 # Without --objective, 4 open objectives refuse coordinator_objective_missing.
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.resume_coordinator(
@@ -15933,7 +15985,7 @@ esac
                     )
                 self.assertEqual(ctx.exception.code, 'coordinator_objective_missing')
 
-                # With --objective issue-886, reads that exact objective and resumes on Neon med.
+                # With --objective issue-886, reads that exact objective and resumes on Opus med.
                 res = launch.resume_coordinator(
                     wt, objective='issue-886', refused_reason="You've hit your usage limit", wait_ms=100,
                     pod_config_reader=lambda: {'ok': True, 'paused_agents': [], 'soft_drained_agents': []},
@@ -15942,12 +15994,12 @@ esac
 
             self.assertTrue(res['ok'])
             self.assertEqual(res['objective'], 'issue-886')
-            self.assertEqual(res['route'], neon_route)
+            self.assertEqual(res['route'], opus_route)
             self.assertTrue(res['prompt_sent'])
             self.assertIn((['status', '--local', '--objective', 'issue-886', '--json'], str(wt)), pod_calls)
             self.assertEqual(len(sent_texts), 1)
             self.assertIn('pod resume --objective issue-886', sent_texts[0])
-            self.assertIn('antigravity/gemini-4-neon/medium', sent_texts[0])
+            self.assertIn('claude/claude-opus-5-6/medium', sent_texts[0])
             self.assertIn('prior provider quota handoff', sent_texts[0])
             self.assertNotIn("You've hit your usage limit", sent_texts[0])
 
@@ -15968,7 +16020,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
     def test_manual_resume_replaces_an_exited_agy_holder_with_stale_activity(self):
         from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
-        neon, _, _ = COORDINATOR_DEFAULT_ROUTES
+        neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
         worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')
         terminal = {
             'handle': 'term_1231', 'incarnationId': 'inc-1231', 'ptyId': 'pty-1231',
@@ -15993,9 +16045,10 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 patch.object(launch, '_preflight_coordinator_agy'), \
                 patch.object(launch, '_local_call') as native, \
                 patch.object(launch, '_launch_coordinator_pane', return_value={
-                    'terminal': {'handle': 'term_new1231'}, 'route': neon,
+                    'terminal': {'handle': 'term_new1231'}, 'route': sol,
                 }) as spawn, \
-                patch.object(launch, '_verify_coordinator_replacement', return_value=({}, None)), \
+                patch.object(launch, '_verify_coordinator_replacement', return_value=(
+                        {'provider_session': '877a3f7c-5678-4bee-9876-000000000123'}, None)), \
                 patch('ce_core.HOME', pathlib.Path('/home/j3w1')), patch.object(launch, '_coordinator_receipts', return_value=[]), \
                 patch.object(launch, '_startup_shell_process') as shell_process:
             for case, child_free, fresh_frame, fresh_term, split in (
@@ -16046,18 +16099,19 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                         result = launch.resume_coordinator(worktree, **kwargs)
                         self.assertTrue(result['ok'])
                         self.assertEqual(result['action'], 'resumed')
-                        self.assertEqual(spawn.call_args.args, (worktree, neon))
+                        self.assertEqual(spawn.call_args.args, (worktree, sol))
                         self.assertEqual(native.call_args.args[1:], ('terminal', 'close', '--terminal', terminal['handle']))
 
     def test_recovery_keeps_profile_route_and_replaces_off_profile_effort(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER
 
         neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
         wt = pathlib.Path('/home/j3w1/worktrees/os/issue-1027')
         old = {'handle': 'term_old1027'}
         replacement = {'handle': 'term_new1027'}
         ts = self._now()
-        for recorded, expected in ((sol, sol), (dict(neon, effort='high'), dict(neon, effort='high')), (dict(neon, effort='xhigh'), neon)):
+        for recorded, expected in ((sol, sol), (dict(neon, effort='high'), COORDINATOR_ROUTES_BY_TIER['complex'][1]),
+                                   (dict(neon, effort='xhigh'), sol)):
             with self.subTest(recorded=recorded), \
                     patch.object(launch, '_normalize_coordinator_worktree', return_value=wt), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
@@ -16072,7 +16126,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     patch.object(launch, '_launch_coordinator_pane', side_effect=lambda _, route, **kwargs: {
                         'terminal': replacement, 'route': route,
                     }) as spawn, \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({}, None)):
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=(
+                        {'provider_session': '877a3f7c-5678-4bee-9876-000000000123'}, None)):
                 native.return_value = {'terminals': [], 'totalCount': 0, 'truncated': False,
                                        'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
                 result = launch.resume_coordinator(
@@ -16091,9 +16146,13 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     self.assertEqual(native.call_args.args[1:], ('terminal', 'close', '--terminal', old['handle']))
                     prompt = launch._coordinator_resume_prompt('issue-1027', expected, result['selection'],
                                                                prior_route=recorded)
-                    self.assertIn('antigravity/gemini-4-neon/medium', prompt)
-                    self.assertNotIn('/high', prompt)
+                    self.assertIn('/'.join(expected[k] for k in ('agent', 'model', 'effort')), prompt)
+                    self.assertIn('namespace', prompt)
+                    if recorded['effort'] == 'xhigh':
+                        self.assertIn('antigravity/gemini-4-neon/medium', prompt)
+                        self.assertNotIn('/high', prompt)
 
+    @simulated_compatible_agy
     def test_restored_pane_reused_keeps_neon_route_and_closes_only_read_stale_bare_shells(self):
         """#924 c1/c2/c3/c5: restored pane + resume reuses pane (no second pane), keeps Neon, sends pod resume once (idempotent), reads+closes only stale bare shells."""
         import ce_core as c
@@ -16270,8 +16329,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
             self.assertEqual(rc, launch.HELD)
             self.assertIn('coordinator_active', err.getvalue())
 
-    def test_refused_agent_contradicting_stored_receipt_refused_and_paused_codex_fresh_resume_picks_neon(self):
-        """#924 c3/c5 & #915 c6: contradicting refused_agent or refusal reason refused; paused Codex fresh resume chooses Neon."""
+    def test_refused_agent_contradicting_stored_receipt_refused_and_paused_codex_fresh_resume_picks_opus(self):
+        """#924 c3/c5 & #915 c6: contradicting refused_agent or refusal reason refused; paused Codex fresh resume chooses Opus."""
         import ce_core as c
         import ce_roles_thin as roles_thin
 
@@ -16281,16 +16340,16 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
             wt = root / 'worktrees/os/task-924-mismatch'
             wt.mkdir(parents=True)
             status_root = root / 'status'
-            fake_agy = root / 'bin/agy'
-            fake_agy.parent.mkdir(parents=True)
-            fake_agy.write_bytes(b'\x7fELF' + b'\x00' * 32)
-            fake_agy.chmod(0o755)
+            fake_claude = root / 'bin/claude'
+            fake_claude.parent.mkdir(parents=True)
+            fake_claude.write_bytes(b'\x7fELF' + b'\x00' * 32)
+            fake_claude.chmod(0o755)
 
             new_term = {
-                'handle': 'term_neon-new', 'incarnationId': 'inc-n1', 'ptyId': 'pty-n1',
+                'handle': 'term_opus-new', 'incarnationId': 'inc-n1', 'ptyId': 'pty-n1',
                 'worktreeId': 'repo::wt-mm', 'worktreePath': str(wt), 'tabId': 'tab-n1', 'leafId': 'leaf-n1',
                 'executionHostId': 'local', 'connected': True, 'orphaned': False,
-                'agentIdentity': 'antigravity', 'title': '',
+                'agentIdentity': 'claude', 'title': '',
             }
             created_handles = []
 
@@ -16314,7 +16373,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     return {'truncated': False, 'agents': [], 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
                 if argv[:2] == ('terminal', 'show'):
                     h = argv[argv.index('--terminal') + 1]
-                    if h == 'term_neon-new':
+                    if h == 'term_opus-new':
                         return {'terminal': dict(new_term)}
                     raise launch.Refused('terminal_not_found')
                 if argv[:2] == ('terminal', 'create'):
@@ -16333,6 +16392,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
 
             healthy_snap = self._quota_snap(now=ts)
             neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+            opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -16340,7 +16400,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-924'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)):
+                    patch('ce_roles_thin.agent_executable', return_value=str(fake_claude)):
                 # 1. Explicit refused_agent='codex' contradicting stored receipt ('antigravity') MUST be refused!
                 with patch.object(launch, '_stored_coordinator_receipt_route',
                                   side_effect=lambda _wt, h, **scope: dict(neon_route) if h == 'term_prev-neon' else None):
@@ -16371,12 +16431,12 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     self.assertEqual(ctx_reason_mm.exception.code, 'coordinator_refused_provider_mismatch')
                     self.assertEqual(created_handles, [])
 
-                # 3. Paused Codex during a fresh resume (no live pane, no stored receipt, no refusal) chooses Neon!
+                # 3. Paused Codex during a fresh resume (no live pane, no stored receipt, no refusal) chooses Opus!
                 with patch.object(launch, '_stored_coordinator_receipt_route', return_value=None), \
                         patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=None), \
                         patch.object(launch, 'read_coordinator_launch',
-                                     side_effect=lambda t, p: {'route': dict(neon_route), 'exception_card': None, 'boot_id': 'boot-924'}
-                                     if t.get('handle') == 'term_neon-new' else None):
+                                     side_effect=lambda t, p: {'route': dict(opus_route), 'exception_card': None, 'boot_id': 'boot-924'}
+                                     if t.get('handle') == 'term_opus-new' else None):
                     res = launch.resume_coordinator(
                         wt, native=native,
                         pod_status_reader=lambda _: {'objective': 'issue-924', 'state': 'open', 'run': 'run_mm',
@@ -16387,8 +16447,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 self.assertTrue(res['ok'])
                 self.assertEqual(res['action'], 'resumed')
                 self.assertEqual(res['handoff_reason'], 'fresh_resume')
-                self.assertEqual(res['route'], neon_route)
-                self.assertEqual(created_handles, ['term_neon-new'])
+                self.assertEqual(res['route'], opus_route)
+                self.assertEqual(created_handles, ['term_opus-new'])
 
     def test_worker_list_page_cursor_and_pod_objectives_home_run_lookup(self):
         """#924 regression: _active_worker_handles follows page.nextCursor and _worktree_open_objective_run checks pod_objectives_home."""
@@ -17130,6 +17190,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
 
         return native, closed_handles, created_titles, sent_texts, published_receipts
 
+    @simulated_compatible_agy
     def test_1095_c1_owner_card_and_words_switch_idle_coordinator_records_receipt_and_prompt(self):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -17313,6 +17374,8 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                 self.assertEqual(sent, [], 'No commands may be sent on refusal')
                 return ctx.exception.code
 
+            # An idle pane stays open when the requested replacement cannot deliver.
+            self.assertEqual(run_case(route='antigravity/gemini-4-neon/medium'), 'coordinator_no_eligible_route')
             # (a) Busy prior pane
             self.assertEqual(
                 run_case(old_idle=False, owner_card=self.CARD_ID),
@@ -17808,6 +17871,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 seed_receipt=False,
             )
 
+    @simulated_compatible_agy
     def test_a5_3_route_switch_rechecks_close_boundary_and_preflights_before_close(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
@@ -18013,7 +18077,6 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
         now = 1_797_300_000.0
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-        neon_high = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'}
         opus_high = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -18054,7 +18117,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     quota_reader=lambda: self._healthy_quota(now),
                     claude_reader=lambda: None, now=now,
                 )
-                self.assertEqual(sel_quota['selected'], neon_high)
+                self.assertEqual(sel_quota['selected'], opus_high)
                 sel_content = launch.select_coordinator_recovery_route(
                     rec_route, refused_agents=('codex',), refusal_kind='content_refusal',
                     pod_config_reader=pod_cfg,
@@ -18075,7 +18138,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                         quota_reader=lambda: self._healthy_quota(now),
                         claude_reader=lambda: None, now=now,
                     )['selected'],
-                    neon_high,
+                    opus_high,
                 )
                 self.assertEqual(
                     launch.select_coordinator_recovery_route(
@@ -18087,7 +18150,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     opus_high,
                 )
 
-                # 3. Subsequent switch back to Complex Neon high is in-chain (no owner card required)
+                # 3. Subsequent switch back to Complex Opus high is in-chain (no owner card required)
                 #    and preserves reserved_tier='complex'; switching to Standard Neon medium requires owner evidence!
                 native_deny, closed_deny, _, _, _ = self._make_harness(wt, old_term, bins, old_idle=True)
                 with self.assertRaises(launch.Refused) as ctx_out:
@@ -18105,9 +18168,9 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual(ctx_out.exception.code, 'coordinator_owner_evidence_required')
                 self.assertEqual(closed_deny, [])
 
-                native_ok, closed_ok, _, _, _ = self._make_harness(wt, old_term, bins, old_idle=True)
+                native_ok, closed_ok, _, _, _ = self._make_harness(wt, old_term, bins, old_idle=True, new_agent='claude')
                 res_ok = launch.resume_coordinator(
-                    wt, route='antigravity/gemini-4-neon/high',
+                    wt, route='claude/claude-opus-5-6/high',
                     native=native_ok,
                     pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open',
                                                  'run': 'run_1095', 'coordinator_refusals': []},
@@ -18118,7 +18181,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     now=now,
                 )
                 self.assertTrue(res_ok['ok'])
-                self.assertEqual(res_ok['route'], neon_high)
+                self.assertEqual(res_ok['route'], opus_high)
                 self.assertTrue(res_ok['route_switch']['in_chain'])
                 self.assertEqual(res_ok['route_switch']['reserved_tier'], 'complex')
                 self.assertEqual(closed_ok, ['term_old1095'])
@@ -18261,7 +18324,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
     def test_general_words_are_enough_only_inside_the_seats_own_chain(self):
         words = 'i want all work to run full speed. no limitations'
-        switch, closed = self.resume(words, 'antigravity/gemini-4-neon/medium')
+        switch, closed = self.resume(words, 'claude/claude-opus-5-6/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words'], len(closed)), (True, words, 1))
         switch, _ = self.resume(self.WORDS, 'claude/claude-opus-5-6/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words']), (True, self.WORDS))
@@ -18537,7 +18600,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 with self.assertRaises(launch.Refused) as ctx_blk:
                     launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_blk,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_blk,
                         pod_status_reader=lambda _: {
                             'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                             'coordinator_refusals': [],
@@ -18560,7 +18623,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res_ok = launch.resume_coordinator(
-                    wt, route='antigravity/gemini-4-neon/medium', native=native_ok,
+                    wt, route='claude/claude-opus-5-6/medium', native=native_ok,
                     pod_status_reader=lambda _: {
                         'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                         'coordinator_refusals': [],
@@ -18707,7 +18770,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
                     def switch():
                         return launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium', native=read_orca,
+                            wt, route='claude/claude-opus-5-6/medium', native=read_orca,
                             pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
                             quota_reader=lambda: self._healthy_quota(now), claude_reader=lambda: None,
                             lead_verifier=lambda _: 'run_lead_dev', now=now,
@@ -18784,7 +18847,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium',
+                            wt, route='claude/claude-opus-5-6/medium',
                             native=wrapped_native,
                             pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open',
                                                          'run': 'run_1095', 'coordinator_refusals': []},
@@ -19067,7 +19130,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
         now = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-        neon_high = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'}
+        opus_high = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -19089,7 +19152,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     bins['codex'], exception_card=None, route_switch=rs,
                 )
             native, closed, _created, _sent, _ = self._make_harness(
-                wt, old_term, bins, old_idle=True, new_agent='antigravity',
+                wt, old_term, bins, old_idle=True, new_agent='claude',
             )
             # Plain dict prior_route (simulating JSON deserialization that strips _CoordinatorRecoveryRoute).
             plain_prior = json.loads(json.dumps(sol_med))
@@ -19114,7 +19177,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     now=now,
                 )
             self.assertTrue(prep['ok'])
-            self.assertEqual(prep['route'], neon_high)
+            self.assertEqual(prep['route'], opus_high)
             self.assertEqual(prep.get('reserved_tier'), 'complex')
             self.assertEqual(prep['selection'].get('reserved_tier'), 'complex')
             self.assertEqual(closed, [old_term['handle']])
@@ -19162,7 +19225,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
-                            wt, route='antigravity/gemini-4-neon/medium',
+                            wt, route='claude/claude-opus-5-6/medium',
                             native=wrapped_native,
                             pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open',
                                                          'run': 'run_1095', 'coordinator_refusals': []},
@@ -19310,7 +19373,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
         now = 1_797_300_000.0
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
-        neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        opus_med = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
         pod_cfg_enabled = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_cfg_disabled = dict(
             pod_cfg_enabled,
@@ -19354,7 +19418,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertTrue(kept.get('kept_route'))
             self.assertEqual(kept.get('reserved_tier'), 'standard')
 
-            # 2. On refusal of Codex, falls back into reserved Standard chain (Neon med).
+            # 2. On refusal of Codex, falls back into reserved Standard chain (Opus med).
             refused_sel = launch.select_coordinator_recovery_route(
                 rec_route,
                 refused_agents=('codex',),
@@ -19364,7 +19428,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 claude_reader=lambda: None,
                 now=now,
             )
-            self.assertEqual(refused_sel['selected'], neon_med)
+            self.assertEqual(refused_sel['selected'], opus_med)
             self.assertEqual(refused_sel.get('reserved_tier'), 'standard')
 
             # 3. If Astra high is disabled in Pod config, falls back into reserved Standard chain.
@@ -19375,7 +19439,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 claude_reader=lambda: None,
                 now=now,
             )
-            self.assertEqual(disabled_sel['selected'], neon_med)
+            self.assertEqual(disabled_sel['selected'], sol_med)
             self.assertEqual(disabled_sel.get('reserved_tier'), 'standard')
 
             # 4. Unapproved plain Astra high dict MUST NOT be kept — falls back to Standard chain.
@@ -19387,7 +19451,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 claude_reader=lambda: None,
                 now=now,
             )
-            self.assertEqual(plain_sel['selected'], neon_med)
+            self.assertEqual(plain_sel['selected'], sol_med)
 
             # 5. prepare_watch_restart_pane accepts the approved out-of-chain route when receipt matches,
             #    and refuses an unapproved out-of-chain route!
@@ -19509,7 +19573,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
         now = 1_797_300_000.0
         sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
-        neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         pod_cfg_enabled = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_cfg_sol_high_disabled = dict(
             pod_cfg_enabled,
@@ -19552,7 +19616,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertTrue(kept.get('kept_route'))
             self.assertEqual(kept.get('reserved_tier'), 'standard')
 
-            # Disabled in Pod config -> MUST fall back to reserved Standard chain (Neon med)!
+            # Disabled in Pod config -> MUST fall back to reserved Standard chain (Sol med)!
             disabled = launch.select_coordinator_recovery_route(
                 rec_route,
                 pod_config_reader=lambda: pod_cfg_sol_high_disabled,
@@ -19560,7 +19624,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 claude_reader=lambda: None,
                 now=now,
             )
-            self.assertEqual(disabled['selected'], neon_med)
+            self.assertEqual(disabled['selected'], sol_med)
             self.assertFalse(disabled.get('kept_route', False))
             self.assertEqual(disabled.get('reserved_tier'), 'standard')
 
@@ -21000,7 +21064,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
         self.assertIsNone(launch._quota_dead_banner(dict(term, lastOutputAt=None), 'codex', native=native, now_ms=1_020_000))
         self.assertEqual(len(screen_calls), 1)
 
-    def _run_switch(self, preview, *, draft=False, expect_ok=True, old_idle=False, route='antigravity/gemini-4-neon/medium',
+    def _run_switch(self, preview, *, draft=False, expect_ok=True, old_idle=False, route='claude/claude-opus-5-6/medium',
                     screen=None, last_output=0):
         import ce_core as c
         import ce_quota_handoff as qh
@@ -21189,7 +21253,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                 )
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native,
+                        wt, route='claude/claude-opus-5-6/medium', native=native,
                         pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': [], **extra_status},
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21201,7 +21265,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
             return ctx.exception
 
     def _run_other_worktree_switch(self, *, preview=None, old_idle=True, other_runs=(), legacy_runs=(),
-                                   route='antigravity/gemini-4-neon/medium', run_objectives=('issue-1095',)):
+                                   route='claude/claude-opus-5-6/medium', run_objectives=('issue-1095',)):
         """The theme shape: the Run holder pane lives in job-c1n-coordinator, the objective in its own worktree."""
         import ce_core as c
         import ce_quota_handoff as qh
@@ -21532,7 +21596,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                 )
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_work,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_work,
                         pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': [], 'assignment_records': [dict(rec)]},
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21872,7 +21936,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                                                      return_value=(None, 'receipt_missing')))
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_seat, whole_seat=whole_seat,
+                        wt, route='claude/claude-opus-5-6/medium', native=native_seat, whole_seat=whole_seat,
                         send_prompt=send_prompt,
                         pod_status_reader=status_reader,
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
