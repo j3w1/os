@@ -603,17 +603,32 @@ async function checkRowLinks(browser) {
       { id: 'os#758', repo: sample.repo, item: 'Waiting card item', stage: 'you', status: 'Waiting on you' },
       { id: 'os#759', repo: sample.repo, item: 'Waiting work item', stage: 'you', status: 'Waiting on you', next: 'Approve rollout' },
     ],
+    steps: [{
+      id: 'wait-focus-step',
+      title: 'Confirm waiting step',
+      from: 'Director',
+      status: 'open',
+      blocker: '',
+      created: FIXTURE_CLOCK.iso,
+      parts: [{ kind: 'instruction', text: 'Check waiting step focus.' }],
+    }],
     build: [{
       ...baseWaitingBoard.build[0],
       needs_you: {
-        ...baseWaitingBoard.build[0].needs_you,
-        cards: [
-          {
-            ...baseWaitingBoard.build[0].needs_you.cards[0],
-            work_id: 'os#758',
-          },
-        ],
+        coverage: 'complete',
+        omitted_cards: 0,
+        posts: [],
+        cards: [{
+          kind: 'question',
+          title: 'Approve waiting card?',
+          from: 'Analyst',
+          opened_at: NOW_SEC - 120,
+          expires_at: NOW_SEC + 3600,
+          work_id: 'os#758',
+        }],
+        telegram_url: 'https://t.me/CeFixtureBot',
       },
+      telegram_until: NOW_SEC + 3600,
     }],
   };
   {
@@ -644,7 +659,7 @@ async function checkRowLinks(browser) {
       // Periodic refresh must preserve focus on card, step, and work waiting <article> elements
       for (const [kind, targetId] of [
         ['card', 'os#758'],
-        ['step', 'owner:example-step-11'],
+        ['step', 'owner:wait-focus-step'],
         ['work', 'os#759'],
       ]) {
         const article = page.locator(`[data-wait-kind="${kind}"][data-dashboard-row="${targetId}"]`);
