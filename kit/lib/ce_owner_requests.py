@@ -2031,6 +2031,50 @@ def pod_afk_selection(row, card, window):
     return selection
 
 
+def pod_afk_recorded(observer, claim, timeout):
+    """Match an actual Pod write, never a previous cap while the new one is pending."""
+    from ce_peer import Refusal
+
+    card = claim['card']
+    try:
+        shown = observer.pod_objective(card['objective'], timeout=timeout, local=True)
+    except (Refusal, OSError, ValueError, TimeoutError):
+        return None
+    if (not isinstance(shown, dict) or shown.get('objective') != card['objective']
+            or shown.get('run') != card['run']):
+        return None
+    if card['kind'] != 'scope' and shown.get('pending_decisions'):
+        return False
+    latest = next((item for item in reversed(shown.get('decisions', []))
+                   if item['by'] == 'delegated' and (item['kind'] == 'scope') == (card['kind'] == 'scope')), None)
+    return bool(latest and latest['superseded'] is False and latest['kind'] == card['kind']
+                and latest['window']['id'] == claim['window'])
+
+
+def recorded_afk_review(row, *, epoch, now, rows):
+    """An open review question with an intact, recorded delegation and no newer owner input."""
+    claim = row.get('afk_claim')
+    recorded = row.get('afk_recorded_at')
+    window = row.get('afk_delegated_window')
+    if (not isinstance(claim, dict) or not isinstance(window, str) or not window
+            or claim.get('window') != window or type(recorded) not in (int, float) or not 0 < recorded <= now
+            or (row.get('pod_card') or {}).get('kind') != 'review-cap' or not ordinary_asked_card(row)
+            or row['delivery'].get('invalidated') or row['delivery'].get('attempted_at')):
+        return False
+    # Old Watch stamped the sweep start, which can predate a claim. Both callers
+    # require a fresh Pod confirmation. Reject future claims and newer owner input.
+    claimed = row.get('afk_claimed_at')
+    if claimed is not None:
+        if (type(claimed) not in (int, float) or not 0 < claimed <= now
+                or afk_question_holds(row, rows(), now=claimed)):
+            return False
+    elif _afk_asked(row, rows()):
+        return False
+    card = pod_afk_card(row, epoch=epoch, now=now, allow_claimed=True)
+    return (card is not None and claim.get('card') == card
+            and pod_afk_selection(row, card, {'id': window}) is not None)
+
+
 def _afk_wait_reason(row, rows, window, *, epoch):
     """Why AFK left this card for j3w1, from its recorded reason or its own fields."""
     note, terms, pod = row.get('afk_wait') or {}, row.get('afk') or {}, row.get('pod_card') or {}
@@ -2800,14 +2844,19 @@ class Requests:
                 raise Refused('Administration changed before Other options delivery.')
 
             # The courier job has its own ID and no reply origin.
+            if row.get('afk_selection'):
+                answer = ('j3w1 tapped Other options on a selected Pod card. Run omctl tasks ask with '
+                          f'reference {row["reference"]!r} and a new --revision to offer different choices.')
+            else:
+                answer = (f'j3w1 tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
+                          f'revision {row["revision"]!r}, and --html setting. Run omctl tasks ask with '
+                          f'--append-options {tap_update_id}, two to four new choices, and --recommend.')
             return self._save({
                 'schema': 1, 'id': ident, 'logical': ident, 'kind': 'question', 'thread': row['thread'],
                 'source': row['source'], 'reference': ident, 'revision': row['revision'],
                 'question': row['question'], 'options': [], 'state': 'answered', 'created_at': now,
                 'epoch': epoch, 'expires_at': None, 'answer_source': source, 'answered_at': now,
-                'answer': (f'j3w1 tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
-                           f'revision {row["revision"]!r}, and --html setting. Run omctl tasks ask with '
-                           f'--append-options {tap_update_id}, two to four new choices, and --recommend.'),
+                'answer': answer,
                 'card': {'nonce': secrets.token_urlsafe(16), 'status': 'not_required'},
                 'delivery': {'retry_id': str(uuid.uuid4()), 'receipt': None},
                 'followup_of': request_id, 'followup_action': 'other_options', 'other_options_card': binding,
@@ -2861,6 +2910,8 @@ class Requests:
                     if item.get('id') == expected_tap_id and item.get('submission_sha256') == submission_digest:
                         return row
                     raise Refused(APPEND_CONFLICT)
+            if row.get('afk_selection'):
+                raise Refused('This Pod card already has a selection. Ask with a new revision to change its options.')
             visible = (
                 render_owner_html(question, allow_blockquote=owner_html_allows_blockquote(row))[1]
                 if use_html else question
@@ -5607,8 +5658,15 @@ class Service:
                     and prior.get('reason') == clean_reason):
                 return _orphan_retirement_view(row)
             proved_unsent = row.get('state') == 'unknown' and _frozen_send_proved_unsent(row, native)
-            if not self._eligible_orphan_end(row, epoch, allow_proved_unsent=proved_unsent):
-                raise Refused('Only an unsettled ordinary answered question can be retired as orphaned.')
+
+            def eligible(item, rows):
+                return (self._eligible_orphan_end(item, epoch, allow_proved_unsent=proved_unsent)
+                        or recorded_afk_review(item, epoch=epoch, now=self.requests.clock(), rows=rows))
+
+            if not eligible(row, self.requests.rows):
+                raise Refused('Only an unsettled ordinary answered question or recorded AFK review can be retired as orphaned.')
+            if row['state'] == 'open' and not pod_afk_recorded(self._native(row['thread']['project']), row['afk_claim'], 15):
+                raise Refused('Pod did not confirm this delegated review answer.')
             old = row['source'].get('observed') or {}
             proof = prove_sender_terminal_gone(native, old, now=self.requests.clock())
             if proof is None:
@@ -5626,7 +5684,9 @@ class Service:
                         and existing.get('run') == caller_run
                         and existing.get('reason') == clean_reason):
                     return
-                if not self._eligible_orphan_end(current, epoch, allow_proved_unsent=proved_unsent):
+                if (not eligible(current, self.requests._rows) or current['source'] != row['source']
+                        or current.get('afk_claimed_at') != row.get('afk_claimed_at')
+                        or current.get('afk_claim') != row.get('afk_claim') or current['state'] != row['state']):
                     raise Refused('The request changed before orphaned answer retirement could be recorded.')
                 latest = _verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)
                 if latest is None or latest[0] != director_record:
