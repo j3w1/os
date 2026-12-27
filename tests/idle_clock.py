@@ -12,6 +12,7 @@ import pathlib
 import subprocess
 import threading
 import time
+from collections import deque
 
 TICK = 0.05
 _HERTZ = os.sysconf('SC_CLK_TCK')
@@ -122,23 +123,38 @@ async def wait_for(awaitable, timeout, cpu=120):
     """asyncio.wait_for whose limit counts only the time in which this process and its children waited; it also ends
     once they have used `cpu` seconds of processor time."""
     loop, clock, spent, waited = asyncio.get_running_loop(), _ThreadClock(), _Spent(os.getpid()), 0.0
+    samples = deque(maxlen=10)
+    limit = None
 
     def tick():
-        nonlocal waited, timer
+        nonlocal limit, waited, timer
         alone = clock.waited()
-        if not working(tree(os.getpid()), skip=threading.get_native_id()):
+        busy = working(tree(os.getpid()), skip=threading.get_native_id())
+        if not busy:
             waited += alone
-        if waited >= timeout or spent.seconds() >= cpu:
+        expired = waited >= timeout or spent.seconds() >= cpu
+        samples.append((round(alone, 3), busy, round(spent.most, 3)))
+        if expired:
+            limit = 'idle' if waited >= timeout else 'CPU'
             scope.reschedule(loop.time())
         else:
             timer = loop.call_later(TICK, tick)
 
-    async with asyncio.timeout(None) as scope:
-        timer = loop.call_later(TICK, tick)
-        try:
-            return await awaitable
-        finally:
-            timer.cancel()
+    try:
+        async with asyncio.timeout(None) as scope:
+            timer = loop.call_later(TICK, tick)
+            try:
+                return await awaitable
+            finally:
+                timer.cancel()
+    except TimeoutError as error:
+        if scope.expired():
+            error.add_note(
+                f'Idle clock reached its {limit} limit. '
+                f'Idle {waited:.3f}/{timeout:g} s, last sampled CPU {spent.most:.3f}/{cpu:g} s. '
+                f'Recent samples (event-loop wait seconds, other work seen, cumulative CPU seconds): {list(samples)}'
+            )
+        raise
 
 
 @contextlib.contextmanager
