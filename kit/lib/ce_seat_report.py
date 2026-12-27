@@ -1141,7 +1141,7 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
     return _unproved_seat(seat, record, gap) if gap else seat
 
 
-def build_report(*, store=None, native=None, analyst_status_root=None) -> dict:
+def build_report(*, store=None, native=None, analyst_status_root=None, for_card=False) -> dict:
     """Build the strictly read-only seat recovery projection (stable JSON contract for #684)."""
     role_scan = roles.RoleRecords(store or st.Store()).inspect_rows(include_unstarted=False)
     guard = _NativeGuard(native or pod_fam.Native('os'))
@@ -1233,6 +1233,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None) -> dict:
             if seat['status'] == 'BACK':
                 seat.update(status='HELD', reason='rebind_process_unverified',
                             next_step='Inspect the provider. The role has no verified live OS process.')
+        if for_card:
+            seat['recorded_handle'] = row.get('terminal')
         seats.append(seat)
 
     for err in analyst_scan['errors']:
@@ -1401,6 +1403,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None) -> dict:
                          reason='conflicting_analyst_records', workspace_instance_id=ws_inst)
         elif handles:
             live_by_plan.setdefault(plan, set()).update(handles)
+        if for_card:
+            seat['recorded_handle'] = records[0]['terminal']['handle']
         analyst_seats.append((plan, ws_inst, seat))
 
     for plan, _, seat in sorted(analyst_seats):
@@ -1466,20 +1470,72 @@ def build_report(*, store=None, native=None, analyst_status_root=None) -> dict:
     }
 
 
-def check_seats_startable(*, store=None, native=None, analyst_status_root=None) -> dict:
-    """Strictly read-only R1 pre-card check: name every seat recovery could not start or that drifted (/model)."""
-    report = build_report(store=store, native=native, analyst_status_root=analyst_status_root)
+def _inactive_seats(report, rows, census):
+    """Match seats against the card's complete, process-reconciled Orca inventory."""
+    sources = report.get('sources') or {}
+    required = ('terminals', 'roles', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')
+    if not report.get('runtime') or not all(sources.get(key, {}).get('ok') is True for key in required):
+        return []
+    candidates = []
+    for seat in rows:
+        # An absent coordinator may have a readable Run but no holder. A missing
+        # lead Run is a positive run_not_found reply, unlike a failed Run read.
+        if seat['status'] == 'UNKNOWN':
+            if seat.get('handles') or (seat['kind'], seat.get('run_state'), seat.get('reason')) not in (
+                    ('coordinator', 'live', 'coordinator_association_unproved'),
+                    ('coordinator', 'live', 'coordinator_workspace_missing'),
+                    ('lead', 'ended', 'rebind_native_unavailable')):
+                continue
+        elif seat['status'] not in ('HELD', 'OWED', 'CLOSED'):
+            continue
+        # A proved provider or duplicate in the report is positive evidence even
+        # if its tab disappears before the card census.
+        if seat.get('handle') or not os.path.isabs(seat.get('worktree') or ''):
+            continue
+        if seat['kind'] in ('lead', 'director'):
+            expected = roles.placement(seat['kind'], seat['project'])['worktree']
+            if not _same_path(expected, seat['worktree']):
+                continue
+        candidates.append(seat)
+    if not candidates:
+        return []
+
+    snapshot = census()
+    sessions = snapshot.get('rows')
+    if (snapshot.get('down') is not False or snapshot.get('runtime') != report['runtime']
+            or not isinstance(sessions, list) or len(sessions) != snapshot.get('count')):
+        raise maint.DrainCensusError('The seat report and session census could not be matched.')
+    handles, paths = set(), set()
+    for session in sessions:
+        if session['sleeping'] is True or session['agent'] is None:
+            continue
+        if not os.path.isabs(session['worktree'] or ''):
+            raise maint.DrainCensusError('A running agent has no verified worktree.')
+        handles.add(session['handle'])
+        paths.add(_norm_path(session['worktree']))
+    return [seat for seat in candidates
+            if _norm_path(seat['worktree']) not in paths and seat.get('run_holder') not in handles
+            and seat.get('recorded_handle') not in handles and handles.isdisjoint(seat.get('handles') or ())]
+
+
+def check_seats_startable(*, store=None, native=None, analyst_status_root=None, census=None) -> dict:
+    """R1 pre-card check. Only a proved absence can turn a blocker into a notice."""
+    report = build_report(store=store, native=native, analyst_status_root=analyst_status_root, for_card=True)
     rows = [r for r in report.get('seats') or () if isinstance(r, dict)]
     fmt = lambda r: {'seat': r.get('seat') or r.get('label') or 'unknown', 'label': r.get('label') or r.get('seat') or 'unknown',
                      'status': r.get('status'), 'reason': r.get('reason') or 'unstartable', 'detail': r.get('detail') or ''}
-    unstartable = [fmt(r) for r in rows if r.get('status') in ('HELD', 'UNKNOWN', 'DUPLICATE')]
+    inactive = _inactive_seats(report, rows, census or (lambda: maint.drain_census(store=store)))
+    unstartable = [fmt(r) for r in rows if r.get('status') in ('HELD', 'UNKNOWN', 'DUPLICATE') and r not in inactive]
     drifted = [fmt(r) for r in rows if r.get('status') not in ('HELD', 'UNKNOWN', 'DUPLICATE')
                and (r.get('status') == 'DRIFTED' or r.get('launch_settings') == 'drifted')]
     errors = [f"{k}: {v.get('code') or v.get('detail') or 'unreadable'}"
               for k, v in (report.get('sources') or {}).items() if isinstance(v, dict) and v.get('ok') is False]
-    if (report.get('ok') is False or report.get('complete') is False) and not errors and not unstartable:
+    # build_report marks even one UNKNOWN incomplete. Only discount that flag
+    # when all such seats were proved idle and all independent sources passed.
+    complete = report.get('ok') is True and report.get('complete') is True
+    if not complete and not errors and not unstartable and not any(r['status'] == 'UNKNOWN' for r in inactive):
         errors.append('seat report incomplete')
-    return {'ok': bool(report.get('ok', True) and report.get('complete', True) and not unstartable and not errors),
+    return {'ok': not unstartable and not errors, 'inactive': [fmt(r) for r in inactive],
             'unstartable': unstartable, 'model_drifted': drifted, 'errors': errors}
 
 

@@ -2535,10 +2535,12 @@ class DrainCardTests(CardCase):
         import ce_seat_report as sr
         parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
                                    [], set(), None, None, self.admin.registered)
-        live = dict(parked, worktree=self.orca.terminals[1]['worktreePath'])
+        live = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
+                                 [], set(), None, None, self.admin.registered)
         for seat, options in (
                 (live, {}), (dict(live, status='DUPLICATE'), {}),
                 (dict(parked, run_holder='term_director'), {}),
+                (dict(parked, recorded_handle='term_director'), {}),
                 (dict(parked, status='UNKNOWN', reason='rebind_launch_unverified'), {}),
                 (parked, {'failed_source': 'roles'}), (parked, {'failed_source': 'terminals'}),
                 (parked, {'runtime': 'other-runtime'})):
@@ -2548,6 +2550,25 @@ class DrainCardTests(CardCase):
         with self.assertRaisesRegex(adm.Refusal, 'cgroup process census'):
             self._one_tap([parked])
         self.assertEqual(self.cards(), [])
+
+    def test_one_tap_long_notice_keeps_the_complete_list_on_workboard(self):
+        import ce_browser_ui.server as ui
+        import ce_orca_maintenance as om
+        import ce_seat_report as sr
+        import ce_telegram_relay as telegram
+        seats = [sr._seat('analyst', f'analyst:{i}', f'analyst <{i}> ' + 'example ' * 7, 'OWED',
+                          worktree='/work/lab', run=f'run_{i}', run_state='live') for i in range(80)]
+        row = self.requests.get(self._one_tap(seats)['card'])
+        self.assertTrue(om.drain_names_need_workboard(row))
+        message = telegram.Relay._update_restart_card_html(row)
+        self.assertLessEqual(telegram._utf16_len(telegram._TelegramHTML(message).text), 4096)
+        self.assertIn('80 seats', message)
+        card_id = q.workboard_card_id(row['id'])
+        om.publish_drain_list(card_id, row['decision']['binding'], directory=self.drain_list_dir)
+        data = om.read_drain_list(card_id, directory=self.drain_list_dir)
+        self.assertEqual(data['count'], 2)
+        self.assertEqual(data['inactive_seats'], [s['label'] for s in seats])
+        self.assertIn('analyst &lt;79&gt;', ui.render_drain_list_html(data))
 
     def _run_real_maintain_step(self, op_id, *, systemctl_calls, update_calls=None, before_ready=None,
                                 native_ports=False, update_runner=None):

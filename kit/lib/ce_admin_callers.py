@@ -8,6 +8,7 @@ and receipts. Native reads never run while Store.lock is held.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import logging
 import os
@@ -865,22 +866,31 @@ def propose_card(admin, cap, args, reason, client_ref, binding, sender, peer, *,
                 settled = prior_drain["binding"]
                 sealed_plan = prior_drain.get("plan_digest")
             else:
+                # The proof of idle seats and the session list must describe the same snapshot.
+                @functools.cache
+                def card_census():
+                    return om.drain_census(store=admin.store)
+
                 if cap.id == 'dev.system.maintain' and args.get('reboot') is True:
                     import ce_maintenance_inputs
                     try:
                         saved_plan = ce_maintenance_inputs.load_plan(args['plan_digest'])['plan']
                     except (OSError, ValueError) as error:
                         raise ce_admin.Refusal('plan_changed', str(error)) from None
-                    pre = om.preflight_drain_window(admin.store, plan=saved_plan, native=getattr(flow, 'native', None))
+                    pre = om.preflight_drain_window(admin.store, plan=saved_plan, native=getattr(flow, 'native', None),
+                                                    census=card_census)
                     if not pre.get('ok'):
                         raise ce_admin.Refusal("drain_preflight", "; ".join(b["detail"] for b in pre["blockers"][:4]))
                     preflight_notices = list(pre.get('notices') or ())
                 try:
-                    settled = om.drain_card_binding(om.drain_census(store=admin.store))
+                    settled = om.drain_card_binding(card_census())
                 except om.DrainCensusError as error:
                     raise ce_admin.Refusal("drain_census_unreliable", str(error)) from None
                 if settled["down"]:
                     raise ce_admin.Refusal("drain_census_unreliable", "Orca is down. A DRAINED card requires a live invocation.")
+                inactive = [n['label'] for n in preflight_notices if n['code'] == 'seat_inactive']
+                if inactive:
+                    settled['inactive_seats'] = inactive
                 sealed_plan = ce_admin.plan_digest(admin.plan(cap, args, drain_binding=settled))
         elif cap.id == "dev.config.replace":
             import ce_admin_fam_owner as owner_fam

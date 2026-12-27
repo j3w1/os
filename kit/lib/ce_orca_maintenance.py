@@ -181,7 +181,7 @@ def _check_hermes_blocked(plan=None) -> str | None:
     h = (((plan or {}).get('selected') or {}).get('resolved') or {}).get('hermes') if isinstance(plan, dict) else None
     return str(h.get('detail') or 'Hermes update blocked')[:180] if isinstance(h, dict) and h.get('action') == 'blocked' else None
 
-def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None) -> dict:
+def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None, census=None) -> dict:
     """R1 pre-card check: existing holds, implement hold, Hermes, /model drift and read-only seat startability."""
     import ce_seat_report
     from ce_neighbour_restart import restart_blocker
@@ -198,12 +198,14 @@ def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None
     if impl := _read_pod_implement_hold(): notices.append({'code': 'pod_implement_hold', 'detail': _clean(impl, 160)})
     if h_why := _check_hermes_blocked(plan): notices.append({'code': 'hermes_blocked', 'detail': _clean(h_why, 160)})
     try:
-        sr = ce_seat_report.check_seats_startable(store=store, native=native)
+        sr = ce_seat_report.check_seats_startable(store=store, native=native, census=census)
         blockers.extend({'code': 'seat_unstartable', 'seat': i.get('seat'), 'detail': f"{i.get('seat')}: {i.get('reason')}"} for i in sr.get('unstartable') or ())
         blockers.extend({'code': 'seat_check_error', 'detail': _clean(str(err), 160)} for err in sr.get('errors') or ())
         if sr.get('ok') is not True and not any(b['code'] in ('seat_unstartable', 'seat_check_error') for b in blockers):
             blockers.append({'code': 'seat_check_error', 'detail': 'Seat startability check could not be confirmed.'})
         notices.extend({'code': 'model_drifted', 'seat': i.get('seat'), 'detail': f"{i.get('seat')}: {i.get('detail') or i.get('reason')}"} for i in sr.get('model_drifted') or ())
+        notices.extend({'code': 'seat_inactive', 'seat': i['seat'], 'label': i['label'],
+                        'detail': f"No running agent in {i['label']}."} for i in sr.get('inactive') or ())
     except Exception as e: blockers.append({'code': 'seat_check_unavailable', 'detail': _clean(str(e), 160)})
     if not blockers and (reason := restart_blocker()):
         blockers.append({'code': 'neighbour', 'detail': reason})
@@ -478,6 +480,8 @@ def publish_drain_list(card_id: str, binding: dict, *, directory=None) -> pathli
         'digest': binding['digest'],
         'runtime': binding.get('runtime'),
     }
+    if binding.get('inactive_seats'):
+        payload['inactive_seats'] = binding['inactive_seats']
     raw = st.canonical(payload)
     gid = c.uidgid()[1] if os.geteuid() == 0 else None
     tmp = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
@@ -511,8 +515,7 @@ def publish_drain_list(card_id: str, binding: dict, *, directory=None) -> pathli
         if (gid is not None and (info.st_gid != gid or not (info.st_mode & 0o040))) or (info.st_mode & 0o007):
             raise OSError('Published drain list has unsafe permissions for the Workboard.')
         loaded = read_drain_list(card_id, directory=directory)
-        if (loaded is None or loaded.get('digest') != payload['digest']
-                or loaded.get('names') != payload['names'] or loaded.get('count') != payload['count']):
+        if loaded != payload:
             raise OSError('Published drain list failed readback verification.')
     except Exception:
         with contextlib.suppress(OSError):
@@ -562,6 +565,8 @@ def read_drain_list(card_id: str, *, directory=None) -> dict | None:
             or data.get('card_id') != card_id
             or not isinstance(data.get('names'), list)
             or not all(isinstance(n, str) for n in data['names'])
+            or not isinstance(data.get('inactive_seats', []), list)
+            or not all(isinstance(n, str) for n in data.get('inactive_seats', []))
             or not isinstance(data.get('digest'), str) or not data['digest']
             or type(data.get('count')) is not int or data['count'] != len(data['names'])):
         return None
@@ -576,7 +581,7 @@ def drain_names_need_workboard(row: dict) -> bool:
         return False
     decision = row['decision']
     binding = decision.get('binding')
-    if not isinstance(binding, dict) or binding.get('down') or not binding.get('names'):
+    if not isinstance(binding, dict) or binding.get('down') or not (binding.get('names') or binding.get('inactive_seats')):
         return False
     rendered = telegram.Relay._update_restart_card_html(row, include_names_fold=True)
     return telegram._utf16_len(telegram._TelegramHTML(rendered).text) > _DRAIN_FOLD_LIMIT

@@ -680,6 +680,33 @@ class SeatReportTests(unittest.TestCase):
                 self.assertEqual((found['status'], found['reason']), ('HELD', 'terminal_record_mismatch'), found)
                 self.assertEqual(proof['unproved']['code'], found['reason'])
 
+    def test_startability_uses_one_inventory_for_parked_retired_and_idle_leads(self):
+        for project, state in (('pod', 'parked'), ('theme', 'retired'), ('demo-app', 'running')):
+            _start_real_role(self.store, 'lead', project, handle='term_' + project, inc='inc-' + project,
+                             run_id='run_' + project)
+            roles.RoleRecords(self.store).change('lead', project, lambda row: row.update(state=state))
+        worktree = roles.placement('lead', 'demo-app')['worktree']
+        transport = MockTransport(terminals=[_term('term_shell', 'inc-shell', worktree, agent=None)],
+                                  runs={'run_demo-app': _run_reply('run_demo-app', None)})
+        sessions = [dict(handle='term_shell', agent=None, worktree=worktree, sleeping=False,
+                         incarnation='inc-shell', conversation=None)]
+        with patch.object(sr.maint, 'drain_census', return_value={
+                'down': False, 'runtime': RT1, 'count': 1, 'rows': sessions, 'names': ['shell'],
+                'digest': 'sha256:' + 'a' * 64}) as census:
+            def check():
+                return sr.check_seats_startable(store=self.store, native=pod_fam.Native('os', run=transport),
+                                                analyst_status_root=self.analyst_root)
+
+            result = check()
+            self.assertTrue(result['ok'], result)
+            self.assertEqual({s['seat'] for s in result['inactive']}, {'lead:pod', 'lead:theme', 'lead:demo-app'})
+            census.assert_called_once_with(store=self.store)
+            transport.terminal_truncated = True
+            self.assertFalse(check()['ok'])
+            transport.terminal_truncated = False
+            self.role_process.side_effect = roles.RoleProblem('held', 'rebind_launch_unverified', 'unreadable')
+            self.assertFalse(check()['ok'])
+
     def test_roles_report_skips_exited_processless_restored_rows(self):
         run = 'run_lead1146'
         old_handle = 'term_old-lead-1146'

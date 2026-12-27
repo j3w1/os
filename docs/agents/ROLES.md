@@ -655,7 +655,7 @@ once the cause is clear. A late refusal releases the seats and leaves installed 
 With no neighbour list, the window works as before. Orca-only updates skip the question.
 Manual restarts from a terminal or the power controls have no such guard. Check by hand first.
 
-1. Ask for the window (`dev.system.maintain` with `reboot: true`). If the pre-card check names a blocker (unstartable seat, active maintenance hold), clear it first. Keep Orca screens on a plain shell until recovery repair is proved live.
+1. Ask for the window (`dev.system.maintain` with `reboot: true`). The card lists seats with no running agent separately, including parked and retired leads. A live seat that cannot restart, a live duplicate, uncertain evidence or an active maintenance hold still blocks the card. Clear the blocker first. Keep Orca screens on a plain shell until recovery repair is proved live.
 2. After j3w1's tap, touch nothing until the final message (or 20 minutes). If packages need no reboot, nothing is held; if a reboot is needed, the run mails `"save now"` (waiting at most 2 minutes, never cutting installs, payments or sending), verifies the sealed session rows, reboots and mails `"free, go on"` after seats return.
 3. Read the final message, then `sudo omctl tasks roles report --json`. Quote codes, not impressions.
 4. Run a hand `bring-back` only for a seat the result still names after retries end, writing time and code first.
