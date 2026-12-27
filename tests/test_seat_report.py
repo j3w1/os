@@ -712,7 +712,7 @@ class SeatReportTests(unittest.TestCase):
         rows = [dict(handle=t['handle'], incarnation=t['incarnationId'], sleeping=False, conversation=None,
                      worktree=t['worktreePath'], agent=t['agentIdentity']) for t in tabs]
         census = dict(runtime=RT1, down=False, rows=rows, count=len(rows), names=[t['title'] for t in tabs],
-                      digest='sha256:' + 'b' * 64, endpoints={t['handle']: t for t in tabs})
+                      digest='sha256:' + 'b' * 64, endpoints={t['handle']: sr.maint.card_endpoint(t) for t in tabs})
         return sr.check_seats_startable(store=self.store, native=pod_fam.Native('os', run=transport),
                                         analyst_status_root=self.analyst_root, census=lambda: census)
 

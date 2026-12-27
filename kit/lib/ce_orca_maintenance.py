@@ -137,6 +137,13 @@ def drain_card_binding(census: dict) -> dict:
     return {k: census[k] for k in ('down', 'runtime', 'count', 'names', 'digest', *(('rows',) if 'rows' in census else ()))}
 
 
+def card_endpoint(tab):
+    """Only the fields needed to recognize the same agent pane in two inventories."""
+    return {k: tab.get(k) for k in (
+        'handle', 'incarnationId', 'worktreePath', 'worktreeId', 'agentIdentity', 'ptyId', 'tabId', 'leafId',
+        'worktreeInstanceId', 'instanceId', 'lineageWorktreeInstanceId', 'executionHostId', 'connected', 'orphaned')}
+
+
 ONE_TAP_MAX_S, SAVE_WAIT_MAX_S, SAVE_POLL_S = 2700, 120.0, 5.0
 
 
@@ -1044,7 +1051,7 @@ def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | 
     }
 
 
-def drain_census(read=None, *, store=None, down=None, include_snapshot=False,
+def drain_census(read=None, *, store=None, down=None, include_snapshot=False, include_endpoints=False,
                  settle_s=CENSUS_SETTLE_S, settle_poll_s=CENSUS_SETTLE_POLL_S,
                  sleep=time.sleep, clock=time.monotonic, on_settled=None) -> dict:
     """Exact stable census of every live Orca session that a DRAINED stop ends.
@@ -1254,6 +1261,9 @@ def drain_census(read=None, *, store=None, down=None, include_snapshot=False,
 
     digest = st.digest({'down': False, 'runtime': runtime, 'invocation': invocation, 'sessions': sessions})
     out = {'down': False, 'runtime': runtime, 'count': len(sessions), 'names': names, 'rows': rows, 'digest': digest}
+    if include_endpoints:
+        # Pre-card comparison only. Never add terminal metadata to the sealed session rows.
+        out['endpoints'] = {t['handle']: card_endpoint(t) for t in awake}
     if include_snapshot:
         out.update(invocation=invocation, control_group=service_before['ControlGroup'],
                    processes=cg['processes'], live_handles=live_handles)

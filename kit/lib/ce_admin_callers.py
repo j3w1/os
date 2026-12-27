@@ -869,7 +869,7 @@ def propose_card(admin, cap, args, reason, client_ref, binding, sender, peer, *,
                 # The proof of idle seats and the session list must describe the same snapshot.
                 @functools.cache
                 def card_census():
-                    return om.drain_census(store=admin.store)
+                    return om.drain_census(store=admin.store, include_endpoints=cap.id == 'dev.system.maintain')
 
                 if cap.id == 'dev.system.maintain' and args.get('reboot') is True:
                     import ce_maintenance_inputs

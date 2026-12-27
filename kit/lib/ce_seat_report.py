@@ -574,7 +574,7 @@ def _format_conflict_record(rec: dict) -> str:
 
 def _coordinator_rows(obj: ce_pod_reads.Row, terminals, native_terms, inv_problem: str | None,
                       worktrees, wt_problem: str | None, run_reader, worker_lookup, *,
-                      ambiguous_wt: bool, ambiguous_run: bool, mail_reader=None,
+                      ambiguous_wt: bool, ambiguous_run: bool, mail_reader=None, card_workers=None,
                       wt_conflicts: list[dict] | None = None,
                       run_conflicts: list[dict] | None = None) -> list[dict]:
     seat_id = f'coordinator:{obj.repository}:{obj.objective}'
@@ -681,6 +681,8 @@ def _coordinator_rows(obj: ce_pod_reads.Row, terminals, native_terms, inv_proble
                 if exact:
                     if handle == holder:
                         return [seat('UNKNOWN', reason='run_holder_is_worker', handles=all_agent_handles)]
+                    if card_workers is not None:
+                        card_workers[handle] = seat_id
                     continue
             coord_tabs.append(tab)
 
@@ -1354,6 +1356,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             'run': row.run,
         }
 
+    card_workers = {} if for_card else None
     mail_reader = lambda run_id, handle: _peek_coordinator_unread_mail(guard, run_id, handle)
     for obj in sorted(coord_rows, key=lambda o: (o.repository, o.objective)):
         wt_key = _norm_path(obj.worktree)
@@ -1379,7 +1382,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             obj, terminals, native_terms, term_problem, worktrees, wt_problem, run_reader, worker_lookup,
             ambiguous_wt=is_ambiguous_wt,
             ambiguous_run=is_ambiguous_run,
-            mail_reader=mail_reader,
+            mail_reader=mail_reader, card_workers=card_workers,
             wt_conflicts=wt_conflicts,
             run_conflicts=run_conflicts,
         )))
@@ -1466,6 +1469,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
         'schema': SCHEMA, 'read_only': True, 'ok': complete, 'complete': complete,
         'runtime': term_rt if (term_rt and not mixed_rt and not guard.halted and (wt_rt is None or wt_rt == term_rt)) else None,
         'counts': counts, 'sources': sources, 'seats': seats,
+        **({'workers': card_workers, 'endpoints': {h: maint.card_endpoint(t) for h, t in native_terms.items()}}
+           if for_card else {}),
         'old_workers': (workers_state['value'] or {}).get('old', []),
     }
 
@@ -1481,7 +1486,11 @@ def _inactive_seats(report, rows, census):
         # An absent coordinator may have a readable Run but no holder. A missing
         # lead Run is a positive run_not_found reply, unlike a failed Run read.
         if seat['status'] == 'UNKNOWN':
-            if seat.get('handles') or (seat['kind'], seat.get('run_state'), seat.get('reason')) not in (
+            # Lead handles also include plain shells. Coordinator handles here
+            # are unverified agent tabs left after exact worker subtraction.
+            if seat['kind'] == 'coordinator' and seat.get('handles'):
+                continue
+            if (seat['kind'], seat.get('run_state'), seat.get('reason')) not in (
                     ('coordinator', 'live', 'coordinator_association_unproved'),
                     ('coordinator', 'live', 'coordinator_workspace_missing'),
                     ('lead', 'ended', 'rebind_native_unavailable')):
@@ -1505,17 +1514,33 @@ def _inactive_seats(report, rows, census):
     if (snapshot.get('down') is not False or snapshot.get('runtime') != report['runtime']
             or not isinstance(sessions, list) or len(sessions) != snapshot.get('count')):
         raise maint.DrainCensusError('The seat report and session census could not be matched.')
-    handles, paths = set(), set()
+    handles, paths = set(), {}
     for session in sessions:
         if session['sleeping'] is True or session['agent'] is None:
             continue
         if not os.path.isabs(session['worktree'] or ''):
             raise maint.DrainCensusError('A running agent has no verified worktree.')
         handles.add(session['handle'])
-        paths.add(_norm_path(session['worktree']))
+        paths.setdefault(_norm_path(session['worktree']), set()).add(session['handle'])
+
+    analysts = {r['handle']: r['workspace_id'] for r in rows
+                if r['kind'] == 'analyst' and r['status'] in ('BACK', 'DRIFTED') and r.get('handle')}
+
+    def other_agent(seat, handle):
+        before = report.get('endpoints', {}).get(handle)
+        after = snapshot.get('endpoints', {}).get(handle)
+        if (not before or before != after or not before['worktreeId']
+                or before['executionHostId'] != 'local' or before['orphaned']):
+            return False
+        if seat['kind'] == 'coordinator':
+            return report.get('workers', {}).get(handle) == seat['seat']
+        return (seat['kind'] == 'analyst' and analysts.get(handle) == after['worktreeId']
+                and seat.get('workspace_id') != after['worktreeId'])
+
     return [seat for seat in candidates
-            if _norm_path(seat['worktree']) not in paths and seat.get('run_holder') not in handles
-            and seat.get('recorded_handle') not in handles and handles.isdisjoint(seat.get('handles') or ())]
+            if seat.get('run_holder') not in handles and seat.get('recorded_handle') not in handles
+            and handles.isdisjoint(seat.get('handles') or ())
+            and all(other_agent(seat, h) for h in paths.get(_norm_path(seat['worktree']), ()))]
 
 
 def check_seats_startable(*, store=None, native=None, analyst_status_root=None, census=None) -> dict:
@@ -1524,7 +1549,11 @@ def check_seats_startable(*, store=None, native=None, analyst_status_root=None, 
     rows = [r for r in report.get('seats') or () if isinstance(r, dict)]
     fmt = lambda r: {'seat': r.get('seat') or r.get('label') or 'unknown', 'label': r.get('label') or r.get('seat') or 'unknown',
                      'status': r.get('status'), 'reason': r.get('reason') or 'unstartable', 'detail': r.get('detail') or ''}
-    inactive = _inactive_seats(report, rows, census or (lambda: maint.drain_census(store=store)))
+    if census is None:
+        shared = report.get('workers') or any(r.get('kind') == 'analyst' for r in rows)
+        options = {'include_endpoints': True} if shared else {}
+        census = lambda: maint.drain_census(store=store, **options)
+    inactive = _inactive_seats(report, rows, census)
     unstartable = [fmt(r) for r in rows if r.get('status') in ('HELD', 'UNKNOWN', 'DUPLICATE') and r not in inactive]
     drifted = [fmt(r) for r in rows if r.get('status') not in ('HELD', 'UNKNOWN', 'DUPLICATE')
                and (r.get('status') == 'DRIFTED' or r.get('launch_settings') == 'drifted')]
