@@ -630,19 +630,6 @@ def waits_on_lead(run, lead_asks):
     )
 
 
-def coordinator_followups(rows, bound, idle, now):
-    """Return exact live waits that need a one-time recheck."""
-    for row in rows:
-        identity = (row.repository, row.objective)
-        if identity not in bound:
-            continue
-        if not row.waits and identity in idle:
-            yield row, 'idle'
-        parked = [wait.at for wait in row.waits if wait.type == 'parked']
-        if parked and max(parked) < now - 3 * 86400:
-            yield row, 'parked_overdue'
-
-
 def unbound_duplicates(rows, bound, worktrees, terminals, conn):
     """Find a positively identified coordinator tab beside a bound seat for the same issue."""
     from ce_coordinator_launch import _is_worker_terminal

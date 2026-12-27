@@ -680,7 +680,6 @@ OPTION_HELP = {
     '--freeze-window <name>': 'As lead, freeze Watch starts and restarts, save a snapshot and notify coordinator Runs.',
     '--cleanup-window <name>': 'As lead, record disconnected or orphaned panes and missing worker terminals. Leave all panes and dispatches untouched.',
     '--release-window <name>': 'As lead, release only the named Watch freeze.',
-    '--waits': 'With start-ready --dry-run, show every open coordinator and the recorded wait or idle finding.',
     '--issue <number>': 'Start one explicit eligible GitHub issue as the verified os lead.',
     '--record': 'Record one annotation-only exceptional seat route bound to an exact GitHub issue in protected OS state.',
     '--seat <id>': 'Exact seat identity for a recorded exception (director, coordinator seat ID, or Analyst seat ID).',
@@ -894,7 +893,7 @@ HELP_OPTIONS = {
     ('tasks', 'add'): ('--branch <branch>', '--branch-prefix <prefix>', '--parent <selector>', '--no-parent',
                        '--display-name <name>'),
     ('tasks', 'remove'): (),
-    ('tasks', 'start-ready'): ('--dry-run', '--waits', '--issue <number>',
+    ('tasks', 'start-ready'): ('--dry-run', '--issue <number>',
                                '--freeze-window <name>', '--cleanup-window <name>', '--release-window <name>'),
     ('tasks', 'resume-stopped'): ('--dry-run', '--objective <id>'),
     ('tasks', 'coordinators', 'resume-all'): ('--dry-run', '--json'),
@@ -1380,7 +1379,7 @@ HELP_NOTES = {
         '`os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards '
         'on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; '
         '`Deliver #N` bound to `pod open --issue N --target main`). '
-        'Add `--waits` to `--dry-run` for coordinator waits. Wait for code dependencies to merge before starting work. '
+        'Wait for code dependencies to merge before starting work. '
         'The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify '
         'coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. '
         'It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. '
@@ -1589,7 +1588,6 @@ EXAMPLES = {
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
-        'omctl tasks start-ready --dry-run --waits',
         'omctl tasks start-ready --issue 896',
         'omctl tasks start-ready --freeze-window window-a',
         'omctl tasks start-ready --cleanup-window window-a',
@@ -2003,7 +2001,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
         has_dry_run = '--dry-run' in rest
         if has_dry_run and not has_issue:
             return {'action': '', 'mutates': False, 'gated': False, 'json': False,
-                    'options': ('--dry-run', '--waits'), 'effect': START_READY_DRY_RUN_EFFECT}
+                    'options': ('--dry-run',), 'effect': START_READY_DRY_RUN_EFFECT}
         if has_issue and not has_dry_run:
             return {'action': '', 'mutates': True, 'gated': False, 'json': False,
                     'options': ('--issue <number>',), 'effect': START_READY_ISSUE_EFFECT}

@@ -833,11 +833,11 @@ steps for j3w1 in short, nonsecret plain words naming what is waiting, why, who 
 roughly when (using issue numbers as the only IDs). Workers report progress to their coordinator,
 who updates the objective they coordinate.
 
-Run `omctl tasks start-ready --dry-run --waits` to list open coordinators, their recorded reasons
-and when each wait began. It reads Pod, the start records, Orca's live tabs and Watch's idle finding. A job is
-`working` when a live agent tab holds its Run or sits in its worktree, or while its start or restart is not
-confirmed yet. `unknown, CODE` names a read that failed.
-Watch flags idle seats without a known reason and unready issues on the Workboard and the lead's next wake.
+Run `pod status --all --json` to see recorded waits across repositories.
+Watch groups stalled jobs, finished jobs with an idle tab, and work without a job by repository.
+It sends each running lead at most one Standstill message per half hour. An unchanged stall goes
+to the lead and Director after an hour. Further reminders arrive at 09:00 China time.
+An hour without a complete check triggers a failure notice and the next complete check reports recovery.
 
 #### Work requests
 
@@ -2025,14 +2025,10 @@ exactly `ready`. It excludes issues labeled `on-hold:j3w1` and reports when an o
 a live Orca coordinator with an issue-bound Run, or a registered task worktree already covers the issue.
 Worktree matches use Orca's GitHub issue links or OS's issue-number display names, including custom paths.
 The preview changes no state and fails closed when the GitHub, Pod or Orca inventory it needs is incomplete.
-When an existing Watch wake (`--at` or `--ci-run`) fires for the proven standing
-`os` lead Run, Watch reuses this same read-only selection inside one fixed bounded owner observation
-(never opening user-owned Pod logs as root) before persisting the wake mail body and appends one bounded ready-issue
-summary line (distinguishing `none` from `unavailable`). The persisted wake body stays fixed on retry.
 
 `omctl tasks start-ready --issue N` executes a guarded start for one explicit issue from the verified live
-`os` lead. Wait for code dependencies to merge before starting work. Use the read-only
-`--dry-run --waits` view for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
+`os` lead. Wait for code dependencies to merge before starting work. Use
+`pod status --all --json` for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
 `on-hold:j3w1`, any open or unreadable GitHub blocked-by relation, and open Pod
 objective binding, and checks for live coordinators and registered task worktrees before reserving.
 It refuses duplicates, including in-flight reservations and retained unknown state before the
@@ -3320,10 +3316,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   dropped mark so asking again for that same attempt answers `dropped` (never `fired`) and never issues a
   fresh retry id or sends a duplicate. Watch also rechecks both marks under lock before queueing a
   completion send. After a re-run, a new attempt of the same run ID can be set again. A run that completed more
-  than seven days ago is refused: read its result yourself. For the proven standing `os` lead Run only,
-  Watch appends one bounded ready-issue summary line (reusing `omctl tasks start-ready` selection inside one fixed
-  bounded owner observation, never opening user-owned Pod logs as root, distinguishing `none` from `unavailable`)
-  before persisting the wake mail body; retries keep the exact persisted body unchanged.
+  than seven days ago is refused: read its result yourself. Retries keep the exact persisted body unchanged.
 - **Seats blocked by a modal prompt (#1124).** The same Watch pass checks live seat panes for an agent
   feedback survey or similar interactive modal prompt that blocks Orca mail delivery, and sends one
   receipt-verified `--type handoff` wake to that seat's lead naming the seat, pane handle, and bounded

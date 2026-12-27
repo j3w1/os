@@ -1464,7 +1464,7 @@ def _weekly_delivery_view(read, now):
 
 
 def _stale_wait_rows(read, now):
-    """Render Watch's stale wait report as one Workboard row per objective."""
+    """Keep only independent overlap and duplicate reports."""
     from ce_release_waits import read_stale_entries, stale_entry_detail
 
     try:
@@ -1474,13 +1474,9 @@ def _stale_wait_rows(read, now):
     return [{
         'id': 'watch-stale-wait:' + st.digest([item['repository'], item['objective']])[7:39],
         'lane': 'paused', 'repo': _repo(item['repository']), 'number': None, 'url': '',
-        'title': ('Overlapping work' if 'overlap' in item['reasons'] else
-                  'Install dependency' if 'install_blocker' in item['reasons'] else
-                  'Unready work' if 'unready' in item['reasons'] else f"Stale waits · {item['objective']}"),
+        'title': 'Overlapping work' if 'overlap' in item['reasons'] else 'Unbound duplicate',
         'who': 'Repository lead', 'next': stale_entry_detail(item),
-        **({'wait_objective': item['objective'], 'wait_since': item['since']}
-           if 'idle' in item['reasons'] else {}),
-    } for item in read_stale_entries(report, now)]
+    } for item in read_stale_entries(report, now) if item['reasons'] in (['overlap'], ['unbound_duplicate'])]
 
 
 def _late_ci_wake_rows(read, now):

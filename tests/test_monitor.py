@@ -3838,59 +3838,7 @@ class DirectorToldTests(WatchCase):
         self.assertIn('Nothing for you to do.', self.texts()[0])
 
 
-class WatchIdleLeadTests(WatchCase):
-    def setUp(self):
-        super().setUp()
-        import sqlite3
-
-        db = self.store.root / 'idle-lead.sqlite'
-        self.lead_db = sqlite3.connect(db)
-        self.addCleanup(self.lead_db.close)
-        self.lead_db.execute('CREATE TABLE runs(id, coordinator_handle, coordinator_pane_key, legacy)')
-
-        def open_db(_path):
-            conn = sqlite3.connect(db)
-            conn.row_factory = sqlite3.Row
-            return conn
-
-        self.monitor._watch_pane_checks = True
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        stack.enter_context(patch.object(self.monitor, 'refusal_and_blocked_seat_watch'))
-        stack.enter_context(patch('ce_core._open_orca_db_ro', side_effect=open_db))
-        stack.enter_context(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
-            'ok': True, 'errors': [], 'rows': list(self.roles),
-        }))
-        original_orca = self.orca.orca
-        self.worktrees = []
-        self.origins = {'fixture': 'j3w1/fixture'}
-        self.agent = self.add_idle_pane(self.roles[1])
-        stack.enter_context(patch('ce_hermes_broker.canonical_origin_repository', side_effect=self.origins.get))
-
-        def observe(*args, **kwargs):
-            if args[:2] == ('worktree', 'ps'):
-                return {
-                    'ok': True, '_meta': {'runtimeId': 'runtime-1'},
-                    'result': {'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}, 'truncated': False,
-                               'worktrees': self.worktrees},
-                }
-            return original_orca(*args, **kwargs)
-
-        stack.enter_context(patch.object(self.orca, 'orca', side_effect=observe))
-        self.ready = [{'number': 42, 'labels': [{'name': 'ready'}]}]
-        self.issue_reply = Mock(side_effect=lambda: (0, json.dumps(self.ready).encode(), b''))
-        self.issue_reads = []
-        original_call = self.orca.call
-
-        def call(args, **kwargs):
-            if args[:3] == ['gh', 'issue', 'list']:
-                self.issue_reads.append(args[args.index('--repo') + 1])
-                return self.issue_reply()
-            return original_call(args, **kwargs)
-
-        stack.enter_context(patch.object(self.orca, 'call', side_effect=call))
-        self.outcome.return_value = {'state': 'verified', 'message': 'msg_idle_lead'}
-
+class WatchStandstillTests(WatchCase):
     def add_idle_pane(self, role):
         handle = role['terminal']
         self.orca.pane(handle, role['worktree'])
@@ -3904,153 +3852,6 @@ class WatchIdleLeadTests(WatchCase):
         with self.lead_db:
             self.lead_db.execute('INSERT INTO runs VALUES (?, ?, ?, 0)', (role['run'], handle, pane))
         return agent
-
-    def idle_mail(self):
-        return [call for call in self.outcome.call_args_list if 'lead idle with work queued' in call.args[2]]
-
-    def test_last_objective_closes_without_done_mail(self):
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-        self.orca.objectives.clear()
-        self.watch()
-        self.watch()
-        self.assertEqual(len(self.idle_mail()), 1)
-        mail = self.idle_mail()[0]
-        self.assertEqual(mail.args[1], 'run:run_lead')
-        self.assertTrue(mail.kwargs['wake'])
-
-    def test_ready_work_wakes_idle_lead_after_thirty_minutes(self):
-        self.orca.objectives.clear()
-        self.agent['stateStartedAt'] += 1000
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-        self.watch(1)
-        self.assertEqual(len(self.idle_mail()), 1)
-
-    def test_running_lead_or_held_work_does_not_wake(self):
-        self.orca.objectives.clear()
-        self.agent['state'] = 'working'
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-        self.agent['state'] = 'idle'
-        self.ready[0]['labels'].append({'name': 'on-hold:j3w1'})
-        self.watch()
-        self.assertEqual(self.idle_mail(), [])
-
-    def test_lead_with_timed_wait_does_not_wake_early(self):
-        self.orca.objectives.clear()
-        mon.watch_change(self.store, lambda watch: watch['rows'].update({
-            'fixture': {'state': 'waiting', 'run': 'run_lead', 'due': self.clock() + 3600, 'epoch': self.epoch},
-        }))
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-
-    def test_no_ready_work_withdraws_pending_idle_lead_mail_without_release_queue(self):
-        self.orca.objectives.clear()
-        self.ready.clear()
-        lead = self.roles[1]
-        lead.update(project='os', worktree=str(c.HOME / 'worktrees/os/lead'))
-        self.origins['os'] = 'j3w1/os'
-        self.orca.pane(lead['terminal'], lead['worktree'])
-        self.worktrees.clear()
-        self.lead_db.execute('DELETE FROM runs')
-        self.add_idle_pane(lead)
-        now = self.clock()
-        empty = {'ok': True, 'observed_at': now, 'rows': []}
-        for name, queue in (
-                ('empty', empty), ('never read', None), ('refused', {**empty, 'inventory_ok': False}),
-                ('timed out for 15 minutes', {**empty, 'observed_at': now - 901})):
-            with self.subTest(name):
-                watch = {'rows': {}, 'seen': {}, 'release_queue': queue}
-                answer = self.monitor.idle_lead_watch(self.orca, watch, Mock(), Mock(), now, ())
-                self.assertEqual(answer, {})
-
-    def test_later_idle_period_can_wake_again(self):
-        self.orca.objectives.clear()
-        self.watch(0)
-        self.agent['stateStartedAt'] = (self.clock() + 1) * 1000
-        self.watch(1801)
-        self.assertEqual(len(self.idle_mail()), 2)
-
-    def test_replaced_pane_incarnation_does_not_wake(self):
-        self.orca.objectives.clear()
-        self.orca.live['term_lead']['incarnationId'] = 'inc-replacement'
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-
-    def test_multiple_leads_make_progress_when_only_one_ready_read_fits(self):
-        role = {'role': 'lead', 'project': 'another', 'state': 'running', 'run': 'run_second',
-                'terminal': 'term_second', 'worktree': str(c.HOME / 'worktrees/another/lead')}
-        self.roles.append(role)
-        self.origins['another'] = 'j3w1/another'
-        self.add_idle_pane(role)
-        self.orca.objectives.clear()
-        mono = Clock(1000)
-
-        def ready():
-            mono.advance(2)
-            return 0, json.dumps(self.ready).encode(), b''
-
-        self.issue_reply.side_effect = ready
-        with patch.object(mon.time, 'monotonic', mono), patch.object(st, 'admission_deadline', return_value=1066):
-            self.watch(0)
-            self.assertEqual([call.args[1] for call in self.idle_mail()], ['run:run_lead'])
-            mono.t = 1000
-            self.watch()
-        self.assertEqual([call.args[1] for call in self.idle_mail()], ['run:run_lead', 'run:run_second'])
-
-    def test_budget_rotates_to_next_lead_after_unavailable_ready_read(self):
-        role = {'role': 'lead', 'project': 'another', 'state': 'running', 'run': 'run_second',
-                'terminal': 'term_second', 'worktree': str(c.HOME / 'worktrees/another/lead')}
-        self.roles.append(role)
-        self.origins['another'] = 'j3w1/another'
-        self.add_idle_pane(role)
-        self.orca.objectives.clear()
-        mono = Clock(1000)
-
-        def ready():
-            mono.advance(2)
-            if self.issue_reads[-1] == 'j3w1/fixture':
-                return 1, b'', b'unavailable'
-            return 0, json.dumps(self.ready).encode(), b''
-
-        self.issue_reply.side_effect = ready
-        with patch.object(mon.time, 'monotonic', mono), patch.object(st, 'admission_deadline', return_value=1066):
-            self.watch(0)
-            self.assertEqual(self.idle_mail(), [])
-            self.assertEqual(self.issue_reads, ['j3w1/fixture'])
-            mono.t = 1000
-            self.watch()
-        self.assertEqual([call.args[1] for call in self.idle_mail()], ['run:run_second'])
-
-    def test_ready_read_outage_preserves_in_flight_wake(self):
-        self.orca.objectives.clear()
-        self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'verified', 'message': 'msg_idle_lead'}]
-        self.watch(0)
-        key, = [key for key in self.record()['rows'] if key.startswith('idle-lead:')]
-        first = self.record()['rows'][key]['send']['retry_request']
-        self.issue_reply.side_effect = lambda: (1, b'', b'unavailable')
-        self.watch()
-        self.assertEqual(self.record()['rows'][key]['send']['retry_request'], first)
-        self.assertEqual(len(self.idle_mail()), 1)
-        self.issue_reply.side_effect = lambda: (0, json.dumps(self.ready).encode(), b'')
-        self.watch()
-        self.assertEqual([call.kwargs['retry_request'] for call in self.idle_mail()], [first, first])
-
-    def test_renamed_origin_matches_open_objective_and_supplies_ready_repo(self):
-        self.origins['fixture'] = 'j3w1/renamed'
-        self.orca.objectives[0] = dataclasses.replace(self.orca.objectives[0], repository='j3w1/renamed')
-        self.watch(0)
-        self.assertEqual(self.idle_mail(), [])
-        self.assertEqual(self.issue_reads, [])
-        self.orca.objectives.clear()
-        self.watch()
-        self.assertEqual(self.issue_reads, ['j3w1/renamed'])
-        self.assertEqual(len(self.idle_mail()), 1)
-
-
-class WatchStandstillTests(WatchCase):
-    add_idle_pane = WatchIdleLeadTests.add_idle_pane
 
     def setUp(self):
         super().setUp()
@@ -4099,6 +3900,7 @@ class WatchStandstillTests(WatchCase):
             'ok': True, 'errors': [], 'rows': list(self.roles)}))
         self.enterContext(patch('ce_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
         self.enterContext(patch('ce_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
+        self.enterContext(patch.object(mon, '_watch_standstill_logs', side_effect=lambda *a, **k: mon.standstill_logs(6)))
         self.enterContext(patch.object(self.monitor, '_watch_pane_inventory',
                                        side_effect=lambda native: (self.worktrees, list(self.orca.live.values()))))
         self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
@@ -4221,8 +4023,45 @@ class WatchStandstillTests(WatchCase):
         self.watch()
         self.assertIn('#25', self.notices()[0])
 
+    def test_replaced_lead_and_pending_question_do_not_wake_until_the_deadline(self):
+        saved = self.roles[1]['incarnation']
+        self.roles[1]['incarnation'] = 'replaced'
+        self.watch(0)
+        self.roles[1]['incarnation'] = saved
+        with self.lead_db:
+            self.lead_db.execute("INSERT INTO messages VALUES ('q','run_lead','term_coord','run:run_lead',"
+                                 "'question',NULL,?,?,NULL)", (self.stamp(T0), self.stamp(T0)))
+        self.watch(599)
+        self.assertFalse(self.notices())
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_uncertain_notice_retries_one_request_and_marks_only_a_verified_send(self):
+        self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'verified', 'message': 'msg_retry'}]
+        self.watch(0)
+        first, = self.outcome.call_args_list
+        self.assertTrue(first.kwargs['wake'])
+        self.assertTrue(first.kwargs['require_message_receipt'])
+        self.watch()
+        self.watch()
+        self.assertEqual([call.kwargs['retry_request'] for call in self.outcome.call_args_list],
+                         [first.kwargs['retry_request']] * 2)
+
+    def test_pending_card_and_release_wait_are_not_stalled(self):
+        from ce_pod_reads import Wait
+        self.orca.objectives = [dataclasses.replace(self.job, waits=(Wait('task', 'release', '#12', T0 - 2000),))]
+        self.watch(0)
+        self.orca.objectives = [self.job]
+        card = dict(source={'answer_run': 'run_coord'}, state='open', expires_at=T0 + 300, epoch=self.epoch)
+        with patch('ce_owner_requests.Requests.rows', return_value=[card]):
+            self.watch(299)
+            self.assertFalse(self.notices())
+            self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+
     def test_reread_omits_a_job_that_resumed(self):
         self.item(45)
+
         def search_again(args, **kwargs):
             if self.queries:
                 self.coord['state'] = 'working'
@@ -5056,7 +4895,7 @@ class WatchWaitingIssuesTests(WatchCase):
         self.gh = []
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        for other in ('idle_lead_watch', 'refusal_and_blocked_seat_watch'):
+        for other in ('standstill_watch', 'refusal_and_blocked_seat_watch'):
             stack.enter_context(patch.object(self.monitor, other, return_value={}))
         self.lead = stack.enter_context(patch.object(
             self.monitor, '_project_lead_run', side_effect=lambda project: {'fixture': 'run_lead'}.get(project)))
@@ -6220,7 +6059,7 @@ class WatchWakeTests(WatchCase):
         with patch.object(time, 'monotonic', side_effect=lambda: base + elapsed[0]), \
                 patch.object(self.monitor, '_watch_pane_checks', True), \
                 patch.object(self.monitor, 'owed_follow_up_alerts', side_effect=spend(before)), \
-                patch.object(self.monitor, 'idle_lead_watch', side_effect=spend(tabs)), \
+                patch.object(self.monitor, 'standstill_watch', side_effect=spend(tabs)), \
                 patch.object(self.monitor, 'refusal_and_blocked_seat_watch'), \
                 contextlib.redirect_stderr(journal):
             self.monitor.sweep()
@@ -6356,17 +6195,15 @@ class WatchWakeTests(WatchCase):
                     self.assertEqual([v for r in rounds for v in r.get('unproved', {}).values()], [] if mailed else ['wake_unproved'])
                     self.assertEqual((len(asked), len(set(asked)), self.record()['rows']), (tries, 1, {}))
 
-    def test_the_standing_leads_timed_wake_waits_for_its_lists_and_others_do_not(self):
+    def test_the_standing_lead_and_other_seats_both_receive_plain_timed_wakes(self):
         rows = {'wake:lead': self.timed_row('run_dc_lead', 9), 'wake:seat': self.timed_row('run_seat_a', 5)}
         (self.store.root / 'watch.json').write_text(json.dumps({'since': self.clock() - 7200, 'rows': rows, 'seen': {}}))
-        with patch.object(self.monitor, '_dev_os_lead_run', return_value='run_dc_lead'), \
-                patch.object(mon, '_watch_ready_list_line', return_value='Ready issues: none.'), \
-                patch.object(mon, '_watch_restart_list_line', return_value='Restartable coordinators: none.'):
+        with patch.object(self.monitor, '_dev_os_lead_run', return_value='run_dc_lead'):
             self.watch(after=0)
         sent = [(call.args[1], call.args[3]) for call in self.outcome.call_args_list]
         self.assertEqual([to for to, _body in sent], ['run:run_seat_a', 'run:run_dc_lead'])
         self.assertNotIn('Ready issues', sent[0][1])
-        self.assertIn('Ready issues: none.', sent[1][1])
+        self.assertNotIn('Ready issues', sent[1][1])
 
     def test_late_mails_an_older_release_queued_are_dropped_and_nothing_else(self):
         """#1293: nobody gets the late CI wake mail any more, also not one that was already queued."""
@@ -6903,7 +6740,7 @@ class WatchWakeTests(WatchCase):
         def fake_save_stale(*args, **kwargs):
             by_mark = {'stale:issue-999': {
                 'repository': f'{c.OWNER}/os', 'objective': 'issue-999',
-                'detail': 'issue-999 — waiting 3h',
+                'reasons': ['overlap'], 'detail': 'issue-999 — shared work',
             }}
             return {}, by_mark, set(), set(), set()
 
@@ -6919,12 +6756,10 @@ class WatchWakeTests(WatchCase):
                 patch.object(self.monitor, '_save_stale_waits_record', side_effect=fake_save_stale), \
                 patch.object(self.monitor, 'refusal_and_blocked_seat_watch', side_effect=slow_pane_watch), \
                 patch.object(self.monitor, '_watch_pane_checks', True), \
-                patch.object(mon, '_watch_ready_list_line', return_value='Ready issues: none.'), \
-                patch.object(mon, '_watch_restart_list_line', return_value='Restartable coordinators: none.'), \
                 st.admission_budget(int((base_mono + 90) * 1_000_000_000)):
             r_lead = self.watch(after=0)
         self.assertEqual((r_lead['mailed'], r_lead['sending']), (1, 0), 'standing lead CI wake delivered before pane watchers')
-        self.assertIn('Stale waits\nissue-999 — waiting 3h', self.outcome.call_args.args[3])
+        self.assertIn('Stale waits\nissue-999 — shared work', self.outcome.call_args.args[3])
 
         # a5.7 (case B): when release_wait_watch burns 45s on sweep 1, standing lead CI wake is still queued with
         # pending_stale frozen, and sweep 2's early pass delivers that frozen retry BEFORE release_wait_watch.
@@ -6957,8 +6792,6 @@ class WatchWakeTests(WatchCase):
                 patch.object(self.monitor, 'release_wait_watch', side_effect=slow_release_waits), \
                 patch.object(self.monitor, '_stale_waits', return_value=[]), \
                 patch.object(self.monitor, '_save_stale_waits_record', side_effect=fake_save_stale), \
-                patch.object(mon, '_watch_ready_list_line', return_value='Ready issues: none.'), \
-                patch.object(mon, '_watch_restart_list_line', return_value='Restartable coordinators: none.'), \
                 st.admission_budget(int((base_mono + 90) * 1_000_000_000)):
             r_lead1 = self.watch(after=0)
         self.assertEqual((r_lead1['mailed'], r_lead1['sending']), (0, 1), 'queued with Stale waits frozen on sweep 1')
@@ -6969,7 +6802,7 @@ class WatchWakeTests(WatchCase):
                 st.admission_budget(int((base_mono + 90) * 1_000_000_000)):
             r_lead2 = self.watch(after=60)
         self.assertEqual((r_lead2['mailed'], r_lead2['sending']), (1, 0), 'frozen standing lead retry delivered in early pass')
-        self.assertIn('Stale waits\nissue-999 — waiting 3h', self.outcome.call_args.args[3])
+        self.assertIn('Stale waits\nissue-999 — shared work', self.outcome.call_args.args[3])
 
     def test_a6_regressions_stop_after_charge_save_clean_rollback_and_live_late_clock(self):
         """#1268 a6.1, a6.2, a6.3: Stop fence after charge save, clean first-send rollback, live clock late threshold."""
@@ -14896,8 +14729,8 @@ class PreviewHealthMonitorTests(unittest.TestCase):
         self.assertEqual(items['p4-over']['probe']['reason'], 'budget_exceeded')
 
 
-class WatchReadyListTests(WatchCase):
-    """Ready issue list on existing os lead Watch wakes (PES #895)."""
+class WatchLeadWakeTests(WatchCase):
+    """Lead wakes keep their receipt and retry behavior without queue summaries."""
 
     def setUp(self):
         super().setUp()
@@ -14924,102 +14757,10 @@ class WatchReadyListTests(WatchCase):
         self._write_role_file('lead-fixture.json', self.roles[1])
         self._write_role_file('lead-os.json', self.dc_role)
 
-        self.pod_state_dir = self.tmp / 'pod-state'
-        self.pod_objectives_dir = self.pod_state_dir / 'objectives'
-        self.pod_objectives_dir.mkdir(parents=True, exist_ok=True)
-
-        self.gh_issues_reply = (0, b'[]', b'')
-        self.pod_status_reply = (0, json.dumps({'schema': self.pod_reads.SCHEMA, 'objectives': []}).encode('utf-8'), b'')
-        self.restart_obs_reply = (0, json.dumps({'ok': True, 'objectives': []}).encode('utf-8'), b'')
-        self.ready_calls = []
-        self.restart_calls = []
-
-        orig_call = self.orca.call
-
-        def routed_call(argv, *, timeout=90, **kwargs):
-            if (len(argv) >= 7
-                    and argv[:4] == ['/usr/bin/python3', '-I', '-B', '-c']
-                    and argv[4] == mon.WATCH_RESTART_OBSERVE_CODE):
-                self.restart_calls.append((tuple(argv), dict(kwargs), timeout))
-                return self.restart_obs_reply
-            if (len(argv) >= 7
-                    and argv[:4] == ['/usr/bin/python3', '-I', '-B', '-c']
-                    and argv[4] == mon.WATCH_READY_OBSERVE_CODE):
-                self.ready_calls.append((tuple(argv), dict(kwargs), timeout))
-                import ce_start_ready as start_ready
-
-                def owner_cmd(cmd_args, *, timeout=30):
-                    if cmd_args[:3] == ['gh', 'issue', 'list']:
-                        rc, out, err = self.gh_issues_reply
-                    elif cmd_args == ['pod', 'status', '--all', '--json']:
-                        rc, out, err = self.pod_status_reply
-                    elif cmd_args[:3] == ['orca', 'worktree', 'ps']:
-                        from test_start_ready import _worktree_reply
-                        rc, out, err = _worktree_reply()
-                    else:
-                        self.fail(f'Unexpected owner selection command: {cmd_args}')
-                    out_s = out.decode('utf-8') if isinstance(out, bytes) else out
-                    err_s = err.decode('utf-8', errors='replace') if isinstance(err, bytes) else err
-                    return rc, out_s, err_s
-
-                owner_env = start_ready.StartReadyEnv(
-                    pod_objectives_dir=self.pod_objectives_dir,
-                    run_cmd=owner_cmd,
-                    owner_uid=os.getuid(),
-                    euid=os.getuid() or 1000,
-                )
-                obs = start_ready.observe_ready_issue_numbers(env=owner_env, timeout=float(argv[6]))
-                return 0, json.dumps(obs).encode('utf-8'), b''
-            return orig_call(argv, timeout=timeout, **kwargs)
-
-        self.orca.call = routed_call
-
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        stack.enter_context(patch.dict(os.environ, {'POD_STATE_HOME': str(self.pod_state_dir)}, clear=False))
-
     def _write_role_file(self, filename, payload):
         roles_dir = self.store.root / 'roles'
         roles_dir.mkdir(parents=True, exist_ok=True)
         (roles_dir / filename).write_text(json.dumps(payload), encoding='utf-8')
-
-    def _gh_issue(self, number, title, labels=()):
-        return {
-            'number': number,
-            'title': title,
-            'url': f'https://github.com/j3w1/os/issues/{number}',
-            'state': 'OPEN',
-            'labels': [{'name': name} for name in labels],
-        }
-
-    def _write_pod_objective(self, objective, issue_num):
-        repo_key = self.pod_reads.key('j3w1/os')
-        repo_dir = self.pod_objectives_dir / repo_key
-        repo_dir.mkdir(parents=True, exist_ok=True)
-        entry = {
-            'kind': 'objective',
-            'id': objective,
-            'repository': 'j3w1/os',
-            'source': {
-                'kind': 'issue',
-                'repository': 'j3w1/os',
-                'number': issue_num,
-                'title': f'Issue #{issue_num}',
-                'digest': '0' * 64,
-            },
-        }
-        (repo_dir / f'{objective}.jsonl').write_bytes(json.dumps(entry).encode('utf-8') + b'\n')
-        return {
-            'objective': objective,
-            'repository': 'j3w1/os',
-            'worktree': f'/home/j3w1/worktrees/os/{objective}',
-            'branch': f'orca/{objective}',
-            'run': 'run_obj_1',
-            'pr': None,
-            'target': 'train',
-            'opened': '2026-12-06T10:00:00Z',
-            'unaccepted': [],
-        }
 
     def wake(self, handle='term_dclead', **choice):
         pane = self.orca.live[handle]
@@ -15035,7 +14776,7 @@ class WatchReadyListTests(WatchCase):
         return [(call.args[1], call.args[2], call.args[3], call.kwargs.get('retry_request'))
                 for call in self.outcome.call_args_list]
 
-    def test_stale_wait_appears_only_on_the_next_lead_wake(self):
+    def test_stale_wait_is_not_attached_to_lead_wakes(self):
         row = self.pod_reads.Row('issue-876', 'j3w1/os')
         context = {'rows': {(row.repository, row.objective): row}}
         self.outcome.return_value = {'state': 'verified', 'message': 'message-1'}
@@ -15045,13 +14786,13 @@ class WatchReadyListTests(WatchCase):
             self.wake('term_dclead', at=mon.iso(self.clock() + 600))
             self.assertEqual(self.watch(600)['mailed'], 1)
         first, second = self.sent_bodies()
-        self.assertIn('Stale waits\nissue-876 — No typed wait', first[2])
+        self.assertNotIn('Stale waits', first[2])
         self.assertNotIn('Stale waits', second[2])
         self.assertEqual(self.record()['stale_waits']['items'], [
             {'repository': row.repository, 'objective': row.objective, 'reasons': ['untyped']},
         ])
 
-    def test_idle_and_overlap_findings_appear_once_on_the_next_lead_wake(self):
+    def test_only_overlap_appears_once_on_the_next_lead_wake(self):
         repo = 'j3w1/os'
         row = self.pod_reads.Row('issue-1065', repo)
         context = {'rows': {(repo, row.objective): row}, 'installed': {}}
@@ -15069,48 +14810,11 @@ class WatchReadyListTests(WatchCase):
                 self.wake('term_dclead', at=mon.iso(self.clock() + 600))
                 self.assertEqual(self.watch(600)['mailed'], 1)
         first, second = self.sent_bodies()
-        self.assertIn('issue-1065 — Idle without reason', first[2])
+        self.assertNotIn('issue-1065 — Idle without reason', first[2])
         self.assertIn(overlap['detail'], first[2])
-        self.assertIn(unready['detail'], first[2])
+        self.assertNotIn(unready['detail'], first[2])
         self.assertNotIn('Stale waits', second[2])
         self.assertEqual(len(self.record()['stale_waits']['items']), 3)
-
-    def test_idle_seat_gets_one_wake_before_an_unchanged_lead_finding(self):
-        repo = 'j3w1/os'
-        row = self.pod_reads.Row('issue-1065', repo, run='run_idle')
-        key = 'idle-check:run_idle:case'
-        context = {'rows': {(repo, row.objective): row}, 'idle_checks': {key: (row, 'idle')}}
-        item = {'repository': repo, 'objective': row.objective, 'reasons': ['idle'], 'since': self.clock()}
-        self.outcome.return_value = {'state': 'verified', 'message': 'message-1'}
-        with (patch.object(self.monitor, 'release_wait_watch', return_value=(context, {})),
-              patch.object(self.monitor, '_stale_waits', return_value=[item])):
-            for _ in range(3):
-                self.wake('term_dclead', at=mon.iso(self.clock() + 600))
-                self.watch(600)
-        bodies = self.sent_bodies()
-        nudges = [body for to, _, body, _ in bodies if to == 'run:run_idle']
-        lead = [body for to, _, body, _ in bodies if to != 'run:run_idle']
-        self.assertEqual(len(nudges), 1)
-        self.assertIn('continue, re-type the wait, or close', nudges[0])
-        self.assertEqual(len(lead), 3)
-        self.assertNotIn('Idle without reason', lead[0])
-        self.assertIn('Idle without reason', lead[1])
-        self.assertNotIn('Idle without reason', lead[2])
-
-    def test_a_queued_idle_check_outlives_a_pass_that_cannot_read_its_waits(self):
-        repo, key = 'j3w1/os', 'idle-check:run_idle:case'
-        row = self.pod_reads.Row('issue-1065', repo, run='run_idle')
-        known = {'rows': {(repo, row.objective): row}, 'idle_checks': {key: (row, 'idle')}}
-        unknown = {'rows': {(repo, row.objective): dataclasses.replace(row, waits=None)}, 'idle_checks': {}}
-        self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'verified', 'message': 'message-1'}]
-        with (patch.object(self.monitor, 'release_wait_watch', side_effect=[(known, {}), (unknown, {}), (known, {})]),
-              patch.object(self.monitor, 'answer_alert_receipt', return_value=False),
-              patch.object(self.monitor, '_stale_waits', return_value=[])):
-            self.assertEqual(self.watch(600)['sending'], 1)
-            self.assertEqual(self.watch(600)['sending'], 1)
-            self.assertIn(key, self.record()['rows'])
-            self.assertEqual(self.watch(600)['mailed'], 1)
-        self.assertEqual([to for to, _, _, _ in self.sent_bodies()], ['run:run_idle', 'run:run_idle'])
 
     def test_duplicate_finding_goes_only_to_the_leads_next_wake(self):
         finding = {'repository': 'j3w1/os', 'objective': 'duplicate-case',
@@ -15129,6 +14833,8 @@ class WatchReadyListTests(WatchCase):
         row = self.pod_reads.Row('issue-876', 'j3w1--os')
         foreign = self.pod_reads.Row('issue-123', 'j3w1/fixture')
         context = {'rows': {(r.repository, r.objective): r for r in (row, foreign)}}
+        context['unbound_duplicates'] = [dict(repository='j3w1/os', objective='duplicate-876',
+                                               reasons=['unbound_duplicate'], detail='issue-876 has two tabs')]
         self.outcome.side_effect = [
             {'state': 'uncertain'}, {'state': 'verified'}, {'state': 'uncertain'},
             {'state': 'failed', 'code': next(iter(mon.REPLAY_REFUSED))},
@@ -15158,6 +14864,8 @@ class WatchReadyListTests(WatchCase):
 
         row = self.pod_reads.Row('issue-876', 'j3w1/os')
         context = {'rows': {(row.repository, row.objective): row}}
+        context['unbound_duplicates'] = [dict(repository='j3w1/os', objective='duplicate-876',
+                                               reasons=['unbound_duplicate'], detail='issue-876 has two tabs')]
         self.orca.ci['9001'] = (0, json.dumps({
             'status': 'completed', 'conclusion': 'success', 'databaseId': 9001, 'attempt': 1,
             'updatedAt': mon.iso(self.clock()),
@@ -15180,117 +14888,44 @@ class WatchReadyListTests(WatchCase):
         self.assertIn(queued['mark'], settled['seen'])
         self.assertEqual(settled['stale_waits']['notified'], queued['stale_marks'])
 
-    def test_timed_lead_wake_lists_eligible_issue_once_and_excludes_held_and_tracked(self):
-        tracked_row = self._write_pod_objective('issue-897', 897)
-        self.gh_issues_reply = (0, json.dumps([
-            self._gh_issue(895, 'Ready eligible', ['ready']),
-            self._gh_issue(896, 'Held ready', ['ready', 'on-hold:j3w1']),
-            self._gh_issue(897, 'Tracked ready', ['ready']),
-            self._gh_issue(898, 'Not ready', ['enhancement']),
-        ]).encode('utf-8'), b'')
-        self.pod_status_reply = (0, json.dumps({'schema': self.pod_reads.SCHEMA, 'objectives': [tracked_row]}).encode('utf-8'), b'')
-
+    def test_timed_lead_wake_fires_once_without_lists(self):
         at = mon.iso(self.clock() + 600)
         res = self.wake('term_dclead', at=at)
         self.assertEqual((res['state'], res['run']), ('recorded', 'run_dclead'))
 
         # Not due yet: no ready-list reads, no mail, no extra wake.
         self.assertEqual(self.watch(300)['waiting'], 1)
-        self.assertEqual(self.ready_calls, [])
         self.assertEqual(self.outcome.call_count, 0)
 
-        # Due: exactly one wake mail to os lead listing #895 once via one bounded owner observation.
         self.assertEqual(self.watch(300)['mailed'], 1)
-        self.assertEqual(len(self.ready_calls), 1)
-        for _, kwargs, _ in self.ready_calls:
-            self.assertIs(kwargs.get('bounded_read'), True)
-            self.assertIs(kwargs.get('write'), False)
         (to, _, body, _), = self.sent_bodies()
         self.assertEqual(to, 'run:run_dclead')
-        self.assertIn('Ready issues (j3w1/os): #895.', body)
-        self.assertEqual(body.count('#895'), 1)
-        self.assertNotIn('#896', body)
-        self.assertNotIn('#897', body)
-        self.assertNotIn('#898', body)
+        self.assertNotIn('Ready issues', body)
+        self.assertNotIn('Restartable coordinators', body)
         self.assertEqual(self.record()['rows'], {})
 
         # Next sweep: no extra wake or extra ready-list reads.
-        self.ready_calls.clear()
         self.assertEqual(self.watch(300)['mailed'], 0)
-        self.assertEqual(self.ready_calls, [])
         self.assertEqual(self.outcome.call_count, 1)
 
-    def test_ci_lead_wake_distinguishes_empty_from_unavailable_and_bounds_long_list(self):
+    def test_ci_lead_wakes_preserve_individual_delivery_without_lists(self):
         import ce_hermes_broker as hb
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/os'):
-            # 1) Empty eligible list (distinct from unavailable)
-            self.orca.ci['9001'] = (0, json.dumps({
-                'status': 'in_progress', 'conclusion': None, 'databaseId': 9001, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.wake('term_dclead', ci_run='9001')['state'], 'recorded')
-            self.gh_issues_reply = (0, json.dumps([
-                self._gh_issue(896, 'Held', ['ready', 'on-hold:j3w1']),
-            ]).encode('utf-8'), b'')
-            self.orca.ci['9001'] = (0, json.dumps({
-                'status': 'completed', 'conclusion': 'success', 'databaseId': 9001, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.watch(300)['mailed'], 1)
-            empty_body = self.sent_bodies()[-1][2]
-            self.assertIn('Ready issues (j3w1/os): none.', empty_body)
-            self.assertNotIn('unavailable', empty_body)
+            for ci_run in ('9001', '9002', '9003'):
+                ci = dict(status='in_progress', conclusion=None, databaseId=int(ci_run), attempt=1,
+                          updatedAt=mon.iso(self.clock()))
+                self.orca.ci[ci_run] = (0, json.dumps(ci).encode(), b'')
+                self.assertEqual(self.wake('term_dclead', ci_run=ci_run)['state'], 'recorded')
+                ci.update(status='completed', conclusion='success')
+                self.orca.ci[ci_run] = (0, json.dumps(ci).encode(), b'')
+                self.assertEqual(self.watch(300)['mailed'], 1)
+                self.assertNotIn('Ready issues', self.sent_bodies()[-1][2])
+        self.assertEqual(self.watch(300)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 3)
 
-            # 2) Unavailable GitHub input (distinct from empty)
-            self.orca.ci['9002'] = (0, json.dumps({
-                'status': 'in_progress', 'conclusion': None, 'databaseId': 9002, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.wake('term_dclead', ci_run='9002')['state'], 'recorded')
-            self.gh_issues_reply = (1, b'', b'gh api down')
-            self.orca.ci['9002'] = (0, json.dumps({
-                'status': 'completed', 'conclusion': 'failure', 'databaseId': 9002, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.watch(300)['mailed'], 1)
-            gh_unavail_body = self.sent_bodies()[-1][2]
-            self.assertIn('Ready issues (j3w1/os): unavailable (github_unavailable).', gh_unavail_body)
-            self.assertNotIn('Ready issues (j3w1/os): none.', gh_unavail_body)
-
-            # 3) Unavailable Pod input (distinct from empty)
-            self.orca.ci['9003'] = (0, json.dumps({
-                'status': 'in_progress', 'conclusion': None, 'databaseId': 9003, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.wake('term_dclead', ci_run='9003')['state'], 'recorded')
-            self.gh_issues_reply = (0, json.dumps([self._gh_issue(895, 'Ready', ['ready'])]).encode('utf-8'), b'')
-            self.pod_status_reply = (1, b'', b'pod error')
-            self.orca.ci['9003'] = (0, json.dumps({
-                'status': 'completed', 'conclusion': 'success', 'databaseId': 9003, 'attempt': 1,
-                'updatedAt': mon.iso(self.clock()),
-            }).encode('utf-8'), b'')
-            self.assertEqual(self.watch(300)['mailed'], 1)
-            pod_unavail_body = self.sent_bodies()[-1][2]
-            self.assertIn('Ready issues (j3w1/os): unavailable (pod_unavailable).', pod_unavail_body)
-            self.assertNotIn('#895', pod_unavail_body)
-
-            # 4) Bounded list when more than READY_WAKE_LIST issues are eligible
-            self.pod_status_reply = (0, json.dumps({'schema': self.pod_reads.SCHEMA, 'objectives': []}).encode('utf-8'), b'')
-            many = [self._gh_issue(100 + idx, f'Ready {idx}', ['ready']) for idx in range(mon.READY_WAKE_LIST + 3)]
-            self.gh_issues_reply = (0, json.dumps(many).encode('utf-8'), b'')
-            self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
-            self.assertEqual(self.watch(120)['mailed'], 1)
-            bounded_body = self.sent_bodies()[-1][2]
-            self.assertIn('(+3 more)', bounded_body)
-            self.assertIn('#100', bounded_body)
-            self.assertNotIn(f'#{100 + mon.READY_WAKE_LIST}', bounded_body)
-
-    def test_ready_list_never_attaches_to_other_seats_or_unproven_lead_identity_or_without_wake(self):
-        self.gh_issues_reply = (0, json.dumps([self._gh_issue(895, 'Ready', ['ready'])]).encode('utf-8'), b'')
-
+    def test_other_seats_and_unproven_leads_receive_only_their_wake(self):
         # No waiting wake -> no ready-list reads, no mail.
         self.assertEqual(self.watch(300)['mailed'], 0)
-        self.assertEqual(self.ready_calls, [])
         self.assertEqual(self.outcome.call_count, 0)
 
         # Other seats (Director, another repo's lead, coordinator) never receive the os ready list.
@@ -15298,7 +14933,6 @@ class WatchReadyListTests(WatchCase):
         for handle in ('term_director', 'term_lead', 'term_coord'):
             self.assertEqual(self.wake(handle, at=due)['state'], 'recorded')
         self.assertEqual(self.watch(120)['mailed'], 3)
-        self.assertEqual(self.ready_calls, [])
         for _, _, body, _ in self.sent_bodies():
             self.assertNotIn('Ready issues', body)
 
@@ -15328,88 +14962,34 @@ class WatchReadyListTests(WatchCase):
                 self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
                 self.assertEqual(self.watch(120)['mailed'], 1)
                 self.assertEqual(self.outcome.call_count, before_count + 1)
-                self.assertEqual(self.ready_calls, [])
                 self.assertNotIn('Ready issues', self.sent_bodies()[-1][2])
 
     def test_retry_preserves_persisted_wake_body_without_drift_or_reread(self):
-        self.gh_issues_reply = (0, json.dumps([self._gh_issue(895, 'Original ready', ['ready'])]).encode('utf-8'), b'')
         self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
 
-        # First send attempt is uncertain -> persisted sending row keeps #895 body.
+        # An uncertain send freezes the original wake and request ID.
         self.outcome.return_value = {'state': 'uncertain'}
         first = self.watch(120)
         self.assertEqual(first['sending'], 1)
-        self.assertEqual(len(self.ready_calls), 1)
         first_send = self.sent_bodies()[-1]
-        self.assertIn('Ready issues (j3w1/os): #895.', first_send[2])
+        self.assertNotIn('Ready issues', first_send[2])
 
-        # Change GitHub ready list before the retry sweep.
-        self.gh_issues_reply = (0, json.dumps([self._gh_issue(999, 'Later ready', ['ready'])]).encode('utf-8'), b'')
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_retry_ok'}
         second = self.watch(120)
         self.assertEqual(second['mailed'], 1)
-        self.assertEqual(len(self.ready_calls), 1)  # no re-read on retry
         second_send = self.sent_bodies()[-1]
         self.assertEqual(second_send[2], first_send[2])
         self.assertEqual(second_send[3], first_send[3])
-        self.assertNotIn('#999', second_send[2])
         self.assertEqual(self.record()['rows'], {})
 
-    def test_inaccessible_pod_log_fails_closed_through_wake_flow(self):
-        tracked_row = self._write_pod_objective('issue-897', 897)
-        log_path = self.pod_objectives_dir / self.pod_reads.key('j3w1/os') / 'issue-897.jsonl'
-        log_path.unlink()
-        self.gh_issues_reply = (0, json.dumps([self._gh_issue(895, 'Ready', ['ready'])]).encode('utf-8'), b'')
-        self.pod_status_reply = (0, json.dumps({'schema': self.pod_reads.SCHEMA, 'objectives': [tracked_row]}).encode('utf-8'), b'')
-        self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
-        self.assertEqual(self.watch(120)['mailed'], 1)
-        inaccessible_body = self.sent_bodies()[-1][2]
-        self.assertIn('Ready issues (j3w1/os): unavailable (pod_log_unreadable).', inaccessible_body)
-        self.assertNotIn('Ready issues (j3w1/os): none.', inaccessible_body)
-
-    def test_lead_wake_includes_restartable_coordinators_none_listed_and_unavailable(self):
-        # 1) Both ready issues and restartable coordinators on timed lead wake
-        self.gh_issues_reply = (0, json.dumps([self._gh_issue(895, 'Ready', ['ready'])]).encode('utf-8'), b'')
-        self.restart_obs_reply = (0, json.dumps({'ok': True, 'objectives': ['issue-740', 'issue-915']}).encode('utf-8'), b'')
-        at = mon.iso(self.clock() + 600)
-        self.assertEqual(self.wake('term_dclead', at=at)['state'], 'recorded')
-        self.assertEqual(self.watch(600)['mailed'], 1)
-        body = self.sent_bodies()[-1][2]
-        self.assertIn('Ready issues (j3w1/os): #895.', body)
-        self.assertIn(
-            'Restartable coordinators (j3w1/os): issue-740, issue-915. '
-            'Run omctl tasks resume-stopped --dry-run or --objective ID.',
-            body,
-        )
-
-        # 2) Empty restartable coordinators -> none.
-        self.restart_obs_reply = (0, json.dumps({'ok': True, 'objectives': []}).encode('utf-8'), b'')
-        at2 = mon.iso(self.clock() + 600)
-        self.assertEqual(self.wake('term_dclead', at=at2)['state'], 'recorded')
-        self.assertEqual(self.watch(600)['mailed'], 1)
-        body2 = self.sent_bodies()[-1][2]
-        self.assertIn('Restartable coordinators (j3w1/os): none.', body2)
-
-        # 3) Unavailable restartable coordinators -> unavailable (code).
-        self.restart_obs_reply = (0, json.dumps({'ok': False, 'code': 'orca_unavailable'}).encode('utf-8'), b'')
-        at3 = mon.iso(self.clock() + 600)
-        self.assertEqual(self.wake('term_dclead', at=at3)['state'], 'recorded')
-        self.assertEqual(self.watch(600)['mailed'], 1)
-        body3 = self.sent_bodies()[-1][2]
-        self.assertIn(
-            'Restartable coordinators (j3w1/os): unavailable (orca_unavailable). '
-            'Run omctl tasks resume-stopped --dry-run to inspect.',
-            body3,
-        )
-
-
-def shared_lists_reply(words, worktree, handle='term_x'):
-    """Orca's `worktree ps` or `terminal list` for one worktree with a live terminal (#1293)."""
-    name, rows = (('worktrees', []) if words[0] == 'worktree'
-                  else ('terminals', [{'handle': handle, 'worktreePath': str(worktree), 'connected': True}]))
-    return {'ok': True, '_meta': {'runtimeId': 'rt_1'}, 'result': {
-        name: rows, 'truncated': False, 'totalCount': len(rows),
-        'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}}
+    def test_inaccessible_pod_log_is_unknown_and_does_not_stop_a_timed_wake(self):
+        with patch('ce_pod_reads.read_all_objective_logs', return_value=([], [{'namespace': 'j3w1--os'}])):
+            self.assertEqual(mon.standstill_logs(6)['problems'], ['j3w1--os'])
+        for _ in range(3):
+            self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
+            self.assertEqual(self.watch(120)['mailed'], 1)
+            self.assertNotIn('Restartable coordinators', self.sent_bodies()[-1][2])
+        self.assertEqual(self.outcome.call_count, 3)
 
 
 class WatchReadyNativeBoundaryTests(unittest.TestCase):
@@ -15846,28 +15426,28 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
     def test_real_native_owner_unit_invocation_shape_and_no_root_log_open(self):
         import ce_admin_fam_pod as fam
         import ce_hermes_broker as hb
-        import ce_start_ready as start_ready
+        import ce_pod_reads as pod
 
         seen = []
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'issues': [895, 899]}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         custom_pod_state = str(hb.HOME / '.local/state/pod-custom')
         with patch.dict(os.environ, {'POD_STATE_HOME': custom_pod_state}, clear=False), \
-                patch.object(start_ready, '_read_first_objective_entry', side_effect=AssertionError('root must not open logs')):
-            line = mon._watch_ready_list_line(native, deadline=time.monotonic() + 62.0)
+                patch.object(pod, 'read_all_objective_logs', side_effect=AssertionError('root must not open logs')):
+            line = mon._watch_standstill_logs(native, deadline=time.monotonic() + 62.0)
 
         self.assertEqual(
             line,
-            'Ready issues (j3w1/os): #895, #899. Run omctl tasks start-ready --dry-run or --issue N.',
+            {'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895]], 'problems': []},
         )
         self.assertEqual(len(seen), 1)
         argv, props, env, kwargs = seen[0]
         self.assertEqual(argv[:4], ['/usr/bin/python3', '-I', '-B', '-c'])
-        self.assertEqual(argv[4], mon.WATCH_READY_OBSERVE_CODE)
+        self.assertEqual(argv[4], mon.WATCH_STANDSTILL_CODE)
         self.assertEqual(argv[5], str(c.INSTALLED / 'lib'))
         self.assertGreater(float(argv[6]), 0.0)
         self.assertLessEqual(float(argv[6]), 12.0)
@@ -15887,7 +15467,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         # Verify the actual -I -B Python bootstrap executes cleanly against kit/lib with strict JSON output.
         kit_lib = str(pathlib.Path(mon.__file__).resolve().parent)
         proc = subprocess.run(
-            ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_READY_OBSERVE_CODE, kit_lib, '0'],
+            ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_STANDSTILL_CODE, kit_lib, '0'],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -15901,26 +15481,26 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
     def test_private_tmp_deadline_and_malformed_responses_no_root_fallback(self):
         import ce_admin_fam_pod as fam
         import ce_hermes_broker as hb
-        import ce_start_ready as start_ready
+        import ce_pod_reads as pod
         from ce_peer import Refusal
 
         # 1) PrivateTmp=yes + /tmp POD_STATE_HOME fails closed before launching owner_unit or opening logs.
         with patch.dict(os.environ, {'POD_STATE_HOME': '/tmp/pod-hidden'}, clear=False), \
                 patch.object(hb, 'owner_unit', side_effect=AssertionError('must not launch unit')), \
-                patch.object(start_ready, '_read_first_objective_entry', side_effect=AssertionError('root must not open logs')):
+                patch.object(pod, 'read_all_objective_logs', side_effect=AssertionError('root must not open logs')):
             real_native = fam.Native('os')
-            self.assertIn(
-                'unavailable (pod_state_home_inaccessible).',
-                mon._watch_ready_list_line(real_native),
+            self.assertEqual(
+                'pod_state_home_inaccessible',
+                mon._watch_standstill_logs(real_native)['code'],
             )
 
         # 2) Exhausted Watch deadline fails closed before calling Native.call.
         never_run = Mock(side_effect=AssertionError('must not launch unit'))
         native_never = fam.Native('os', run=never_run)
         with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False):
-            self.assertIn(
-                'unavailable (watch_read_budget_exhausted).',
-                mon._watch_ready_list_line(native_never, deadline=time.monotonic() + 40.0),
+            self.assertEqual(
+                'watch_read_budget_exhausted',
+                mon._watch_standstill_logs(native_never, deadline=time.monotonic() + 40.0)['code'],
             )
         never_run.assert_not_called()
 
@@ -15930,70 +15510,69 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             ('os_error', (None, b'', b'OSError'), 'read_failed'),
             ('nonzero', (1, b'', b'boom'), 'read_failed'),
             ('rc_124', (124, b'', b''), 'read_timeout'),
-            ('bad_json', (0, b'{not json', b''), 'invalid_ready_response'),
-            ('extra_key', (0, b'{"ok": true, "issues": [895], "extra": 1}', b''), 'invalid_ready_response'),
-            ('unsorted', (0, b'{"ok": true, "issues": [899, 895]}', b''), 'invalid_ready_response'),
-            ('duplicate', (0, b'{"ok": true, "issues": [895, 895]}', b''), 'invalid_ready_response'),
-            ('bad_issue_type', (0, b'{"ok": true, "issues": ["895"]}', b''), 'invalid_ready_response'),
-            ('bad_code', (0, b'{"ok": false, "code": "BAD CODE!"}', b''), 'invalid_ready_response'),
-            ('non_utf8', (0, b'\xff\xfe', b''), 'invalid_ready_response'),
+            ('bad_json', (0, b'{not json', b''), 'invalid_standstill_response'),
+            ('extra_key', (0, b'{"ok": true, "issues": [895], "extra": 1}', b''), 'invalid_standstill_response'),
+            ('unsorted', (0, b'{"ok": true, "jobs": [["r","b",null,false,899],["r","a",null,false,895]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('duplicate', (0, b'{"ok": true, "jobs": [["r","a",null,false,895],["r","a",null,false,895]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('bad_issue_type', (0, b'{"ok": true, "jobs": [["r","a",null,false,"895"]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('bad_code', (0, b'{"ok": false, "code": "BAD CODE!"}', b''), 'invalid_standstill_response'),
+            ('non_utf8', (0, b'\xff\xfe', b''), 'invalid_standstill_response'),
         ]
         for name, reply, expected_code in bad_cases:
             with self.subTest(case=name), \
                     patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False), \
-                    patch.object(start_ready, '_read_first_objective_entry', side_effect=AssertionError('root must not open logs')):
+                    patch.object(pod, 'read_all_objective_logs', side_effect=AssertionError('root must not open logs')):
                 native_bad = fam.Native('os', run=lambda *a, **kw: reply)
-                line = mon._watch_ready_list_line(native_bad)
-                self.assertIn(f'unavailable ({expected_code}).', line)
+                line = mon._watch_standstill_logs(native_bad)['code']
+                self.assertEqual(expected_code, line)
 
         def raise_deadline(*a, **kw):
             raise Refusal('admission_deadline', 'expired')
 
         with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False), \
-                patch.object(start_ready, '_read_first_objective_entry', side_effect=AssertionError('root must not open logs')):
+                patch.object(pod, 'read_all_objective_logs', side_effect=AssertionError('root must not open logs')):
             native_refusal = fam.Native('os', run=raise_deadline)
-            self.assertIn('unavailable (watch_read_budget_exhausted).', mon._watch_ready_list_line(native_refusal))
+            self.assertEqual('watch_read_budget_exhausted', mon._watch_standstill_logs(native_refusal)['code'])
 
-    def test_watch_restart_list_line_owner_unit_validation_and_bootstrap(self):
+    def test_closed_seats_owner_unit_validation_and_bootstrap(self):
         import ce_admin_fam_pod as fam
         import ce_hermes_broker as hb
-        import ce_start_ready as start_ready
+        import ce_pod_reads as pod
 
         seen = []
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'objectives': ['issue-740', 'issue-894']}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False), \
-                patch.object(start_ready, '_read_first_objective_entry', side_effect=AssertionError('root must not open logs')):
-            line = mon._watch_restart_list_line(native, deadline=time.monotonic() + 62.0)
+                patch.object(pod, 'read_all_objective_logs', side_effect=AssertionError('root must not open logs')):
+            line = mon._watch_standstill_logs(native, deadline=time.monotonic() + 62.0)
 
         self.assertEqual(
             line,
-            'Restartable coordinators (j3w1/os): issue-740, issue-894. '
-            'Run omctl tasks resume-stopped --dry-run or --objective ID.',
+            {'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None]], 'problems': []},
         )
         self.assertEqual(seen[0][0][:4], ['/usr/bin/python3', '-I', '-B', '-c'])
-        self.assertEqual(seen[0][0][4], mon.WATCH_RESTART_OBSERVE_CODE)
+        self.assertEqual(seen[0][0][4], mon.WATCH_STANDSTILL_CODE)
 
         # Invalid payloads fail closed
         for reply, expected in (
             ((None, b'', b'TimeoutExpired'), 'read_timeout'),
             ((1, b'', b'err'), 'read_failed'),
-            ((0, b'{"ok": true, "objectives": ["issue-2", "issue-1"]}', b''), 'invalid_restart_response'),
-            ((0, b'{"ok": true, "objectives": ["BAD!"]}', b''), 'invalid_restart_response'),
+            ((0, b'{"ok": true, "objectives": ["issue-2", "issue-1"]}', b''), 'invalid_standstill_response'),
+            ((0, b'{"ok": true, "jobs": [["r","BAD!",null,true,null]],"problems":[]}', b''), 'invalid_standstill_response'),
             ((0, b'{"ok": false, "code": "pod_unavailable"}', b''), 'pod_unavailable'),
         ):
             with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False):
                 bad_native = fam.Native('os', run=lambda *a, r=reply, **kw: r)
-                self.assertIn(f'unavailable ({expected}).', mon._watch_restart_list_line(bad_native))
+                self.assertEqual(expected, mon._watch_standstill_logs(bad_native)['code'])
 
         # Verify actual -I -B Python bootstrap executes cleanly with strict JSON output.
         kit_lib = str(pathlib.Path(mon.__file__).resolve().parent)
         proc = subprocess.run(
-            ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_RESTART_OBSERVE_CODE, kit_lib, '0'],
+            ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_STANDSTILL_CODE, kit_lib, '0'],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=10, check=False,
         )
@@ -17278,23 +16857,6 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]['reasons'], ['unbound_duplicate'])
         self.assertIn('term_extra', results[0]['detail'])
-
-    def test_idle_followup_requires_no_wait_or_an_overdue_parked_wait(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import coordinator_followups
-
-        repo = 'j3w1/os'
-        rows = [
-            Row('issue-1', repo, run='run_a'),
-            Row('issue-2', repo, run='run_b', waits=(Wait('issue-2', 'parked', 'held', T0 - 259201),)),
-            Row('issue-3', repo, run='run_c', waits=(Wait('issue-3', 'parked', 'held', T0 - 259200),)),
-            Row('issue-4', repo, run='run_d', waits=(Wait('issue-4', 'issue', '2', T0 - 259201),)),
-        ]
-        result = coordinator_followups(rows, {(repo, row.objective) for row in rows},
-                                       {(repo, 'issue-1'): T0 - 100, (repo, 'issue-4'): T0 - 100}, T0)
-        self.assertEqual({row.objective: reason for row, reason in result}, {
-            'issue-1': 'idle', 'issue-2': 'parked_overdue',
-        })
 
     def test_idle_inventory_omits_the_holder_with_an_unanswered_question(self):
         import sqlite3
@@ -21208,7 +20770,7 @@ class WatchLimitMenuTests(WatchCase):
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_menu'}
         self.screens, self.keys, self.jobs, self.draft, self.lists = {}, [], [], None, []
         self.closes = True
-        for name in ('refusal_and_blocked_seat_watch', 'idle_lead_watch', 'waiting_issue_watch'):
+        for name in ('refusal_and_blocked_seat_watch', 'standstill_watch', 'waiting_issue_watch'):
             started = patch.object(self.monitor, name, return_value=None)
             started.start()
             self.addCleanup(started.stop)

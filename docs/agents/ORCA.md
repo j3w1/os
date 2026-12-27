@@ -193,7 +193,7 @@ delivery and marks the attempt `fired`. If Watch drops the wake while delivery r
 including after an `absent` readback, asking again for the same attempt returns `dropped` without
 sending another message. Orca wakes the receiving Run from its mailbox.
 
-For os, the lead wake and `omctl tasks start-ready --dry-run --waits` show open Run asks.
+For os, the lead wake shows open Run asks.
 Reply with `orca orchestration reply --id ASK` so the direct reply is linked and addressed to the
 asker's Run. A reply starting with `Held:` leaves the ask visible until the lead or Director replies
 again with the answer. Read the complete output of an ordinary `orca orchestration check`. For a long
