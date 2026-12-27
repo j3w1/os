@@ -2474,7 +2474,7 @@ def observe_ready_issue_numbers(
 
 
 def _read_working_counts(env, pod_rows, open_by_issue):
-    """Count the working coordinators read-only, for the dry run and the waits view."""
+    """Count the working coordinators read-only, for the dry run."""
     from ce_resume_stopped import read_watch_restart_records_readonly
 
     records = _read_state_records_readonly(env)
@@ -2538,60 +2538,6 @@ def run_dry_run(*, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any
             'message': exc.message,
             'detail': exc.detail,
         }
-
-
-def run_waits(*, env: StartReadyEnv | None = None):
-    """Read open objectives, the start gate's count of working ones and Watch's idle observation."""
-    import ce_lead_asks as asks
-    from ce_lead_mail import _binding, shown_at
-    from ce_release_waits import waits_on_lead
-    from ce_work.projection import read_published
-
-    env = env or StartReadyEnv()
-    try:
-        rows, by_issue = _list_open_pod_objectives_and_issues(env)
-        issues = {objective: number for number, objectives in by_issue.items() for objective in objectives}
-        snapshot = read_published(now=env.current_time())
-        work = ((snapshot.get('board') or {}).get('work') or []
-                if snapshot and not snapshot.get('expired') else [])
-        idle = {item['wait_objective']: item['wait_since'] for item in work
-                if item.get('repo') == env.project and item.get('wait_objective')
-                and pod_reads._bounded_epoch(item.get('wait_since'))}
-        try:
-            working, unread = _read_working_counts(env, rows, by_issue)[0].working_objectives, None
-        except StartReadyRefused as exc:
-            working, unread = (), f'unknown, {exc.code}'
-        binding = _binding() if env.project == DEFAULT_PROJECT else None
-        projected = asks.read(binding['run'], binding.get('director_run'), db=env.resolved_orca_db()) if binding else None
-        shown = shown_at(binding['run']) if binding else {}
-        lead_asks = asks.unanswered(projected or ())
-        now = env.current_time()
-        result = []
-        for row in sorted(rows, key=lambda item: item.objective):
-            if not pod_reads._in(row, env.repo_slug):
-                continue
-            source = _read_first_objective_entry(
-                env.resolved_pod_objectives_dir(), pod_reads.key(env.repo_slug), row.objective,
-                owner_uid=env.expected_owner_uid(),
-            )['source']
-            title = _clean_title(source.get('title') or source.get('text') or row.objective)
-            since = idle.get(row.objective)
-            on_lead = waits_on_lead(row.run, lead_asks)
-            if on_lead or since is not None and any(wait.at > since for wait in row.waits or ()):
-                since = None
-            result.append({'objective': row.objective, 'issue': issues.get(row.objective), 'title': title,
-                           'state': ('waiting on the lead' if on_lead else 'idle without reason' if since is not None else
-                                     'waiting' if row.waits else unread or 'working' if unread or row.objective in working else
-                                     ('open, no wait recorded' if row.run else 'open, Run unbound')),
-                           'idle_since': since,
-                           'waits': [{'type': wait.type, 'value': wait.value, 'since': wait.at}
-                                     for wait in row.waits or ()] if row.waits is not None else None})
-        return 0, {'ok': True, 'waits_view': True, 'repository': env.repo_slug,
-                   'now': now, 'coordinators': result, 'lead_asks': lead_asks if projected is not None else None,
-                   'lead_asks_text': asks.listing(lead_asks, now, shown, limit=None)
-                   if lead_asks else None}
-    except StartReadyRefused as exc:
-        return 3, {'ok': False, 'refused': True, 'code': exc.code, 'message': exc.message}
 
 
 def run_start_issue(issue_number: int, *, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any]]:
@@ -3770,23 +3716,6 @@ def render_text(result: dict[str, Any]) -> str:
     """Stable, deterministic human-readable output for `omctl tasks start-ready`."""
     if result.get('refused'):
         return f"Refused ({result.get('code', 'refused')}): {result.get('message', '')}"
-    if result.get('waits_view'):
-        from ce_telegram_relay import format_china_time
-
-        lines = [f"Coordinator waits for {result['repository']}"]
-        for row in result['coordinators']:
-            label = f"#{row['issue']} ({row['title']})" if row['issue'] else row['title']
-            idle_since = row['idle_since']
-            since = f" since {format_china_time(idle_since, result['now'])}" if idle_since else ''
-            lines.append(f"  {label} · {row['state']}{since}")
-            for wait in row['waits'] or ():
-                lines.append(f"    {wait['type']}:{wait['value']} since "
-                             f"{format_china_time(wait['since'], result['now'])}")
-            if row['waits'] is None:
-                lines.append('    Waits unavailable')
-        if result.get('lead_asks_text'):
-            lines.append(result['lead_asks_text'])
-        return '\n'.join(lines)
     if not result.get('dry_run'):
         route = result.get('route') or {}
         route_str = f"{route.get('agent', '?')}/{route.get('model', '?')}/{route.get('effort', '?')}"
@@ -3909,7 +3838,6 @@ def parse_args(argv: list[str] | None) -> tuple[str | None, int | None, str | No
 
 
 def main(argv: list[str] | None = None, *, env: StartReadyEnv | None = None) -> int:
-    import argparse
 
     tokens = list(sys.argv[1:] if argv is None else argv)
     window_flags = ('--freeze-window', '--cleanup-window', '--release-window')
@@ -3921,22 +3849,11 @@ def main(argv: list[str] | None = None, *, env: StartReadyEnv | None = None) -> 
             return 2
         return _window_command(env or StartReadyEnv(), *tokens)
 
-    waits_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-    waits_parser.add_argument('--waits', action='count', default=0)
-    try:
-        options, rest = waits_parser.parse_known_args(tokens)
-    except argparse.ArgumentError as exc:
-        print(f'Error: {exc}', file=sys.stderr)
-        return 2
-    mode, issue_number, err = parse_args(rest)
-    if options.waits and (options.waits != 1 or mode != 'dry_run'):
-        err = '--waits is available only with --dry-run.'
+    mode, issue_number, err = parse_args(tokens)
     if err is not None:
         print(f'Error: {err}', file=sys.stderr)
         return 2
-    if options.waits:
-        code, result = run_waits(env=env)
-    elif mode == 'dry_run':
+    if mode == 'dry_run':
         code, result = run_dry_run(env=env)
     else:
         assert issue_number is not None

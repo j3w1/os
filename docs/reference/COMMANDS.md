@@ -344,7 +344,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks roles report` | Read-only seat recovery report for roles, coordinators and Lab Analysts. | `--json` | sudo |
 | `omctl tasks roles temporary` | View active seat-route exceptions and Pod temporary rules, or record one. (mutating verb) | `--json`, `--record`, `--role <role>`, `--seat <id>`, `--route <agent/model/effort>`, `--issue <owner/repo#N>`, `--reason <text>` | sudo |
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
-| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--waits`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
+| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
 | `omctl tasks status` | The generated OS OM status view, read from its cache. | `--json` | j3w1 |
 | `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | j3w1 |
 
@@ -428,7 +428,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks reply`: `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json`
 - `tasks add`: `omctl tasks add example.com CE-0102`, `omctl tasks add os example-task main --branch-prefix orca apply`, `omctl tasks add example.com CE-0102 main --branch feature/CE-0102 apply`
 - `tasks remove`: `omctl tasks remove os help-catalog apply`
-- `tasks start-ready`: `omctl tasks start-ready --dry-run`, `omctl tasks start-ready --dry-run --waits`, `omctl tasks start-ready --issue 896`, `omctl tasks start-ready --freeze-window window-a`, `omctl tasks start-ready --cleanup-window window-a`, `omctl tasks start-ready --release-window window-a`
+- `tasks start-ready`: `omctl tasks start-ready --dry-run`, `omctl tasks start-ready --issue 896`, `omctl tasks start-ready --freeze-window window-a`, `omctl tasks start-ready --cleanup-window window-a`, `omctl tasks start-ready --release-window window-a`
 - `tasks resume-stopped`: `omctl tasks resume-stopped --dry-run`, `omctl tasks resume-stopped --objective issue-894`
 - `tasks coordinators resume-all`: `omctl tasks coordinators resume-all --dry-run`, `omctl tasks coordinators resume-all`
 - `agents status`: `omctl agents status --json`
@@ -2027,7 +2027,7 @@ omctl tasks start-ready [OPTIONS]
 - Runs as j3w1, never as root.
 - Read-only with --dry-run; --issue changes state directly after verification. Window controls also take effect directly.
 
-> Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly `ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live `os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; `Deliver #N` bound to `pod open --issue N --target main`). Add `--waits` to `--dry-run` for coordinator waits. Wait for code dependencies to merge before starting work. The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. The command rejects `--json` and `apply`.
+> Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly `ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live `os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; `Deliver #N` bound to `pod open --issue N --target main`). Wait for code dependencies to merge before starting work. The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. The command rejects `--json` and `apply`.
 
 **--dry-run=present** — Preview eligible and excluded ready GitHub issues without modifying state. Read only. Options: `--dry-run`.
 
@@ -2042,7 +2042,6 @@ omctl tasks start-ready [OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--dry-run` | List eligible and excluded ready GitHub issues without changing Git, GitHub, Pod, Orca or OS state (exclusive with --issue). |
-| `--waits` | With start-ready --dry-run, show every open coordinator and the recorded wait or idle finding. |
 | `--issue <number>` | Start one explicit eligible GitHub issue as the verified os lead on the issue tier (exclusive with --dry-run). |
 | `--freeze-window <name>` | As lead, freeze Watch starts and restarts, save a snapshot and notify coordinator Runs. |
 | `--cleanup-window <name>` | As lead, record disconnected or orphaned panes and missing worker terminals. Leave all panes and dispatches untouched. |
@@ -2052,7 +2051,6 @@ omctl tasks start-ready [OPTIONS]
 
 ```bash
 omctl tasks start-ready --dry-run
-omctl tasks start-ready --dry-run --waits
 omctl tasks start-ready --issue 896
 omctl tasks start-ready --freeze-window window-a
 omctl tasks start-ready --cleanup-window window-a

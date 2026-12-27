@@ -525,6 +525,6 @@ def director_wake(event, out, env):
     if lines:
         context = '\n'.join(lines[:MAX_BATCH])
         if len(lines) > MAX_BATCH:
-            context += f'\n{len(lines) - MAX_BATCH} more in the waits view.'
+            context += f'\n{len(lines) - MAX_BATCH} more open asks.'
         out.write(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                                     'additionalContext': context}}) + '\n')

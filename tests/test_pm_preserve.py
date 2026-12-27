@@ -655,6 +655,54 @@ class RepositoryTests(hermes_tests.ApplyCase):
         path = self.m.workstation_probe(self.obj(oid), self.key, X.transport()['recipient'])
         self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
 
+    def test_backup_finishing_during_same_generation_restore_keeps_the_restored_count(self):
+        self.assertEqual(self.publish()[0], 0)
+        original = self.m.backed()['sha256']
+        self.m.change('File only')
+        imported = self.m.backup_file()
+        expected = self.m.live()
+        self.restore_object(original)
+        self.m.change('Being published')
+        self.assertEqual(self.m.generation(), 2)
+
+        def restore():
+            run_main('restore', '--import-prepare')
+            path = self.m.workstation_probe(imported, self.key, X.transport()['recipient'])
+            self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+
+        # Pause publication after the live comparison. A separate opener either restores
+        # now or hits the broker lock and retries as soon as publication finishes.
+        write = X.write_backed_up
+        deferred = False
+
+        def overlap(st, store_id, generation, commit, sha256, *, repo):
+            nonlocal deferred
+            if commit:
+                with patch.object(X, 'store', return_value=pms.Store(self.m.broker, lock_seconds=0)):
+                    try:
+                        restore()
+                    except X.Refused as error:
+                        self.assertIn('(busy)', str(error))
+                        deferred = True
+            write(st, store_id, generation, commit, sha256, repo=repo)
+
+        with patch.object(X, 'write_backed_up', overlap):
+            self.assertEqual(self.publish()[0], 0)
+        if deferred:
+            restore()
+        self.assertEqual(self.m.live(), expected)
+        receipt = self.m.backed()
+        self.assertEqual((receipt['generation'], receipt['commit'], receipt['sha256']), (2, None, None))
+        status = X.status()
+        self.assertIsNone(status['backed_up'])
+        self.assertEqual(status['pending_changes'], 0)
+        self.assertEqual(status['backup_warning'], pms.RESTORE_WARNING)
+        previous = self.ref(X.BRANCH)
+        self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), previous)
+        self.assertEqual(members(self.obj(self.m.backed()['sha256']), self.key)[X.MEMBER], expected)
+        self.assertNotIn('backup_warning', X.status())
+
     def test_retry_after_restore_does_not_skip_a_different_snapshot_of_the_same_generation(self):
         self.assertEqual(self.publish()[0], 0)
         original = self.oid(self.payloads()[0])
@@ -892,6 +940,20 @@ class RestoreTests(unittest.TestCase):
     def rollbacks(self):
         root = X.rollback_root()
         return sorted(root.iterdir()) if root.is_dir() else []
+
+    def test_restore_holds_the_store_lock_through_receipt_replacement(self):
+        self.m.change()
+        write = X.write_backed_up
+
+        def observe(*args, **kwargs):
+            with self.assertRaises(pm.s.Coded) as error, pms.Store(self.m.broker, lock_seconds=0).locked():
+                pass
+            self.assertEqual(error.exception.code, 'busy')
+            write(*args, **kwargs)
+
+        with patch.object(X, 'write_backed_up', side_effect=observe) as receipt:
+            self.assertEqual(run_main('restore', '--import', str(self.imported()), '--target', 'live', 'apply')[0], 0)
+        receipt.assert_called_once()
 
     def test_import_prepare_keeps_the_key_root_only_and_prints_only_its_recipient(self):
         recipient, out = self.prepare()
