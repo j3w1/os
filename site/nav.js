@@ -78,7 +78,13 @@ function show(focus = true) {
 const articleText = pages.map((page) => {
   const article = $('article', page).cloneNode(true);
   all('.sample-name', article).forEach((sample) => sample.remove());
-  return article.textContent.replace(/\s+/g, ' ');
+  // Hidden pages have no layout. Separate blocks and cells explicitly, leaving
+  // inline fragments of version numbers and the product name together.
+  all('p, h2, h3, div, li, dt, dd, pre, .stations b, .board > span, .board > b', article).forEach((cell) => {
+    cell.before(' ');
+    cell.after(' ');
+  });
+  return article.textContent.replace(/\s+/g, ' ').trim();
 });
 
 // The index uses single spaces. Expand both edges to include whole words.

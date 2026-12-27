@@ -4,7 +4,6 @@ kit/bin/* text eol=lf
 *.py text eol=lf
 *.ps1 text eol=lf
 *.md text eol=lf
-/site export-ignore
 SHA256SUMS linguist-generated
 kit/templates/ce-theme.sh linguist-generated
 kit/templates/hermes-seed/skins/j3w1.yaml linguist-generated
