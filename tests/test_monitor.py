@@ -3927,7 +3927,8 @@ class WatchStandstillTests(WatchCase):
                                                            'totalCount': len(labels), 'pageInfo': {'hasNextPage': False}})
         if pr:
             node.update(headRefName='dependabot/update', headRepository=node['repository'], headRefOid='a'*40,
-                        commits={'nodes': [{'commit': {'statusCheckRollup': {'state': 'PENDING'}}}]})
+                        commits={'nodes': [{'commit': {'statusCheckRollup': {
+                            'state': 'PENDING', 'contexts': {'totalCount': 1, 'nodes': [{'status': 'IN_PROGRESS'}]}}}}]})
         self.search['nodes'].append(node)
         self.search['issueCount'] += 1
 
@@ -3956,6 +3957,7 @@ class WatchStandstillTests(WatchCase):
 
     def test_blocker_is_immediate_and_once_per_card_not_per_waiter(self):
         blocker = self.dependency()
+        self.add_job('waiting', 48, waits=self.orca.objectives[0].waits)
         self.watch(0)
         self.assertFalse(self.notices())
         card = dict(id='oq-' + 'a'*24, source={'answer_run': blocker.run}, state='open',
@@ -3968,6 +3970,7 @@ class WatchStandstillTests(WatchCase):
         body, = self.notices()
         self.assertIn('PR 28 is held by PR 23', body)
         self.assertIn('card since 22:10', body)
+        self.assertEqual(body.count('card since'), 1)
         self.assertFalse(self.notices('run_coord') + self.notices('run_director'))
 
     def test_three_links_question_and_loop(self):
@@ -4070,7 +4073,11 @@ class WatchStandstillTests(WatchCase):
         self.watch(0)
         self.assertNotIn('#42', self.notices()[0])
         pr = self.search['nodes'][1]
-        pr['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
+        rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+        rollup['state'] = 'FAILURE'
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+        rollup['contexts']['nodes'][0]['status'] = 'COMPLETED'
         self.watch(1)
         self.assertIn('#42', self.notices()[1])
         pr.update(updatedAt=self.stamp(T0 + 5))
@@ -4145,6 +4152,7 @@ class WatchStandstillTests(WatchCase):
     def test_reread_drops_moved_item(self):
         self.item(44)
         self.item(45)
+
         def moved():
             self.search.update(nodes=self.search['nodes'][1:], issueCount=1)
         self.before_reread = moved
@@ -15671,7 +15679,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1]], 'problems': []}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         custom_pod_state = str(hb.HOME / '.local/state/pod-custom')
@@ -15681,7 +15689,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         self.assertEqual(
             line,
-            {'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1]], 'problems': []},
+            {'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []},
         )
         self.assertEqual(len(seen), 1)
         argv, props, env, kwargs = seen[0]
@@ -15751,9 +15759,9 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             ('rc_124', (124, b'', b''), 'read_timeout'),
             ('bad_json', (0, b'{not json', b''), 'invalid_standstill_response'),
             ('extra_key', (0, b'{"ok": true, "issues": [895], "extra": 1}', b''), 'invalid_standstill_response'),
-            ('unsorted', (0, b'{"ok": true, "jobs": [["r","b",null,false,899,null,0],["r","a",null,false,895,null,0]],"problems":[]}', b''), 'invalid_standstill_response'),
-            ('duplicate', (0, b'{"ok": true, "jobs": [["r","a",null,false,895,null,0],["r","a",null,false,895,null,0]],"problems":[]}', b''), 'invalid_standstill_response'),
-            ('bad_issue_type', (0, b'{"ok": true, "jobs": [["r","a",null,false,"895",null,0]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('unsorted', (0, b'{"ok": true, "jobs": [["r","b",null,false,899,null,0,1790000000],["r","a",null,false,895,null,0,1790000000]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('duplicate', (0, b'{"ok": true, "jobs": [["r","a",null,false,895,null,0,1790000000],["r","a",null,false,895,null,0,1790000000]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ('bad_issue_type', (0, b'{"ok": true, "jobs": [["r","a",null,false,"895",null,0,1790000000]],"problems":[]}', b''), 'invalid_standstill_response'),
             ('bad_code', (0, b'{"ok": false, "code": "BAD CODE!"}', b''), 'invalid_standstill_response'),
             ('non_utf8', (0, b'\xff\xfe', b''), 'invalid_standstill_response'),
         ]
@@ -15782,7 +15790,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0]], 'problems': []}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0, T0]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False), \
@@ -15791,7 +15799,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         self.assertEqual(
             line,
-            {'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0]], 'problems': []},
+            {'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0, T0]], 'problems': []},
         )
         self.assertEqual(seen[0][0][:4], ['/usr/bin/python3', '-I', '-B', '-c'])
         self.assertEqual(seen[0][0][4], mon.WATCH_STANDSTILL_CODE)
@@ -15801,7 +15809,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             ((None, b'', b'TimeoutExpired'), 'read_timeout'),
             ((1, b'', b'err'), 'read_failed'),
             ((0, b'{"ok": true, "objectives": ["issue-2", "issue-1"]}', b''), 'invalid_standstill_response'),
-            ((0, b'{"ok": true, "jobs": [["r","BAD!",null,true,null,null,0]],"problems":[]}', b''), 'invalid_standstill_response'),
+            ((0, b'{"ok": true, "jobs": [["r","BAD!",null,true,null,null,0,1790000000]],"problems":[]}', b''), 'invalid_standstill_response'),
             ((0, b'{"ok": false, "code": "pod_unavailable"}', b''), 'pod_unavailable'),
         ):
             with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False):

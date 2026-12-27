@@ -834,10 +834,12 @@ roughly when (using issue numbers as the only IDs). Workers report progress to t
 who updates the objective they coordinate.
 
 Run `pod status --all --json` to see recorded waits across repositories.
-Watch groups stalled jobs, finished jobs with an idle tab, and work without a job by repository.
-It sends each running lead at most one Standstill message per half hour. An unchanged stall goes
-to the lead and Director after an hour. Further reminders arrive at 09:00 China time.
-An hour without a complete check triggers a failure notice and the next complete check reports recovery.
+Watch mails the lead when a dependency leads to an open card or question, or when an unowned
+pull request finishes its checks. At most once an hour, a list names new quiet jobs, finished jobs
+with an open tab, and unowned issues. A job qualifies after an hour without a Pod record when
+it has no running worker, active check on its head, or open card. Changing a note or wait does
+not earn a second notice. Messages start with `OS Watch: Standstill`. After an hour without a
+complete check, Watch reports the gap to the lead and Director, then reports recovery.
 
 #### Work requests
 

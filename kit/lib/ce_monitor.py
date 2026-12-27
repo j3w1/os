@@ -1073,10 +1073,11 @@ def _ci_completion_text(ci_run, repository, conclusion, sha=None, failing_jobs=N
 def standstill_logs(timeout):
     """Fold Pod logs inside the confined owner observation. Return only ownership and closed seats."""
     import ce_pod_reads as pod
+    from ce_admin_fam_git import GIT_SAFE
 
     if timeout < .001:
         return {'ok': False, 'code': 'watch_read_budget_exhausted'}
-    from ce_admin_fam_git import GIT_SAFE
+
     logs, problems = pod.read_all_objective_logs(pod.pod_objectives_home())
     jobs = []
     for log in logs:
@@ -1091,71 +1092,95 @@ def standstill_logs(timeout):
                 head = subprocess.check_output(
                     ['git', '--no-optional-locks', *GIT_SAFE, '-C', log['worktree'], 'rev-parse', '--verify', 'HEAD'],
                     stderr=subprocess.DEVNULL, timeout=1, text=True).strip()
-        jobs.append([repo, log['objective'], log['run'], log['closed'], issue, head, len(log['accepted_dispatches'])])
+        jobs.append([repo, log['objective'], log['run'], log['closed'], issue, head,
+                     len(log['accepted_dispatches']), c._parse_utc_timestamp(log['last_at'])])
     return {'ok': True, 'jobs': sorted(jobs), 'problems': sorted({p['namespace'] for p in problems})}
 
 
-def _open_work(native, repositories):
-    """One search across the running leads. Reject partial results, including truncated label sets."""
-    query = """query($q:String!) { search(query:$q, type:ISSUE, first:100) {
-        issueCount pageInfo { hasNextPage } nodes { __typename
-        ... on Issue { number repository { nameWithOwner } createdAt updatedAt
-            labels(first:50) { totalCount nodes { name } } }
-        ... on PullRequest { number repository { nameWithOwner } createdAt updatedAt
-            headRefName headRepository { nameWithOwner } }
-    } } }"""
-    q = 'is:open ' + ' '.join('repo:' + r for r in sorted(repositories))
-    rc, raw, _ = native.call(['gh', 'api', 'graphql', '-f', 'query=' + query, '-f', 'q=' + q],
-                             timeout=WATCH_READ_S, bounded_read=True)
-    response = json.loads(raw) if rc == 0 and len(raw) <= WATCH_READY_MAX_BYTES else {}
-    search = response['data']['search']
-    nodes = search['nodes']
-    if (response.get('errors') or search['pageInfo']['hasNextPage'] is not False
-            or search['issueCount'] != len(nodes) or not isinstance(nodes, list)):
-        raise ValueError('incomplete search')
-    grouped = {r: {} for r in repositories}
-    for item in nodes:
-        repo, number = item['repository']['nameWithOwner'], item['number']
-        if (type(number) is not int or number <= 0 or number in grouped[repo]
-                or item['__typename'] not in ('Issue', 'PullRequest')):
-            raise ValueError('invalid search result')
-        grouped[repo][number] = item
-    return grouped
+def _open_work(native, repo):
+    """Read every page for one repository. Never infer absence from a partial search."""
+    query = """query($q:String!, $endCursor:String) {
+      search(query:$q,type:ISSUE,first:100,after:$endCursor) {
+        issueCount pageInfo { hasNextPage endCursor } nodes { __typename
+          ... on Issue { number labels(first:50) { totalCount nodes { name } } }
+          ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner }
+            commits(last:1) { nodes { commit { statusCheckRollup { state
+              contexts(first:100) { totalCount nodes { ... on CheckRun { status } ... on StatusContext { state } } }
+            } } } } }
+        }
+      }
+    }"""
+    rc, raw, _ = native.call(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query,
+                             '-f', 'q=is:open repo:' + repo], timeout=WATCH_READ_S, bounded_read=True)
+    pages = json.loads(raw) if rc == 0 and len(raw) <= WATCH_READY_MAX_BYTES else []
+    items = {}
+    for page in pages:
+        if page.get('errors'):
+            raise ValueError('GitHub search')
+        for item in page['data']['search']['nodes']:
+            n = item['number']
+            if type(n) is not int or n < 1 or n in items or item['__typename'] not in ('Issue', 'PullRequest'):
+                raise ValueError('GitHub item')
+            items[n] = item
+    if (not pages or pages[-1]['data']['search']['pageInfo']['hasNextPage'] is not False
+            or pages[0]['data']['search']['issueCount'] != len(items)):
+        raise ValueError('GitHub pages')
+    return items
 
 
-def _run_busy(conn, row, now, answers):
-    """A pending acceptance can already have a worker report. Bind it to this exact attempt."""
-    import ce_lead_asks as asks
+def _held_work(rows, info, cards, conn, now):
+    """Follow exact objective and repository-local issue/PR references at most three edges."""
+    from ce_lead_asks import _handles
+    from ce_telegram_relay import format_china_time
 
-    if conn.execute("""SELECT 1 FROM dispatch_contexts d JOIN worker_dispatches w ON w.dispatch_id=d.id
-                       WHERE d.run_id=? AND w.state='running' LIMIT 1""", (row.run,)).fetchone():
-        return True
-    for _, task, dispatch in row.unaccepted:
-        report = conn.execute("""
-            SELECT m.created_at FROM dispatch_contexts d
-            JOIN worker_dispatches w ON w.dispatch_id=d.id
-            JOIN messages m ON m.run_id=d.run_id AND m.to_handle='run:' || d.run_id
-            WHERE d.run_id=? AND d.task_id=? AND d.id=? AND m.type='worker_done'
-              AND (d.status,w.state) IN (('completed','succeeded'),('failed','failed'))
-              AND json_extract(m.payload,'$.taskId')=d.task_id
-              AND json_extract(m.payload,'$.dispatchId')=d.id
-              AND json_extract(m.payload,'$.outcome')=w.state
-            ORDER BY m.created_at DESC LIMIT 1""", (row.run, task, dispatch)).fetchone()
-        if not report:
-            return True
-    for handle in asks._handles(conn, row.run):
-        for ident, sent, delivered, answer in conn.execute("""
-                SELECT m.id,m.created_at,m.delivered_at,
-                  (SELECT min(r.created_at) FROM messages r WHERE r.reply_to=m.id
-                   AND r.from_handle<>m.from_handle AND r.to_handle=?)
-                FROM messages m WHERE m.from_handle=? AND m.type='question'""", ('run:' + row.run, handle)):
-            if answer:
-                answers.append(c._parse_utc_timestamp(answer))
+    owners, people, edges, lines = {}, {}, {}, {}
+    for row in rows:
+        name = row.objective
+        _, issue, *_ = info[name, row.run]
+        for key in (name, issue, row.pr):
+            if key is not None:
+                owners[key] = row if key not in owners or owners[key] == row else None
+        targets = edges[name] = set()
+        for wait in row.waits:
+            if wait.type not in ('parked', 'issue', 'owner'):
                 continue
-            ask = dict(id=ident, sent=c._parse_utc_timestamp(sent), delivered=c._parse_utc_timestamp(delivered))
-            if now < asks.due_at(ask, {}):
-                return True
-    return False
+            targets.add(wait.value)
+            targets.update(map(int, re.findall(r'(?:#|(?:pr|issue)-)(\d+)', wait.value, re.I)))
+            if wait.type == 'issue' and wait.value.isdecimal():
+                targets.add(int(wait.value))
+        unique_run = row.run and sum(x.run == row.run for x in rows) == 1
+        for card in cards:
+            if (any(card['id'] in w.value for w in row.waits)
+                    or unique_run and card['source'].get('answer_run') == row.run):
+                people[name] = card['id'], 'card', card['created_at']
+        if unique_run and name not in people:
+            for handle in sorted(_handles(conn, row.run)):
+                question = conn.execute("""SELECT id,created_at FROM messages q
+                    WHERE from_handle=? AND type='question' AND reply_to IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to=q.id AND r.to_handle=?)
+                    ORDER BY created_at LIMIT 1""", (handle, 'run:' + row.run)).fetchone()
+                if question:
+                    people[name] = question[0], 'question', c._parse_utc_timestamp(question[1])
+
+    def follow(row, path):
+        for target in sorted(edges[row.objective], key=str):
+            other = owners.get(target)
+            if not other:
+                continue
+            chain = path + [other]
+            text = ' is held by '.join(f'PR {r.pr}' if r.pr else r.objective for r in chain)
+            if other in path:
+                lines['loop:' + st.digest(sorted(r.objective for r in path[path.index(other):]))] = text + ' (loop)'
+            elif other.objective in people:
+                ident, kind, since = people[other.objective]
+                key = 'held:' + st.digest(ident)
+                if len(path) > lines.get(key, '').count(' is held by '):
+                    lines[key] = f'{text}, which waits for a {kind} since {format_china_time(since, now)}. Does it have to be?'
+            elif len(chain) <= 3:
+                follow(other, chain)
+    for row in sorted(rows, key=lambda r: r.objective):
+        follow(row, [row])
+    return lines, people
 
 
 def _watch_standstill_logs(native, *, deadline=None):
@@ -1247,12 +1272,13 @@ def _watch_standstill_logs(native, *, deadline=None):
                 or any(not pod_reads.NAME.fullmatch(ns) for ns in problems)):
             return unavailable('invalid_standstill_response')
         previous = None
-        for repo, name, run, closed, issue, head, accepted in jobs:
+        for repo, name, run, closed, issue, head, accepted, last in jobs:
             if (not (pod_reads.SLUG.fullmatch(repo) or pod_reads.NAME.fullmatch(repo))
                     or not pod_reads.NAME.fullmatch(name) or run is not None and not pod_reads.RUN.fullmatch(run)
                     or type(closed) is not bool or issue is not None and (type(issue) is not int or issue <= 0)
                     or head is not None and not re.fullmatch('[0-9a-f]{40}', head)
-                    or type(accepted) is not int or accepted < 0 or previous and previous >= (repo, name)):
+                    or not pod_reads._bounded_epoch(last) or type(accepted) is not int or accepted < 0
+                    or previous and previous >= (repo, name)):
                 return unavailable('invalid_standstill_response')
             previous = repo, name
         return payload
@@ -5245,7 +5271,6 @@ class Monitor:
         if not active:
             return {'status': 'stopped'}
         native, epoch = Native('os', store=self.store), control['epoch']
-        pane_checks = self._watch_pane_checks is True or (self._watch_pane_checks is None and self._in_monitor_service())
         watch = watch_change(self.store, lambda w: w, now)
         rows, done = watch['rows'], {'status': 'ran', 'mailed': 0, 'dropped': 0}
 
@@ -5732,8 +5757,6 @@ class Monitor:
                             seen_copy = {m: w['seen'][m] for m in (sm, dm) if m and m in w['seen']}
                             return ('suppressed', None, seen_copy)
                         stored = copy.deepcopy(mr)
-                        if pane_checks:
-                            w['seen']['standstill:done:' + expected['run']] = now
                         w['rows'][key_i] = stored
                         if le is not None:
                             upsert_late_in_watch(w, le)
@@ -6008,8 +6031,6 @@ class Monitor:
                                              if m and m in w['seen']}
                                 return ('suppressed', None, seen_copy)
                             stored = copy.deepcopy(mail_row)
-                            if pane_checks:
-                                w['seen']['standstill:done:' + row['run']] = now
                             w['rows'][key] = stored
                             if le is not None:
                                 upsert_late_in_watch(w, le)
@@ -6225,7 +6246,7 @@ class Monitor:
                     done['mailed' if sent else 'dropped'] += 1
 
         send_owed()      # what Watch owes goes before the slow tab checks; what they add goes after them (#1293)
-        if pane_checks:
+        if self._watch_pane_checks is True or (self._watch_pane_checks is None and self._in_monitor_service()):
             try:
                 self.standstill_watch(native, watch, save, letter, now, gone, done, deadline=deadline)
             except Exception as error:
@@ -6259,9 +6280,9 @@ class Monitor:
             return False
         return '0::/system.slice/ce-monitor.service' in cgroup
 
-    def _standstill_items(self, native, project, repo, jobs, logs, github, panes, conn, cards, wakes, late, seen, now):
+    def _standstill_items(self, native, project, repo, jobs, logs, github, panes, conn, cards, now):
         import ce_pod_reads as pod
-        from ce_release_waits import bound_coordinators, bound_run_panes, idle_since
+        from ce_release_waits import bound_run_panes
         from ce_telegram_relay import format_china_time
 
         aliases = {repo, f'{c.OWNER}/{project}'}
@@ -6271,123 +6292,78 @@ class Monitor:
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
-        live = {t['handle']: t for t in panes[1] if t.get('executionHostId') == 'local'
-                and t.get('connected') and not t.get('orphaned')}
-        holders = {run: live[h]['worktreePath'] for run, h in conn.execute(
-            'SELECT id, coordinator_handle FROM runs WHERE legacy=0') if h in live}
-        seats = [dataclasses.replace(r, worktree=holders.get(r.run, r.worktree)) for r in rows]
-        bound = bound_coordinators(seats, *panes, conn, blocked_runs=set())
-        items, owned, errors = {}, set(), set()
-        active = {row.run for row in jobs}
-        for row in seats:
-            _, issue, head, accepted = records[row.objective, row.run]
-            owned.update((row.pr, issue))
-            # Keep an idle episode while the seat works, changes waits, or temporarily has a wake.
-            job = st.digest([project, row.objective, row.opened])[7:39]
-            prefix = f'standstill:{project}:'
-            outside = prefix + 'event:' + job
-            progress = [seen.get(outside, 0), seen.get('standstill:done:' + str(row.run), 0)]
-            busy = row.run and _run_busy(conn, row, now, progress)
-            waiting = False
-            for wait in row.waits:
-                if wait.type not in ('issue', 'release', 'owner'):
-                    continue
-                marker = prefix + 'wait:' + job + ':' + st.digest([wait.type, wait.value])[7:39]
-                try:
-                    blocked = self._standstill_wait(native, row, wait, repo, github, now)
-                except Exception:
-                    errors.add(wait.type + ' wait evidence')
-                    waiting = True
-                    continue
-                if blocked and marker not in seen:
-                    watch_change(self.store, lambda w: w['seen'].update({marker: now}), now)
-                elif not blocked and marker in seen:
-                    progress.append(now)
-                    watch_change(self.store, lambda w: w['seen'].pop(marker, None), now)
-                waiting |= blocked
-            latest = max(progress)
-            if latest > seen.get(outside, 0):
-                watch_change(self.store, lambda w: w['seen'].update({outside: latest}), now)
-            base = 'idle:' + job + ':'
-            if not head and row.branch:
-                errors.add('Git head')
-                prior = prefix + 'item:' + base
-                head = next((k[len(prior):].split(':')[0] for k in seen if k.startswith(prior)), '-')
-            identity = base + (head or '-') + ':' + st.digest([accepted, row.events, latest])[7:39]
-            items[identity] = None
-            if busy or waiting or row.run in wakes or row.run in cards:
-                continue
-            match = bound.get((row.repository, row.objective))
-            since = None
-            if row.run in holders:
-                if not match or not self._valid_project_worktree(row.worktree, project):
-                    errors.add('Orca binding')
-                    continue
-                since = idle_since(match[1], now)
-                if since is None or now - since < 1800:
-                    continue
-            detail = ', '.join(f'{w.type}:{w.value} since {format_china_time(w.at, now)}' for w in row.waits)
-            if row.run in late:
-                detail = (detail + ' · ' if detail else '') + late[row.run]
-            items[identity] = f'Standing still — {row.objective} · ' + (detail or 'no wait')
-        closed = {(run, holders[run]): name for (name, run), (ended, *_) in records.items()
-                  if ended and run in holders and run not in active
-                  and self._valid_project_worktree(holders[run], project)}
-        for seat, (_, agent) in bound_run_panes(closed, *panes, conn).items():
-            since = idle_since(agent, now)
-            if since and now - since >= 1800:
-                items[st.digest([seat, closed[seat]])] = f'Finished, still open — {closed[seat]}'
+        items, people = _held_work(rows, records, cards, conn, now)
+        owned, errors = set(), set()
         if github is None:
             errors.add('GitHub search')
+        for row in rows:
+            _, issue, head, accepted, last = records[row.objective, row.run]
+            owned.update((row.pr, issue))
+            if now - last < 3600 or (row.objective in people and people[row.objective][1] == 'card'):
+                continue
+            if row.run and conn.execute("""SELECT 1 FROM dispatch_contexts d JOIN worker_dispatches w
+                    ON w.dispatch_id=d.id WHERE d.run_id=? AND w.state='running' LIMIT 1""", (row.run,)).fetchone():
+                continue
+            if row.branch and not head:
+                errors.add('Git head')
+                continue
+            checks = []
+            if head:
+                try:
+                    rc, raw, _ = native.call(['gh', 'run', 'list', '--repo', repo, '--commit', head, '--limit', '100',
+                        '--json', 'databaseId,attempt,status,headSha'], timeout=WATCH_READ_S, bounded_read=True)
+                    runs = json.loads(raw) if rc == 0 else None
+                    if not isinstance(runs, list) or len(runs) >= 100 or any(r['headSha'] != head for r in runs):
+                        raise ValueError
+                    if any(r['status'] != 'completed' for r in runs):
+                        continue
+                    checks = sorted((r['databaseId'], r['attempt']) for r in runs)
+                except Exception:
+                    errors.add('GitHub checks')
+                    continue
+            # Shared head changes cannot be credited to either objective without a unique binding.
+            if sum(r.worktree == row.worktree for r in jobs) > 1:
+                head, checks = None, []
+            key = st.digest([row.objective, row.opened, head, accepted, checks, row.events])
+            waits = ', '.join(f'{w.type}:{w.value}' for w in row.waits) or 'no recorded wait'
+            items['list:' + key] = f'{row.objective} · last Pod record {format_china_time(last, now)} · {waits}'
+
+        live = {t['handle']: t['worktreePath'] for t in panes[1] if t.get('executionHostId') == 'local'}
+        active = {row.run for row in jobs}
+        holders = {run: live[h] for run, h in conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0')
+                   if h in live and run not in active and self._valid_project_worktree(live[h], project)}
+        closed = {(run, holders[run]): name for (name, run), (ended, *_) in records.items() if ended and run in holders}
+        for seat in bound_run_panes(closed, *panes, conn):
+            items['list:' + st.digest([seat[0], closed[seat]])] = f'Finished, still open — {closed[seat]}'
         for number, item in (github or {}).items():
             if number in owned:
                 continue
-            pr = item['__typename'] == 'PullRequest'
-            if pr:
+            if item['__typename'] == 'PullRequest':
                 if ((item['headRepository'] or {}).get('nameWithOwner') in aliases
                         and any(r.branch == item['headRefName'] for r in rows)):
                     continue
+                rollup = item['commits']['nodes'][0]['commit']['statusCheckRollup']
+                if rollup:
+                    contexts = rollup['contexts']
+                    if len(contexts['nodes']) != contexts['totalCount']:
+                        errors.add('GitHub checks')
+                        continue
+                    if any(check.get('status') != 'COMPLETED' and check.get('state') not in ('SUCCESS', 'ERROR', 'FAILURE')
+                           for check in contexts['nodes']):
+                        continue
+                if not rollup or rollup['state'] in ('SUCCESS', 'ERROR', 'FAILURE'):
+                    items[f"pr:{number}:{item['headRefOid']}"] = f"Nobody on it — PR #{number}"
             else:
                 labels = item['labels']
                 names = {label['name'] for label in labels['nodes']}
                 if len(names) != labels['totalCount']:
                     errors.add('GitHub labels')
                     continue
-                if any(n.startswith(('wait:', 'on-hold:')) for n in names) or rows and 'priority:later' in names:
-                    continue
-            age = now - self._parse_iso_epoch(item['updatedAt' if pr else 'createdAt'])
-            if (pr and age >= 1800) or (not pr and age > 3600):
-                items[st.digest([repo, number, item['updatedAt']])] = f"Nobody on it — {'PR' if pr else 'issue'} #{number}"
+                if not any(n.startswith(('wait:', 'on-hold:')) for n in names) and not (rows and 'priority:later' in names):
+                    items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
         return items, ', '.join(sorted(errors))
 
-    def _standstill_wait(self, native, row, wait, repo, github, now):
-        from ce_owner_requests import Requests
-        from ce_release_waits import issue_number, release_target
-
-        if wait.type == 'issue':
-            number = issue_number(wait.value, repo)
-            if not number or github is None:
-                raise ValueError('issue')
-            return number in github
-        if wait.type == 'owner':
-            card = Requests(self.store).get(wait.value, strict=True)
-            return self._owner_wait_answer_met_at(row, wait, card, self.store.state()['epoch'], now) is None
-        if wait.type != 'release':
-            return False
-        target = release_target(wait.value, repo)
-        if target is None or repo != f'{c.OWNER}/os':
-            return True
-        installed, _ = self._dev_release_for_waits()
-        if isinstance(target, tuple):
-            return target > tuple(map(int, installed['version'].split('.')))
-        context = dict(installed=installed, issues={}, commits={})
-        met = (self._release_issue_live(native, repo, target, context) if type(target) is int
-               else self._release_commit_live(native, target, context))
-        if met is None:
-            raise ValueError('release')
-        return not met
-
-    def _standstill_read(self, native, now, deadline):
+    def _standstill_read(self, native, now, deadline, seen):
         from ce_core import _open_orca_db_ro
         from ce_hermes_broker import canonical_origin_repository
         from ce_owner_requests import Requests, effective_state
@@ -6407,82 +6383,69 @@ class Monitor:
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
-        if not leads:
-            return {}
-        source = 'role inventory'
-        result = {}
+        known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
+        known.update(e['project'] for e in inventory['errors'] if e.get('project'))
+        result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
+        source = 'time budget'
         try:
-            if inventory['errors'] or not inventory['ok']:
-                raise ValueError
-            source = 'time budget'
             if deadline is not None and deadline - time.monotonic() < 50:
                 raise TimeoutError
             source = 'Pod'
             jobs = native.pod_objectives(timeout=POD_LIST_S)
+            for row in jobs:
+                if row.repository.startswith(c.OWNER + '/'):
+                    project = row.repository.split('/')[1]
+                    if project not in leads:
+                        result[project] = None, {}, 'missing lead'
+            if not leads:
+                return result
             logs = _watch_standstill_logs(native, deadline=deadline)
             if not logs['ok']:
                 source += ' ' + logs['code']
                 raise ValueError
             source = 'owner cards'
             epoch = self.store.state()['epoch']
-            cards = {card['source'].get('answer_run') for card in Requests(self.store).rows()
-                     if card.get('epoch') == epoch and effective_state(card, now) == 'open'
-                     and isinstance(card.get('source'), dict) and card['source'].get('answer_run')}
-            source = 'pending wakes'
-            watch = st.read_json(self.store.root / 'watch.json')
-            wakes, late = set(), {}
-            for r in watch['rows'].values():
-                if r['state'] != 'waiting' or r['epoch'] != epoch:
-                    continue
-                if 'due' in r:
-                    wakes.add(r['run'])
-                    continue
-                check = r['ci_run']
-                if now - r.get('admitted', r['expires'] - 7 * 86400) < 3600:
-                    wakes.add(r['run'])
-            source = 'repository origins'
-            origins = {p: canonical_origin_repository(p) for p in leads}
-            repos = {r for r in origins.values() if r and SLUG.fullmatch(r)}
-            try:
-                search = _open_work(native, repos) if repos else {}
-            except Exception:
-                search = {}
+            cards = [card for card in Requests(self.store).rows() if card.get('epoch') == epoch
+                     and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
             source = 'Orca'
             panes = self._watch_pane_inventory(native)
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-                conn.execute('BEGIN')
                 seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
                 for project, lead in leads.items():
-                    if deadline is not None and deadline - time.monotonic() < 8:
-                        result[project] = lead['run'], {}, 'time budget'
-                        continue
-                    run, repo = lead['run'], origins[project]
+                    run = lead['run']
                     match = seats.get((run, lead['worktree']))
                     if not match or not _exact_role_pane(match[0], lead):
                         result[project] = None, {}, 'lead binding'
                         continue
-                    if not repo or repo not in repos:
-                        result[project] = run, {}, 'repository origin'
-                        continue
                     try:
-                        items, error = self._standstill_items(native, project, repo, jobs, logs, search.get(repo),
-                                                              panes, conn, cards, wakes, late, watch['seen'], now)
+                        source = 'time budget'
+                        if deadline is not None and deadline - time.monotonic() < 10:
+                            raise TimeoutError
+                        source = 'repository origin'
+                        repo = canonical_origin_repository(project)
+                        if not repo or not SLUG.fullmatch(repo):
+                            raise ValueError
+                        try:
+                            github = _open_work(native, repo)
+                        except Exception:
+                            github = None
+                        source = 'Pod, Orca or GitHub'
+                        items, error = self._standstill_items(native, project, repo, jobs, logs, github, panes, conn, cards, now)
                         if deadline is not None and time.monotonic() >= deadline:
                             items, error = {}, 'time budget'
                         result[project] = run, items, error
-                    except Exception as exc:
-                        result[project] = run, {}, 'Pod, Orca or GitHub (' + type(exc).__name__ + ')'
+                    except Exception:
+                        result[project] = run, {}, source
         except Exception:
             for project, lead in leads.items():
                 result.setdefault(project, (lead['run'], {}, source))
         return result
 
     def standstill_watch(self, native, watch, save, letter, now, gone, done, *, deadline):
-        """Only a confirmed receipt advances reminders. A partial pass never clears an episode."""
+        """Only a confirmed receipt advances the hourly list or settles a health notice."""
         from ce_telegram_relay import format_china_time
 
         seen = watch['seen']
-        nine = now - (now - 3600) % 86400  # 09:00 in China
         try:
             director = self.answer_alert_target()
         except (OSError, ValueError, st.StoreError):
@@ -6494,9 +6457,9 @@ class Monitor:
             last = seen.get(prefix + 'complete')
             failed = problem and now - (last or seen.get(prefix + 'since', now)) >= 3600
             for role, target in (('lead', lead), ('director', director and director[4:])):
-                key = prefix + role
-                if not target or role == 'lead' and now - seen.get(key, 0) < 1800:
+                if not target:
                     continue
+                key = prefix + role
                 lines, marks = [], []
                 failure, recovery = key + ':failure', key + ':recovery'
                 notified = seen.get(failure, 0) > seen.get(recovery, 0)
@@ -6507,61 +6470,48 @@ class Monitor:
                 elif not problem and notified:
                     lines.append('Check recovered at ' + format_china_time(now, now))
                     marks.append(recovery)
-                for identity, text in sorted(items.items()):
-                    if text is None:
-                        continue
-                    mark = prefix + 'item:' + identity
-                    first = seen.get(mark)
-                    repeat = mark + ':' + role
-                    if first is None:
-                        if role == 'director':
+                if role == 'lead':
+                    hourly = prefix + 'hourly'
+                    for identity, text in sorted(items.items(), key=lambda pair: pair[0].startswith('list:')):
+                        mark = prefix + 'item:' + identity
+                        if mark in seen:
                             continue
-                    elif identity.startswith('idle:') and repeat not in seen:
-                        if now - first < 3600:
-                            continue
-                        mark = repeat
-                    elif role == 'director' or seen.get(repeat, first) >= nine:
-                        continue
-                    else:
-                        mark = repeat
-                    if sum(len(line.encode()) for line in lines) >= 12000:
-                        lines.append('More items will follow.')
-                        break
-                    lines.append(_truncate_utf8(text, 1024))
-                    marks.append(mark)
-                if lines:
-                    if problem and (not failed or notified):
+                        if identity.startswith('list:'):
+                            if now - seen.get(hourly, 0) < 3600:
+                                continue
+                            if hourly not in marks:
+                                marks.append(hourly)
+                        lines.append(_truncate_utf8(text, 1024))
+                        marks.append(mark)
+                        if sum(len(line.encode()) for line in lines) >= 12000:
+                            break
+                    if lines and problem and (not failed or notified):
                         lines.append('Unknown — ' + problem)
-                    lines.append('For each: does this really stop the next step? Move it, close it, or give it a wait that ends by itself.')
+                if lines:
                     yield key, (target, marks, '\n'.join(lines))
 
-        readings = self._standstill_read(native, now, deadline)
+        readings = self._standstill_read(native, now, deadline, seen)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
         if pending or any(dict(notices(p, r)) for p, r in readings.items()):
-            fresh = self._standstill_read(native, now, deadline)
+            fresh = self._standstill_read(native, now, deadline, seen)
             for p, (lead, items, error) in list(readings.items()):
                 if p not in fresh or fresh[p][0] != lead:
                     readings[p] = None, {}, 'lead binding'
                     continue
                 _, current, problem = fresh[p]
-                readings[p] = lead, {k: value if items.get(k) else None for k, value in current.items()}, problem or error
-        for project, reading in readings.items():
-            lead, items, problem = reading
+                readings[p] = lead, {k: v for k, v in current.items() if k in items}, problem or error
+        for project, (_, _, problem) in readings.items():
             prefix = 'standstill:' + project + ':'
-            if problem:
-                if prefix + 'since' not in seen:
-                    save('seen', prefix + 'since', now)
-            else:
+            if not problem:
                 save('seen', prefix + 'complete', now)
-                valid = {prefix + 'item:' + item for item in items}
-                for mark in list(seen):
-                    if mark.startswith(prefix + 'item:') and mark.removesuffix(':lead').removesuffix(':director') not in valid:
-                        save('seen', mark)
+            elif prefix + 'since' not in seen:
+                save('seen', prefix + 'since', now)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
         for key in sorted(set(pending) | desired.keys(), reverse=True):
             row = watch['rows'].get(key)
             target, marks, body = desired.get(key, (None, [], ''))
-            if row and (row['to'] != 'run:' + str(target) or row.get('standstill_marks') != marks or gone(row)):
+            if row and (row['to'] != 'run:' + str(target) or row.get('standstill_marks') != marks
+                        or row['body'] != body or gone(row)):
                 if row.get('send'):
                     receipt = self.answer_alert_receipt(native, row, row['send'])
                     if receipt is None:
