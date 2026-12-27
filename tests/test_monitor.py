@@ -4225,7 +4225,11 @@ class WatchStandstillTests(WatchCase):
         blocker = self.dependency()
         self.orca.objectives[1] = dataclasses.replace(blocker, pr=None)
         self.item(23, pr=True)
-        self.search['nodes'][0].update(headRefName=blocker.branch)
+        pr = self.search['nodes'][0]
+        pr.update(headRefName=blocker.branch)
+        rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+        rollup['state'] = 'SUCCESS'
+        rollup['contexts']['nodes'][0].update(status='COMPLETED', completedAt=self.stamp(T0))
         with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
             self.watch(0)
         body, = self.notices()
@@ -4266,6 +4270,40 @@ class WatchStandstillTests(WatchCase):
         self.search.update(nodes=[], issueCount=0)
         self.watch(3600)
         self.assertEqual(len(self.notices()), 1)
+
+    def test_recovered_pane_read_clears_failure_without_waking_unproved_lead(self):
+        self.watch(0)
+        self.item(44)
+        panes = self.worktrees, list(self.orca.live.values())
+        with patch.object(self.monitor, '_watch_pane_inventory', side_effect=[None, panes]):
+            self.watch(3600)
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
+        self.assertFalse(self.notices('run_director'))
+        self.assertFalse(self.notices())
+        self.watch(1)
+        self.assertIn('#44', self.notices()[0])
+        self.assertFalse(self.notices('run_director'))
+
+    def test_changed_lead_defers_the_line_but_preserves_fresh_health(self):
+        self.watch(0)
+        self.item(45)
+        read = self.monitor._standstill_read
+
+        def replace_before_reread(*args, **kwargs):
+            if kwargs.get('only'):
+                self.roles[1]['run'] = 'run_replacement'
+                self.orca.run('run_replacement', 'term_lead')
+                with self.lead_db:
+                    self.lead_db.execute("UPDATE runs SET id='run_replacement' WHERE id='run_lead'")
+            return read(*args, **kwargs)
+
+        with patch.object(self.monitor, '_standstill_read', side_effect=replace_before_reread):
+            self.watch(3600)
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
+        for run in ('run_director', 'run_lead', 'run_replacement'):
+            self.assertFalse(self.notices(run))
+        self.watch(1)
+        self.assertIn('#45', self.notices('run_replacement')[0])
 
     def test_healthy_reread_clears_failure_before_it_is_mailed(self):
         self.watch(0)
