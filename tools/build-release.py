@@ -716,7 +716,8 @@ def build_archive(
         raise ReleaseError(f'Could not read commit timestamp for {commit_sha}.')
     commit_ts = int(ts_proc.stdout.strip())
 
-    arch_proc = _git(git_dir, 'archive', '--format=tar', commit_sha, binary=True, timeout=300)
+    arch_proc = _git(git_dir, 'archive', '--format=tar', commit_sha, '--', '.', ':(exclude,top)site',
+                     binary=True, timeout=300)
     if arch_proc.returncode != 0:
         err = arch_proc.stderr.decode('utf-8', 'replace').strip()
         raise ReleaseError(f'git archive failed for {commit_sha}: {err}')

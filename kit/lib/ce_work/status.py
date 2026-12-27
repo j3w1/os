@@ -1316,40 +1316,6 @@ class Sources:
         return report
 
     @cached_property
-    def late_ci_wakes(self):
-        root = getattr(getattr(self.admin, 'store', None), 'root', None)
-        if root is None:
-            return None
-        try:
-            doc = st.read_json(pathlib.Path(root) / 'watch.json')
-        except FileNotFoundError:
-            return None
-        if not isinstance(doc, dict):
-            return None
-        report = doc.get('late_ci_wakes')
-        control = self.admin.store.state()
-        if control.get('mode') != 'normal' or not isinstance(report, dict) or report.get('epoch') != control.get('epoch'):
-            return None
-        return report
-
-    @cached_property
-    def empty_queue(self):
-        root = getattr(getattr(self.admin, 'store', None), 'root', None)
-        if root is None:
-            return None
-        try:
-            doc = st.read_json(pathlib.Path(root) / 'watch.json')
-        except FileNotFoundError:
-            return None
-        if not isinstance(doc, dict):
-            return None
-        report = doc.get('empty_queue')
-        control = self.admin.store.state()
-        if control.get('mode') != 'normal' or not isinstance(report, dict) or report.get('epoch') != control.get('epoch'):
-            return None
-        return report
-
-    @cached_property
     def watch_weekly_counters(self):
         root = getattr(getattr(self.admin, 'store', None), 'root', None)
         if root is None:
@@ -1945,10 +1911,6 @@ class Sources:
                 raise ValueError('Malformed recovery manifest') from None
         if name == 'stale_waits':
             return self.stale_waits
-        if name == 'late_ci_wakes':
-            return self.late_ci_wakes
-        if name == 'empty_queue':
-            return self.empty_queue
         if name == 'watch_weekly_counters':
             return self.watch_weekly_counters
         if name == 'delivery_weekly_counters':

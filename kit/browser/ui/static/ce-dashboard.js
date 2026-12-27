@@ -1245,10 +1245,6 @@ function buildWeeklyDelivery(build) {
       tone,
       summary,
       neverStarted: typeof row.never_started === 'number' && Number.isFinite(row.never_started) ? row.never_started : null,
-      emptyEpisodes: typeof row.empty_episodes === 'number' && Number.isFinite(row.empty_episodes) ? row.empty_episodes : null,
-      emptySeconds: typeof row.empty_seconds === 'number' && Number.isFinite(row.empty_seconds) ? row.empty_seconds : null,
-      idleEpisodes: typeof row.idle_episodes === 'number' && Number.isFinite(row.idle_episodes) ? row.idle_episodes : null,
-      unreadyEpisodes: typeof row.unready_episodes === 'number' && Number.isFinite(row.unready_episodes) ? row.unready_episodes : null,
     });
   }
   return {

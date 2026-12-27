@@ -314,6 +314,34 @@ class BuildArchiveTests(unittest.TestCase):
         commit = _git(repo, 'rev-parse', 'HEAD')
         return repo, commit
 
+    def test_release_excludes_the_website_but_keeps_the_browser_guides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, _ = self._make_repo(base)
+            shutil.copyfile(ROOT / '.gitattributes', repo / '.gitattributes')
+            (repo / 'site/pages').mkdir(parents=True)
+            (repo / 'site/pages/start.html').write_text('<h1>Start</h1>\n')
+            (repo / 'site/package.json').write_text('{}\n')
+            (repo / 'docs/site').mkdir(parents=True)
+            (repo / 'docs/site/BROWSER.md').write_text('# Browser\n')
+            _git(repo, 'add', '-A')
+            _git(repo, 'commit', '-q', '-m', 'Track both site sources and browser guides')
+            commit = _git(repo, 'rev-parse', 'HEAD')
+            self.assertEqual(_git(repo, 'ls-tree', '-r', '--name-only', commit, 'site').splitlines(),
+                             ['site/package.json', 'site/pages/start.html'])
+
+            archive = base / 'os-0.6.630.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.630', archive)
+            verified = build_release.verify_archive(archive, expected_version='0.6.630', expected_commit=commit)
+            self.assertEqual(verified['commit'], commit)
+            with tarfile.open(archive, 'r:gz') as tar:
+                members = {name.partition('/')[2] for name in tar.getnames()}
+                sums = tar.extractfile('os-0.6.630/SHA256SUMS').read().decode('utf-8')
+            listed = {line.split('  ', 1)[1] for line in sums.splitlines()}
+            for paths in (members, listed):
+                self.assertIn('docs/site/BROWSER.md', paths)
+                self.assertFalse([p for p in paths if p == 'site' or p.startswith('site/')])
+
     def test_builds_deterministic_archive_ignoring_dirty_and_untracked_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)

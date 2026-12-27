@@ -674,10 +674,6 @@ class StartReadyFilterTests(unittest.TestCase):
             row = {'number': number, 'labels': ('ready', label), 'blocker': None, 'priority': 'later'}
             self.assertIsNotNone(start_ready.watch_start_blocker(row, {}, set(), env))
             self.assertIsNone(start_ready._watch_unresolved_reason(row, {}, set(), env))
-        # Unready-work scan skips wait:* and on-hold:* issues.
-        unready, incomplete = start_ready._unready_issues_with_completeness(env)
-        self.assertFalse(incomplete)
-        self.assertEqual(unready, [])
         # Priority ageing skips wait:* and on-hold:* issues before reading comments or events.
         for label in ('wait:date', 'wait:upstream', 'wait:event', 'on-hold:other'):
             issue_doc = _gh_issue(1102, 'Waiting', ['ready', label])
@@ -1578,23 +1574,15 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher2.assert_not_called()
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls2))
 
-    def test_watch_reserves_through_the_same_lock_and_stops_before_worktree_creation(self):
-        env, calls, launcher = self._build_env(verify_lead=MagicMock(side_effect=AssertionError('no calling seat')))
-        code, result = start_ready.reserve_watch_issue(896, self.lead_run, env=env)
-        self.assertEqual(code, 0)
-        self.assertEqual(result, {'ok': True, 'issue': 896, 'state': 'reserved', 'lead_run': self.lead_run})
-        self.assertFalse(self.worktrees_root.exists())
+    def test_explicit_start_refuses_a_reserved_record(self):
+        path = self._write_record(896, state='reserved', inc=None)
+        record = json.loads(path.read_text(encoding='utf-8'))
+        record.update(source='watch', terminal_handle=None)
+        path.write_text(json.dumps(record) + '\n', encoding='utf-8')
+        env, calls, launcher = self._build_env()
+        self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'duplicate_issue_start')
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
         launcher.assert_not_called()
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['state'], 'reserved')
-        self.assertEqual(saved['lead_run'], self.lead_run)
-        self.assertEqual(saved['source'], 'watch')
-        self.assertIsNone(saved['terminal_handle'])
-
-        lead_env, _, lead_launcher = self._build_env()
-        self.assertEqual(start_ready.run_start_issue(896, env=lead_env)[1]['code'], 'duplicate_issue_start')
-        lead_launcher.assert_not_called()
 
     def test_watch_prepares_one_fresh_issue_without_sending_a_prompt(self):
         env, _, launcher = self._build_env(
@@ -1734,38 +1722,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             with self.subTest(expected=expected), patch('ce_priority.read_issue', return_value=bad_row):
                 with self.assertRaisesRegex(ValueError, expected):
                     ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}")
-
-    def test_unready_observation_excludes_held_blocked_ready_and_seated_issues(self):
-        import sqlite3
-
-        issues = []
-        for number, labels, nodes in (
-            (940, [], []), (941, ['ready'], []), (942, ['on-hold:j3w1'], []),
-            (943, [], [{'number': 939, 'state': 'OPEN'}]), (944, [], []), (945, [], []),
-            (946, [], []), (947, ['parked'], []),
-        ):
-            issue = _gh_issue(number, 'SEAL: Programme' if number == 946 else 'Issue name', labels)
-            issue['blockedBy'] = {'nodes': nodes, 'totalCount': len(nodes)}
-            issues.append(issue)
-        _write_pod_log(self.objectives_dir, 'issue-944', _issue_log_entry('issue-944', 944))
-        handle = 'term_12345678-1234-1234-1234-123456789abc'
-        database = self.root / 'orchestration.db'
-        conn = sqlite3.connect(database)
-        try:
-            conn.execute('CREATE TABLE runs (objective, coordinator_handle, legacy)')
-            conn.execute('INSERT INTO runs VALUES (?, ?, 0)', ('Deliver #945', handle))
-            conn.commit()
-        finally:
-            conn.close()
-        env, calls, _ = self._build_env(
-            gh_issues=issues, pod_objectives=[_pod_row('issue-944')], orca_db=database,
-            worktrees=[{'path': str(self.worktrees_root / 'os' / 'legacy'),
-                        'displayName': 'Legacy seat', 'hostId': 'local',
-                        'agents': [{'address': handle, 'hasLivePty': True}]}],
-        )
-        result = start_ready.observe_ready_issue_numbers(env=env, unready_only=True)
-        self.assertEqual(result, {'ok': True, 'unready': [{'number': 940, 'title': '#940 Issue name'}]})
-        self.assertFalse(any(args[:3] == ['orca', 'orchestration', 'run-list'] for args in calls))
 
     def test_watch_prepares_the_oldest_issue_at_the_highest_level(self):
         issues = [
@@ -2236,7 +2192,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                             ('a_code_without_a_hint', 'a_code_without_a_hint')):
             with self.subTest(code=code), \
                     patch.object(launch, 'select_coordinator_launch_route', side_effect=launch.Refused(code)):
-                rc, result = start_ready.reserve_watch_issue(896, self.lead_run, env=self._build_env()[0])
+                rc, result = start_ready.prepare_watch_start(self.lead_run, env=self._build_env()[0])
             self.assertEqual((rc, result['code']), (3, code), result)
             self.assertIn(words, json.dumps(result))
 
@@ -2245,9 +2201,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ({'euid': 0}, self.lead_run, 'root_forbidden'),
             ({'euid': self.uid + 1}, self.lead_run, 'owner_required'),
             ({}, '', 'lead_run_unknown'),
-            ({'gh_issues': []}, self.lead_run, 'issue_not_open'),
-            ({'gh_issues': [_gh_issue(896, 'Unready', [])]}, self.lead_run, 'issue_not_ready'),
-            ({'gh_issues': [_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])]}, self.lead_run, 'issue_held'),
             ({'pod_config_rc': 1}, self.lead_run, 'pod_config_unreadable'),
             ({'pod_config': _pod_config(paused=['codex', 'antigravity', 'claude'])},
              self.lead_run, 'coordinator_no_eligible_route'),
@@ -2258,12 +2211,28 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ({'memory_reading': (11 * 1024**3, None)}, self.lead_run, 'host_memory_low'),
         )
         for kwargs, lead_run, failure in cases:
-            with self.subTest(failure=failure):
+            with self.subTest(failure=failure), patch.object(start_ready, '_add_watch_worktree') as add:
                 env, calls, launcher = self._build_env(**kwargs)
-                code, result = start_ready.reserve_watch_issue(896, lead_run, env=env)
+                code, result = start_ready.prepare_watch_start(lead_run, env=env)
                 self.assertEqual((code, result['code']), (3, failure))
                 self.assertFalse((self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
+                add.assert_not_called()
+                launcher.assert_not_called()
+        for issues, failure in (
+            ([], 'issue_not_open'),
+            ([_gh_issue(896, 'Unready', [])], 'issue_not_ready'),
+            ([_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])], 'issue_held'),
+        ):
+            with self.subTest(failure=failure), patch.object(start_ready, '_add_watch_worktree') as add:
+                env, calls, launcher = self._build_env(gh_issues=issues)
+                code, result = start_ready.run_start_issue(896, env=env)
+                self.assertEqual((code, result['code']), (3, failure))
+                self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
+                                 (0, {'ok': True, 'state': 'none'}))
+                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
+                add.assert_not_called()
                 launcher.assert_not_called()
 
     def test_watch_owner_unit_resolves_pod_and_orca_without_exposing_mutating_commands(self):
@@ -2282,22 +2251,25 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     self.assertEqual(env.exec(command)[0], 126)
             run.assert_not_called()
 
-    def test_watch_reservation_refuses_locked_state_and_existing_worktree(self):
+    def test_watch_prepare_refuses_locked_state_and_skips_existing_worktree(self):
         self.state_dir.mkdir(mode=0o700)
         lock_path = self.state_dir / 'start-ready.lock'
         with lock_path.open('w') as lock_file:
             lock_path.chmod(0o600)
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env, calls, launcher = self._build_env()
-            self.assertEqual(start_ready.reserve_watch_issue(896, self.lead_run, env=env)[1]['code'],
+            self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env)[1]['code'],
                              'start_ready_busy')
             self.assertEqual(calls, [])
             launcher.assert_not_called()
         worktree = self.worktrees_root / 'os' / 'issue-896'
         worktree.mkdir(parents=True)
         env, _, launcher = self._build_env()
-        self.assertEqual(start_ready.reserve_watch_issue(896, self.lead_run, env=env)[1]['code'],
-                         'worktree_exists')
+        with patch.object(start_ready, '_add_watch_worktree') as add:
+            self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
+                             (0, {'ok': True, 'state': 'none'}))
+            add.assert_not_called()
+        self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'worktree_exists')
         self.assertFalse((self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
@@ -2382,11 +2354,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     'displayName': display, 'linkedIssue': link, 'agents': agents,
                 }], runs=runs)
                 expected = f'{reason} (legacy-endpoints)'
-                for start in (lambda: start_ready.run_start_issue(896, env=env),
-                              lambda: start_ready.reserve_watch_issue(896, self.lead_run, env=env)):
-                    code, result = start()
-                    self.assertEqual((code, result['code']), (3, 'issue_already_seated'))
-                    self.assertIn(expected, result['message'])
+                code, result = start_ready.run_start_issue(896, env=env)
+                self.assertEqual((code, result['code']), (3, 'issue_already_seated'))
+                self.assertIn(expected, result['message'])
                 code, preview = start_ready.run_dry_run(env=env)
                 self.assertEqual(code, 0)
                 self.assertEqual(preview['eligible'], [])
@@ -3880,75 +3850,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertEqual(refused['code'], 'root_forbidden')
 
-    def test_observe_ready_issue_numbers_uses_pod_command_owner_env_and_fails_closed(self):
-        import ce_hermes_broker as hb
-        from ce_admin_fam_pod import ORCA
-
-        with tempfile.TemporaryDirectory() as tmp:
-            pod_state_dir = pathlib.Path(tmp) / 'pod-state'
-            objectives_dir = pod_state_dir / 'objectives'
-            _write_pod_log(objectives_dir, 'issue-880', _issue_log_entry('issue-880', 880))
-            gh_payload = json.dumps([
-                _gh_issue(879, 'Eligible issue', ['ready']),
-                _gh_issue(880, 'Tracked issue', ['ready']),
-                _gh_issue(881, 'Held issue', ['ready', 'on-hold:j3w1']),
-            ])
-            pod_payload = json.dumps({'schema': pod_reads.SCHEMA, 'objectives': [_pod_row('issue-880')]})
-            seen_cmds = []
-
-            def fake_run(cmd, **kwargs):
-                seen_cmds.append((list(cmd), kwargs.get('timeout')))
-                if cmd[:3] == ['gh', 'issue', 'list']:
-                    return subprocess.CompletedProcess(cmd, 0, gh_payload, '')
-                if cmd == hb.pod_command('status', '--all', '--json'):
-                    return subprocess.CompletedProcess(cmd, 0, pod_payload, '')
-                if cmd[:3] == [ORCA, 'worktree', 'ps']:
-                    return subprocess.CompletedProcess(cmd, *_worktree_reply())
-                self.fail(f'Unexpected subprocess command: {cmd}')
-
-            with patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state_dir)}, clear=False), \
-                    patch.object(start_ready.subprocess, 'run', side_effect=fake_run):
-                res = start_ready.observe_ready_issue_numbers(timeout=15.0)
-
-            self.assertEqual(res, {'ok': True, 'issues': [879]})
-            self.assertEqual(len(seen_cmds), 3)
-            self.assertEqual(seen_cmds[0][0][:3], ['gh', 'issue', 'list'])
-            self.assertEqual(seen_cmds[1][0], hb.pod_command('status', '--all', '--json'))
-            for _, t in seen_cmds:
-                self.assertGreater(t, 0)
-                self.assertLessEqual(t, 15.0)
-
-            # Inaccessible / missing objective log fails closed (never empty).
-            log_path = objectives_dir / pod_reads.key('j3w1/os') / 'issue-880.jsonl'
-            log_path.unlink()
-            with patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state_dir)}, clear=False), \
-                    patch.object(start_ready.subprocess, 'run', side_effect=fake_run):
-                missing_res = start_ready.observe_ready_issue_numbers(timeout=15.0)
-            self.assertEqual(missing_res, {'ok': False, 'code': 'pod_log_unreadable'})
-
-            # Root effective UID is refused even in the observation helper.
-            env_root = start_ready.StartReadyEnv(
-                pod_objectives_dir=objectives_dir,
-                run_cmd=lambda args, timeout=30: (0, '[]', ''),
-                owner_uid=os.getuid(),
-                euid=0,
-            )
-            self.assertEqual(
-                start_ready.observe_ready_issue_numbers(env=env_root),
-                {'ok': False, 'code': 'root_forbidden'},
-            )
-
-            # Exhausted / non-positive timeout fails closed before launching subprocesses.
-            with patch.object(start_ready.subprocess, 'run', side_effect=AssertionError('must not run')):
-                self.assertEqual(
-                    start_ready.observe_ready_issue_numbers(timeout=0.0),
-                    {'ok': False, 'code': 'watch_read_budget_exhausted'},
-                )
-                self.assertEqual(
-                    start_ready.observe_ready_issue_numbers(timeout=-1.0),
-                    {'ok': False, 'code': 'watch_read_budget_exhausted'},
-                )
-
     def test_1070_watch_non_start_states_proved_empty_held_restart_unavailable_and_weekly_counters(self):
         gib = start_ready.admission.GIB
         # 1. Empty queue with proved slots, proved admission, and verified lead Run -> 'empty'.
@@ -4020,22 +3921,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertNotEqual(w1_key, w2_key)
         self.assertGreaterEqual(counters['weeks'][w1_key]['never_started']['by_reason'].get('host_memory_low', 0), 1)
         self.assertGreaterEqual(counters['weeks'][w2_key]['never_started']['by_reason'].get('host_memory_low', 0), 1)
-
-        # 6. evaluate_watch_queue_state (post-restart read-only probe) and bounded empty-episode journal helper.
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_empty)
-        self.assertEqual(probe['queue_state'], 'empty')
-        journal_rows = start_ready.admission.record_empty_episode_journal(
-            [], opened_at=week1_ts, closed_at=week1_ts + 420.0, policy=start_ready._POLICY, reason='proved_empty',
-        )
-        self.assertEqual(len(journal_rows), 1)
-        self.assertEqual(journal_rows[0]['category'], 'empty_queue')
-        self.assertEqual(journal_rows[0]['duration_seconds'], 420.0)
-        self.assertEqual(journal_rows[0]['reason'], 'proved_empty')
-        bounded = start_ready.admission.record_empty_episode_journal(
-            journal_rows * start_ready.admission.JOURNAL_LIMIT,
-            opened_at=week2_ts, closed_at=week2_ts + 60.0, policy=start_ready._POLICY, reason='proved_empty',
-        )
-        self.assertEqual(len(bounded), start_ready.admission.JOURNAL_LIMIT)
 
     def test_calibrated_pressure_enforcement_recovery_and_dry_run_read_only(self):
         gib = start_ready.admission.GIB
@@ -4132,10 +4017,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['queue_state'], 'unavailable')
         self.assertEqual(res['reason'], 'priority_unavailable')
 
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_prio)
-        self.assertEqual(probe['queue_state'], 'unavailable')
-        self.assertEqual(probe['reason'], 'priority_unavailable')
-
         counters = start_ready.admission.read_weekly_counters_file(
             self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
         )
@@ -4152,8 +4033,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_d, res_d = start_ready.prepare_watch_start(self.lead_run, env=env_deps, include_queue_state=True)
         self.assertEqual(code_d, 0)
         self.assertEqual(res_d['queue_state'], 'unavailable')
-        probe_d = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_deps)
-        self.assertEqual(probe_d['queue_state'], 'unavailable')
+        after = start_ready.admission.read_weekly_counters_file(
+            self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
+        )
+        self.assertEqual(after['weeks'][wk]['gaps'], counters['weeks'][wk]['gaps'] + 1)
+        self.assertEqual(after['weeks'][wk]['never_started']['total'], 0)
 
         # 3. Unreadable blocker state -> unavailable (NEVER empty!), while a closed blocker is eligible.
         bad_state = _gh_issue(932, 'Unreadable blocker state', ['ready'])
@@ -4163,8 +4047,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_i, res_i = start_ready.prepare_watch_start(self.lead_run, env=env_inst, include_queue_state=True)
         self.assertEqual(code_i, 0)
         self.assertEqual(res_i['queue_state'], 'unavailable')
-        probe_i = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_inst)
-        self.assertEqual(probe_i['queue_state'], 'unavailable')
 
         closed_dep = _gh_issue(934, 'Closed dep is eligible', ['ready'])
         closed_dep['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 500, 'state': 'CLOSED'}]}
@@ -4187,10 +4069,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(res['code'], 'pod_implement_held')
         self.assertEqual(res['queue_state'], 'held')
-
-        probe = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_held)
-        self.assertEqual(probe['queue_state'], 'held')
-        self.assertEqual(probe['reason'], 'pod_implement_held')
 
         counters = start_ready.admission.read_weekly_counters_file(
             self.state_dir / start_ready.admission.WEEKLY_COUNTERS, owner_uid=os.getuid(),
@@ -4428,10 +4306,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         env_fresh.now = ts
         with patch('ce_work_overlap.open_task_paths', side_effect=OSError('git worktree list failed')):
             code_p, res_p = start_ready.prepare_watch_start(self.lead_run, env=env_fresh, include_queue_state=True)
-            q_state = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_fresh)
         self.assertEqual((code_p, res_p['state'], res_p['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_p['reason'], 'overlap_check_unavailable')
-        self.assertEqual((q_state['queue_state'], q_state['reason']), ('unavailable', 'overlap_check_unavailable'))
 
         # 2. Prepared offer with valid Touches when open_task_paths fails -> also unavailable (never empty)!
         path = self._write_record(960, state='unknown')
@@ -4449,10 +4325,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         env_prep.now = ts + 60
         with patch('ce_work_overlap.open_task_paths', side_effect=ValueError('git status failed')):
             code_pp, res_pp = start_ready.prepare_watch_start(self.lead_run, env=env_prep, include_queue_state=True)
-            q_pp = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_prep)
         self.assertEqual((code_pp, res_pp['state'], res_pp['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_pp['reason'], 'overlap_check_unavailable')
-        self.assertEqual((q_pp['queue_state'], q_pp['reason']), ('unavailable', 'overlap_check_unavailable'))
 
     def test_a1_4_prepared_pane_paused_route_or_conflicting_priority_never_reports_proved_empty(self):
         ts = 1_796_788_800.0
@@ -4478,10 +4352,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_held.now = ts
         code_h, res_h = start_ready.prepare_watch_start(self.lead_run, env=env_held, include_queue_state=True)
-        q_h = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_held)
         self.assertEqual((code_h, res_h['state'], res_h['queue_state']), (0, 'none', 'held'))
         self.assertEqual(res_h['reason'], 'prepared_route_held')
-        self.assertEqual((q_h['queue_state'], q_h['reason']), ('held', 'prepared_route_held'))
 
         # 2. Live prepared pane whose issue has conflicting priority labels -> queue_state='unavailable', NEVER 'empty'!
         env_pri, _, _ = self._build_env(
@@ -4491,35 +4363,126 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_pri.now = ts + 60
         code_u, res_u = start_ready.prepare_watch_start(self.lead_run, env=env_pri, include_queue_state=True)
-        q_u = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_pri)
         self.assertEqual((code_u, res_u['state'], res_u['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_u['reason'], 'priority_unavailable')
-        self.assertEqual((q_u['queue_state'], q_u['reason']), ('unavailable', 'priority_unavailable'))
 
-    def test_a1_5_unready_issue_with_partial_blocked_by_marks_observation_incomplete(self):
-        ts = 1_796_788_800.0
-        partial_unready = _gh_issue(962, 'Unready with truncated blockedBy', [])
-        partial_unready['blockedBy'] = {'totalCount': 1, 'nodes': []}
-        env, _, _ = self._build_env(
-            gh_issues=[partial_unready], quota_snapshot=_healthy_quota_snap(now=ts),
-        )
-        env.now = ts
-        obs = start_ready.observe_ready_issue_numbers(env=env, unready_only=True)
-        self.assertTrue(obs['ok'])
-        self.assertEqual(obs['unready'], [])
-        self.assertTrue(obs.get('incomplete'), f'Truncated blockedBy on unready issue must set incomplete=True: {obs}')
+    def test_held_start_lock_dates_prepare_submit_and_finalization_without_launch(self):
+        import ce_monitor as monitor
 
-        # Clean unready issue with complete blockedBy -> incomplete=False.
-        clean_unready = _gh_issue(963, 'Clean unready', [])
-        clean_unready['blockedBy'] = {'totalCount': 0, 'nodes': []}
-        env_ok, _, _ = self._build_env(
-            gh_issues=[clean_unready], quota_snapshot=_healthy_quota_snap(now=ts + 60),
-        )
-        env_ok.now = ts + 60
-        obs_ok = start_ready.observe_ready_issue_numbers(env=env_ok, unready_only=True)
-        self.assertTrue(obs_ok['ok'])
-        self.assertFalse(obs_ok.get('incomplete'))
-        self.assertEqual([item['number'] for item in obs_ok['unready']], [963])
+        env, _, launcher = self._build_env()
+        env.now = 1_797_177_610.0
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid',
+                       worktreePath=str(self.worktrees_root / 'os' / 'issue-896'),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        with (start_ready._start_ready_lock(env),
+              patch.object(start_ready, 'StartReadyEnv', return_value=env),
+              patch.object(start_ready.c, 'uidgid', return_value=(self.uid, self.uid))):
+            for args, code in (([], 'start_ready_busy'),
+                               (['896', json.dumps(binding), 'unused'], 'watch_launch_unconfirmed'),
+                               (['--fail', '896', 'receipt_missing'], 'watch_launch_unconfirmed')):
+                argv = ['-c', str(ROOT / 'kit/lib'), self.lead_run, *args]
+                with (self.subTest(args=args), patch.object(monitor.sys, 'argv', argv),
+                      patch.object(monitor.sys, 'path', list(monitor.sys.path)), patch('builtins.print') as printed):
+                    exec(monitor.WATCH_READY_START_CODE, {})
+                    reply = json.loads(printed.call_args.args[0])
+                    self.assertEqual((reply['ok'], reply['code']), (False, code))
+                    self.assertEqual(reply.get('weekly_error_at'), env.now)
+                    self.assertFalse(reply['weekly_recorded'])
+                    self.assertEqual(reply['weekly_error'], 'start_ready_busy')
+        launcher.assert_not_called()
+        self.assertFalse((self.state_dir / start_ready.admission.WEEKLY_COUNTERS).exists())
+
+    def test_window_replies_keep_weekly_error_time_before_prepare_or_submit_can_enter(self):
+        import ce_monitor as monitor
+
+        env, _, launcher = self._build_env()
+        env.now = 1_797_177_610.0
+        with patch.object(start_ready, '_freeze_snapshot', return_value={'coordinators': []}):
+            self.assertEqual(start_ready._window_command(env, '--freeze-window', 'night'), 0)
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid',
+                       worktreePath=str(self.worktrees_root / 'os' / 'issue-896'),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        read = start_ready.admission._read_private_json
+        write = start_ready._write_state_json
+
+        def fail_flag(name, **kwargs):
+            if name == start_ready._WINDOW_FLAG and refusal == 'window_unreadable':
+                raise OSError('window read')
+            return read(name, **kwargs)
+
+        def fail_weekly(fd, name, data):
+            if name == start_ready.admission.WEEKLY_COUNTERS:
+                raise OSError('full')
+            return write(fd, name, data)
+
+        for refusal in ('window_frozen', 'window_unreadable'):
+            for args in ([], ['896', json.dumps(binding), 'unused']):
+                for stage in ('read_weekly_counters', 'record_weekly_pass', 'write'):
+                    with self.subTest(refusal=refusal, submit=bool(args), stage=stage), contextlib.ExitStack() as stack:
+                        stack.enter_context(patch.object(start_ready.admission, '_read_private_json', side_effect=fail_flag))
+                        if stage == 'write':
+                            stack.enter_context(patch.object(start_ready, '_write_state_json', side_effect=fail_weekly))
+                        else:
+                            stack.enter_context(patch.object(start_ready.admission, stage, side_effect=OSError(stage)))
+                        stack.enter_context(patch.object(start_ready, 'StartReadyEnv', return_value=env))
+                        stack.enter_context(patch.object(start_ready.c, 'uidgid', return_value=(self.uid, self.uid)))
+                        argv = ['-c', str(ROOT / 'kit/lib'), self.lead_run, *args]
+                        stack.enter_context(patch.object(monitor.sys, 'argv', argv))
+                        stack.enter_context(patch.object(monitor.sys, 'path', list(monitor.sys.path)))
+                        printed = stack.enter_context(patch('builtins.print'))
+                        exec(monitor.WATCH_READY_START_CODE, {})
+                        wire = json.loads(printed.call_args.args[0])
+                        self.assertEqual((wire['ok'], wire['code']), (False, refusal))
+                        self.assertEqual(wire.get('weekly_error_at'), env.now)
+                        self.assertEqual(wire['weekly_error'], 'OSError')
+                        self.assertFalse(wire['weekly_recorded'])
+        launcher.assert_not_called()
+
+    def test_owner_weekly_failure_time_survives_prepare_refusal_finalize_and_submit(self):
+        import ce_monitor as monitor
+
+        monday = 1_797_177_610.0
+        path = self.worktrees_root / 'os' / 'issue-896'
+        tab = dict(handle='term_left', connected=False, orphaned=False, executionHostId='local',
+                   worktreePath=str(path), worktreeId=None, incarnationId=None, agentIdentity=None)
+        env, _, launcher = self._build_env(live_terminals=[tab], quota_snapshot=_healthy_quota_snap(now=monday))
+        env.now = monday
+        write = start_ready._write_state_json
+
+        def full(fd, name, data):
+            if name == start_ready.admission.WEEKLY_COUNTERS:
+                raise OSError('full')
+            return write(fd, name, data)
+
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid', worktreePath=str(path),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        with patch.object(start_ready, '_write_state_json', side_effect=full):
+            refused = start_ready.prepare_watch_start(self.lead_run, env=env)[1]
+            self.assertEqual(refused['code'], 'coordinator_tabs_unseen')
+            empty = start_ready.prepare_watch_start(self.lead_run, env=env, skip=['issue-896'])[1]
+            self.assertEqual(empty['state'], 'none')
+            finalized = start_ready.record_watch_start_failure(896, self.lead_run, 'receipt_missing', env=env)
+            submit = start_ready.submit_watch_start(896, self.lead_run, binding, 'unused', env=env)
+            with patch.object(start_ready, '_read_state_records', side_effect=OSError('no records')):
+                interrupted = start_ready.submit_watch_start(896, self.lead_run, binding, 'unused', env=env)
+        launcher.assert_not_called()
+        for reply in (refused, empty, finalized, submit, interrupted):
+            with self.subTest(reply=reply):
+                self.assertEqual(reply['weekly_error'], 'OSError')
+                self.assertEqual(reply.get('weekly_error_at'), monday)
+        with (patch.object(start_ready, 'prepare_watch_start', return_value=(3, refused)),
+              patch.object(monitor.sys, 'argv', ['-c', str(ROOT / 'kit/lib'), self.lead_run]),
+              patch.object(monitor.sys, 'path', list(monitor.sys.path)), patch('builtins.print') as printed):
+            exec(monitor.WATCH_READY_START_CODE, {})
+        wire = printed.call_args.args[0].encode()
+        native = MagicMock()
+        native.call.return_value = (0, wire, b'')
+        with (patch.object(monitor.c, 'HOME', self.root), patch('ce_admin_fam_pod.pod_state_env', return_value={}),
+              patch('ce_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/test/pod'))):
+            parsed = monitor.Monitor(store=MagicMock())._watch_ready_unit(
+                monitor.WATCH_READY_START_CODE, self.lead_run, timeout=30, native=native)
+        self.assertEqual(parsed['weekly_error_at'], monday)
+        self.assertEqual(parsed['unseen'], refused['unseen'])
 
     def test_a1_9_weekly_counter_write_oserror_surfaced_without_faking_ok_or_replaying_submit(self):
         import ce_coordinator_launch as launch
@@ -4669,10 +4632,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
         env_conf.now = ts + 60
         code_c, res_c = start_ready.prepare_watch_start(self.lead_run, env=env_conf, include_queue_state=True)
-        q_c = start_ready.evaluate_watch_queue_state(self.lead_run, env=env_conf)
         self.assertEqual((code_c, res_c['state'], res_c['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_c['reason'], 'priority_unavailable')
-        self.assertEqual((q_c['queue_state'], q_c['reason']), ('unavailable', 'priority_unavailable'))
         j = json.loads((self.state_dir / start_ready.admission.JOURNAL).read_text())
         self.assertTrue(any(r['candidate'] == 970 and r['active'] is True for r in j), j)
 
