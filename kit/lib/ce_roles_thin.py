@@ -563,11 +563,12 @@ def writes_checked(adapter, effect_check):
         return adapter
     checked, orca = copy.copy(adapter), adapter.orca
 
-    def call(*words, write=False, **options):
+    def call(*words, write=False, launch=None, **options):
         if write:
             effect_check()
-        return orca(*words, write=write, **options)
+        return _role_dispatch(orca, words, launch, write=write, **options)
 
+    call.checks_writes = True
     checked.orca = call
     return checked
 
@@ -892,6 +893,54 @@ def _accepted_pending_director_argvs(draft: dict) -> list[list[str]]:
     return [_claude_provider_args(draft, projection, include_autocompact=autocompact, mcp_flags=mcp_flags,
                                   status_interval=seconds)
             for seconds in STATUSLINE_INTERVALS for autocompact in (True, False)]
+
+
+def _codex_folder_args(folder):
+    # CLI dotted keys split on every dot. Keep the entire path in a TOML string value's table.
+    key = json.dumps(str(folder), ensure_ascii=False)
+    return ['--config', 'projects={' + key + '={trust_level="trusted"}}']
+
+
+def codex_folder_trust(project, worktree):
+    """Grant only this launch, after verifying provenance and both Codex homes."""
+    import tomllib
+    from ce_manage import read_regular_stable
+    from ce_project_create import owned_project_folder, root_of
+
+    if not owned_project_folder(project, worktree):
+        return []
+    folder = pathlib.Path(worktree)
+    homes = {c.HOME/'.local/state/codex', c.HOME/'.config/orca/codex-runtime-home/home'}
+    if active := os.environ.get('CODEX_HOME'):
+        homes.add(pathlib.Path(active))
+    try:
+        for home in homes:
+            _, raw = read_regular_stable(home/'config.toml', require_single_link=True)
+            if raw is None:
+                continue
+            projects = tomllib.loads(raw.decode()).get('projects', {})
+            if not isinstance(projects, dict):
+                return []
+            for key in (str(folder), str(root_of(project))):
+                entry = projects.get(key, {})
+                if not isinstance(entry, dict) or entry.get('trust_level', 'trusted') != 'trusted':
+                    return []
+    except (OSError, ValueError, RecursionError):
+        return []
+    return _codex_folder_args(folder)
+
+
+def _lead_trust_args(row):
+    if row['role'] == 'lead' and row['requested_route']['agent'] == 'codex':
+        return codex_folder_trust(row['project'], row['worktree'])
+    return []
+
+
+def without_codex_folder_args(argv, worktree):
+    """Match the optional suffix against the observed cwd, without redoing a network lookup."""
+    if worktree and argv[-2:] == _codex_folder_args(worktree):
+        return argv[:-2]
+    return argv
 
 
 def provider_argv(row: dict, body: str = '') -> list[str]:
@@ -1530,14 +1579,28 @@ _ENDED_RUN_STATES = frozenset({'completed', 'cancelled', 'canceled', 'ended', 'f
 _ENDED_RUN_STAMPS = ('ended_at', 'endedAt', 'closed_at', 'closedAt', 'retired_at', 'retiredAt')
 
 
-def _local_role_call(adapter, *words, write=False, guard=None):
+def _role_dispatch(orca, words, launch, **options):
+    """Carry a pending launch through every write check. Only the last hop builds the grant."""
+    if launch is not None:
+        if getattr(orca, 'checks_writes', False) is True:
+            return orca(*words, launch=launch, **options)
+        trust = _lead_trust_args(launch)
+        if trust:
+            index = words.index('--command' if words[:2] == ('terminal', 'create') else '--text') + 1
+            command = words[index] + ' ' + shlex.join(trust)
+            words = (*words[:index], command, *words[index+1:])
+    return orca(*words, **options)
+
+
+def _local_role_call(adapter, *words, write=False, guard=None, launch=None):
     from ce_hermes_broker import Refusal as BrokerRefusal
     from ce_peer import Refusal as PeerRefusal
 
     timeout = 30 if write and not guard else 5
     with guard() if guard else contextlib.nullcontext():
         try:
-            reply = adapter.orca(*words, '--environment', 'local', write=write, timeout=timeout)
+            reply = _role_dispatch(adapter.orca, (*words, '--environment', 'local'), launch,
+                                   write=write, timeout=timeout)
         except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired, BrokerRefusal, PeerRefusal):
             return {}
     return reply if isinstance(reply, dict) else {}
@@ -2232,8 +2295,10 @@ def _reopened_provider(pane, *, role, allow_missing_scope=False, allow_unfenced=
         raise _rebind_hold('process_unverified', 'The native provider process evidence is unavailable or changed.') from None
 
 
-def _rebind_invocation(role, agent, argv):
+def _rebind_invocation(role, agent, argv, *, worktree=None):
     """Consume only known option forms for fenced standing-role launches."""
+    if role in ('lead', 'coordinator') and agent == 'codex':
+        argv = without_codex_folder_args(argv, worktree)
     variants = _accepted_role_mcp_flags(role, agent)
     if agent == 'claude':
         boolean_flags = {'--strict-mcp-config', '--dangerously-skip-permissions'}
@@ -2441,7 +2506,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                     if '=' in val:
                         cfg_keys.add(val.partition('=')[0])
             if not cfg_keys <= {'model', 'model_reasoning_effort', 'tui.status_line'}:
-                observed_inv, _ = _rebind_invocation(record['role'], agent, argv)
+                observed_inv, _ = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
         if observed_inv is not None and observed_inv != session:
             raise _rebind_hold('session_mismatch', 'The live provider session differs from the retained role session.')
 
@@ -2509,7 +2574,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                                'The live pane does not positively prove the retained role session.')
         return identity['session']
 
-    observed, options = _rebind_invocation(record['role'], agent, argv)
+    observed, options = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
     sample = None
     if agent == 'claude':
         sample = _rebind_claude_status(record, options.get('--settings'), process)
@@ -2969,7 +3034,9 @@ def _reconcile_reopened(records, adapter, record, place, *, effect_check=None, e
                           and route['agent'] == 'claude' and isinstance(record.get('status_nonce'), str)
                           and NONCE_RE.fullmatch(record['status_nonce']))):
             expected = _role_launch_record('bring-back', record, place, route, session, record['status_nonce'])
-            fenced_relaunch = arguments[1:] == provider_argv(expected)[1:]
+            observed_args = (without_codex_folder_args(arguments, place['worktree'])
+                             if role == 'lead' and route['agent'] == 'codex' else arguments)
+            fenced_relaunch = observed_args[1:] == provider_argv(expected)[1:]
             if not fenced_relaunch and route['agent'] == 'claude':
                 fenced_relaunch = arguments[1:] == _claude_provider_args(
                     expected, provider_launch_projection(expected), status_interval=LEGACY_STATUSLINE_REFRESH_SECONDS)
@@ -4821,7 +4888,8 @@ def standing_role_process(record, *, tty=None, proc=pathlib.Path('/proc'), deadl
                     prefix = expected_args[:-len(flags)] if flags else expected_args
                     accepted_args = [[*prefix, *variant] for variant in _accepted_role_mcp_flags(record['role'], 'codex')]
                     codex_nonce = [word for word in entry['environ'] if word.startswith(ROLE_LAUNCH_NONCE + '=')]
-                    if (argv[1:] not in accepted_args
+                    observed_args = without_codex_folder_args(argv, record['worktree']) if record['role'] == 'lead' else argv
+                    if (observed_args[1:] not in accepted_args
                             or (expected_args[:2] != ['resume', record['provider_session']] and process != previous
                                 and (not record.get('status_nonce')
                                      or codex_nonce != [ROLE_LAUNCH_NONCE + '=' + record['status_nonce']]))):
@@ -6000,6 +6068,7 @@ def _adopt_this_tab(records, adapter, role, project, *, proc=pathlib.Path('/proc
         updated = records.change_locked(role, project, adopt)
     print(f'{role}/{project}: adopted this tab (owner sudo).', flush=True)
     if argv is not None:
+        argv += _lead_trust_args(draft)
         _exec_adopted_role(argv, env)
     return updated
 
@@ -7389,7 +7458,7 @@ def _launch_first_role(role, project, records, adapter, draft, words, *, existin
         return False
 
     try:
-        created = adapter.orca(*words, write=True)
+        created = _role_dispatch(adapter.orca, words, draft, write=True)
     except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired):
         created = {}
     runtime = _reply_runtime(created)
@@ -7525,7 +7594,7 @@ def _launch_first_card_role(attempt, adapter, draft, words):
             attempt.change(lambda row: row['pending'].update(run_dispatched=True), locked=True)
             yield
 
-    created = _local_role_call(adapter, *words, write=True, guard=create_guard)
+    created = _local_role_call(adapter, *words, write=True, guard=create_guard, launch=draft)
     if created.get('ok') is False and created.get('outage') is False and created.get('code') == 'invalid_argument':
         attempt.change(lambda row: row.update(pending=None))
         raise RoleProblem('held', 'role_create_refused', 'Orca refused to create the first role pane.')
@@ -7708,7 +7777,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         checked = None if guard else check_creation()
         if not guard:
             create_sent(False)
-        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None)
+        created = _local_role_call(adapter, *words, write=True, guard=create_guard if guard else None, launch=draft)
     except RoleProblem:
         if exit_proof is None or absent_exit is not None:
             attempt.change(lambda current: current.update(pending=None))
@@ -7847,17 +7916,20 @@ def _role_launch_spec(action, role, existing, place, route, *, retained_session=
                   and admitted_route(existing)['agent'] == route['agent'] else None) or str(uuid.uuid4()))
     draft = _role_launch_record(action, existing, place, route, session_id, uuid.uuid4().hex)
     return draft, ('terminal', 'create', '--worktree', 'path:' + place['worktree'],
-                   '--title', launch_title(draft), '--command', _role_launch_command(draft))
+                   '--title', launch_title(draft), '--command', _role_launch_command(draft, prepare=True))
 
 
-def _role_launch_command(draft, *, environment=None, remove_env=()):
+def _role_launch_command(draft, *, environment=None, remove_env=(), prepare=False):
     projection = provider_launch_projection(draft)
     env = {**(environment or {}), **role_browser_env(draft['role'])}
     if projection['route']['agent'] == 'codex' and draft.get('status_nonce'):
         env[ROLE_LAUNCH_NONCE] = draft['status_nonce']
     env_prefix = ['/usr/bin/env', *(arg for key in (*projection['remove_env'], *remove_env) for arg in ('-u', key)),
                   *(key + '=' + value for key, value in env.items())]
-    return shlex.join([*env_prefix, *provider_argv(draft)])
+    argv = provider_argv(draft)
+    if not prepare:
+        argv += _lead_trust_args(draft)
+    return shlex.join([*env_prefix, *argv])
 
 
 def _role_launch_record(action, existing, place, route, session_id, nonce):
@@ -8718,7 +8790,7 @@ def _standing_launch_drifted(record, pane, argv, *, proc):
     if role == 'director' and director_catalog_gaps(record, argv):
         return True
     try:
-        _rebind_invocation(role, route['agent'], argv)
+        _rebind_invocation(role, route['agent'], argv, worktree=pane.get('worktreePath'))
         _reopened_provider(pane, role=role, proc=proc)
     except RoleProblem as problem:
         if problem.code == 'rebind_launch_unverified':
@@ -9098,9 +9170,9 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
                 raise _rebind_hold('shell_unverified', 'The login shell changed during recovery.')
             remember(fresh, 'launching', create_sent=time.time())
             draft = _role_launch_record('bring-back', record, place, route, session, pending['status_nonce'])
-            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',))
+            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',), prepare=True)
             _local_role_call(checked, 'terminal', 'send', '--terminal', pane['handle'], '--text', command, '--enter',
-                             write=True)
+                             write=True, launch=draft)
         return finish()
 
     # The tab disappeared. Settle the old attempt only on positive absence and use guarded bring-back.
