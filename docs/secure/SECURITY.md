@@ -1969,11 +1969,11 @@ Residuals:
   a merged non-fork PR, and exact two-parent ancestry; Hermes cannot request a
   latest-`main` install). Naming a commit the owner did not read in
   `sudo omctl host update apply --commit FULL_COMMIT` would still install it. Always review the exact commit.
-- **Dev control-plane recovery** runs the reviewed post-retirement checkout's own code as root
-  with `sudo bash install.sh dev recovery`. It repairs from that checkout and enforces the
-  Docker-free floor even when the installed kit is missing. Ordinary releases start through the
-  installed updater or governed install. Direct root execution of an older checkout bypasses those
-  entry points and can restore retired software.
+- **Dev control-plane recovery** uses the [offline repair procedure](../run/MAINTAIN.md#when-omctl-itself-is-broken).
+  System tools check ownership, permissions, release identity and every file before running
+  the protected installer. Without a usable saved copy, start from an archive whose digest
+  comes independently from the attested release. Never run a checkout script as root.
+  Recovery enforces the Docker-free floor even when the installed kit is missing.
 
 ## Canonical vault retrieval
 
