@@ -155,8 +155,8 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
    of any size with no send, money, data or security risk (card `oq-79e56478e0e4e85d2e4a4400`). It
    waives no finding and merges nothing sooner. If that round fails too, send the card.
    Before recording it, run the [risk-path check](#automatic-review-risk-paths) on the committed
-   candidate. A match requires the decision card even at the first cap decision. When the risk-path
-   check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
+   candidate. A match requires the decision card even at the first cap decision. When a risk or the
+   risk-path check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
    `pod record --auto-round-not-allowed "WHY"` first (and then `pod record --nothing-to-cut "WHY"`
    if `rescope_left` is also `1` and nothing can honestly be cut), then sends the review-cap card
    (or the same card with the next `--revision`) so it binds to Pod.

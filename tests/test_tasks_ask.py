@@ -414,7 +414,7 @@ class TaskTests(unittest.TestCase):
             'pod_card not bound: Pod reports a rescope and an automatic review round available; this card stays manual. '
             'Next: for a risk-free fix run `pod record --auto-round --why "WHY"` (no card needed); '
             'if something can honestly be cut, run `pod record --scope "WHAT WAS CUT"` (no card needed); '
-            'when the risk-path check forbids the automatic round and nothing can be cut, '
+            'when a risk or the risk-path check forbids the automatic round and nothing can be cut, '
             "the job's own coordinator runs `pod record --auto-round-not-allowed \"WHY\"`, "
             'then `pod record --nothing-to-cut "WHY"`, then sends the same card with the next --revision.'
         )
@@ -423,7 +423,7 @@ class TaskTests(unittest.TestCase):
             cli._review_cap_unbound_warning({'review_rounds': {'rescope_left': 0, 'auto_round_left': 1}}),
             'pod_card not bound: Pod reports an automatic review round available; this card stays manual. '
             'Next: for a risk-free fix run `pod record --auto-round --why "WHY"` (no card needed); '
-            'when the risk-path check forbids the automatic round, '
+            'when a risk or the risk-path check forbids the automatic round, '
             "the job's own coordinator runs `pod record --auto-round-not-allowed \"WHY\"`, "
             'then sends the same card with the next --revision.')
         self.assertIn(expected_warn, err.getvalue())

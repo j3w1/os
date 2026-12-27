@@ -2748,7 +2748,7 @@ day ago gets no summary, and neither does one that a new AFK start replaced befo
 type the options as above; the applied option's text becomes the recorded scope. **Fix this one point and
 ship** is recorded in Pod as one more round. **Ship with a known limit** needs a waiver, so it always waits.
 A review-cap card binds when Pod reports the pending decision with its exact failed reviews.
-When `auto_round_left` is `1` and the risk-path check forbids the automatic round, the job's own
+When `auto_round_left` is `1` and a risk or the risk-path check forbids the automatic round, the job's own
 coordinator runs `pod record --auto-round-not-allowed "WHY"` first (and then
 `pod record --nothing-to-cut "WHY"` if `rescope_left` is also `1` and nothing can honestly be cut),
 then sends the card (or the same card with the next `--revision`) so it binds to Pod.

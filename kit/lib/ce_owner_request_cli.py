@@ -137,11 +137,11 @@ def _review_cap_unbound_warning(status: dict) -> str:
         # Pod refuses --nothing-to-cut while its automatic round is still available; when both are left,
         # the job's own coordinator gives up the automatic round first, then the re-scope.
         if automatic and rescope:
-            steps.append('when the risk-path check forbids the automatic round and nothing can be cut, '
+            steps.append('when a risk or the risk-path check forbids the automatic round and nothing can be cut, '
                          "the job's own coordinator runs `pod record --auto-round-not-allowed \"WHY\"`, "
                          'then `pod record --nothing-to-cut "WHY"`, then sends the same card with the next --revision')
         elif automatic:
-            steps.append('when the risk-path check forbids the automatic round, '
+            steps.append('when a risk or the risk-path check forbids the automatic round, '
                          "the job's own coordinator runs `pod record --auto-round-not-allowed \"WHY\"`, "
                          'then sends the same card with the next --revision')
         else:
