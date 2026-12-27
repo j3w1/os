@@ -294,7 +294,7 @@ class LifecycleGuidanceTests(unittest.TestCase):
             'Distinguish work that requires upstream code from a restriction on eventual merge',
             'wait for code dependencies to merge before starting work',
             'independent preparation, eligible work and reviews whose prerequisites are already satisfied',
-            'omctl tasks start-ready --dry-run --waits',
+            'pod status --all --json',
             'start eligible independent work within capacity or record the concrete blocker',
             'a blocked merge stays blocked',
             'a genuinely dependent job stays waiting on upstream code',
@@ -315,15 +315,8 @@ class LifecycleGuidanceTests(unittest.TestCase):
             with self.subTest(coordinator=phrase):
                 self.assertIn(phrase, coord)
 
-        for phrase in (
-            'When a coordinator reports in and before going idle, use that wait report and queue',
-            'distinguish work that requires upstream code from a restriction on eventual merge',
-            'start eligible independent work within capacity or record the concrete blocker',
-            'preserve focused test proof before review, independent review, required green checks, approved bases and existing merge authority',
-            'never promise an earlier review when prerequisites are missing',
-        ):
-            with self.subTest(lead=phrase):
-                self.assertIn(phrase, lead)
+        self.assertIn('Watch mails you what stands still, what is finished but open, and what nobody owns. '
+                      'Act on each line in the same turn.', lead)
 
         # Walkthrough: one blocked merge, one genuinely dependent job, one independent job,
         # one review missing test proof, and one held release decision -> only eligible work starts.

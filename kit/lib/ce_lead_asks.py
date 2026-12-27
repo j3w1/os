@@ -158,5 +158,5 @@ def listing(rows, now, shown, *, limit=15):
         issue = f"#{row['issue']}" if row['issue'] else 'issue unlisted'
         lines.append(f"- {row['id']} · {row['sender']} · {issue} · {age}m · {status}")
     if limit is not None and len(rows) > limit:
-        lines.append(f'{len(rows) - limit} more in the waits view.')
+        lines.append(f'{len(rows) - limit} more open asks.')
     return '\n'.join(lines)

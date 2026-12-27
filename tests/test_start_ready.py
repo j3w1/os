@@ -929,14 +929,9 @@ class StartReadyFailClosedTests(unittest.TestCase):
 class StartReadyCliTests(unittest.TestCase):
     """CLI parsing, strict-flags enforcement, help, completion, and docs."""
 
-    def test_waits_view_and_after_use_the_public_command(self):
-        output = io.StringIO()
-        report = {'ok': True, 'waits_view': True, 'repository': REPO, 'coordinators': []}
-        with (patch.object(start_ready, 'run_waits', return_value=(0, report)) as view,
-              contextlib.redirect_stdout(output)):
-            self.assertEqual(cli.run(['tasks', 'start-ready', '--dry-run', '--waits']), 0)
-        view.assert_called_once_with(env=None)
-        self.assertIn('Coordinator waits', output.getvalue())
+    def test_removed_waits_view_and_after_are_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.run(['tasks', 'start-ready', '--dry-run', '--waits']), 2)
 
         with (patch.object(start_ready, 'run_start_issue') as start,
               contextlib.redirect_stderr(io.StringIO())):
@@ -1559,92 +1554,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual((code, result.get('code')), (3, 'host_memory_low'))
             journal = json.loads((self.state_dir / 'delivery-refusals.json').read_text())
             self.assertEqual(journal[-1]['candidate'], 951)
-
-    def test_waits_view_lists_an_idle_and_a_waiting_coordinator(self):
-        for number in (950, 951):
-            oid = f'issue-{number}'
-            _write_pod_log(self.objectives_dir, oid, _issue_log_entry(oid, number))
-        env, calls, _ = self._build_env(
-            pod_objectives=[_pod_row('issue-950'), _pod_row('issue-951')],
-            pod_waits=[{'objective': 'issue-951', 'type': 'release', 'value': '5.0.406', 'at': 1797150000}],
-        )
-        with (patch('ce_lead_mail._binding', return_value=None),
-              patch('ce_work.projection.read_published', return_value={'board': {'work': [
-                  {'repo': 'os', 'wait_objective': 'issue-950', 'wait_since': 1797150000},
-              ]}})):
-            code, result = start_ready.run_waits(env=env)
-        self.assertEqual(code, 0)
-        self.assertEqual([row['state'] for row in result['coordinators']], ['idle without reason', 'waiting'])
-        self.assertIn('release:5.0.406 since', start_ready.render_text(result))
-        self.assertEqual([call[:3] for call in calls], [['pod', 'status', '--all'], ['orca', 'terminal', 'list']])
-
-    def test_waits_view_takes_working_from_the_start_gate_and_not_from_the_workboard(self):
-        rows, live = [], []
-        for number in (950, 951, 952):
-            oid, wt = f'issue-{number}', str(self.worktrees_root / 'os' / f'issue-{number}')
-            _write_pod_log(self.objectives_dir, oid, _issue_log_entry(oid, number))
-            rows.append(_pod_row(oid, worktree=wt, branch=f'orca/{oid}', run=f'run_{number}'))
-            live.append({'handle': f'term_{number}', 'incarnationId': 'inc_1', 'executionHostId': 'local', 'connected': True,
-                         'orphaned': False, 'worktreePath': wt, 'agentIdentity': 'claude'})
-        waits = [{'objective': 'issue-952', 'type': 'release', 'value': '5.0.406', 'at': 1797150000}]
-        board = [{'id': 'os#950', 'repo': 'os', 'pod_objective': True, 'status': 'Unknown'},
-                 {'id': 'os#951', 'repo': 'os', 'pod_objective': True, 'status': 'Working'}]
-        unread = 'unknown, orca_unavailable'
-        for error, expected in ((None, ['working', 'open, no wait recorded', 'waiting']),
-                                (start_ready.StartReadyRefused('orca_unavailable', 'No answer.'), [unread, unread, 'waiting'])):
-            env, _, _ = self._build_env(pod_objectives=rows, pod_waits=waits)
-            with (self.subTest(error=error), patch('ce_lead_mail._binding', return_value=None),
-                  patch.object(start_ready, '_list_live_local_terminals', side_effect=error,
-                               return_value={'term_950': live[0], 'term_952': live[2]}),
-                  patch('ce_work.projection.read_published', return_value={'board': {'work': board}})):
-                code, result = start_ready.run_waits(env=env)
-                self.assertEqual((code, [row['state'] for row in result['coordinators']]), (0, expected))
-
-    def test_waits_view_names_every_job_a_live_seat_works_on(self):
-        """Review a1.1 of #1350: one seat holds several jobs, and a start record may cover a job of another name."""
-        def job(oid, number=None, run='run_seat', worktree=None):
-            _write_pod_log(self.objectives_dir, oid, _issue_log_entry(oid, number) if number else _text_log_entry(oid))
-            return _pod_row(oid, worktree=worktree or str(self.worktrees_root / 'os' / oid),
-                            branch=f'orca/{oid}', run=run)
-
-        def tab(handle, folder, **extra):
-            return {'handle': handle, 'incarnationId': 'inc_1', 'executionHostId': 'local', 'connected': True, 'orphaned': False,
-                    'worktreePath': str(self.worktrees_root / 'os' / folder), 'agentIdentity': 'claude', **extra}
-
-        rows = [job('issue-960', 960), job('second-job'), job('closed-tab', run='run_gone'), job('shell-tab', run='run_shell'),
-                job('live-proof', run='run_proof', worktree=str(self.worktrees_root / 'os' / 'issue-961')),
-                job('issue-962', 962, run='run_new'),
-                dict(job('closed-tab'), repository='j3w1/theme')]  # the same name in another repository
-        self._write_record(961, state='launched', handle='term_proof', inc='inc_1')
-        self._write_record(962, state='reserved', handle=None, inc=None)
-        live = [tab('term_seat', 'issue-960'), tab('term_proof', 'issue-961'), tab('term_shell', 'elsewhere', agentIdentity=None)]
-        db = _write_orca_db(self.root / 'orca-1350.db', messages=[], runs=[
-            ('run_seat', 'term_seat'), ('run_gone', 'term_gone'), ('run_shell', 'term_shell'), ('run_proof', 'term_proof')])
-        env, _, _ = self._build_env(pod_objectives=rows, live_terminals=live, orca_db=db)
-        with patch('ce_lead_mail._binding', return_value=None), \
-                patch('ce_work.projection.read_published', return_value=None):
-            code, result = start_ready.run_waits(env=env)
-        self.assertEqual((code, {row['objective']: row['state'] for row in result['coordinators']}), (0, {
-            'issue-960': 'working', 'second-job': 'working', 'live-proof': 'working', 'issue-962': 'working',
-            'closed-tab': 'open, no wait recorded', 'shell-tab': 'open, no wait recorded'}))
-
-    def test_waits_view_lists_open_asks_even_without_a_pod_objective(self):
-        oid = 'issue-950'
-        _write_pod_log(self.objectives_dir, oid, _issue_log_entry(oid, 950))
-        env, _, _ = self._build_env(pod_objectives=[_pod_row(oid, run='run_seat')])
-        seat = dict(id='msg_seat', sender='term_seat', sender_run='run_seat', sent=1796547800,
-                    issue=950, state='open', read=False, delivered=None)
-        director = dict(seat, id='msg_director', sender='term_director', sender_run='run_director',
-                        issue=None, state='held')
-        with (patch('ce_lead_mail._binding', return_value={'run': 'run_lead', 'director_run': 'run_director'}),
-              patch('ce_lead_mail.shown_at', return_value={}),
-              patch('ce_lead_asks.read', return_value=[seat, director]),
-              patch('ce_work.projection.read_published', return_value=None)):
-            code, result = start_ready.run_waits(env=env)
-        self.assertEqual(code, 0)
-        self.assertEqual(result['coordinators'][0]['state'], 'waiting on the lead')
-        self.assertEqual(result['lead_asks'], [seat, director])
-        self.assertIn('msg_director · term_director · issue unlisted · 3m · held', start_ready.render_text(result))
 
     def test_refuses_duplicate_before_pod_objective_opens(self):
         # First start succeeds and records term_coord-896 as launched (no Pod objective yet).
