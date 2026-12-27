@@ -14668,6 +14668,14 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     launch._preflight_coordinator_agy(wt, str(fake_agy))
                 self.assertEqual(ctx_old.exception.code, 'coordinator_mcp_scope_unenforceable')
                 self.assertIn('no longer knows --gemini_dir', ctx_old.exception.detail or '')
+                old_flag.unlink()
+
+                # 4. Output that is not text is refused with the same code, and the folder is removed.
+                fake_agy.write_text("#!/bin/sh\nprintf '\\377\\376'\n", encoding='utf-8')
+                with self.assertRaises(launch.Refused) as ctx_bytes:
+                    launch._preflight_coordinator_agy(wt, str(fake_agy))
+                self.assertEqual(ctx_bytes.exception.code, 'coordinator_mcp_scope_unenforceable')
+                self.assertIn('UnicodeDecodeError', ctx_bytes.exception.detail or '')
 
             self.assertEqual(list(status_root.rglob('agy-coord-*')), [])
 
