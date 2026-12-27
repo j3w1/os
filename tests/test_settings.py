@@ -442,6 +442,7 @@ class CoreIntegrationTests(unittest.TestCase):
         with patch.object(s, 'SETTINGS_PATH', absent):
             importlib.reload(ce_core)
         ce_core.LOCAL_REG = orig_local_reg
+        support.restore_edge_preview_lock(ce_core)
 
     def test_load_core_enforces_account_checks_and_allows_confined_services(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -581,6 +582,7 @@ class CoreIntegrationTests(unittest.TestCase):
 
                 with patch.object(s, 'load_core', return_value=loaded_two):
                     importlib.reload(ce_core)
+                support.restore_edge_preview_lock(ce_core)
                 self.assertEqual(ce_core.OWNER, 'sam')
                 self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
                 self.assertEqual(ce_core.DEV_HOST, 'anvil')

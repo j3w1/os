@@ -17,8 +17,9 @@ import subprocess
 import sys
 import time
 
-from ce_core import (DEV_HOST, DEV_LAN, close_preview, gateway_health_path, edge_call, edge_raw_routes,
-                     edge_routes, edge_route, edge_route_bytes, edge_route_digest, changed_route,
+from ce_core import (DEV_HOST, DEV_LAN, close_preview, gateway_health_path, edge_call, edge_preview_lock,
+                     edge_raw_routes, edge_routes, edge_route, edge_route_bytes, edge_route_digest,
+                     ensure_edge_preview_lock, changed_route,
                      ENTRY as ENTRY_PATH, INSTALLED, LOCAL_REG, LOCKS, atomic,
                      capture, config, inspectable, iso_now, lock, name, records, require_host, run,
                      user_dir, utc_parse, validate_manifest)
@@ -102,46 +103,47 @@ def _confirm_undo(result, host, broken_after) -> str | None:
 def publish(call, record, planned):
     params = preview_params(record)
     host = params['hostname']
-    after = changed_route(call('route.preview.set', params), host, planned=planned)
-    failure = 'preview already expired' if after['expires_at'] <= time.time() else _check_real_address(after)
-    if failure is None:
-        return after
-    try:
-        listed = edge_raw_routes(call)
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
-        raise ValueError(
-            f'Preview {host} failed real-address check ({failure}); could not read gateway routes ({error}), '
-            'so no undo was sent. Gateway state is unknown; check routes before retrying.'
-        ) from None
-    current = listed.get(host)
-    if current is None:
-        raise ValueError(
-            f'Preview {host} failed real-address check ({failure}); route is no longer present on the gateway, '
-            'so no undo was sent.'
-        )
-    try:
-        unchanged = edge_route_bytes(current) == edge_route_bytes(after)
-    except (ValueError, TypeError):
-        unchanged = False
-    if not unchanged:
-        raise ValueError(
-            f'Preview {host} failed real-address check ({failure}); gateway route changed after set, '
-            'so no undo was sent. Check routes before retrying.'
-        )
-    try:
-        undo_reply = call('route.undo', {'hostname': host})
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
-        raise ValueError(
-            f'Preview {host} failed real-address check ({failure}); route.undo did not confirm ({error}). '
-            'Gateway state is unknown; check routes before retrying.'
-        ) from None
-    disposition = _confirm_undo(undo_reply, host, after)
-    if disposition is None:
-        raise ValueError(
-            f'Preview {host} failed real-address check ({failure}); route.undo returned an unconfirmed reply. '
-            'Gateway state is unknown; check routes before retrying.'
-        )
-    raise ValueError(f'Preview {host} failed real-address check ({failure}); {disposition}.')
+    with edge_preview_lock():
+        after = changed_route(call('route.preview.set', params), host, planned=planned)
+        failure = 'preview already expired' if after['expires_at'] <= time.time() else _check_real_address(after)
+        if failure is None:
+            return after
+        try:
+            listed = edge_raw_routes(call)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise ValueError(
+                f'Preview {host} failed real-address check ({failure}); could not read gateway routes ({error}), '
+                'so no undo was sent. Gateway state is unknown; check routes before retrying.'
+            ) from None
+        current = listed.get(host)
+        if current is None:
+            raise ValueError(
+                f'Preview {host} failed real-address check ({failure}); route is no longer present on the gateway, '
+                'so no undo was sent.'
+            )
+        try:
+            unchanged = edge_route_bytes(current) == edge_route_bytes(after)
+        except (ValueError, TypeError):
+            unchanged = False
+        if not unchanged:
+            raise ValueError(
+                f'Preview {host} failed real-address check ({failure}); gateway route changed after set, '
+                'so no undo was sent. Check routes before retrying.'
+            )
+        try:
+            undo_reply = call('route.undo', {'hostname': host})
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise ValueError(
+                f'Preview {host} failed real-address check ({failure}); route.undo did not confirm ({error}). '
+                'Gateway state is unknown; check routes before retrying.'
+            ) from None
+        disposition = _confirm_undo(undo_reply, host, after)
+        if disposition is None:
+            raise ValueError(
+                f'Preview {host} failed real-address check ({failure}); route.undo returned an unconfirmed reply. '
+                'Gateway state is unknown; check routes before retrying.'
+            )
+        raise ValueError(f'Preview {host} failed real-address check ({failure}); {disposition}.')
 
 
 def edge_unreachable(consequence):
@@ -271,9 +273,11 @@ def local_main(argv=None) -> int:
     action = argv[0] if argv else ''
     with lock(LOCKS['preview-local']):
         if action == 'apply' and len(argv) == 2:
+            ensure_edge_preview_lock()
             # stdout is JSON; systemctl/nginx diagnostics go to stderr.
             print(json.dumps(apply_local(argv[1])))
         elif action == 'remove' and len(argv) == 2:
+            ensure_edge_preview_lock()
             remove(argv[1])
         elif action == 'expire':
             expire_local()
@@ -332,11 +336,16 @@ def deploy_main(argv=None) -> int:
         except Exception:
             print('Publication did not complete; stopping local app. Any remaining edge route '
                   'will expire independently.', file=sys.stderr)
-            cleanup = run(['sudo', '-n', ENTRY, 'preview', 'local', 'remove', live['id']],
-                          check=False, timeout=150)
-            if cleanup.returncode:
-                print('LOCAL CLEANUP FAILED: inspect the preview service immediately; its expiry '
-                      'timer remains the fallback.', file=sys.stderr)
+            try:
+                cleanup = run(['sudo', '-n', ENTRY, 'preview', 'local', 'remove', live['id']],
+                              check=False, timeout=150)
+            except (OSError, subprocess.SubprocessError) as cleanup_error:
+                print(f'LOCAL CLEANUP FAILED ({cleanup_error}): inspect the preview service immediately; '
+                      'its expiry timer remains the fallback.', file=sys.stderr)
+            else:
+                if cleanup.returncode:
+                    print('LOCAL CLEANUP FAILED: inspect the preview service immediately; its expiry '
+                          'timer remains the fallback.', file=sys.stderr)
             raise
     elif action == 'down' and len(argv) == 2:
         ident = name(argv[1])

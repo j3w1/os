@@ -74,6 +74,11 @@ VIEWER_TLS_DIR = pathlib.Path('/var/lib/ce-browser-tls')
 LOCKS = {'projects': '/run/ce-workspace.lock', 'preview-local': '/run/ce-preview-local.lock',
          'edge-nginx': '/run/ce-preview-edge.lock', 'tls': '/run/ce-dev-tls.lock',
          'orca': '/run/ce-orca-management.lock', 'release': '/run/ce-dev-update.lock'}
+#: Dev-side shared writer lock for gateway preview mutations (`publish`, `omctl preview down`,
+#: and `edge.preview.remove`). Root creates it 0644; callers open O_RDONLY and flock(LOCK_EX)
+#: so DynamicUser=yes govx units and the owner share one lock with no extra write paths or groups.
+EDGE_PREVIEW_LOCK = pathlib.Path(LOCKS['edge-nginx'])
+_EDGE_PREVIEW_LOCK_UIDS: tuple[int, ...] = (0,)
 
 #: Deployment defaults.
 PROFILE = {'owner': OWNER, 'workstations': list(WORKSTATIONS),
@@ -539,27 +544,76 @@ def changed_route(result, host, planned=None):
     return copy.deepcopy(raw_after)
 
 
+def ensure_edge_preview_lock(path: str | os.PathLike | None = None) -> pathlib.Path:
+    """Ensure the shared root-owned 0644 gateway preview writer lock exists."""
+    target = EDGE_PREVIEW_LOCK if path is None else pathlib.Path(path)
+    fd = os.open(target, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in _EDGE_PREVIEW_LOCK_UIDS:
+            raise ValueError(f'Gateway route lock {target} has unsafe type or owner.')
+        if stat.S_IMODE(info.st_mode) != 0o644:
+            os.fchmod(fd, 0o644)
+    finally:
+        os.close(fd)
+    return target
+
+
+@contextlib.contextmanager
+def edge_preview_lock(timeout: float = 30, *, path: str | os.PathLike | None = None):
+    """Serialize gateway preview mutations across publish and close_preview (owner and govx)."""
+    target = EDGE_PREVIEW_LOCK if path is None else pathlib.Path(path)
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        raise ValueError(
+            f'Gateway route lock {target} is unavailable ({error}); refusing concurrent route change.'
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid not in _EDGE_PREVIEW_LOCK_UIDS:
+            raise ValueError(f'Gateway route lock {target} has unsafe type, permissions or owner.')
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(
+                        f'Another gateway preview operation holds {target}; wait for it, do not run concurrently.'
+                    ) from None
+                time.sleep(.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def close_preview(call, host, *, dispatch=None):
     if not isinstance(host, str) or not host or host in VIEWER_NAMES:
         raise ValueError(f'Invalid name: {host!r}')
-    current = edge_routes(call).get(host)
-    if current is None:
-        return False
-    if current['kind'] != 'preview':
-        raise ValueError('Gateway did not confirm the selected preview.')
-    params = {'hostname': host}
-    # Only the grant owner can obtain a successful close plan for this exact preview.
-    plan = call('route.preview.close', params, check=True)
-    if (plan.get('operation') != 'route.preview.close'
-            or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
-            or edge_route(plan.get('before')) != current):
-        raise ValueError('Gateway did not confirm the selected preview.')
-    if dispatch:
-        dispatch('edge:preview-remove')
-    changed_route(call('route.preview.close', params), host)
-    if host in edge_routes(call):
-        raise ValueError('Preview removal not confirmed.')
-    return True
+    with edge_preview_lock():
+        current = edge_routes(call).get(host)
+        if current is None:
+            return False
+        if current['kind'] != 'preview':
+            raise ValueError('Gateway did not confirm the selected preview.')
+        params = {'hostname': host}
+        # Only the grant owner can obtain a successful close plan for this exact preview.
+        plan = call('route.preview.close', params, check=True)
+        if (plan.get('operation') != 'route.preview.close'
+                or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
+                or edge_route(plan.get('before')) != current):
+            raise ValueError('Gateway did not confirm the selected preview.')
+        if dispatch:
+            dispatch('edge:preview-remove')
+        changed_route(call('route.preview.close', params), host)
+        if host in edge_routes(call):
+            raise ValueError('Preview removal not confirmed.')
+        return True
 
 
 def list_agent_units() -> tuple[int, str, list[str]]:

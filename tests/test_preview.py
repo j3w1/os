@@ -5,9 +5,11 @@ import io
 import json
 import os
 import pathlib
+import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -477,6 +479,10 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             ('expiry changed', {'routes': [changed_expiry], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
             ('target changed', {'routes': [changed_target], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
             ('health_path changed', {'routes': [changed_path], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
+            ('extra field changed', {
+                'routes': [dict(self.contract_route, note='v2-changed')],
+                'last_verified': {CONTRACT_HOST: 1800000000},
+            }, 'changed'),
             ('absent from list', self.core.edge_reply(CONTRACT_EMPTY_LIST_WIRE), 'no longer present'),
             ('list unreadable error', ValueError('Gateway outcome unknown.'), 'unknown'),
             ('list malformed', {'routes': [self.contract_route], 'last_verified': {}}, 'unknown'),
@@ -603,6 +609,210 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                     self.assertEqual(out.getvalue(), '')
                     self.assertIn('Publication did not complete', err.getvalue())
                     self.assertTrue(any('remove' in cmd and 'demo' in cmd for cmd in local_cmds))
+
+            # A local cleanup timeout after an unknown undo must report cleanup failure and keep the original error.
+            def fake_edge_unknown_undo(op, params, *, check=False):
+                if op == 'route.preview.set' and check:
+                    return plan_reply
+                if op == 'route.preview.set' and not check:
+                    return set_reply
+                if op == 'route.list':
+                    return {'routes': [after_row], 'last_verified': {host: 1800000000}}
+                if op == 'route.undo':
+                    raise ValueError('Gateway outcome unknown. Read back routes before retrying.')
+                raise AssertionError(f'unexpected op {op}')
+
+            with patch.object(self.core, 'HOME', home), \
+                    patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                    patch.object(self.preview, 'config', return_value={'repos': ['demo']}), \
+                    patch.object(self.preview, 'require_host'), \
+                    patch('os.geteuid', return_value=os.getuid()):
+                record = self.preview.load(str(manifest))
+
+                def fake_run_timeout(args, **kw):
+                    if 'apply' in args:
+                        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(record))
+                    raise subprocess.TimeoutExpired(args, 150)
+
+                out, err = io.StringIO(), io.StringIO()
+                with patch.object(self.preview, 'edge_call', side_effect=fake_edge_unknown_undo), \
+                        patch.object(self.preview, 'run', side_effect=fake_run_timeout), \
+                        patch.object(http.client, 'HTTPSConnection',
+                                     return_value=self._fake_https(status=200, header='wrong')), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    with self.assertRaises(ValueError) as preserved:
+                        self.preview.deploy_main(['apply', str(manifest)])
+
+            self.assertEqual(out.getvalue(), '')
+            self.assertIn('LOCAL CLEANUP FAILED', err.getvalue())
+            self.assertIn('unknown', str(preserved.exception).lower())
+
+    def test_publish_and_close_preview_serialize_so_completed_close_cannot_be_reversed(self):
+        import ce_admin_fam_edge as admin_edge
+        from test_admin_edge import EDGE, KEY, SMOKE
+
+        host = SMOKE
+        route = dict(self.contract_route, id=host, hostname=host, target='192.0.2.1:20000',
+                     certificate='dev.example.com')
+        planned = self.core.edge_route(route)
+        record = dict(self.record, hostname=host)
+
+        for closer_kind in ('close_preview', 'admin_edge_step'):
+            with self.subTest(closer_kind=closer_kind):
+                gate_lock = threading.Lock()
+                routes = {}
+                previous = {}
+                events = []
+                publish_listed = threading.Event()
+                publish_errors = []
+                close_results = []
+                close_errors = []
+
+                def stateful_gateway(actor):
+                    def call(op, params, *, check=False):
+                        if actor == 'publish' and op == 'route.list':
+                            publish_listed.set()
+                            # Hold the list->undo window open; without shared locking, close sneaks in here.
+                            threading.Event().wait(0.15)
+                        with gate_lock:
+                            events.append((actor, op, check))
+                            if op == 'route.preview.set' and not check:
+                                previous[host] = routes.get(host)
+                                routes[host] = dict(route)
+                                return {
+                                    'changed': host, 'tested': ['nginx', 'gateway'],
+                                    'undo': 'route.undo', 'after': dict(route),
+                                }
+                            if op == 'route.list':
+                                return {
+                                    'routes': [dict(v) for v in routes.values()],
+                                    'last_verified': {k: 1800000000 for k in routes},
+                                }
+                            if op == 'route.preview.close' and check:
+                                if host not in routes:
+                                    raise ValueError('no route')
+                                return {
+                                    'operation': 'route.preview.close', 'before': dict(routes[host]),
+                                    'after': None, 'undo': 'route.undo',
+                                }
+                            if op == 'route.preview.close' and not check:
+                                if host not in routes:
+                                    raise ValueError('no route')
+                                previous[host] = routes.pop(host)
+                                return {
+                                    'changed': host, 'tested': ['nginx', 'gateway'],
+                                    'undo': 'route.undo', 'after': None,
+                                }
+                            if op == 'route.undo' and not check:
+                                # Exact 6b9de17 single-slot undo: reverses whatever wrote most recently.
+                                prior = previous.get(host)
+                                previous[host] = routes.get(host)
+                                if prior is None:
+                                    routes.pop(host, None)
+                                else:
+                                    routes[host] = dict(prior)
+                                return {
+                                    'changed': host, 'tested': ['nginx', 'gateway'],
+                                    'undo': 'route.undo', 'after': None if prior is None else dict(prior),
+                                }
+                            raise AssertionError(f'unexpected gateway call: {actor} {op} check={check}')
+                    return call
+
+                conn = self._fake_https(error=socket.gaierror(socket.EAI_NONAME, 'dns failed'))
+
+                def run_publish():
+                    try:
+                        self.preview.publish(stateful_gateway('publish'), record, planned)
+                    except ValueError as err:
+                        publish_errors.append(err)
+
+                def run_close():
+                    self.assertTrue(publish_listed.wait(timeout=5))
+                    try:
+                        if closer_kind == 'close_preview':
+                            close_results.append(self.core.close_preview(stateful_gateway('close'), host))
+                        else:
+                            step = {
+                                'capability': 'edge.preview.remove',
+                                'args': {'id': host},
+                                'facts': admin_edge.facts_for('edge.preview.remove', {'id': host}, EDGE),
+                            }
+                            close_results.append(admin_edge.edge_step(step, KEY))
+                    except BaseException as err:
+                        close_errors.append(err)
+
+                fake_session = MagicMock()
+                fake_session.__enter__.return_value = stateful_gateway('admin_close')
+                fake_session.__exit__.return_value = False
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(http.client, 'HTTPSConnection', return_value=conn), \
+                        patch.object(admin_edge, 'Session', return_value=fake_session):
+                    t_pub = threading.Thread(target=run_publish)
+                    t_close = threading.Thread(target=run_close)
+                    t_pub.start()
+                    t_close.start()
+                    t_pub.join(timeout=10)
+                    t_close.join(timeout=10)
+
+                self.assertFalse(t_pub.is_alive())
+                self.assertFalse(t_close.is_alive())
+
+                self.assertEqual(close_errors, [])
+                self.assertEqual(len(publish_errors), 1)
+                self.assertIn('undone', str(publish_errors[0]).lower())
+                self.assertEqual(routes, {}, 'completed close/undo must never reopen the public route')
+                publish_ops = [e for e in events if e[0] == 'publish']
+                close_ops = [e for e in events if e[0] != 'publish']
+                self.assertEqual(publish_ops, [
+                    ('publish', 'route.preview.set', False),
+                    ('publish', 'route.list', False),
+                    ('publish', 'route.undo', False),
+                ])
+                # Close waited for the shared lock until after publish finished undo, then observed absence.
+                self.assertEqual(events[:3], publish_ops)
+                self.assertEqual(len(close_ops), 1)
+                self.assertEqual(close_ops[0][1], 'route.list')
+                if closer_kind == 'close_preview':
+                    self.assertEqual(close_results, [False])
+                else:
+                    self.assertEqual(close_results[0]['verdict'], 'Preview already absent.')
+
+    def test_edge_preview_lock_fails_closed_when_missing_symlink_unsafe_or_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            missing = base / 'missing.lock'
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                with self.core.edge_preview_lock(timeout=0.05, path=missing):
+                    self.fail('missing lock must refuse')
+
+            created = self.core.ensure_edge_preview_lock(base / 'shared.lock')
+            self.assertEqual(created.stat().st_mode & 0o777, 0o644)
+
+            link = base / 'link.lock'
+            link.symlink_to(created)
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                with self.core.edge_preview_lock(timeout=0.05, path=link):
+                    self.fail('symlink lock must refuse')
+
+            writable = base / 'writable.lock'
+            writable.write_text('')
+            os.chmod(writable, 0o664)
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                with self.core.edge_preview_lock(timeout=0.05, path=writable):
+                    self.fail('group-writable lock must refuse')
+
+            with patch.object(self.core, '_EDGE_PREVIEW_LOCK_UIDS', (-1,)):
+                with self.assertRaisesRegex(ValueError, 'unsafe'):
+                    with self.core.edge_preview_lock(timeout=0.05, path=created):
+                        self.fail('wrong owner lock must refuse')
+
+            with self.core.edge_preview_lock(timeout=0.1, path=created):
+                with self.assertRaises(self.core.LockBusy):
+                    with self.core.edge_preview_lock(timeout=0.05, path=created):
+                        self.fail('contended lock must raise LockBusy')
+
+        tmpfiles = (support.ROOT / 'kit/templates/ce-admin.tmpfiles').read_text()
+        self.assertIn('f /run/ce-preview-edge.lock 0644 root root -\n', tmpfiles)
 
 
 if __name__ == '__main__':
