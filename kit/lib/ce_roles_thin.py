@@ -5573,6 +5573,8 @@ def _orca_start_ticks(*, proc=pathlib.Path('/proc'), service=None) -> int | None
     """Kernel start_ticks of the running orca-serve.service MainPID, or None when unreadable."""
     from ce_orca_proc import _service
 
+    if service is None and pathlib.Path(proc) != pathlib.Path('/proc'):
+        return None
     try:
         facts = (_service if service is None else service)()
         pid = int(facts.get('MainPID') or 0)
@@ -5585,7 +5587,9 @@ def _orca_start_ticks(*, proc=pathlib.Path('/proc'), service=None) -> int | None
 
 
 def process_older_than_orca(process, *, proc=pathlib.Path('/proc'), service=None) -> bool:
-    """True only when the seat's live process positively started before the running Orca service."""
+    """True only when the seat's live process positively started before the running Orca service.
+
+    When process or Orca age cannot be read, returns False so the seat is still woken."""
     if not isinstance(process, dict):
         return False
     ticks = process.get('start_ticks')
@@ -5596,22 +5600,23 @@ def process_older_than_orca(process, *, proc=pathlib.Path('/proc'), service=None
 
 
 def wake_waiting_mail(adapter, run_id, handle, runtime, *, always: bool = False,
-                      process=None, proc=pathlib.Path('/proc')) -> str:
+                      process=None, proc=pathlib.Path('/proc'), service=None) -> str:
     """Send one short wake mail (`--type handoff`) to the Run of a returned seat. Returns what went wrong, or ''.
 
     Seats whose live process is older than the running Orca start never stopped and get no wake mail. Otherwise,
     waiting mail always gets a handoff wake, and a newly returned seat (`always=True`) gets one even when no unread
-    mail waits. A repeat for the same tab and Orca start is the same request, so Orca keeps one mail."""
+    mail waits. When process age cannot be read, the seat is woken. A repeat for the same tab and Orca start carries
+    the same retry request."""
     from ce_admin_fam_pod import send_to_run
     from ce_seat_report import _peek_coordinator_unread_mail
 
-    if process_older_than_orca(process, proc=proc):
-        return ''
     mail = _peek_coordinator_unread_mail(adapter, run_id, handle)
     if mail.get('unreadable'):
         return f'The waiting mail of {run_id} is unreadable.'
     unread = bool(mail['unread_mail_count'])
     if not unread and not always:
+        return ''
+    if not always and process_older_than_orca(process, proc=proc, service=service):
         return ''
     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ce-seat-back:{runtime}:{run_id}:{handle}'))
     subject = 'Your seat is back: mail waits' if unread else 'Your seat is back'
@@ -5622,7 +5627,10 @@ def wake_waiting_mail(adapter, run_id, handle, runtime, *, always: bool = False,
         sent = send_to_run(adapter, run_id, subject, body, retry_request=request, wake=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:  # The seat is back; a lost mail never undoes that.
         sent = {'state': 'unknown', 'code': type(error).__name__}
-    return '' if sent['state'] == 'verified' else f'Mail waits on {run_id}, and the seat could not be told ({sent.get("code")}).'
+    if sent['state'] == 'verified':
+        return ''
+    prefix = f'Mail waits on {run_id}, and the seat' if unread else f'The seat on {run_id}'
+    return f'{prefix} could not be told ({sent.get("code")}).'
 
 
 #: The gaps a Run reassociation closes. Any other gap says the seat or its Run is not the recorded one.
@@ -9055,9 +9063,12 @@ class _RoleTabs:
         return checked
 
 
-def _finish_role_fence(records, adapter, record, runtime, *, effect_check, proc):
+def _finish_role_fence(records, adapter, record, runtime, *, effect_check, proc, deadline=None):
     pending = record['pending']
     pane = _fence_pane(adapter, record, runtime, pending=pending)
+    if not pane or pane.get('agentIdentity') != record['effective_route']['agent']:
+        _wait_seat_ready(adapter, pending['terminal'], deadline=deadline)
+        pane = _fence_pane(adapter, record, runtime, pending=pending)
     if not pane or pane.get('agentIdentity') != record['effective_route']['agent']:
         raise RoleProblem('waiting', 'fence_relaunch_unverified', 'Waiting for the fenced provider to start.')
     draft = dict(record, pending=None, terminal=pending['terminal'], incarnation=pending['incarnation'],
@@ -9141,7 +9152,8 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
     checked = writes_checked(adapter, effect_check)
 
     def finish():
-        return _finish_role_fence(records, adapter, attempt.saved, runtime, effect_check=effect_check, proc=proc)
+        return _finish_role_fence(records, adapter, attempt.saved, runtime, effect_check=effect_check, proc=proc,
+                                  deadline=deadline)
 
     def absent(shell=None):
         prior = record if boot == record['boot_id'] else dict(record, boot_id=boot, provider_process=None)
@@ -9255,7 +9267,6 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
             command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',), prepare=True)
             _local_role_call(checked, 'terminal', 'send', '--terminal', pane['handle'], '--text', command, '--enter',
                              write=True, launch=draft)
-        _wait_seat_ready(adapter, pane['handle'], deadline=deadline)
         return finish()
 
     # The tab disappeared. Settle the old attempt only on positive absence and use guarded bring-back.

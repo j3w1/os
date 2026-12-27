@@ -14982,8 +14982,11 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         with contextlib.suppress(OSError, ValueError):
             call('terminal', 'wait', '--terminal', binding['handle'], '--for', 'tui-idle', '--timeout-ms',
                  str(wait_ms), timeout=wait_ms / 1000 + 5)
+    receipt_deadline = time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT
+    if deadline is not None:
+        receipt_deadline = min(receipt_deadline, deadline)
     receipt, gap = _verify_coordinator_replacement(
-        seat.worktree, binding, route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
+        seat.worktree, binding, route, native=call, deadline=receipt_deadline,
         exception_card=card, expected_route_switch=switch, expected_reserved_tier=step_tier if selection else None,
         effect_check=effect_check)
     if receipt is None:
@@ -15332,10 +15335,11 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             check_run(pane)
         code, implement_hold, goes_on, noted = 'already_live', None, row, seat.run in begun
         selection = None
+        live_proc = None
         try:
             if not live:
                 raise _hold_seat('rebind_launch_unverified', 'No live coordinator.')
-            _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
+            live_proc = _prove_coordinator_process(adapter, seat, pane, fenced=True, proc=proc)
         except RoleProblem as gap:
             if gap.code not in ('rebind_launch_unverified', 'rebind_session_unavailable'):
                 raise
@@ -15403,7 +15407,7 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                 notes.append(f'It was not told to run pod resume ({gap}).')
         if left := wake_waiting_mail(adapter, seat.run, pane['handle'], seat.runtime,
                                      always=code != 'already_live',
-                                     process=seat.receipt.get('process') if code == 'already_live' else None,
+                                     process=live_proc if code == 'already_live' else None,
                                      proc=proc):
             notes.append(left)
         if notes:

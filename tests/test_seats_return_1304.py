@@ -1245,7 +1245,15 @@ class OneRouteTests(unittest.TestCase):
                     self.assertEqual(item['status'], 'back', item)
                     sent = [words[words.index('--to') + 1] for words in self.orca.calls
                             if words[:2] == ('orchestration', 'send')]
-                    self.assertEqual((sent, item.get('message')), (['run:' + self.record['run']] * len(waiting), None))
+                    self.assertEqual((sent, item.get('message')), (['run:' + self.record['run']], None))
+                    if not waiting:
+                        with patch.object(roles, '_reconcile_reopened',
+                                          return_value={'ok': True, 'code': 'reconciled_live', 'record': self.record}):
+                            again = self.recover()
+                        self.assertEqual(again['status'], 'back', again)
+                        sent_after = [words[words.index('--to') + 1] for words in self.orca.calls
+                                      if words[:2] == ('orchestration', 'send')]
+                        self.assertEqual(sent_after, sent)
 
     def test_an_unproved_close_starts_nothing(self):
         def stays(_words):

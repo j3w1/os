@@ -386,8 +386,11 @@ def _pass_result(start, out, prior):
     items = ce_orca_resume.recovery_items(summary)
     held = [item for item in items if item['status'] == 'held']
     now, prior = time.time(), prior or {}
+    seats = ({item['label']: {key: item.get(key) for key in ('status', 'code', 'seconds')} for item in items}
+             if items else dict(prior.get('seats') or {}))
     return {'boot_id': st.boot_id(), 'start': start, 'status': status, 'sent': prior.get('sent'), 'at': now,
             'since': prior.get('since') or prior.get('at') or now,
+            'seats': seats,
             'owed': [{key: item.get(key) for key in ('label', 'code')} for item in held],
             'errors': _seat_recovery_errors(summary),
             'again': bool(unfinished or out.get('waiting_seats') or (out.get('coordinators') or {}).get('waiting')
@@ -474,7 +477,7 @@ def _mail_director_change(store, subject, body, retry_key) -> bool:
     try:
         return send_to_run(Native('os', store=store), target, subject, body,
                            retry_request=retry_key, wake=True)['state'] == 'verified'
-    except (OSError, ValueError):
+    except (OSError, ValueError, st.StoreError, subprocess.SubprocessError):
         return False
 
 
@@ -537,7 +540,9 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
         store.update_state(lambda state: state.__setitem__('orca_start', row))
 
     try_num = 0
-    permanent_labels: set[str] = set()
+    permanent_labels: set[str] = {
+        seat['label'] for seat in (prior or {}).get('owed') or () if seat.get('code') in PERMANENT_HOLDS
+    }
     if itself is not True and prior is None:  # Killed in its first try, this start is still known as owed.
         store.update_state(lambda state: state.__setitem__(
             'orca_start', dict(row, status='running', running=True, **{'pass': 1}, again=True)))
@@ -656,7 +661,10 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
             row['only_message'] = not row['again']      # No seat waits: `wake_owed` then names none.
             row['again'] = True
     # When recovery ends, or finds the Director back, mail the Director once: who is back, who is not and why.
-    if not row.get('director_result_sent'):
+    director_back = any(item.get('role') == 'director' and item.get('status') in ('back', 'reused', 'fresh', 'launched')
+                        for item in items)
+    recovery_ended = not (row['again'] and not delete_pending)
+    if not row.get('director_result_sent') and (recovery_ended or director_back):
         director_body = om.format_seat_recovery_report(summary)
         if director_body:
             result_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'omctl:seat-result:{start}'))
@@ -724,33 +732,36 @@ def baseline_row(store):
             'A seat that is still missing: sudo omctl host orca resume-owed apply')
 
 
-def service_gap(store, *, service=None, clock=time.time) -> str | None:
+def service_gap(store, *, service=None, clock=None) -> str | None:
     """The seat report's line when the service gave this running Orca start no result, or stopped halfway."""
+    now = time.time if clock is None else clock
     facts = (_service if service is None else service)()
     start = facts.get('InvocationID', '')
     if facts.get('ActiveState') != 'active' or not INVOCATION.fullmatch(start):
         return None
     row = start_result(store, start)
-    if row is not None and (row.get('status') != 'running' or clock() - row['at'] <= BUDGET_S):
+    in_progress = row is not None and (row.get('status') == 'running' or row.get('running') is True)
+    if row is not None and (not in_progress or now() - row['at'] <= BUDGET_S):
         return None
     return (f"{UNIT} {'has no result for this Orca start' if row is None else 'stopped before it was done'}. "
             'If no seats come back within five minutes: sudo omctl host orca resume-owed apply')
 
 
-def recovery_status(store, *, service=None, clock=time.time) -> str | None:
+def recovery_status(store, *, service=None, clock=None) -> str | None:
     """The ordinary status line for this Orca start: any service gap, or live progress while recovery runs."""
-    gap = service_gap(store, service=service, clock=clock)
+    now = time.time if clock is None else clock
+    facts = (_service if service is None else service)()
+    gap = service_gap(store, service=lambda: facts, clock=now)
     if gap is not None:
         return gap
-    facts = (_service if service is None else service)()
     start = facts.get('InvocationID', '')
     if facts.get('ActiveState') != 'active' or not INVOCATION.fullmatch(start):
         return None
     row = start_result(store, start)
     if not isinstance(row, dict):
         return None
-    since = row.get('since') or row.get('at') or clock()
-    elapsed_min = max(0, round((clock() - since) / 60))
+    since = row.get('since') or row.get('at') or now()
+    elapsed_min = max(0, round((now() - since) / 60))
     if row.get('running') is True or row.get('status') == 'running':
         seats = row.get('seats') if isinstance(row.get('seats'), dict) else {}
         back = sum(1 for item in seats.values()

@@ -23,7 +23,7 @@ import ce_seat_report  # noqa: E402
 from test_codex_gemini_analysts_1305 import FreshAnalystDesk, GEMINI_ROUTE  # noqa: E402
 from test_coordinator_recovery_1166 import _fake_proc  # noqa: E402
 from test_restart_replays_1304 import sleep_as_orca_said  # noqa: E402
-from test_seat_report import ANALYST_ROOT, OrcaRuns, RT1  # noqa: E402
+from test_seat_report import ANALYST_ROOT, CoordinatorRegistry, OrcaRuns, RT1  # noqa: E402
 from test_seats_return_1304 import LATER_START, START, ServiceCase, outcome, seat  # noqa: E402
 
 
@@ -31,7 +31,20 @@ class DirectorMailAndWakeTests(ServiceCase):
     """c1 & c2: recovery mails the Director once with --type handoff; wake_waiting_mail wakes returned seats once."""
 
     def test_recovery_mails_director_once_with_back_and_held_seats(self):
-        mails = []
+        sent = []
+        roles.RoleRecords(self.store).change(
+            'director', 'os', lambda _r: None,
+            create={'role': 'director', 'project': 'os', 'state': 'running', 'run': 'run_dir'},
+        )
+
+        class _FakeNative:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def orca(self, *words, write=False, **kw):
+                sent.append(words)
+                return {'ok': True, 'result': {'message': {'id': 'msg_1'}}}
+
         director = {'role': 'director', 'project': 'os', 'code': 'fenced_session_resumed', 'terminal': 'term_dir',
                     'run': 'run_dir', 'fenced': True, 'associated': True, 'seconds': 2}
         held = {'label': 'coordinator os/issue-152', 'status': 'held', 'code': 'coordinator_session_unproved',
@@ -39,17 +52,32 @@ class DirectorMailAndWakeTests(ServiceCase):
         first = {'status': 'completed', 'resumed': [director], 'owed': [],
                  'analysts': {'ok': True, 'items': [], 'errors': []},
                  'coordinators': {'ok': False, 'items': [held], 'errors': []}}
-        with patch.object(restart, '_mail_director_change',
-                          side_effect=lambda store, subj, body, rk: (mails.append((subj, body, rk)), True)[1]):
+        # Real _mail_director_change with a stand-in Orca Native proves the full path + --type handoff.
+        with patch('ce_admin_fam_pod.Native', _FakeNative):
             self.assertFalse(self.serve(first))
-            self.assertEqual(len(mails), 1)
-            subj, body, _ = mails[0]
+            self.assertEqual(len(sent), 1)
+            self.assertIn('--type', sent[0])
+            self.assertEqual(sent[0][sent[0].index('--type') + 1], 'handoff')
+            body = sent[0][sent[0].index('--body') + 1]
             self.assertIn('Director', body)
             self.assertIn('coordinator os/issue-152', body)
             self.assertIn('coordinator_session_unproved', body)
             # A second pass with no change sends no second Director mail.
             self.assertFalse(self.serve(first))
-            self.assertEqual(len(mails), 1)
+            self.assertEqual(len(sent), 1)
+
+    def test_director_not_mailed_prematurely_when_director_held_and_recovery_still_waiting(self):
+        mails = []
+        waiting_dir = {'role': 'director', 'project': 'os', 'code': 'rebind_process_unverified',
+                       'message': 'Still starting.', 'seconds': 1}
+        still_waiting = {'status': 'waiting', 'resumed': [], 'owed': [waiting_dir],
+                         'waiting_seats': [{'role': 'director', 'project': 'os'}],
+                         'analysts': {'ok': True, 'items': [], 'errors': []},
+                         'coordinators': {'ok': True, 'items': [], 'errors': []}}
+        with patch.object(restart, '_mail_director_change',
+                          side_effect=lambda store, subj, body, rk: (mails.append((subj, body, rk)), True)[1]):
+            self.assertFalse(self.serve(still_waiting))
+        self.assertEqual(mails, [])
 
     def test_mail_director_change_sends_handoff_to_wake_director(self):
         sent = []
@@ -77,7 +105,7 @@ class WakeMailTests(unittest.TestCase):
     """c2, Comment 1 (idle seat without mail), and surviving-process age guard."""
 
     def setUp(self):
-        self.desk = OrcaRuns(RT1)
+        self.desk = OrcaRuns(None, RT1)
         self.mail = []
         self.desk.before['orchestration', 'check'] = lambda _w: self.desk.reply(messages=list(self.mail))
         self.desk.before['orchestration', 'send'] = lambda _w: self.desk.reply(message={'id': 'msg_1'})
@@ -112,21 +140,27 @@ class WakeMailTests(unittest.TestCase):
             _fake_proc(proc, 600, uid=os.getuid(), cmdline=['claude'], start_ticks=6000)
             fake_service = lambda: {'ActiveState': 'active', 'MainPID': '500'}
             self.mail = [{'id': 'msg_wait'}]
-            with patch('ce_orca_proc._service', fake_service):
-                # Older process (1000 < 5000) survived an Orca update: no wake mail.
-                self.assertEqual(
-                    roles.wake_waiting_mail(self.desk, 'run_dir', 'term_old', RT1, always=True,
-                                            process={'pid': 100, 'start_ticks': '1000'}, proc=proc),
-                    '',
-                )
-                self.assertEqual(self._sends(), [])
-                # Newer process (6000 > 5000) started after Orca: gets wake mail.
-                self.assertEqual(
-                    roles.wake_waiting_mail(self.desk, 'run_dir', 'term_new', RT1, always=True,
-                                            process={'pid': 600, 'start_ticks': '6000'}, proc=proc),
-                    '',
-                )
-                self.assertEqual(len(self._sends()), 1)
+            # Older live process (1000 < 5000) survived an Orca update: no wake mail.
+            self.assertEqual(
+                roles.wake_waiting_mail(self.desk, 'run_dir', 'term_old', RT1, always=False,
+                                        process={'pid': 100, 'start_ticks': '1000'}, proc=proc, service=fake_service),
+                '',
+            )
+            self.assertEqual(self._sends(), [])
+            # Newer live process (6000 > 5000) started after Orca: gets wake mail.
+            self.assertEqual(
+                roles.wake_waiting_mail(self.desk, 'run_dir', 'term_new', RT1, always=False,
+                                        process={'pid': 600, 'start_ticks': '6000'}, proc=proc, service=fake_service),
+                '',
+            )
+            self.assertEqual(len(self._sends()), 1)
+            # Unreadable Orca/process age fails open: the seat IS woken.
+            self.assertEqual(
+                roles.wake_waiting_mail(self.desk, 'run_dir', 'term_unknown', RT1, always=False,
+                                        process={'pid': 100, 'start_ticks': '1000'}, proc=proc, service=lambda: {}),
+                '',
+            )
+            self.assertEqual(len(self._sends()), 2)
 
 
 class RoleTabTitleTests(unittest.TestCase):
@@ -193,8 +227,8 @@ class LateMailboxTests(unittest.TestCase):
         events = []
 
         class _LaunchOrca(OrcaRuns):
-            def __init__(self):
-                super().__init__(RT1)
+            def __init__(self, registry):
+                super().__init__(registry, RT1)
                 self.ready = set()
                 self.counter = 0
 
@@ -202,7 +236,7 @@ class LateMailboxTests(unittest.TestCase):
                 if words[:2] == ('terminal', 'create'):
                     self.counter += 1
                     wt = words[words.index('--worktree') + 1].removeprefix('path:')
-                    handle = f'term_new_{self.counter}'
+                    handle = f'term_new-{self.counter}'
                     events.append(('create', wt, handle))
                     pane = self.pane(handle, wt, tabId=f'tab-new-{self.counter}', leafId=f'leaf-new-{self.counter}',
                                      incarnationId=f'inc-new-{self.counter}', ptyId=f'pty-new-{self.counter}',
@@ -225,7 +259,8 @@ class LateMailboxTests(unittest.TestCase):
             base = pathlib.Path(tmp)
             store = st.Store(base / 'admin', anchor=base / 'anchor')
             store.init()
-            orca = _LaunchOrca()
+            registry = CoordinatorRegistry(base)
+            orca = _LaunchOrca(registry)
             records = roles.RoleRecords(store)
             seats = (
                 ('director', 'os', '/w/dir', 'run_dir', '11111111-1111-1111-1111-111111111111'),
@@ -235,11 +270,12 @@ class LateMailboxTests(unittest.TestCase):
             places = {}
             for role, proj, wt, rid, sess in seats:
                 places[(role, proj)] = {'role': role, 'project': proj, 'worktree': wt, 'branch': f'orca/{proj}'}
-                orca.runs[rid] = {'id': rid, 'status': 'active', 'coordinator_handle': f'term_old_{rid}',
-                                  'consumer_generation': 1, 'legacy': 0}
+                old_handle = f'term_old-{proj}-{role}'
+                orca.run(rid, holder=old_handle, generation=1)
+                registry.register(rid, old_handle)
                 records.change(role, proj, lambda _r: None, create={
                     'role': role, 'project': proj, 'state': 'running', 'host': 'local', 'worktree': wt,
-                    'branch': f'orca/{proj}', 'terminal': f'term_old_{rid}', 'incarnation': f'inc_old_{rid}',
+                    'branch': f'orca/{proj}', 'terminal': old_handle, 'incarnation': f'inc-old-{rid}',
                     'pane_key': f'tab-old-{rid}:leaf-old-{rid}', 'orca_runtime': 'rt-prev',
                     'boot_id': '00000000-0000-0000-0000-000000000001', 'run': rid, 'run_generation': 1,
                     'provider_session': sess, 'status_nonce': 'a' * 32,
@@ -253,7 +289,8 @@ class LateMailboxTests(unittest.TestCase):
                     raise roles._rebind_hold('process_unverified', 'Provider has not answered yet.')
                 return orca.panes[handle], 'inst', {'pid': 900, 'start_ticks': '900'}
 
-            with (patch.object(roles.st, 'boot_id', return_value='00000000-0000-0000-0000-000000000002'),
+            with (registry.reader(),
+                  patch.object(roles.st, 'boot_id', return_value='00000000-0000-0000-0000-000000000002'),
                   patch.object(roles, 'placement', side_effect=lambda r, p=None: places[(r, p or 'os')]),
                   patch.object(roles, '_director_branch_problem', return_value=None),
                   patch.object(roles, '_bring_back_session', side_effect=lambda rec, *_a, **_k: rec['provider_session']),
@@ -313,6 +350,13 @@ class PermanentHoldAndDeadlineTests(ServiceCase):
         self.assertEqual(seen_skips[0], set())
         self.assertIn('coordinator os/issue-3', seen_skips[1])
         self.assertEqual(len(self.sent), 1)
+        # A subsequent sweep call still seeds permanent_labels from prior owed seats.
+        seen_skips.clear()
+        with patch.object(restart, '_mail_director_change', return_value=True):
+            restart.return_seats(self.store, START, attempt=attempt, setting=lambda: False,
+                                 notify=lambda s, ref, summary: {'state': 'sent'},
+                                 sleep=self.sleep, clock=lambda: self.now)
+        self.assertIn('coordinator os/issue-3', seen_skips[0])
 
     def test_slow_pass_honors_in_pass_deadline_and_names_unreached_seats_in_report(self):
         now = [0.0]
@@ -343,7 +387,7 @@ class PermanentHoldAndDeadlineTests(ServiceCase):
             ok = restart.return_seats(
                 self.store, START,
                 attempt=lambda s, *, start, retry, deadline=None, skip_labels=frozenset(), **_k: resume.resume_boot_owed(
-                    s, native=OrcaRuns(RT1), retry=retry, start=start, use_management_lock=False,
+                    s, native=OrcaRuns(None, RT1), retry=retry, start=start, use_management_lock=False,
                     manifest_root=self.store.root / 'orca-resume', deadline=deadline, skip_labels=skip_labels),
                 setting=lambda: False,
                 notify=lambda s, ref, summary: (self.sent.append((ref, summary)), {'state': 'sent'})[1],
@@ -385,6 +429,10 @@ class RecoveryStatusVisibilityTests(ServiceCase):
             status = ce_orca.seat_recovery_status()
         self.assertIn('running', status['line'].lower())
         self.assertIn('2/10', status['line'])
+        # A crashed try 2 (status='waiting', running=True) is caught by service_gap after BUDGET_S.
+        self.store.update_state(lambda state: state['orca_start'].update(status='waiting', running=True, at=1000.0))
+        gap = restart.recovery_status(self.store, service=svc, clock=lambda: 1001.0 + restart.BUDGET_S)
+        self.assertIn('stopped before it was done', gap)
 
 
 if __name__ == '__main__':

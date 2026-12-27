@@ -192,7 +192,7 @@ class Sweeps:
         if started:
             seen = []
             with patch.multiple(orca, orca=answer, pod_objectives=pod_list, call=confined), patch('builtins.print'), \
-                    late_scan(scan, seen):
+                    patch.object(restart, '_mail_director_change', return_value=True), late_scan(scan, seen):
                 restart.return_seats(store, START, attempt=attempt, setting=lambda: False,
                                      notify=lambda *_: {'state': 'sent'}, sleep=lambda _s: None)
             if scan is not None:
