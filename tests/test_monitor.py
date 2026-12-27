@@ -4049,6 +4049,211 @@ class WatchIdleLeadTests(WatchCase):
         self.assertEqual(len(self.idle_mail()), 1)
 
 
+class WatchStandstillTests(WatchCase):
+    add_idle_pane = WatchIdleLeadTests.add_idle_pane
+
+    def setUp(self):
+        super().setUp()
+        import sqlite3
+        from ce_pod_reads import Wait
+
+        self.monitor._watch_pane_checks = True
+        db = self.tmp / 'orca.sqlite'
+        self.lead_db = sqlite3.connect(db)
+        self.addCleanup(self.lead_db.close)
+        self.lead_db.executescript("""
+            CREATE TABLE runs(id, coordinator_handle, coordinator_pane_key, legacy);
+            CREATE TABLE run_coordinator_handles(run_id, terminal_handle);
+            CREATE TABLE messages(id, run_id, from_handle, to_handle, type, payload, created_at, delivered_at, reply_to);
+            CREATE TABLE dispatch_contexts(id, run_id, task_id, status);
+            CREATE TABLE worker_dispatches(dispatch_id, state);
+        """)
+
+        def open_db(_path):
+            conn = sqlite3.connect(db)
+            conn.row_factory = sqlite3.Row
+            return conn
+
+        self.worktrees = []
+        self.add_idle_pane(self.roles[1])['state'] = 'working'
+        self.coord = self.add_idle_pane(dict(run='run_coord', terminal='term_coord', worktree=self.FIXTURE + '/task'))
+        self.job = dataclasses.replace(self.orca.objectives[0], opened=self.stamp(T0 - 5000),
+                                       waits=(Wait('task', 'parked', 'waiting for review', T0 - 2000),))
+        self.orca.objectives = [self.job]
+        self.logs = [dict(objective='task', repository='j3w1/fixture', namespace='j3w1--fixture',
+                          worktree=self.job.worktree, run=self.job.run, closed=False, state='open',
+                          source=dict(kind='issue', repository='j3w1/fixture', number=12))]
+        self.search = dict(issueCount=0, nodes=[], pageInfo={'hasNextPage': False})
+        original = self.orca.call
+
+        def call(args, **kwargs):
+            if args[:3] == ['gh', 'api', 'graphql']:
+                self.queries.append(args)
+                return 0, json.dumps({'data': {'search': self.search}}).encode(), b''
+            return original(args, **kwargs)
+
+        self.queries = []
+        self.enterContext(patch.object(self.orca, 'call', side_effect=call))
+        self.enterContext(patch('ce_core._open_orca_db_ro', side_effect=open_db))
+        self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
+            'ok': True, 'errors': [], 'rows': list(self.roles)}))
+        self.enterContext(patch('ce_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
+        self.enterContext(patch('ce_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
+        self.enterContext(patch.object(self.monitor, '_watch_pane_inventory',
+                                       side_effect=lambda native: (self.worktrees, list(self.orca.live.values()))))
+        self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
+        for name in ('refusal_and_blocked_seat_watch', 'waiting_issue_watch', 'limit_menu_watch'):
+            self.enterContext(patch.object(self.monitor, name))
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_standstill'}
+
+    @staticmethod
+    def stamp(at):
+        return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+
+    def item(self, number, *, project='fixture', labels=(), age=3601, pr=False):
+        node = dict(__typename='PullRequest' if pr else 'Issue', repository={'nameWithOwner': 'j3w1/' + project},
+                    number=number, title='Item ' + str(number), createdAt=self.stamp(T0 - age),
+                    updatedAt=self.stamp(T0 - age), labels={'nodes': [{'name': n} for n in labels],
+                                                           'totalCount': len(labels), 'pageInfo': {'hasNextPage': False}})
+        if pr:
+            node.update(headRefName='dependabot/update', headRepository=node['repository'])
+        self.search['nodes'].append(node)
+        self.search['issueCount'] += 1
+
+    def notices(self, run='run_lead'):
+        return [call.args[3] for call in self.outcome.call_args_list
+                if call.args[1] == 'run:' + run and call.args[2].startswith('OS Watch: Standstill')]
+
+    def test_idle_parked_job_despite_handover_escalates_once_then_at_nine_in_china(self):
+        with self.lead_db:
+            self.lead_db.execute("INSERT INTO messages VALUES ('m', 'run_lead', 'term_coord', 'run:run_lead', "
+                                 "'merge_ready', NULL, ?, NULL, NULL)", (self.stamp(T0 - 7200),))
+        self.coord['stateStartedAt'] += 1000
+        self.watch(0)
+        self.assertFalse(self.notices())
+        self.watch(1)
+        body, = self.notices()
+        self.assertIn('parked', body)
+        self.assertIn('waiting for review', body)
+        self.assertIn('21:40', body)
+        self.assertTrue(body.endswith('For each: does this really stop the next step? Move it, close it, or give it a wait that ends by itself.'))
+        self.watch(3599)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.notices('run_director'))
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.watch(38800 - 3602)
+        self.assertEqual(len(self.notices()), 2)
+        self.watch(1)
+        self.watch(1800)
+        self.assertEqual(len(self.notices()), 3)
+        self.assertEqual(len(self.notices('run_director')), 1)
+
+    def test_worker_issue_and_timed_wake_suppress_but_hour_old_ci_wake_does_not(self):
+        from ce_pod_reads import Wait
+        with self.lead_db:
+            self.lead_db.executescript("""
+                INSERT INTO dispatch_contexts VALUES ('ctx_first','run_coord','task_first','dispatched');
+                INSERT INTO worker_dispatches VALUES ('ctx_first','running');
+            """)
+        self.orca.objectives = [dataclasses.replace(self.job, unaccepted=(('a1', 'task_first', 'ctx_first'),))]
+        self.watch(0)
+        with self.lead_db:
+            self.lead_db.execute("UPDATE dispatch_contexts SET status='completed'")
+            self.lead_db.execute("UPDATE worker_dispatches SET state='succeeded'")
+        self.item(12)
+        self.orca.objectives = [dataclasses.replace(self.job, waits=(Wait('task', 'issue', '12', T0 - 3000),))]
+        self.watch(0)
+        self.orca.objectives = [self.job]
+        waiting = dict(state='waiting', run='run_coord', epoch=self.epoch)
+        mon.watch_change(self.store, lambda w: w['rows'].update({'wake:test': dict(waiting, due=T0 + 1000)}))
+        self.watch(0)
+        ci = dict(waiting, ci_run='123', admitted=T0 - 3599, expires=T0 + 600000, repository='j3w1/fixture')
+        mon.watch_change(self.store, lambda w: w['rows'].update({'wake:test': ci}))
+        self.watch(0)
+        self.assertFalse(self.notices())
+        self.watch(2)
+        self.assertIn('task', self.notices()[0])
+
+    def test_other_repository_no_tab_finished_seat_and_unowned_items_are_grouped_and_throttled(self):
+        self.logs[0].update(closed=True, state='closed')
+        self.orca.objectives.clear()
+        self.roles.append(dict(role='lead', project='other', terminal='term_other', run='run_other',
+                               state='running', worktree=str(c.HOME / 'worktrees/other/lead')))
+        self.orca.run('run_other', 'term_other')
+        self.add_idle_pane(self.roles[-1])
+        self.orca.objective('missing', 'run_missing', str(c.HOME / 'worktrees/other/missing'))
+        self.orca.objectives[0] = dataclasses.replace(self.orca.objectives[0], repository='j3w1/other')
+        self.logs.append(dict(self.logs[0], objective='missing', repository='j3w1/other', namespace='j3w1--other',
+                              source=None, run='run_missing', worktree=self.orca.objectives[0].worktree,
+                              state='open', closed=False))
+        self.item(20, pr=True, age=1800)
+        self.item(21, labels=['wait:work'])
+        self.item(22, labels=['on-hold:owner'])
+        self.item(23, project='other')
+        self.watch(0)
+        first, = self.notices()
+        other, = self.notices('run_other')
+        self.assertIn('Finished', first)
+        self.assertIn('#20', first)
+        for text in ('#21', '#22', '#23', 'missing'):
+            self.assertNotIn(text, first)
+        self.assertIn('missing', other)
+        self.assertIn('#23', other)
+        self.assertNotIn('#20', other)
+        self.item(24)
+        self.watch(1799)
+        self.assertEqual(len(self.notices()), 1)
+        self.watch(1)
+        self.assertIn('#24', self.notices()[1])
+        self.assertNotIn('#20', self.notices()[1])
+
+    def test_later_issue_only_appears_without_an_open_job(self):
+        self.coord['state'] = 'working'
+        self.item(25, labels=['priority:later'])
+        self.item(12)
+        self.watch(0)
+        self.assertFalse(self.notices())
+        self.assertEqual(len(self.queries), 1)
+        self.orca.objectives.clear()
+        self.logs.clear()
+        self.watch()
+        self.assertIn('#25', self.notices()[0])
+
+    def test_reread_omits_a_job_that_resumed(self):
+        self.item(45)
+        def search_again(args, **kwargs):
+            if self.queries:
+                self.coord['state'] = 'working'
+            self.queries.append(args)
+            return 0, json.dumps({'data': {'search': self.search}}).encode(), b''
+        with patch.object(self.orca, 'call', side_effect=search_again):
+            self.watch(0)
+        body, = self.notices()
+        self.assertIn('#45', body)
+        self.assertNotIn('waiting for review', body)
+
+    def test_cut_short_search_keeps_last_complete_and_reports_failure_and_recovery_once(self):
+        self.coord['state'] = 'working'
+        self.watch(0)
+        self.search['pageInfo']['hasNextPage'] = True
+        self.watch(3599)
+        self.assertFalse(self.notices('run_director'))
+        self.watch(1)
+        self.watch(1800)
+        for run in ('run_lead', 'run_director'):
+            failures = [body for body in self.notices(run) if 'last complete' in body.lower()]
+            self.assertEqual(len(failures), 1)
+            self.assertIn('GitHub', failures[0])
+            self.assertIn('22:13', failures[0])
+        self.search['pageInfo']['hasNextPage'] = False
+        self.watch(1800)
+        self.watch(3600)
+        for run in ('run_lead', 'run_director'):
+            self.assertEqual(sum('recovered' in body.lower() for body in self.notices(run)), 1)
+
+
 class WatchDirectorLaunchTests(WatchCase):
     def test_full_launch_sends_no_notice(self):
         with patch('ce_roles_thin.director_launch_observation', return_value={
