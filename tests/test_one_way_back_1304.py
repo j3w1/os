@@ -819,9 +819,9 @@ class HandCallerTests(analysts.AnalystDesk):
         self.assertIn('repeat the command', held.exception.detail)
         self.assertEqual(len(self.words('terminal', 'create')), 1)
         self.assertEqual(self.words('terminal', 'send'), [])
-        self.assertGreaterEqual(sum(sleeps), 15.0)
+        self.assertEqual(sleeps, [])
 
-        # A non-waiting refusal (e.g. busy turn) fails immediately without sleeping.
+        # A non-waiting refusal (e.g. busy turn or hand-started leftover) fails immediately without sleeping.
         self.setUp()
         (self.attempt.parent / 'seat.lock').touch(mode=0o600)
         self.desk.panes['term_lab']['agentWait'] = {'state': 'working'}
@@ -833,6 +833,29 @@ class HandCallerTests(analysts.AnalystDesk):
             self.resume()
         self.assertEqual(busy.exception.code, 'seat_mid_turn')
         self.assertEqual(sleeps, [])
+
+        # An exiting session that never finishes within the fixed wait stops after 15s without a second /exit.
+        self.setUp()
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        stuck_proc = dict(pid=4322, start_ticks='2222')
+        stuck_path = self.alive(4322, 'claude', ticks='2222')
+        (stuck_path / 'fd').mkdir(exist_ok=True)
+        self.rec['process'] = stuck_proc
+        self.base.path.write_text(json.dumps(self.rec))
+        sleeps.clear()
+        exit_sends = []
+        self.desk.before['terminal', 'send'] = lambda words: (exit_sends.append(words), self.desk.reply(send={}))[1]
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              patch.object(roles, '_reopened_provider', return_value=(stuck_proc, ['/usr/bin/claude', '--resume', self.session])),
+              patch.object(roles, '_pane_turn_idle', return_value=True),
+              patch.object(roles, 'require_empty_composer'),
+              self.assertRaises(coord.Refused) as timed_out):
+            self.resume()
+        self.assertEqual(timed_out.exception.code, 'analyst_attempt_pending')
+        self.assertEqual(len(exit_sends), 1)
+        self.assertEqual(self.words('terminal', 'create'), [])
+        self.assertGreaterEqual(sum(sleeps), 15.0)
 
     def test_close_identifies_a_sleeping_spare_before_any_effect(self):
         (self.attempt.parent / 'seat.lock').touch(mode=0o600)

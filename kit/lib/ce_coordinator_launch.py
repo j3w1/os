@@ -15971,10 +15971,21 @@ def _analyst_current_session_matches(binding, process, record):
 
 _ANALYST_RESUME_WAIT_S = 15.0
 _ANALYST_RESUME_STEP_S = 1.0
-_ANALYST_RESUME_RETRY_CODES = frozenset(('analyst_attempt_pending', 'shell_not_idle', 'terminal_list_incomplete'))
+_ANALYST_RESUME_RETRY_CODES = frozenset(('shell_not_idle', 'terminal_list_incomplete'))
 
 
-def _analyst_resume_retryable(result):
+def _analyst_attempt_stage(workspace_id):
+    try:
+        with _analyst_workspace_lock(workspace_id, create=False) as fd:
+            attempt = _read_analyst_attempt(fd)
+    except (OSError, ValueError, Refused):
+        return None
+    if not isinstance(attempt, dict) or attempt.get('kind') != 'fence_in_place':
+        return None
+    return attempt.get('stage')
+
+
+def _analyst_resume_retryable(result, workspace_id):
     if not result or result.get('ok') is True:
         return False
     items = result.get('items') or ()
@@ -15984,6 +15995,8 @@ def _analyst_resume_retryable(result):
         if item.get('status') != 'held' or not item.get('waiting'):
             return False
         code = item.get('code')
+        if code == 'analyst_attempt_pending':
+            return _analyst_attempt_stage(workspace_id) == 'exiting'
         return (code in _ANALYST_RESUME_RETRY_CODES
                 or code == 'analyst_session_live'
                 and 'Orca still lists a session' in (item.get('message') or ''))
@@ -16019,7 +16032,7 @@ def _resume_live_analyst_pane(selector, route, *, repo, task, scope, native=None
     deadline = time.monotonic() + _ANALYST_RESUME_WAIT_S
     while True:
         result = _try_auto_relink_analyst(native, fp['workspace_instance_id'], expected_record=prior, live_only=False)
-        if not _analyst_resume_retryable(result):
+        if not _analyst_resume_retryable(result, fp['workspace_id']):
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
