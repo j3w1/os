@@ -6974,7 +6974,8 @@ class Monitor:
         except (RecordError, OSError, ValueError, st.StoreError):
             director_target = None
 
-        candidates: dict[str, str] = {}
+        run_candidates: dict[str, str] = {}
+        term_candidates: dict[str, str] = {}
         for row in rows:
             if row.get('role') not in ('director', 'lead', 'analyst'):
                 continue
@@ -6995,15 +6996,16 @@ class Monitor:
                     old_run = sub.get('run')
                     if isinstance(old_run, str) and RUN.fullmatch(old_run):
                         mailbox = 'run:' + old_run
-                        if mailbox not in living_mailboxes and mailbox not in candidates:
-                            candidates[mailbox] = recipient
+                        if mailbox not in living_mailboxes and mailbox not in run_candidates:
+                            run_candidates[mailbox] = recipient
                     old_term = sub.get('terminal')
                     if isinstance(old_term, str) and HANDLE.fullmatch(old_term):
-                        if old_term not in living_mailboxes and old_term not in candidates:
-                            candidates[old_term] = recipient
+                        if old_term not in living_mailboxes and old_term not in term_candidates:
+                            term_candidates[old_term] = recipient
 
-        ordered = list(candidates.items())
-        if not ordered:
+        ordered_runs = list(run_candidates.items())
+        ordered_terms = list(term_candidates.items())
+        if not ordered_runs and not ordered_terms:
             return
         in_flight_marks: set[str] = set()
         for queued_row in watch['rows'].values():
@@ -7012,14 +7014,16 @@ class Monitor:
                     if isinstance(item, str):
                         in_flight_marks.add(item)
 
+        # Check all former Run mailboxes first in every pass; rotate only through former terminal handles.
         cursor = watch.get('replaced_mail_cursor')
-        mailboxes = [mb for mb, _ in ordered]
-        start_idx = (mailboxes.index(cursor) + 1) % len(ordered) if cursor in mailboxes else 0
-        rotated = ordered[start_idx:] + ordered[:start_idx]
+        term_keys = [mb for mb, _ in ordered_terms]
+        term_start = (term_keys.index(cursor) + 1) % len(ordered_terms) if cursor in term_keys else 0
+        rotated_terms = ordered_terms[term_start:] + ordered_terms[:term_start]
+        to_check = (ordered_runs + rotated_terms)[:READY_WAKE_LIST]
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
-        last_checked = None
+        last_checked_term = None
 
-        for mailbox, recipient in rotated[:READY_WAKE_LIST]:
+        for mailbox, recipient in to_check:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -7028,7 +7032,8 @@ class Monitor:
                 'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
                 timeout=call_timeout, bounded_read=True,
             )
-            last_checked = mailbox
+            if mailbox in term_candidates:
+                last_checked_term = mailbox
             parsed = _parse_replaced_inbox(reply)
             if parsed is None:
                 unrd_key = 'replaced-mail:unreadable:' + mailbox
@@ -7075,9 +7080,9 @@ class Monitor:
             save('rows', batch_key, mail_row)
             in_flight_marks.update(msg_marks)
 
-        if last_checked is not None and last_checked != watch.get('replaced_mail_cursor'):
-            watch_change(self.store, lambda w: w.__setitem__('replaced_mail_cursor', last_checked), now)
-            watch['replaced_mail_cursor'] = last_checked
+        if last_checked_term is not None and last_checked_term != watch.get('replaced_mail_cursor'):
+            watch_change(self.store, lambda w: w.__setitem__('replaced_mail_cursor', last_checked_term), now)
+            watch['replaced_mail_cursor'] = last_checked_term
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
