@@ -4047,6 +4047,32 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual([call.kwargs['retry_request'] for call in self.outcome.call_args_list],
                          [first.kwargs['retry_request']] * 2)
 
+    def test_budget_cutoff_does_not_advance_last_complete(self):
+        self.coord['state'] = 'working'
+        self.watch(0)
+        self.clock.advance(3600)
+        with patch.object(st, 'admission_deadline', return_value=time.monotonic() + 40):
+            self.watch(0)
+        for run in ('run_lead', 'run_director'):
+            body, = self.notices(run)
+            self.assertIn('time budget', body)
+            self.assertIn('22:13', body)
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], T0)
+
+    def test_a_worker_report_must_match_this_attempt_before_the_job_is_idle(self):
+        self.orca.objectives = [dataclasses.replace(self.job, unaccepted=(('a1', 'task_one', 'ctx_new'),))]
+        self.lead_db.executescript('''
+            INSERT INTO dispatch_contexts VALUES ('ctx_new','run_coord','task_one','completed');
+            INSERT INTO worker_dispatches VALUES ('ctx_new','succeeded');
+        ''')
+        for attempt in ('ctx_old', 'ctx_new'):
+            with self.lead_db:
+                payload = dict(taskId='task_one', dispatchId=attempt, outcome='succeeded')
+                self.lead_db.execute("INSERT INTO messages VALUES (?, 'run_coord', 'term_worker', 'run:run_coord',"
+                                     "'worker_done', ?, ?, NULL, NULL)", (attempt, json.dumps(payload), self.stamp(T0 - 2000)))
+            self.watch(0)
+            self.assertEqual(len(self.notices()), int(attempt == 'ctx_new'))
+
     def test_pending_card_and_release_wait_are_not_stalled(self):
         from ce_pod_reads import Wait
         self.orca.objectives = [dataclasses.replace(self.job, waits=(Wait('task', 'release', '#12', T0 - 2000),))]
