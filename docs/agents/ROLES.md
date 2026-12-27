@@ -887,7 +887,10 @@ your sole wait, record `pod record --wait TYPE:VALUE` in that turn — wait on t
 (`pod record --clear-wait TYPE:VALUE`), never append, while preserving independent unresolved waits. The
 Workboard and `omctl tasks start-ready --dry-run --waits` show the recorded waits and Watch's
 idle-without-reason findings.
-`release:#N` wakes when an installed release names the issue, `issue:N` alone only when the issue is closed.
+`issue:N` wakes when GitHub confirms the issue is closed. Use `release:#N` only for an OS
+objective waiting on an OS issue. Watch verifies that the completed OS installation contains
+the commit or merged pull requests that closed the issue.
+If the closing change or its inclusion cannot be verified, the release wait stays open.
 
 <a id="hosted-check-wakes"></a>
 **Hosted check wakes and one owner per blocking result.** Every blocking hosted check has one explicit owner: the coordinator for its job, and the lead whenever the lead is responsible for a merge or release check (or accepts an uncovered check from a coordinator).
