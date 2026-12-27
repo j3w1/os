@@ -2063,8 +2063,9 @@ def recorded_afk_review(row, *, epoch, now, rows):
         return False
     # Reapply the question and tap delays as of the claim. Newer input always holds the card.
     claimed = row.get('afk_claimed_at')
-    if type(claimed) in (int, float) and 0 < claimed <= recorded:
-        if afk_question_holds(row, rows(), now=claimed):
+    if claimed is not None:
+        if (type(claimed) not in (int, float) or not 0 < claimed <= recorded
+                or afk_question_holds(row, rows(), now=claimed)):
             return False
     elif _afk_asked(row, rows()):
         return False

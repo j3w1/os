@@ -11147,6 +11147,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                     requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
                                                                      'request_id': child['delivery']['retry_id']})
                 self.clock.advance(AFK_QUESTION_DELAY)
+                sweep_started = self.clock()
+                self.clock.advance(1)  # The holder responds to mail during this sweep.
                 self.assertIsNotNone(requests.claim_pod_afk(
                     row['id'], project=card['project'], run=card['run'], claimant='term_coord',
                     objective=card['objective'], action=card['kind'], scope=None,
@@ -11158,8 +11160,28 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
                 shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
                 with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
-                    self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+                    self.monitor._confirm_pod_afk_records(self.orca, requests, sweep_started, lambda: 15)
                 self.assertEqual(requests.get(row['id'])['state'], 'open' if action == 'newer' else 'closed')
+                self.assertEqual(requests.get(row['id'])['afk_recorded_at'], self.clock())
+
+    def test_watch_defers_confirmation_when_clock_precedes_claim(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.clock.advance(10)
+        self.assertIsNotNone(requests.claim_pod_afk(
+            row['id'], project=card['project'], run=card['run'], claimant='term_coord', objective=card['objective'],
+            action=card['kind'], scope=None, failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+        with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
+            self.clock.advance(-1)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            pending = requests.get(row['id'])
+            self.assertEqual(pending['state'], 'open')
+            self.assertNotIn('afk_recorded_at', pending)
+            self.clock.advance(2)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            self.assertEqual(requests.get(row['id'])['state'], 'closed')
 
     def test_watch_marks_a_claimed_card_only_when_pod_shows_that_answer(self):
         from ce_owner_requests import POD_AFK_DELAY, pod_afk_card

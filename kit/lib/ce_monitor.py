@@ -9523,8 +9523,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 control = self.store.state()
                 if control.get('mode') != 'normal' or control.get('epoch') != item.get('epoch'):
                     return
-                item['afk_recorded_at'] = now
-                if recorded_afk_review(item, epoch=control['epoch'], now=self.clock(), rows=requests._rows):
+                # A holder can claim in response to a wake sent earlier in this sweep.
+                confirmed = self.clock()
+                claimed = item.get('afk_claimed_at')
+                if claimed is not None and (type(claimed) not in (int, float) or not 0 < claimed <= confirmed):
+                    return
+                item['afk_recorded_at'] = confirmed
+                if recorded_afk_review(item, epoch=control['epoch'], now=confirmed, rows=requests._rows):
                     requests._retire(item, 'closed')
 
             requests.update(row['id'], confirm, strict=True)
