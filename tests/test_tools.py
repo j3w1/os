@@ -187,6 +187,18 @@ class ManifestTests(unittest.TestCase):
         subprocess.run(['tar', '-x', '-C', str(out)], input=tar.stdout, check=True)
         return out
 
+    def test_source_archive_keeps_the_site_listed_in_its_manifest(self):
+        """The bootstrap download uses git archive without rebuilding SHA256SUMS."""
+        root = self.archive({
+            '.gitattributes': (ROOT / '.gitattributes').read_text(),
+            'site/pages/start.html': '<h1>Start</h1>',
+            'docs/site/BROWSER.md': '# Browser',
+        })
+        result = self.run_without_git(root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((root / 'site/pages/start.html').read_text(), '<h1>Start</h1>')
+        self.assertIn('  site/pages/start.html\n', (root / 'SHA256SUMS').read_text())
+
     def test_an_unpacked_release_verifies_on_a_machine_without_git(self):
         """The live failure: ce-edge has no git, and the tool crashed with FileNotFoundError."""
         root = self.archive({'a.txt': 'one', 'kit/lib/b.py': 'two'})

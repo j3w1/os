@@ -5227,6 +5227,33 @@ class DocsSiteChromiumTests(unittest.TestCase):
             }
         """)
 
+    def test_site_search_keeps_block_boundaries_and_inline_digits(self):
+        self.run_site_driver(r"""
+            import assert from 'node:assert/strict';
+            import { chromiumExecutable, loadPlaywright } from './tests/ui/harness.mjs';
+            const browser = await loadPlaywright().chromium.launch({executablePath: chromiumExecutable()});
+            try {
+                const page = await browser.newPage({offline: true});
+                await page.goto(process.argv[2]);
+                await page.keyboard.press('Control+k');
+                const field = page.locator('dialog input');
+                const misses = [];
+                for (const [query, route, phrase] of [
+                    ['omctl preview plan', 'reach', 'omctl preview plan FILE checks the file'],
+                    ['GitHub release 0.6.641', 'server', 'GitHub release 0.6.641 Installed 0.6.640'],
+                    ['Ask you write', 'start', 'Ask you write what you want'],
+                    ['Working leave it', 'turn', 'Working leave it'],
+                ]) {
+                    await field.fill(query);
+                    const excerpts = await page.locator('.results a[href="#' + route + '"] > span').allTextContents();
+                    if (!excerpts.some(text => text.includes(phrase))) misses.push({query, route, excerpts});
+                }
+                assert.deepEqual(misses, []);
+            } finally {
+                await browser.close();
+            }
+        """)
+
     def test_site_search_without_a_lead_and_keyboard_navigation(self):
         """Exercise the rendered search and navigation with the hosted Chromium fixture."""
         self.run_site_driver(r"""
