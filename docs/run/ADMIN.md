@@ -2347,7 +2347,11 @@ star on the recommendation.
   a round focused on that point, followed by shipping through the usual gates.
 - For a repeated cap decision on the same issue, add `--second-cap`. The command also detects a
   failed round beyond the cap. With multiple findings, it recommends **Split and retry**, or
-  **Park** when you pass `--no-split` because the work cannot be split.
+  **Park** when you pass `--no-split` because the work cannot be split. To choose the star yourself
+  with multiple findings, give a reason in the question position and pass `--recommend N`.
+  Only **Split and retry** and **One more round** qualify, and only when offered. For example,
+  `omctl tasks ask review-82 "Both fixes need the same change." --kind review-cap --second-cap --plain-summary "Two checks failed on the same input." --recommend 2 --afk-exclusions none --json`
+  recommends **One more round**.
 - Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If j3w1
   chooses it, use his words to record the applicable Pod waiver before proceeding.
 - When the case supplies no automatic recommendation, put your reason in the quoted question
