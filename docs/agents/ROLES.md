@@ -26,6 +26,7 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 | Issue and pull request bodies | [Records, questions and results](#records-questions-and-results) |
 | Names and presentation | [Names and presentation](#names-and-presentation) |
 | Release install and confirmation words | [Install a release on dev](../run/MAINTAIN.md#install-a-release-on-dev), [The confirmation words](../run/MAINTAIN.md#the-confirmation-words) |
+| OS merges and releases | [OS pull requests](#os-pull-requests), [OS evening release](../run/MAINTAIN.md#os-evening-release) |
 | Tasks, worktrees, health, previews and secrets | [Work status reports](../run/ADMIN.md#work-status-reports), [Tasks and worktrees](../run/PROJECTS.md#tasks-and-worktrees), [Project health](../run/PROJECTS.md#check-project-health), [Preview contract](../run/PREVIEWS.md#contract), [Ordinary secrets](../secure/SECRETS.md#ordinary-domains-discover-select-plan-apply), [Default changes](../secure/SECRETS.md#default-changes) |
 
 **Orders about how to work.** An order about how to work (model, speed, order of jobs) is followed by working that way, never by building something. New code for it needs j3w1's card first.
@@ -65,6 +66,12 @@ When j3w1 states a standing rule, the receiving seat files the issue or candidat
 in its [single home](MODEL-STRATEGY.md#rule-home-map), replacing any previous version, and replies with the file
 and line (or issue) where it lives. Memory may hold only a pointer line
 (`pending #N (name) → anchor; read it before sending X`), deleted once the change is installed.
+
+### OS pull requests
+
+Put one change in each OS pull request. The coordinator squash-merges it after the
+required checks pass and an independent reviewer approves it. A normal merge needs
+no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.md#os-evening-release).
 
 ## Owner defaults
 
