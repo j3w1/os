@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import contextlib
+import inspect
 import json
 import os
 import pathlib
@@ -26,6 +27,12 @@ BUDGET_S = 14 * 60  # The unit stops at 15 minutes.
 WAIT_S = 60 * 60    # One Orca start: no try begins later than this after the first one.
 #: Another tab is just starting, so Orca's list is not complete yet. That wait uses up no try, only time.
 STARTING = ('terminal_list_incomplete', 'terminal_inventory_unavailable', 'rebind_inventory_unavailable')
+#: Held reasons that waiting cannot change. Every other reason keeps its tries.
+PERMANENT_HOLDS = frozenset({
+    'coordinator_session_unproved',  # ce_coordinator_launch.py:15280 (no saved provider_session in receipt)
+    'reserved_role_worktree',        # ce_coordinator_launch.py:15230 (objective lives in a standing-role worktree)
+    'analyst_session_unproved',      # ce_coordinator_launch.py:2922 (Claude Analyst lacks saved session / valid lineage)
+})
 MAX_ARGV = 65536
 MAX_ENV = 1024 * 1024
 
@@ -390,7 +397,7 @@ def _pass_result(start, out, prior):
 
 
 _CARRY_KEYS = ('result_message_id', 'progress_deleted', 'progress_message_id',
-               'pre_stop_seats', 'pre_stop_sig', 'director_notified_sig',
+               'pre_stop_seats', 'pre_stop_sig', 'director_notified_sig', 'director_result_sent',
                'one_tap_op', 'unanswered_save_seats', 'saved_by_label', 'free_sent_runs')
 
 
@@ -407,7 +414,7 @@ def record_pass(start, out, store=None):
     store.update_state(lambda state: state.__setitem__('orca_start', row))
 
 
-def _attempt(store, *, start, retry, before_coordinators=None):
+def _attempt(store, *, start, retry, before_coordinators=None, deadline=None, skip_labels=frozenset()):
     import ce_orca_resume
 
     def settled(item):
@@ -422,7 +429,8 @@ def _attempt(store, *, start, retry, before_coordinators=None):
 
     return ce_orca_resume.resume_boot_owed(store, retry=retry, start=start, manifest_root=store.root / 'orca-resume',
                                            boundary='orca.ready-resume', on_item=settled,
-                                           before_coordinators=before_coordinators)
+                                           before_coordinators=before_coordinators, deadline=deadline,
+                                           skip_labels=skip_labels)
 
 
 def _notify(store, reference, summary):
@@ -466,7 +474,7 @@ def _mail_director_change(store, subject, body, retry_key) -> bool:
         return False
     try:
         return send_to_run(Native('os', store=store), target, subject, body,
-                           retry_request=retry_key)['state'] == 'verified'
+                           retry_request=retry_key, wake=True)['state'] == 'verified'
     except (OSError, ValueError):
         return False
 
@@ -529,25 +537,42 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
     def save():
         store.update_state(lambda state: state.__setitem__('orca_start', row))
 
+    attempt_params = inspect.signature(attempt).parameters
+    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in attempt_params.values())
+    try_num = 0
+    permanent_labels: set[str] = set()
     if itself is not True and prior is None:  # Killed in its first try, this start is still known as owed.
-        store.update_state(lambda state: state.__setitem__('orca_start', dict(row, status='running', again=True)))
+        store.update_state(lambda state: state.__setitem__(
+            'orca_start', dict(row, status='running', running=True, **{'pass': 1}, again=True)))
     while itself is not True:
+        try_num += 1
+        call_kw = {'start': start, 'retry': bool(prior) or not first}
+        if one_tap is not None and (accepts_kw or 'before_coordinators' in attempt_params):
+            call_kw['before_coordinators'] = _release_one_tap
+        if accepts_kw or 'deadline' in attempt_params:
+            call_kw['deadline'] = until
+        if accepts_kw or 'skip_labels' in attempt_params:
+            call_kw['skip_labels'] = frozenset(permanent_labels)
         try:
-            out = (attempt(store, start=start, retry=bool(prior) or not first, before_coordinators=_release_one_tap)
-                   if one_tap is not None else attempt(store, start=start, retry=bool(prior) or not first))
+            out = attempt(store, **call_kw)
         except Exception as error:  # One failed try never costs the next one, or the message.
             out = {'status': 'error', 'reason': f'{type(error).__name__}: {error}'[:200]}
         row, summary, items = _pass_result(start, out, row)
         row.update(carried)
+        row['running'] = True
+        row['pass'] = try_num
+        permanent_labels.update(seat['label'] for seat in row['owed'] if seat.get('code') in PERMANENT_HOLDS)
         twice.update({item['label']: f"{item['label']}: {item.get('message')}" for item in items
                       if item.get('code') == 'conversation_runs_twice'})  # A later try finds that seat back and says no more.
         starting = not prior and any(seat['code'] in STARTING for seat in row['owed'])
         if out['status'] != 'busy':
             left, first = left - (not starting), False
+        retryable_owed = [seat for seat in row['owed'] if seat.get('code') not in PERMANENT_HOLDS]
         save()
-        if not (row['owed'] or row['again'] or row['errors']) or left <= 0 or clock() + PAUSE_S >= until:
+        if not (retryable_owed or row['again'] or row['errors']) or left <= 0 or clock() + PAUSE_S >= until:
             break
         sleep(PAUSE_S)
+    row['running'] = False
     for item in items:
         print(f"seat {json.dumps(item['label'])} {item['status']} {item.get('code') or 'none'} "
               f"{round(item.get('seconds') or 0)} s", flush=True)
@@ -636,8 +661,18 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
             delete_pending = True
             row['only_message'] = not row['again']      # No seat waits: `wake_owed` then names none.
             row['again'] = True
+    # When recovery ends, or finds the Director back, mail the Director once: who is back, who is not and why.
+    if not row.get('director_result_sent'):
+        director_body = om.format_seat_recovery_report(summary)
+        if director_body:
+            result_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'omctl:seat-result:{start}'))
+            if _mail_director_change(store, 'Seat recovery result after Orca start', director_body, result_key):
+                row['director_result_sent'] = True
+                if pre_stop_sig is not None:
+                    row['pre_stop_sig'] = pre_stop_sig
+                    row['director_notified_sig'] = pre_stop_sig
     # Later changes of a seat that ran before the stop go by mail to the Director, never a second Telegram message.
-    if (was_sent_before and pre_stop_sig is not None
+    elif (was_sent_before and pre_stop_sig is not None
             and pre_stop_sig != row.get('pre_stop_sig')
             and pre_stop_sig != row.get('director_notified_sig')):
         allowed = set(pre_stop_seats)
@@ -706,6 +741,34 @@ def service_gap(store, *, service=None, clock=time.time) -> str | None:
         return None
     return (f"{UNIT} {'has no result for this Orca start' if row is None else 'stopped before it was done'}. "
             'If no seats come back within five minutes: sudo omctl host orca resume-owed apply')
+
+
+def recovery_status(store, *, service=None, clock=time.time) -> str | None:
+    """The ordinary status line for this Orca start: any service gap, or live progress while recovery runs."""
+    gap = service_gap(store, service=service, clock=clock)
+    if gap is not None:
+        return gap
+    facts = (_service if service is None else service)()
+    start = facts.get('InvocationID', '')
+    if facts.get('ActiveState') != 'active' or not INVOCATION.fullmatch(start):
+        return None
+    row = start_result(store, start)
+    if not isinstance(row, dict):
+        return None
+    since = row.get('since') or row.get('at') or clock()
+    elapsed_min = max(0, round((clock() - since) / 60))
+    if row.get('running') is True or row.get('status') == 'running':
+        seats = row.get('seats') if isinstance(row.get('seats'), dict) else {}
+        back = sum(1 for item in seats.values()
+                   if isinstance(item, dict) and item.get('status') in ('back', 'fresh', 'reused', 'launched'))
+        owed = len(row.get('owed') or ()) or sum(
+            1 for item in seats.values() if isinstance(item, dict) and item.get('status') == 'held')
+        try_num = row.get('pass') or 1
+        return f'recovery running (try {try_num}/{TRIES}, {back} back, {owed} owed, {elapsed_min}m elapsed)'
+    if row.get('again') is True:
+        owed = len(row.get('owed') or ())
+        return f'recovery waiting for next pass ({owed} owed, {elapsed_min}m since Orca start)'
+    return None
 
 
 def wake_owed(store, *, service=None, runner=None, older=older_than_release) -> dict:

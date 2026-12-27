@@ -683,12 +683,15 @@ For each seat it does the same:
    prove nothing.
 2. It closes the seat's own sleeping tab, and starts nothing when that close is not proved. It closes no other
    tab. A process with the tab's handle or pane key, or a process it cannot read, keeps the tab open.
-3. It starts the same conversation with the seat's settings, and takes the seat's own Run back.
+3. It starts the same conversation with the seat's settings, waits briefly for it to answer (within the pass's
+   remaining time budget), and takes the seat's own Run back as soon as it answers (Director first).
    When a read of the Director's or a lead's new start got no answer, the next try finishes that start in its tab. It
    opens no second tab and takes the Run only once. It does this only for a start that the recovery itself began on
    this Orca start; any other pending start stays for `reconcile apply`. A start of its own that it may no longer
    finish stays owed as `role_start_unfinished`, with that command.
-4. When unread mail waits on that Run, it sends one short mail there, so that Orca delivers all of it.
+4. It sends one short wake mail (`--type handoff`) to the Run of a newly returned seat (even when no unread mail
+   waits) and whenever unread mail waits on a seat started after this Orca start, so Orca prompts the seat and
+   delivers all waiting mail. Seats whose live process is older than the Orca start never stopped and get no such mail.
 
 A seat that Orca reopened without OS's settings gets a normal `/exit` once its turn has ended and its input
 line is empty, and then starts in the same tab. A role gets that `/exit` at most once per Orca start. When it still
@@ -704,8 +707,12 @@ needs a fresh conversation because its namespace hides root ownership. OS tries 
 in the reserved tier, respecting Pod holds and quota. If neither can take the job, OS explains why
 and leaves the sleeping tab in place.
 
-j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. The
-monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most
+j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. When
+recovery ends, or finds the Director back, it also mails the Director once (`--type handoff`) with who is back,
+who is not and why. Permanent holds that waiting cannot change (such as `coordinator_session_unproved`) end tries
+once nothing else waits, and the 15-minute budget is enforced inside each pass too so the report still goes out
+before the time limit. While recovery runs, `sudo omctl tasks roles report` and `sudo omctl host orca status`
+show its live progress under `Seats after the Orca start`. The monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most
 one hour. When Orca's own setting `nativeChatResumeWorkOnRestart` is on, OS starts nothing and says so. Run the
 read-only seat report first:
 
