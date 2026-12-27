@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -501,6 +502,75 @@ class TaskPropsTests(unittest.TestCase):
         self.assertIn(old, default_properties)
         self.assertIn(new, properties)
         self.assertEqual(properties, [new if prop == old else prop for prop in default_properties])
+
+    def test_boundary_probe_uses_configured_owner_for_task_and_observe_units(self):
+        import ce_core
+
+        service_out = json.dumps({k: True for k in ce_hermes.EXPECTED_PROBES['service']})
+        real_mkdtemp = tempfile.mkdtemp
+        for owner in ('j3w1', 'alex'):
+            calls = []
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as tmp:
+                state = pathlib.Path(tmp) / 'state'
+
+                def fake_mkdtemp(*, prefix='', dir=None):
+                    return real_mkdtemp(prefix=prefix, dir=tmp)
+
+                def fake_run(args, **kwargs):
+                    calls.append(list(args))
+                    kind = 'task' if 'task' in args else 'observe'
+                    payload = json.dumps({k: True for k in ce_hermes.EXPECTED_PROBES[kind]})
+                    return subprocess.CompletedProcess(args, 0, stdout=payload, stderr='')
+
+                with patch.object(ce_hermes, 'OWNER', owner), \
+                        patch.object(upd, 'as_hermes', return_value=(0, service_out, '')), \
+                        patch.object(hp, 'read_admin_state', return_value=None), \
+                        patch.object(hp, 'STATE', state), \
+                        patch.object(hp, 'BOUNDARY', state / 'boundary.json'), \
+                        patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch('os.chown'), \
+                        patch('tempfile.mkdtemp', side_effect=fake_mkdtemp), \
+                        patch.object(ce_hermes, 'run', side_effect=fake_run), \
+                        patch.object(ce_hermes, 'fingerprint', return_value='fp'), \
+                        patch.object(ce_hermes, 'boot_id', return_value='boot'):
+                    record = ce_hermes.probe()
+
+                self.assertTrue(record['passed'])
+                self.assertEqual(len(calls), 2)
+                for argv in calls:
+                    self.assertIn(f'--uid={owner}', argv)
+                    self.assertIn(f'--gid={owner}', argv)
+
+    def test_observation_limitations_name_configured_owner(self):
+        import ce_hermes_broker as broker
+
+        def stub_runner(argv, props, env, timeout=90):
+            return broker.EXIT_BASE, b'tasks ok\n', b''
+
+        for owner in ('j3w1', 'alex'):
+            with self.subTest(owner=owner), patch.object(broker, 'OWNER', owner):
+                report = broker.observe('observe.tasks', {'project': 'demo'}, runner=stub_runner)
+                self.assertEqual(report['status'], 'ok')
+                self.assertTrue(
+                    report['limitations'][0].startswith(f'run as {owner} in a confined unit without sudo:'),
+                    report['limitations'],
+                )
+
+    def test_settings_rejects_colons_in_configured_paths(self):
+        import ce_settings
+
+        path_keys = {spec.full_key for spec in ce_settings.SETTINGS if spec.kind == 'path'}
+        self.assertEqual(path_keys, {'home', 'disk.home_device'})
+
+        bad_home = ce_settings.fallback_values()
+        bad_home['home'] = '/home/al:ex'
+        with self.assertRaisesRegex(ce_settings.SettingsError, 'home: must be an absolute path'):
+            ce_settings.validate(bad_home)
+
+        bad_dev = ce_settings.fallback_values()
+        bad_dev['disk']['home_device'] = '/dev/sd:b'
+        with self.assertRaisesRegex(ce_settings.SettingsError, 'disk.home_device: must be an absolute path'):
+            ce_settings.validate(bad_dev)
 
 
 class TelegramTokenTests(unittest.TestCase):
