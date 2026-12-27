@@ -11274,6 +11274,106 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.watch(0)
             self.assertIn('could not confirm the mail', requests.get(row['id'])['afk_wait']['reason'])
 
+    def afk_review(self):
+        import ce_afk
+        from ce_owner_requests import POD_AFK_DELAY
+
+        requests, row = self._pod_afk_waiting_card()
+        for patcher in (patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')),
+                        patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), None)),
+                        patch.object(self.monitor, '_project_lead_run', return_value='run_lead'),
+                        patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+                        patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_afk'}
+        self.clock.advance(POD_AFK_DELAY)
+        ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+        with self.store.lock():
+            window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+
+        def select(selector='term_lead', revision=row['revision']):
+            return requests.select_pod_afk(row['id'], revision=revision, window_id=window['id'],
+                                           selector=selector, epoch=self.epoch, check=lambda item: None)
+        return requests, row, window, select
+
+    def test_only_matching_current_pod_review_decision_closes_card(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.assertEqual(requests.claim_pod_afk(
+            row['id'], project=card['project'], run=card['run'], claimant='term_coord', objective=card['objective'],
+            action=card['kind'], scope=None, failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None),
+            window)
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        status = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+        for reply in (TimeoutError(), dict(status, decisions=[]), dict(status, decisions=[dict(decision, superseded=True)]),
+                      dict(status, objective='other'), dict(status, decisions=[dict(decision, kind='split')]),
+                      dict(status, pending_decisions=[dict(kind='review_cap', failed_reviews=card['failed_reviews'])]),
+                      dict(status, decisions=[decision, dict(decision, kind='split')]), status):
+            self.clock.advance(600)
+            with patch.object(self.orca, 'pod_objective', side_effect=[reply], create=True):
+                self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            current = requests.get(row['id'])
+            self.assertEqual(current['state'], 'closed' if reply is status else 'open')
+            self.assertEqual(bool(current.get('afk_recorded_at')), reply is status)
+
+    def test_afk_closure_distinguishes_earlier_question_and_back_from_new_input(self):
+        from ce_owner_requests import AFK_QUESTION_DELAY
+
+        for action in ('earlier', 'back', 'newer'):
+            with self.subTest(action=action):
+                self._clear_requests()
+                requests, row, window, select = self.afk_review()
+                requests.claim_card(row['id'])
+                fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
+                requests.bind_card(row['id'], destination_verified=True, **fixed)
+                card = select()
+                if action == 'back':
+                    for index, button in enumerate(('q', 'b')):
+                        requests.card_followup(**fixed, action=button, source=dict(
+                            kind='telegram', message_id=10, update_id=20 + index, date=int(self.clock())))
+                else:
+                    child = requests.record_discussion(**fixed, answer='Why?', source=dict(
+                        kind='telegram', message_id=20, update_id=30, date=int(self.clock())))
+                    requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
+                                                                     'request_id': child['delivery']['retry_id']})
+                self.clock.advance(AFK_QUESTION_DELAY)
+                sweep_started = self.clock()
+                self.clock.advance(1)  # The holder responds to mail during this sweep.
+                self.assertIsNotNone(requests.claim_pod_afk(
+                    row['id'], project=card['project'], run=card['run'], claimant='term_coord',
+                    objective=card['objective'], action=card['kind'], scope=None,
+                    failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+                if action == 'newer':
+                    self.clock.advance(1)
+                    requests.record_discussion(**fixed, answer='What changed?', source=dict(
+                        kind='telegram', message_id=21, update_id=31, date=int(self.clock())))
+                decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+                shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+                with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
+                    self.monitor._confirm_pod_afk_records(self.orca, requests, sweep_started, lambda: 15)
+                self.assertEqual(requests.get(row['id'])['state'], 'open' if action == 'newer' else 'closed')
+                self.assertEqual(requests.get(row['id'])['afk_recorded_at'], self.clock())
+
+    def test_watch_defers_confirmation_when_clock_precedes_claim(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.clock.advance(10)
+        self.assertIsNotNone(requests.claim_pod_afk(
+            row['id'], project=card['project'], run=card['run'], claimant='term_coord', objective=card['objective'],
+            action=card['kind'], scope=None, failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+        with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
+            self.clock.advance(-1)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            pending = requests.get(row['id'])
+            self.assertEqual(pending['state'], 'open')
+            self.assertNotIn('afk_recorded_at', pending)
+            self.clock.advance(2)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            self.assertEqual(requests.get(row['id'])['state'], 'closed')
+
     def test_watch_marks_a_claimed_card_only_when_pod_shows_that_answer(self):
         from ce_owner_requests import POD_AFK_DELAY, pod_afk_card
         from ce_peer import Refusal
