@@ -141,6 +141,54 @@ and its own record for each version, including an upgrade from 0.6.630 to 0.6.63
 Afterward, check `sudo omctl host update integrity` and confirm the installed
 `release.json` names the intended version, commit, tree and manifest digest.
 
+### Move the installed layout
+
+This one-time transition requires the owner's approval **on the day of installation**.
+Use the exact published release that passed the offline rehearsal. Do not run the
+move from a checkout, the installed kit or a folder that the move will rename.
+Keep a tested independent console available. Keep the original SSH session open.
+Save handovers for all seats. Complete the approved shutdown of Orca and all jobs
+first. Keep every other update and configuration writer stopped until verification.
+
+1. Follow the archive and build proof checks above. On a protected filesystem,
+   prepare the verified tree at `/var/lib/os-move/tree`. Its parent must be root-owned
+   mode 0700. Prepare the sibling `source.json` described above using the actual tree
+   path and the verified `manifest_digest` of `SHA256SUMS`. Check root ownership and
+   contents before executing anything. Confirm the installed release has a clean
+   integrity report and the independent backup has been read back.
+2. From the owner's original SSH session, run the first command below. Review the
+   commit against the approval. The move records its plan, verifies its backup,
+   stages the new access files and pauses for a fresh login. Check the service log
+   and the last completed step before continuing.
+3. From a second, newly authenticated SSH connection without multiplexing, run the
+   second command. It proves the login and sudo before retiring either original
+   policy. The service continues independently. The command returning only proves
+   dispatch. Inspect `/var/lib/os-move/steps.log` and `journalctl -u os-layout-move`.
+
+```bash
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
+```
+
+After an interruption, keep the same verified tree, journal and backup. Repeat
+the first command to continue. If the original login is lost, the old or new
+policy fails, a record differs, or the installed identity or integrity check
+fails, keep services and seats offline. After the move service stops, use the
+independent console or original SSH session to return with
+`sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --back`.
+The return reads the original plan in reverse and does not require the new
+command to work. Keep the backup and log for diagnosis. Confirm the original
+release identity and integrity before resuming work.
+
+After a completed move, compare the installed commit and tree with the release,
+run `sudo omctl host update integrity`, check the active units and mount, then
+verify a fresh login and sudo from each registered workstation. Verify the
+private gateway, browser extension connection, saved sign-ins, Telegram in both
+directions, Watch, scheduled digest, seat identities and pending requests.
+The registered Analysts project keeps its existing real folder and conversation
+IDs. If any check fails, stop the return to service and follow the rollback
+procedure. Reboot and restart seats only in the approved window.
+
 ### Install a verified release on OS
 
 Install the first release with this updater by hand using the

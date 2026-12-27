@@ -1408,7 +1408,7 @@ HELP_NOTES = {
                            'The target project’s Lead worktree is the default Orca parent, including in an owner shell. '
                            'The plan shows the parent and its origin. Only the target project’s verified lead can '
                            'use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing '
-                           'TASK=lead on os/lead uses the standard lead name and the Director parent. '
+                           'TASK=lead on os/lead (os/PROJECT-lead outside os) uses the standard lead name and the Director parent. '
                            'Wait for code dependencies to merge before starting work.',),
     ('agents', 'run'): ('Put the word apply immediately after run, before PROJECT; everything after the agent tool belongs to it.',),
     ('preview', 'apply'): ('A reviewed .om/deploy.yaml is required. Preview routes are public and expire. '

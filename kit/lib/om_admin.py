@@ -4,7 +4,7 @@ Requests arrive through the existing integrations:
 
 - the Hermes broker socket (om-hermes-broker.socket): the permanent Hermes process and the
   owner-launched chats, pinned by pidfd and per-message credentials (om_peer);
-- the admission socket (om-gov-admission.socket): the Telegram relay's /om_* commands, protected
+- the admission socket (om-gov-admission.socket): the Telegram relay's /os_* commands, protected
   owner input, and controller peer classification. The monitor calls this module in process.
 - the owner's own terminal: `sudo omctl host admin …`, checked in process (owner_principal).
 - the owner-request socket: exact native Director, repository lead and Analyst
@@ -4193,7 +4193,7 @@ class Admin:
         return {'ok': True, 'used': True, 'outcome': outcome, 'message': verdict, 'op': op_id}
 
     def command(self, req) -> str:
-        """The owner's /om_* commands on Telegram: a model-free stop and resume, and the status."""
+        """The owner's /os_* commands on Telegram: a model-free stop and resume, and the status."""
         c.checked_keys(req, {'v', 'op', 'update_id', 'from_id', 'chat_id', 'message_id', 'command', 'received_at'},
                        {'operation_id'})
         owner = owner_telegram_id()

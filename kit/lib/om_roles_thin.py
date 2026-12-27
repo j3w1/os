@@ -231,7 +231,7 @@ def placement(role: str, project: str | None = None) -> dict:
         'role': 'lead',
         'project': project,
         'worktree': str(c.HOME / 'worktrees' / project / 'lead'),
-        'branch': 'orca/ce-lead',
+        'branch': 'os/lead' if project == 'os' else f'os/{project}-lead',
         'title': 'Lead',
         'parent': lead_parent(),
     }

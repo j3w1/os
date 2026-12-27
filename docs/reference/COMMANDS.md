@@ -1956,7 +1956,7 @@ omctl tasks add PROJECT TASK [BASE] [OPTIONS] [apply]
 - Runs as j3w1, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
-> TASK always selects the destination directory. --branch names a literal Git branch; --branch-prefix om derives om/internet-circle for TASK=internet-circle. Without either option the branch is om/TASK. The two options are exclusive; Git validates names, and shorthand such as @{-1} is refused. The target project’s Lead worktree is the default Orca parent, including in an owner shell. The plan shows the parent and its origin. Only the target project’s verified lead can use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing TASK=lead on os/lead uses the standard lead name and the Director parent. Wait for code dependencies to merge before starting work.
+> TASK always selects the destination directory. --branch names a literal Git branch; --branch-prefix om derives om/internet-circle for TASK=internet-circle. Without either option the branch is om/TASK. The two options are exclusive; Git validates names, and shorthand such as @{-1} is refused. The target project’s Lead worktree is the default Orca parent, including in an owner shell. The plan shows the parent and its origin. Only the target project’s verified lead can use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing TASK=lead on os/lead (os/PROJECT-lead outside os) uses the standard lead name and the Director parent. Wait for code dependencies to merge before starting work.
 
 | Argument | Meaning |
 |---|---|

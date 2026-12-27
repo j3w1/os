@@ -743,10 +743,11 @@ def _require_compatible_installer(tree):
     from om_release import INSTALL_LAYOUT
     child = tree / 'kit/lib/om_release.py'
     lines = child.read_bytes().splitlines() if child.is_file() else []
-    # Releases predating this declaration use om, even after a future migration.
+    # Unmarked releases predate the move and cannot be installed in this layout.
     layouts = [line for line in lines if line.lstrip().startswith(b'INSTALL_LAYOUT')]
-    if (layouts or [b"INSTALL_LAYOUT = 'om'"]) != [f"INSTALL_LAYOUT = '{INSTALL_LAYOUT}'".encode()]:
-        raise ValueError("Incompatible OS layout. Follow the target release's manual migration steps. "
+    if layouts != [f"INSTALL_LAYOUT = '{INSTALL_LAYOUT}'".encode()]:
+        raise ValueError("Incompatible OS layout. Follow the manual migration in MAINTAIN.md "
+                         "and run move-layout.py from a verified release. "
                          "Run no other update meanwhile.")
     if b'LOCKED_RELEASE_BASE = True' not in lines:
         raise ValueError('Use the verified manual procedure in MAINTAIN.md. Run no other update meanwhile.')

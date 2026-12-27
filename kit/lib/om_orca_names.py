@@ -72,7 +72,7 @@ _STATUS_MAP = {
     'completed': 'completed', 'done': 'completed', 'merged': 'completed', 'closed': 'completed',
     'retired': 'completed', 'installed edge': 'completed',
 }
-_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|orca/|j3w1/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
+_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|om/|orca/|j3w1/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
 _VERSION = re.compile(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}(?:[-+][0-9A-Za-z.-]{1,32})?\Z')
 _PROFILE = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 _TAB_BRACKET_RE = re.compile(r'\[[^\]]*\]')
@@ -82,7 +82,7 @@ _TAB_ID_TOKEN_RE = re.compile(
     r'(?:issue-\d+|\d+|[A-Za-z0-9._-]+):a\d+(?:\.\d+)*|'
     r'issue-\d+\s+a\d+(?:\.\d+)*|a\d+(?:\.\d+)*|'
     r'(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{12,64})\b|'
-    r'\b(?:refs/heads/|orca/|agent/|hermes/)\S+',
+    r'\b(?:refs/heads/|om/|orca/|agent/|hermes/)\S+',
     re.I,
 )
 _TAB_PROFILE_RE = re.compile(
@@ -256,6 +256,13 @@ def issue_display_name(issue_number: int, title: str | None, *, max_words: int =
         head = short[:budget]
         short = (head.rsplit(' ', 1)[0] if ' ' in head else head).rstrip(_ISSUE_TRAILING_PUNCT)
     return f'{prefix} {short}' if short and not is_branch_slug(short) else prefix
+
+
+def issue_branch(display: str) -> str:
+    """Use the short title. Git worktree add -b refuses to reuse an existing branch."""
+    title = re.sub(r'^#\d+\s*', '', display)
+    slug = re.sub('[^a-z0-9]+', '-', title.casefold())[:80].strip('-')
+    return 'om/' + (slug or 'task')
 
 
 def task_issue_number(task: str) -> int | None:
@@ -636,7 +643,7 @@ def _rows(result, field):
 
 def raw_name(value) -> bool:
     value = str(value or '').strip()
-    return (not value or bool(re.search(r'(?:^|\s)(?:refs/heads/|orca/|agent/|hermes/|term_|run_|ctx_)', value))
+    return (not value or bool(re.search(r'(?:^|\s)(?:refs/heads/|om/|orca/|agent/|hermes/|term_|run_|ctx_)', value))
             or bool(re.search(r'\b[0-9a-f]{12,64}\b', value))
             or bool(re.search(r'you are|work(?:ing)? inside orca|read /etc/', value, re.I))
             or bool(re.match(r'(?:pes-\d+|pod-coord-)', value)))

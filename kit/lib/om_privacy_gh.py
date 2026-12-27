@@ -71,6 +71,11 @@ def public_bases(gh, repo):
 def push(gh, url, lines):
     if os.path.isabs(url) and os.path.samefile(url, '.'):
         return  # om_pins compares and swaps a local ref within the same repository.
+    lines = list(lines)
+    for line in lines:
+        local, tip, target, base = line.split()
+        if local.startswith('refs/heads/os/') or target.startswith('refs/heads/os/'):
+            raise Refused('Standing role branches stay local.')
     repo = remote(url)
     if private(gh, repo):
         return

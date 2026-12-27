@@ -72,7 +72,7 @@ GROUPS = {
         test_hermes_boundary test_hermes_broker test_hermes_env test_hermes_preserve test_hermes_recovery
         test_hermes_update test_install test_install_precompile_1372 test_installed_release test_inventory
         test_links_land_854 test_machine_update test_maintenance_inputs test_manage test_native_guard
-        test_protected_install test_protected_tree test_rebuild test_release_build test_release_identity
+        test_layout_move test_protected_install test_protected_tree test_rebuild test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
         test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
         test_windows test_workstation_key_recovery

@@ -1333,7 +1333,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['slots']['free_build_slots'], 16)
         self.assertIn(
             ['omctl', 'tasks', 'add', 'os', 'issue-896', 'main',
-             '--branch-prefix', 'orca', '--display-name', '#896 Start ready issues', 'apply'],
+             '--branch', 'om/start-ready-issues', '--display-name', '#896 Start ready issues', 'apply'],
             calls,
         )
         launcher.assert_called_once_with(
@@ -1449,7 +1449,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertTrue(res['ok'])
         self.assertIn(
             ['omctl', 'tasks', 'add', 'os', 'issue-950', 'main',
-             '--branch-prefix', 'orca', '--display-name', '#950 Telegram routing without a model', 'apply'],
+             '--branch', 'om/telegram-routing-without-a-model', '--display-name', '#950 Telegram routing without a model', 'apply'],
             calls,
         )
 

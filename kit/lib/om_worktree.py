@@ -700,7 +700,10 @@ def plan(action: str, repo: str, task: str, base: str = 'main', branch: str | No
         elif branch is not None:
             selected_branch = explicit_branch(root, branch)
         else:
-            selected_branch = 'agent/' + task
+            selected_branch = 'om/' + task
+        if selected_branch.startswith('os/') and (task, selected_branch) not in (
+                ('lead', 'os/lead' if r == 'os' else f'os/{r}-lead'), ('director', 'os/director')):
+            raise ValueError('The os/ namespace is reserved for standing roles.')
         run(['git', '-C', str(root), 'rev-parse', '--verify', '--end-of-options', base + '^{commit}'],
             stdout=subprocess.DEVNULL)
         return ['git', '-C', str(root), 'worktree', 'add', '-b', selected_branch, str(dest), base]
@@ -1000,7 +1003,7 @@ def main(argv=None) -> int:
         cmd = plan(a.action, a.repo, a.task, a.base, a.branch, a.branch_prefix)
         if a.action == 'add':
             _check_issue_overlap(project, a.task)
-        standing_lead = a.action == 'add' and a.task == 'lead' and cmd[6] == 'orca/ce-lead'
+        standing_lead = a.action == 'add' and a.task == 'lead' and cmd[6].startswith('os/')
         if standing_lead:
             if a.parent is not None or a.no_parent:
                 raise ValueError('The standing lead worktree uses the Director parent.')

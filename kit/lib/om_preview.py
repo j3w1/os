@@ -159,7 +159,7 @@ def edge_unreachable(consequence):
 
 def manifest_path(raw) -> pathlib.Path:
     p = pathlib.Path(raw).resolve()
-    if p.name != 'deploy.yaml' or p.parent.name != '.ce':
+    if p.name != 'deploy.yaml' or p.parent.name not in ('.om', '.ce'):
         raise ValueError('Manifest path must end in .om/deploy.yaml.')
     return p
 

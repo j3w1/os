@@ -539,7 +539,7 @@ def is_reserved_role_branch(branch) -> bool:
     norm = branch.strip()
     if norm.startswith('refs/heads/'):
         norm = norm[len('refs/heads/'):]
-    return norm in RESERVED_ROLE_BRANCHES
+    return norm.startswith('os/') or norm in RESERVED_ROLE_BRANCHES
 
 
 def _git_current_branch(worktree) -> str | None:

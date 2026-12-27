@@ -189,14 +189,16 @@ omctl tasks remove example.com task-slug apply
 ```
 
 - The worktree is always `/home/j3w1/worktrees/PROJECT/TASK`; `TASK` is a flat folder name.
-- The branch is `om/TASK`. `--branch-prefix om` makes it `om/TASK`; `--branch` names it
+- The default branch is `om/TASK`. `--branch-prefix PREFIX` makes it `PREFIX/TASK`; `--branch` names it
   outright. The two are exclusive, and Git refuses bad names and shorthand such as `@{-1}`.
+  Automatic starts use the short issue title without the number under `om/`. Empty titles use `om/task`.
+  A name collision stops creation. The `os/` namespace is reserved for local standing roles.
 - The target project's Lead worktree is the default Orca parent for verified seats and owner shells.
   The plan shows the parent and its origin. If OS cannot verify the caller or resolve the default
   parent, it refuses before creating the checkout.
 - Only the target project's verified lead can use `--parent SELECTOR` or `--no-parent`.
 - An owner shell or the verified Director can prepare the standing lead checkout with TASK `lead`
-  and branch `os/lead`. OS sets its name to `◆ Lead · <repo>` and its parent to ★ Director.
+  and branch `os/lead` in OS or `os/PROJECT-lead` elsewhere. OS sets its name to `◆ Lead · <repo>` and its parent to ★ Director.
   The standing-role launcher sets the lead tab title when it opens the tab.
 - The plan also shows the Orca name, which defaults to `Short job #N` from TASK (`sidebar-rule-654` is
   `Sidebar rule #654`). If Orca cannot confirm the metadata, OS reports a partial result and retains

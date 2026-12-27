@@ -886,7 +886,7 @@ running role connected, or `no_record` when there is no role record.
 
 A role starts only in its reserved folder. When a lead's folder is missing, `start` saves nothing, asks Orca nothing
 and answers `role_worktree_missing` with the command that creates it:
-`omctl tasks add PROJECT lead origin/main --branch os/lead apply`. Run it, then start the lead again.
+`omctl tasks add PROJECT lead origin/main --branch os/PROJECT-lead apply` (use `os/lead` for `os`). Run it, then start the lead again.
 
 When Orca's reply to a first start is lost, the role record keeps that start as pending and every action reports
 `role_launch_pending`. Run `reconcile apply`: on the same Orca runtime it clears the start (`first_launch_settled`) once
@@ -1631,7 +1631,7 @@ the reason), wake idle bound coordinators with unread Run mail, flag coordinator
 minutes as stalled (also surfaced on `omctl tasks roles report` and the Workboard), and inspect Orca's retained
 sidebar rows. `resume-all`, `resume-stopped`, Watch, `start-ready`, and `om-coordinator-launch` never launch or reuse
 a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces) or on a reserved role branch
-(`os/lead`, `os/director`, `os/director`), and never count a standing-role pane as a coordinator; they hold such objectives
+(all branches under `os/`), and never count a standing-role pane as a coordinator; they hold such objectives
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and

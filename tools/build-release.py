@@ -65,6 +65,7 @@ INSTALLER_FILE_PATTERNS = (
     'machines/**',
     'tools/verify-release.py',
     'tools/make-manifest.py',
+    'tools/move-layout.py',
     'tools/build-release.py',
     'docs/agents/ROLES.md',
     'docs/run/ADMIN.md',

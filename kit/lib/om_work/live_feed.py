@@ -1402,7 +1402,7 @@ _ID_TOKEN_RE = re.compile(
     r'(?:issue-\d+|\d+|[A-Za-z0-9._-]+):a\d+(?:\.\d+)*|'
     r'issue-\d+\s+a\d+(?:\.\d+)*|a\d+(?:\.\d+)*|'
     r'(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{12,64})\b|'
-    r'\b(?:refs/heads/|orca/|agent/|hermes/)\S+',
+    r'\b(?:refs/heads/|om/|orca/|agent/|hermes/)\S+',
     re.I,
 )
 _RAW_PROFILE_RE = re.compile(

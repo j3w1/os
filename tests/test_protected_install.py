@@ -419,7 +419,7 @@ class ReleaseDownloadTests(unittest.TestCase):
     def setUp(self):
         self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         files = {'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
-                 'kit/lib/om_release.py': 'LOCKED_RELEASE_BASE = True\n',
+                 'kit/lib/om_release.py': "LOCKED_RELEASE_BASE = True\nINSTALL_LAYOUT = 'om'\n",
                  'AGENTS.md': 'policy\n', 'tools/verify-release.py': 'raise RuntimeError("never run this")\n'}
         files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
         repo = support.git_repo(self.base / 'src', files)
@@ -534,13 +534,19 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.assertFalse(om_kit.PROTECTED.exists())
         self.assertFalse(om_kit.INSTALLED.exists())
 
-    def test_current_and_unmarked_layouts_allow_verified_installation(self):
-        for declaration in ("INSTALL_LAYOUT = 'om'\n", ''):
-            with self.subTest(declaration=declaration), patch.object(inst, 'confirm'), patch.object(
-                    cli, 'replace_process') as execute:
+    def test_current_layout_allows_verified_installation(self):
+        with patch.object(inst, 'confirm'), patch.object(cli, 'replace_process') as execute:
+            self.publish_layout("INSTALL_LAYOUT = 'om'\n")
+            om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
+            self.promote(execute.call_args.args[0].parents[2])
+
+    def test_original_and_unmarked_layouts_cannot_replace_this_installation(self):
+        for declaration in ("INSTALL_LAYOUT = 'ce-dev'\n", ''):
+            with self.subTest(declaration=declaration), patch.object(cli, 'replace_process') as execute:
                 self.publish_layout(declaration)
-                om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
-                self.promote(execute.call_args.args[0].parents[2])
+                with self.assertRaisesRegex(ValueError, 'layout.*manual migration.*move-layout'):
+                    om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
+                execute.assert_not_called()
 
     def test_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
         import om_admin_fam_dev as admin
@@ -588,7 +594,7 @@ class ReleaseDownloadTests(unittest.TestCase):
 
     def test_rollback_refuses_a_verified_child_without_the_locked_check_before_prompt(self):
         upstream = self.base / 'src'
-        (upstream / 'kit/lib/om_release.py').write_text('raise RuntimeError("must never execute")\n')
+        (upstream / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\nraise RuntimeError('must never execute')\n")
         git(upstream, 'commit', '-qam', 'earlier updater without a locked identity check')
         self.sha = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
         self.republish(upstream)

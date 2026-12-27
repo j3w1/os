@@ -162,6 +162,8 @@ def check_git_args(args: list[str], env=None) -> str | None:
         remote = refspecs.pop(0)
     for refspec in refspecs:
         target = refspec.removeprefix('+').split(':', 1)[-1]
+        if target == 'om/' or target.endswith('/om/'):
+            return 'Refusing git push to an empty om/ branch. Check the branch variable before pushing.'
         if target == 'orca/' or target.endswith('/orca/'):
             return 'Refusing git push to an empty orca/ branch. Check the branch variable before pushing.'
     if env is not None:

@@ -1,0 +1,245 @@
+"""Layout compatibility tests. The full move runs in the isolated release rehearsal."""
+from support import ROOT, git, git_repo
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import om_coordinator_launch as launch
+import om_orca_names as names
+import om_preview
+import om_privacy_gh
+import om_roles_thin as roles
+import om_telegram_relay as relay
+import om_worktree as wt
+
+
+class NameCompatibility(unittest.TestCase):
+    def test_stop_alias_has_the_same_sender_and_entity_checks(self):
+        for word in ('/ce_stop', '/os_stop'):
+            user = {'id': 42, 'is_bot': False}
+            body = {'message_id': 1, 'date': 1, 'from': user, 'chat': {'type': 'private', 'id': 42},
+                    'text': word, 'entities': [{'type': 'bot_command', 'offset': 0, 'length': len(word)}]}
+            update = {'message': body, 'update_id': 1}
+            self.assertEqual(relay.classify_update(update, 42, set()), 'om-command')
+            self.assertEqual(relay.om_command(body), 'os_stop')
+            self.assertEqual(relay.classify_update(update, 43, set()), 'drop')
+            self.assertIsNone(relay.om_command(dict(body, entities=[])))
+            self.assertIsNone(relay.om_command(dict(body, forward_date=1)))
+
+    def test_both_reviewed_manifest_paths(self):
+        for folder in ('.ce', '.om'):
+            path = ROOT / folder / 'deploy.yaml'
+            self.assertEqual(om_preview.manifest_path(path), path)
+        with self.assertRaises(ValueError):
+            om_preview.manifest_path(ROOT / 'deploy.yaml')
+
+    def test_standing_branches_never_become_jobs_or_remote_refs(self):
+        for project, branch in [('os', 'os/lead'), ('demo', 'os/demo-lead')]:
+            self.assertEqual(roles.placement('lead', project)['branch'], branch)
+        for branch in ('os/director', 'os/lead', 'os/demo-lead', 'os/any'):
+            self.assertTrue(launch.is_reserved_role_branch('refs/heads/' + branch))
+            with self.assertRaises(om_privacy_gh.Refused):
+                om_privacy_gh.push('gh', 'origin', [f'HEAD a refs/heads/{branch} b'])
+
+    def test_empty_and_colliding_short_titles_never_reuse_a_branch(self):
+        self.assertEqual(names.issue_branch(names.issue_display_name(5, '')), 'om/task')
+        first, second = [names.issue_branch(names.issue_display_name(i, title))
+                         for i, title in [(6, 'Fix a crash'), (7, 'Fix a crash!')]]
+        self.assertEqual(first, 'om/fix-a-crash')
+        self.assertEqual(first, second)
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            root = git_repo(base / 'demo', {'readme': 'start'})
+            git(root, 'branch', first)
+            with patch.object(wt, 'registered', return_value='demo'), patch.object(
+                    wt, 'roots', return_value=(root, base)):
+                argv = wt.plan('add', 'demo', 'issue-7', 'HEAD', branch=second)
+                self.assertNotEqual(subprocess.run(argv, capture_output=True).returncode, 0)
+                self.assertFalse((base / 'issue-7').exists())
+
+
+# Saved record identifiers, including old versions still recognized by readers.
+FORMATS = frozenset("""
+ce-admin-probe/v1 ce-analyst-close/v1 ce-analyst-launch-failure/v1 ce-auth-check/v1 ce-auth-heal/v1
+ce-claude-usage/v1 ce-coordinator-handoff/v1 ce-coordinator-handover/v1 ce-coordinator-launch/v1
+ce-coordinator-launch/v2 ce-delivery-weekly-counters/v1 ce-designer-launch/v1 ce-drain-list/v1
+ce-edge/v1 ce-launcher-native/v1 ce-launcher-ship/v1 ce-local-times/v1 ce-monitor-findings/v1
+ce-monitor-storage/v1 ce-neon-refusal-findings/v1 ce-om-board/v1 ce-om-board-v1 ce-om-inputs/v1
+ce-om-projection/v1 ce-operation-caller/v1 ce-orca-contract-fixtures/v1 ce-orca-quota-cache/v1
+ce-orca-quota-cache/v2 ce-orca-quota-history/v1 ce-orca-quota/v1 ce-orca-recorded/v1 ce-orca-resume/v1
+ce-orca-window-part/v1 ce-owner-notices-retirement-result/v1 ce-owner-notices-retirement/v1
+ce-owner-orphan-retirement/v1 ce-owner-orphan-takeover/v1 ce-owner-request-retirement-expect/v1
+ce-owner-request-retirement-result/v1 ce-owner-request-retirement/v1 ce-role-result/v1 ce-role/v1
+ce-roster-proof/v1 ce-seat-report/v1 ce-settlement/v1 ce-start-ready-record/v1 ce-temporary-rules/v1
+ce-test-memory-caps/v1 ce-test-timings/v1 ce-vault-tree/v1 ce-verification-plan/v1 ce-verification-rules/v1
+ce-verification-rules/v2 ce-weekly-delivery/v1 ce-work-board/v2 ce-workstation-ssh-recovery-private/v1
+ce-workstation-ssh-recovery-target/v1 ce-workstation-ssh-recovery/v1
+""".split())
+
+# Names from other projects, the registered Analyst folder (its ID binds conversations),
+# the managed question hook, old extension path and emergency stop command.
+EXTERNAL = {'ce-edge', 'ce-preview-smoke',
+            'ce-browser-profile', 'ce-browser-backup', 'ce-browser-backup-record',
+            'ce-dev-analysts', 'ce-dev-managed-question-hook', 'ce-devbox', 'ce_stop'}
+MIGRATION = {'ce-dev', 'ce-editor', 'ce-owner', 'ce-dev-stage-d', 'ce-browser-downloads', 'ce_browser',
+             'ce-browser', 'ce-hermes', 'ce-secrets', 'ce-om-digest', 'ce-browser-api', 'ce-dev-'}
+PROBES = {'CE-EXAMPLE', 'CE-Browser', 'CE-CSRF', 'CE_STATE_DIR', 'CE-started', 'CE_SETTINGS',
+          'ce-edge-1', 'ce-edge-old', 'ce-edge/v2', 'ce-work-board/v9', 'ce-director-tmp'}
+
+
+class LegacyNames(unittest.TestCase):
+    def test_no_unlisted_names_in_tracked_paths_or_text(self):
+        import re
+        pattern = re.compile(r'(?<![a-zA-Z0-9])(?:ce|CE)[-_][a-zA-Z0-9_-]+(?:/v[0-9]+)?')
+        errors = []
+        for rel in git(ROOT, 'ls-files', '-z').stdout.split('\0'):
+            if not rel or rel == 'tests/test_layout_move.py':
+                continue
+            raw = (ROOT / rel).read_bytes()
+            text = rel + '\n' + ('' if b'\0' in raw else raw.decode(errors='replace'))
+            # Stable sender ID in saved Orca mail, and old reserved role refs.
+            text = re.sub(r'(service:ce-dev|orca/ce-(?:director|lead))(?![\w-])', '', text)
+            allowed = EXTERNAL | FORMATS | {'ce-edge-route', 'ce-edge-'}
+            if rel == 'tools/move-layout.py':
+                allowed |= MIGRATION
+            if rel == 'kit/lib/ce_release.py' or rel == 'SHA256SUMS':
+                allowed |= {'ce_release'}
+            if rel.startswith('tests/'):
+                allowed |= PROBES
+            if rel in ('tests/test_docs.py', 'tests/test_protected_install.py'):
+                allowed |= {'ce-dev'}
+            if rel == 'kit/browser/ui/vendor/novnc/PROVENANCE.json':
+                allowed |= {'CE-C3-touch-cancel'}
+            for name in sorted(set(pattern.findall(text)) - allowed):
+                errors.append((rel, name))
+        self.assertEqual(errors, [])
+
+
+class MoveTests(unittest.TestCase):
+    def setUp(self):
+        from support import tool
+        self.move = tool('move-layout')
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(self.move, 'BASE', self.root))
+        self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
+
+    def test_registered_analyst_folder_is_not_a_move(self):
+        self.assertEqual(launch.ANALYSTS_ROOT_REL, ('.local', 'share', 'ce-dev-analysts'))
+        self.assertFalse(any('analysts' in str(p) for pair in self.move.paths('/home/example') for p in pair))
+        self.assertEqual(self.move.managed_name('/home/example/.local/share/ce-dev-analysts'),
+                         '/home/example/.local/share/ce-dev-analysts')
+
+    def test_rename_replay_requires_the_original_inode(self):
+        a, b = self.root / 'a', self.root / 'b'
+        a.mkdir()
+        ident = a.stat().st_dev, a.stat().st_ino
+        b.symlink_to(self.root / 'missing')
+        with self.assertRaises(ValueError):
+            self.move.rename(a, b, *ident)
+        self.assertTrue(a.is_dir())
+        b.unlink()
+        self.move.rename(a, b, *ident)
+        self.move.rename(a, b, *ident)
+        b.rename(self.root / 'elsewhere')
+        b.mkdir()
+        with self.assertRaises(ValueError):
+            self.move.rename(a, b, *ident)
+
+    def test_records_detect_edits_even_when_count_is_unchanged(self):
+        folder = self.root / 'admin/owner-requests'
+        folder.mkdir(parents=True)
+        card = folder / 'request.json'
+        card.write_bytes(b'{"state":"open"}')
+        snapshot = self.move.records(self.root, self.root)
+        card.write_bytes(b'{"state":"lost"}')
+        self.assertNotEqual(self.move.records(self.root, self.root), snapshot)
+
+    def test_missing_settings_or_dangling_target_cannot_start_a_move(self):
+        old = self.root / 'old'
+        old.mkdir()
+        self.enterContext(patch.object(self.move, 'OLD', old))
+        self.enterContext(patch.object(self.move, 'checked_dir'))
+        self.enterContext(patch.object(self.move, 'hold'))
+        run = self.enterContext(patch.object(self.move, 'run', return_value='inactive'))
+        with self.assertRaises(self.move.om_settings.SettingsError):
+            self.move.preflight({'commit': 'a' * 40})
+        run.assert_not_called()
+        target = self.root / 'new'
+        target.symlink_to(self.root / 'missing')
+        self.enterContext(patch.object(self.move, 'paths', return_value=[(old, target)]))
+        self.enterContext(patch.object(self.move, 'fresh_login'))
+        self.enterContext(patch.object(self.move.om_settings, 'load', return_value=dict(home='/home/test', linux_user='test')))
+        self.enterContext(patch.object(self.move.om_settings, 'check_not_invented'))
+        with self.assertRaisesRegex(ValueError, 'Target exists'):
+            self.move.preflight({'commit': 'a' * 40})
+        self.assertFalse(self.move.JOURNAL.exists())
+        self.assertTrue(old.is_dir())
+
+    def test_each_pending_or_completed_step_can_return_or_continue(self):
+        import json
+        import os
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        m = self.move
+        original = self.root / 'original'
+        target = self.root / 'target'
+        original.mkdir()
+        (original / 'proof').write_bytes(b'keep')
+        info = original.stat()
+        pid = os.getpid()
+        started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        points = ['backup', 'access', 'login', 'stop', 'group:old', 'user:old', 'move:' + str(original),
+                  'branch:folder', 'edit:settings', 'files', 'install', 'compatibility', 'enable', 'start']
+        for point in points:
+            for phase in ('pending', 'done'):
+                for resume in (True, False):
+                    with self.subTest(point=point, phase=phase, resume=resume), ExitStack() as stack:
+                        state = dict(commit='a' * 40, original_login=[pid, started], approved=m.today(),
+                                     done=[], moves=[[str(original), str(target), info.st_dev, info.st_ino]],
+                                     accounts=[['group', 'old', 'new', 2], ['user', 'old', 'new', 3]],
+                                     branches=[['folder', 'old', 'new']], edits=['settings'], records={},
+                                     active=[], enabled=[], targets=[], units=[], access=[], home=str(self.root))
+                        actions = {key: Mock() for key in (
+                            'backup', 'access', 'quiesce', 'account_move', 'branch', 'edit', 'prepare_files',
+                            'install', 'compatibility', 'control', 'check_access', 'run', 'restore')}
+                        stack.enter_context(patch.multiple(m, **actions))
+                        stack.enter_context(patch.object(m, 'records', return_value={}))
+                        stack.enter_context(patch.object(m.om_settings, 'load'))
+                        stack.enter_context(patch.object(m, 'OLD', self.root / 'unused'))
+                        stack.enter_context(patch.object(m, 'exists', side_effect=lambda p:
+                            p.is_relative_to(self.root) and p.exists()))
+
+                        def cycle():
+                            if 'login' not in state['done']:
+                                m.forward(state, {})
+                                m.once(state, 'login', lambda: None)
+                            m.forward(state, {})
+
+                        save = m.save
+
+                        def interrupt(current, step, result):
+                            save(current, step, result)
+                            if (step, result) == (point, phase):
+                                raise InterruptedError
+
+                        with patch.object(m, 'save', interrupt), self.assertRaises(InterruptedError):
+                            cycle()
+                        state = json.loads(m.JOURNAL.read_bytes())
+                        if resume:
+                            cycle()
+                            self.assertEqual(state['last'], ['forward', 'done'])
+                            self.assertEqual((target / 'proof').read_bytes(), b'keep')
+                            actions['install'].assert_called_once()
+                        m.back(state)
+                        self.assertFalse(target.exists())
+                        self.assertEqual((original / 'proof').read_bytes(), b'keep')
+
+    def test_no_login_proof_means_no_old_file_is_removed(self):
+        m = self.move
+        state = dict(done=[], commit='a' * 40)
+        with patch.object(m, 'backup'), patch.object(m, 'access'), patch.object(m, 'quiesce') as stop:
+            m.forward(state, {})
+            stop.assert_not_called()
+            self.assertEqual(state['done'], ['backup', 'access'])

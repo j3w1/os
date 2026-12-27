@@ -34,7 +34,7 @@ The owner's answers that CE could not delete stay marked for as long as Telegram
 rebuilt from the answers auth.json records; a registry that cannot be read hides every copy of an owner message.
 
 Covered inputs stay in pending.json until Hermes's native store confirms a new user row, or
-the owner cancels them. Controls retain Telegram's offset acknowledgement. The /om_*
+the owner cancels them. Controls retain Telegram's offset acknowledgement. The /os_*
 commands (/os_stop, /os_status) never reach Hermes: the relay reports them to admission,
 a stop that works without the model.
 
@@ -888,7 +888,7 @@ def _om_shaped(message) -> bool:
     words = text.lower().split(maxsplit=1) if isinstance(text, str) else []
     if not words:
         return False
-    return words[0].startswith('/om_')
+    return words[0].startswith(('/os_', '/ce_', '/om_'))
 
 
 def om_command(message, bot_username=None, *, commands=COMMANDS) -> str | None:
@@ -900,11 +900,16 @@ def om_command(message, bot_username=None, *, commands=COMMANDS) -> str | None:
     if not isinstance(message, dict) or any(k in message for k in PASSED_ON):
         return None
     m = _command_entity(message)
-    if not m or m.group(1).lower() not in commands:
+    if not m:
+        return None
+    command = m.group(1).lower()
+    if command == 'ce_stop':
+        command = 'os_stop'
+    if command not in commands:
         return None
     if m.group(2) is not None and (not bot_username or m.group(2).lower() != bot_username.lower()):
         return None
-    return m.group(1).lower()
+    return command
 
 
 def native_status_question(update):

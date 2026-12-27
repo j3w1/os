@@ -2563,7 +2563,7 @@ def _add_watch_worktree(task, worktree, *, display_name=None, base=DEFAULT_BASE_
 
     parent_path = watch_lead_worktree()
     parent = metadata.validate_parent(DEFAULT_PROJECT, 'path:' + parent_path, expected_path=parent_path)
-    wt.execute_checked(wt.plan('add', DEFAULT_PROJECT, task, base, branch_prefix='orca'))
+    wt.execute_checked(wt.plan('add', DEFAULT_PROJECT, task, base, branch=metadata.issue_branch(display_name or task)))
     metadata.created(
         DEFAULT_PROJECT,
         worktree,
@@ -3304,7 +3304,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     [
                         'omctl', 'tasks', 'add',
                         env.project, task_slug, DEFAULT_BASE_BRANCH,
-                        '--branch-prefix', 'orca',
+                        '--branch', metadata.issue_branch(worktree_display),
                         '--display-name', worktree_display,
                         'apply',
                     ],
