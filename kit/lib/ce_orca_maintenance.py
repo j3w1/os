@@ -1022,8 +1022,8 @@ def _unattributed_tty_summary(cg, awake, pty_roots, read, runtime, *, limit=5) -
                     known_pids = set(_diagnostic_pty_roots(targets, named, runtime).values())
             except Exception:
                 known_pids = set()
-        if not known_pids:
-            return ''
+    if awake and not known_pids:
+        return ''
     unattributed = sorted(sid for sid in leaders if sid not in known_pids)
     if not unattributed:
         return ''
@@ -1047,7 +1047,8 @@ def _unattributed_tty_summary(cg, awake, pty_roots, read, runtime, *, limit=5) -
 def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | None:
     """Service-side cgroup process/session census for exact DRAINED reconciliation.
 
-    Returns {'processes': {pid: start}, 'tty_sessions': int, 'tty_leaders': set of session ids, 'fg_agents': int,
+    Returns {'processes': {pid: start}, 'tty_sessions': int, 'tty_leaders': set of session ids,
+    'tty_session_details': {sid: {'pid', 'comm', 'cwd'}}, 'fg_agents': int,
     'detached_agents': list[str]} or None if unreadable/incomplete.
     """
     import ce_orca_window
