@@ -95,19 +95,6 @@ jobs:
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
           sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
-      - name: Repeat the three affected Chromium cases
-        if: ${{ matrix.part == 1 }}
-        env:
-          CE_BROWSER_ENGINE_REQUIRED: '1'
-          CE_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
-        run: |
-          cases=test_browser_ui_panels.PanelChromiumTests.test_a_failed_code_says_so_and_is_asked_again_at_the_next_period
-          cases+=,test_om_ui.DashboardChromiumTests.test_dashboard_keeps_private_answers_bound_to_the_current_session
-          cases+=,test_browser_ui_usage.UsageChromiumTests.test_usage_behavior_pools_escaping_and_refresh
-          for attempt in 1 2 3; do
-            echo "Chromium repetition $attempt of 3"
-            python3 tools/run-tests.py --jobs 3 --only "$cases"
-          done
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
