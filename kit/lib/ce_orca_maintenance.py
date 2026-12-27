@@ -866,7 +866,7 @@ def _emit_restart_progress(store, op_id: str | None, *, title: str, steps: list[
                 return False
             admin = adm_mod.Admin(store=store)
         restart_at = rp.get('restarting_at')
-        if kind == 'reboot' and rp.get('action') == 'system' and back_by_ts is None:
+        if kind == 'reboot' and back_by_ts is None:
             # Estimate the return time without recording a dispatch before the last checks.
             restart_at = time.time()
             back_by_ts = restart_at + RESTART_SUPPRESS_MAX_S

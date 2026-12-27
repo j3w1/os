@@ -1899,6 +1899,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
 
         # 2) dev.reboot calls update_restart_progress before systemctl reboot with kind='reboot' and back_by;
         #    a failing edit still runs systemctl reboot.
+        self.store.update(op_id, lambda o: o.update(state='succeeded'))
         op_r = self.store.create({
             'capability': 'dev.reboot', 'args': {},
             'initiator': {'kind': 'owner-card', 'peer': 'owner'},

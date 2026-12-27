@@ -60,6 +60,10 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                 (resume, '_directory', lambda path, **_: os.open(path, os.O_RDONLY | os.O_DIRECTORY))):
             self.enterContext(patch.object(target, name, value))
         self.enterContext(patch('ce_admin_fam_pod.Native', lambda *_a, **_k: desk))
+        self.transaction, self.phase, self.lock = {}, {}, self.home / 'no.lck'
+        self.enterContext(patch.object(dev, '_transaction', side_effect=lambda: self.transaction))
+        self.enterContext(patch.object(dev, '_json', side_effect=lambda _path: self.phase))
+        self.enterContext(patch.object(dev, 'PACMAN_LOCK', self.lock))
 
         # An old launch record: it names no conversation, so only what is saved can bring this coordinator back.
         desk.pane(OLD, str(self.worktree), incarnationId='inc-old')
@@ -84,9 +88,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
             if self.busy:
                 raise ValueError('A worker is busy.')
 
-        with (patch.object(dev, '_transaction', return_value={}), patch.object(dev, '_json', return_value={}),
-              patch.object(dev, 'PACMAN_LOCK', self.home / 'no.lck'), patch.object(om, 'owner_reader'),
-              patch.object(dev, '_reboot_orca_idle_check', side_effect=idle)):
+        with patch.object(om, 'owner_reader'), patch.object(dev, '_reboot_orca_idle_check', side_effect=idle):
             return dev.reboot({'op': self.op, 'args': {}, 'facts': {'recover_idle_guard': True}}, store=self.store)
 
     def one_tap(self):
@@ -198,10 +200,35 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                     self.assertRefusedWithNothingLeft(self.one_tap)
                     self.assertEqual(self.dispatched, [])
 
-    def test_work_that_starts_while_saving_still_refuses_the_recovery_reboot(self):
-        self.during_save(lambda: setattr(self, 'busy', True))
-        self.assertRefusedWithNothingLeft(self.recovery_reboot)
-        self.assertEqual(self.dispatched, [])
+    def test_work_that_starts_while_saving_or_editing_the_message_still_refuses_a_reboot(self):
+        work = lambda: self.store.create({'capability': 'dev.tests.run', 'args': {}, 'epoch': 1, 'state': 'running',
+                                          'source': {'kind': 'agent'}, 'initiator': {'kind': 'agent'}})
+        changes = {
+            'pacman takes its lock': lambda: self.lock.write_text(''),
+            'a release starts': lambda: setattr(self, 'transaction', {'status': 'running', 'phase': 'install'}),
+            'maintenance starts': lambda: setattr(self, 'phase', {'phase': 'packages'}),
+            'an operation starts': work,
+            'an agent starts': lambda: setattr(self, 'busy', True)}
+        for name in changes:
+            for path in ('reboot', 'recovery_reboot'):
+                for moment in ('save', 'edit'):
+                    if (name, path) == ('an agent starts', 'reboot'):
+                        continue        # A plain reboot never asked whether Orca is idle.
+                    with self.subTest(name, path=path, moment=moment):
+                        self.setUp()
+                        change = changes[name]
+                        if moment == 'save':
+                            self.during_save(change)
+                        else:
+                            self.emit.side_effect = lambda *_a, **_k: change()
+                        self.assertRefusedWithNothingLeft(getattr(self, path))
+                        self.assertEqual(self.dispatched, [])
+
+    def test_a_plain_reboot_with_an_accepted_consequence_still_ends_running_work(self):
+        self.store.create({'capability': 'dev.tests.run', 'args': {}, 'epoch': 1, 'state': 'running',
+                           'source': {'kind': 'agent'}, 'initiator': {'kind': 'agent'}})
+        dev.reboot({'op': self.op, 'args': {'consequence': 'The tests end.'}, 'facts': {}}, store=self.store)
+        self.run_command.assert_called_once_with(['systemctl', 'reboot'], timeout=60)
 
     def test_the_recovery_reboot_saves_too(self):
         self.recovery_reboot()
