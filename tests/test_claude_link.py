@@ -199,6 +199,103 @@ class ClaudeLinkTests(unittest.TestCase):
         tool('build-release')._write_sha256sums(tree)
         self.manifest(tree, 'verify-release', 1)
 
+    def test_archive_classifies_links_without_looking_up_targets(self):
+        for name in ('docs', '__pycache__'):
+            with self.subTest(name=name):
+                tree = self.cut_tree()
+                (tree / name).symlink_to('.')
+                real_stat = os.stat
+                calls = []
+
+                def observe(path, *args, **kwargs):
+                    if path == name or path == tree / name:
+                        calls.append((kwargs.get('dir_fd'), kwargs.get('follow_symlinks', True)))
+                    return real_stat(path, *args, **kwargs)
+
+                with patch.object(os, 'stat', observe), patch.object(os, 'walk', side_effect=AssertionError('follows links to classify')):
+                    self.manifest(tree, 'verify-release', 1)
+                self.assertTrue(calls)
+                self.assertTrue(all(fd is not None and not follow for fd, follow in calls))
+
+    def test_no_follow_at_open_for_directories_caches_and_files(self):
+        for name in ('docs', '__pycache__', 'SHA256SUMS', 'AGENTS.md'):
+            with self.subTest(name=name):
+                tree = self.cut_tree()
+                entry = tree / name
+                if name in ('docs', '__pycache__'):
+                    entry.mkdir()
+                real_open = os.open
+                seen = []
+
+                def replace_at_open(path, flags, *args, **kwargs):
+                    if path == name and not seen:
+                        seen.append(path)
+                        self.assertIsNotNone(kwargs.get('dir_fd'))
+                        self.assertTrue(flags & os.O_NOFOLLOW)
+                        entry.rename(tree / 'original')
+                        entry.symlink_to('original')
+                    return real_open(path, flags, *args, **kwargs)
+
+                with patch.object(os, 'open', replace_at_open):
+                    self.manifest(tree, 'verify-release', 1)
+                self.assertEqual(seen, [name])
+
+    def test_archive_keeps_the_enumerated_parent_open(self):
+        tree = self.cut_tree()
+        docs = tree / 'docs'
+        docs.mkdir()
+        (docs / 'guide').write_text('guide')
+        tool('build-release')._write_sha256sums(tree)
+        real_list, real_stat = os.listdir, os.stat
+        inspected = []
+
+        def replace_parent(fd):
+            names = real_list(fd)
+            if names == ['guide']:
+                docs.rename(tree / 'original')
+                docs.symlink_to('original')
+            return names
+
+        def observe(path, *args, **kwargs):
+            if path == 'guide' and docs.is_symlink():
+                inspected.append(os.path.samestat(os.fstat(kwargs['dir_fd']), real_stat(tree / 'original')))
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(os, 'listdir', replace_parent), patch.object(os, 'stat', observe):
+            self.manifest(tree, 'verify-release', 1)
+        self.assertEqual(inspected, [True])
+
+    def test_archive_rechecks_manifest_type_during_enumeration(self):
+        tree = self.cut_tree()
+        real_list = os.listdir
+
+        def replace_manifest(fd):
+            names = real_list(fd)
+            if 'SHA256SUMS' in names:
+                (tree / 'SHA256SUMS').unlink()
+                (tree / 'SHA256SUMS').symlink_to('AGENTS.md')
+            return names
+
+        with patch.object(os, 'listdir', replace_manifest):
+            self.manifest(tree, 'verify-release', 1)
+
+    def test_manifest_output_is_created_exclusively_in_the_open_root(self):
+        repo = self.make_repo({'AGENTS.md': 'rules\n'})
+        real_open = os.open
+        created = []
+
+        def observe(path, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                self.assertTrue(flags & os.O_EXCL)
+                self.assertTrue(os.path.samestat(os.fstat(kwargs['dir_fd']), repo.stat()))
+                created.append(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, 'open', observe):
+            self.manifest(repo, 'make-manifest', 0)
+        self.assertEqual(len(created), 1)
+        self.assertFalse((repo / created[0]).exists())
+
     def test_unpack_and_install_with_and_without_link(self):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/ce_demo.py': 'V = 1\n',
