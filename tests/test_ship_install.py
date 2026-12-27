@@ -3537,5 +3537,258 @@ class ShipInstallDocsRegressionTests(unittest.TestCase):
                 self.assertIn('`host admin` SSH principal guard', text)
 
 
+class PublishedReleaseShipInstallTests(ShipInstallCase):
+    """End-to-end regressions for published-release ship cards on squash-merged main (#166)."""
+
+    def setUp(self):
+        super().setUp()
+        import tarfile
+        import ce_install as inst
+        from ce_dev import cli as dev_cli
+
+        self.src_repo = self.tmp / 'release-src'
+        files = {
+            'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+            'kit/bin/omctl': '# fixture\n',
+            'kit/lib/ce_release.py': 'LOCKED_RELEASE_BASE = True\n',
+            'AGENTS.md': 'policy\n',
+            'tools/verify-release.py': 'raise RuntimeError("never run this")\n',
+        }
+        files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
+        support.git_repo(self.src_repo, files)
+        (self.src_repo / 'kit/bin/omctl').write_text('# squash release 0.6.634\n')
+        _git(self.src_repo, 'add', 'kit/bin/omctl')
+        _git(self.src_repo, 'commit', '-q', '-m', 'Squash merge release 0.6.634 (#166)')
+        self.squash_sha = _git(self.src_repo, 'rev-parse', 'HEAD')
+        # Prove the release commit has a single parent (squash merge, never a two-parent merge).
+        self.assertEqual(len(_git(self.src_repo, 'rev-list', '--parents', '-n', '1', self.squash_sha).split()), 2)
+        (self.src_repo / 'README.md').write_text('newer commit on main after release\n')
+        _git(self.src_repo, 'add', 'README.md')
+        _git(self.src_repo, 'commit', '-q', '-m', 'Newer commit on main after v0.6.634')
+        self.newer_main_sha = _git(self.src_repo, 'rev-parse', 'HEAD')
+        self.assertNotEqual(self.squash_sha, self.newer_main_sha)
+
+        self.tag = 'v0.6.634'
+        self.archive = self.tmp / 'os-0.6.634.tar.gz'
+        built = support.tool('build-release').build_archive(self.src_repo, self.squash_sha, '0.6.634', self.archive)
+        self.data = self.archive.read_bytes()
+        self.archive_sha256 = built['sha256']
+        self.release_tree = built['tree']
+        with tarfile.open(fileobj=io.BytesIO(self.data), mode='r:gz') as tar:
+            self.manifest_digest = hashlib.sha256(tar.extractfile('os-0.6.634/SHA256SUMS').read()).hexdigest()
+        self.asset = {'name': self.archive.name, 'state': 'uploaded', 'digest': 'sha256:' + self.archive_sha256}
+        self.release_row = {'tag_name': self.tag, 'draft': False, 'prerelease': True, 'assets': [self.asset]}
+        self.tag_ref = {'ref': 'refs/tags/' + self.tag, 'object': {'type': 'commit', 'sha': self.squash_sha}}
+        self.main_ref_sha = self.newer_main_sha
+        self.compare_reply = {
+            'status': 'behind', 'ahead_by': 0, 'behind_by': 1,
+            'base_commit': {'sha': self.newer_main_sha},
+            'merge_base_commit': {'sha': self.squash_sha},
+        }
+        self.proof = {'verificationResult': {'statement': {'subject': [
+            {'name': self.archive.name, 'digest': {'sha256': self.archive_sha256}}]}}}
+        self.attested = True
+        self.checked_commits = []
+        self.installed = {'version': '0.6.633', 'commit': self.base_sha, 'tree': self.base_tree,
+                          'manifest_digest': 'a' * 64}
+        var_dir = self.tmp / 'var'
+        (var_dir / 'admin').mkdir(parents=True)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.multiple(ce_kit, VAR=var_dir, PROTECTED=self.tmp / 'protected',
+                                           PROTECTED_OWNER=os.getuid(), INSTALLED=self.tmp / 'installed'))
+        stack.enter_context(patch.object(ce_kit, 'installed_release', lambda: {
+            'state': 'ok', 'version': self.installed['version'], 'source_commit': self.installed['commit'],
+            'source_tree': self.installed['tree'], 'manifest_digest': self.installed['manifest_digest'],
+        }))
+        stack.enter_context(patch.object(dev, 'installed_identity', lambda: {
+            'version': self.installed['version'], 'commit': self.installed['commit'], 'tree': self.installed['tree'],
+        }))
+        stack.enter_context(patch.object(ce_kit, 'source_root', side_effect=AssertionError('release host must not touch checkout')))
+        stack.enter_context(patch.object(ce_kit, '_reader_root', return_value=True))
+        stack.enter_context(patch.object(ce_kit, '_run_bytes', side_effect=self._fake_net))
+        stack.enter_context(patch.object(inst, 'installed_manifest', return_value={}))
+        stack.enter_context(patch.object(dev_cli, 'detect_role', return_value='dev'))
+        stack.enter_context(patch.object(dev, 'commit_checks', side_effect=self._fake_checks))
+
+    def _fake_checks(self, sha):
+        self.checked_commits.append(sha)
+        return copy.deepcopy(self.checks)
+
+    def _fake_net(self, argv, data, timeout):
+        if '/usr/bin/curl' in argv:
+            url = argv[-1]
+            prefix = 'https://api.github.com/repos/j3w1/os/'
+            if url == f'https://github.com/j3w1/os/releases/download/{self.tag}/{self.archive.name}':
+                return subprocess.CompletedProcess(argv, 0, self.data)
+            if url.startswith(prefix + 'compare/'):
+                return subprocess.CompletedProcess(argv, 0, json.dumps(self.compare_reply).encode())
+            main_ref = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': self.main_ref_sha}}
+            result = {
+                prefix + 'releases?per_page=100&page=1': [self.release_row],
+                prefix + 'releases/tags/' + self.tag: self.release_row,
+                prefix + 'git/ref/heads/main': main_ref,
+                prefix + 'git/ref/tags/' + self.tag: self.tag_ref,
+            }[url]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(result).encode())
+        return subprocess.CompletedProcess(argv, 0 if self.attested else 1, json.dumps([self.proof]).encode())
+
+    def test_published_release_card_end_to_end_from_proposal_to_install_and_second_use_refusal(self):
+        # 1. Propose card for a squash-merged release whose commit is behind main's tip.
+        reply = self.ship_propose(self.squash_sha, client_ref='ship-06634', reason='Install published OS 0.6.634.')
+        self.assertEqual(reply['state'], 'waiting_card')
+        row = self.requests.get(reply['card'])
+        expected_binding = {
+            'repo': 'j3w1/os', 'tag': self.tag, 'commit': self.squash_sha,
+            'archive_sha256': self.archive_sha256, 'manifest_digest': self.manifest_digest,
+        }
+        self.assertEqual(row['decision']['binding'], expected_binding)
+        # Owner sees plain wording: published release, version, short commit, archive & manifest.
+        for piece in ('published', '0.6.634', self.tag, self.squash_sha[:12], self.archive_sha256, self.manifest_digest):
+            self.assertIn(piece, row['question'])
+        shown = self.shown(row['id'])
+        rendered = relay.Relay._owner_text(shown)
+        for piece in ('0.6.634', self.squash_sha[:12], 'published'):
+            self.assertIn(piece.lower(), rendered.lower())
+        live = om_status._live_owner_card(shown, self.store.state()['epoch'], self.now + 1)
+        self.assertEqual((live['kind'], live['options']), ('question', ['Ship it', 'Decline']))
+
+        # 2. Tap Ship it -> notice mentions published release and grants no effect on tap.
+        answered = self.tap(shown, option=0)
+        delivered = self.deliver(answered['id'])
+        self.assertEqual((delivered['state'], delivered['answer']), ('delivered', 'Ship it'))
+        self.assertIn('Nothing ran yet', self.native.sent[-1][1])
+        self.assertIn(self.tag, self.native.sent[-1][1])
+        self.assertEqual(self.card_ops(), [])
+
+        # 3. Director requests install -> checks run on exact squash_sha (not newer main), card spends once.
+        self.checked_commits.clear()
+        admitted = self.ship_install(row['id'], self.squash_sha, client_ref='install-06634')
+        self.assertEqual(self.checked_commits, [self.squash_sha])
+        op_id = admitted['op']['id']
+        op = self.store.read(op_id)
+        self.assertEqual(op['state'], 'running')
+        self.assertEqual(op['plan']['facts']['ship'], expected_binding)
+
+        # 4. Credential delivery validates published-release ship_card and launcher proof.
+        instr = json.loads(cred.deliver(op['steps'][0]['unit'], 'step', self.store).decode())
+        self.assertEqual(instr['facts']['ship'], expected_binding)
+
+        # 5. Root executor verifies release archive + attestation + manifest, claims verifying & dispatching, reaches _run.
+        folder = self.tmp / 'govr-state' / (op_id[3:] + '-1')
+        folder.mkdir(parents=True)
+        ran = []
+        tx = {'status': 'complete', 'source_sha': self.squash_sha[:12], 'source_commit': self.squash_sha,
+              'to_version': '0.6.634', 'manifest_sha256': self.manifest_digest,
+              'started_at': _iso_utc(self.now + 5)}
+
+        def fake_apply(argv, *, env, **kwargs):
+            step_now = self.store.read(op_id)['steps'][0]
+            self.assertTrue(step_now.get('verifying'))
+            self.assertTrue(step_now.get('dispatching'))
+            ran.append((list(argv), env['CE_KIT_SOURCE']))
+            self.installed.update(version='0.6.634', commit=self.squash_sha, tree=self.release_tree,
+                                  manifest_digest=self.manifest_digest)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr), \
+                patch.object(st, 'Store', return_value=self.store), \
+                patch.object(dev, '_run', side_effect=fake_apply), \
+                patch.object(dev, '_transaction', return_value=tx), \
+                patch.object(dev, '_timeout', return_value=30), \
+                patch.dict(os.environ, {'STATE_DIRECTORY': str(folder)}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = executor.main([op_id, '1'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(ran), 1)
+
+        # 6. Second use of the same card: another SHA refuses card_changed; exact retry is read-only duplicate.
+        with self.assertRaises(adm.Refusal) as second_err:
+            self.ship_install(row['id'], self.newer_main_sha, client_ref='second-sha')
+        self.assertEqual(second_err.exception.code, 'card_changed')
+        retry = self.ship_install(row['id'], self.squash_sha, client_ref='retry-same-sha')
+        self.assertEqual((retry['duplicate'], retry['op']['id']), (True, op_id))
+
+    def test_published_release_card_refuses_off_main_tampered_moved_tag_old_format_stop_and_failing_checks(self):
+        # Commit outside main refused at proposal.
+        self.compare_reply = {
+            'status': 'diverged', 'ahead_by': 1, 'behind_by': 1,
+            'base_commit': {'sha': self.newer_main_sha}, 'merge_base_commit': {'sha': 'd' * 40},
+        }
+        with self.assertRaisesRegex(adm.Refusal, "not on GitHub's main"):
+            self.ship_propose(self.squash_sha, client_ref='off-main')
+
+        # Restore on-main compare and create an approved published-release card.
+        self.compare_reply = {
+            'status': 'behind', 'ahead_by': 0, 'behind_by': 1,
+            'base_commit': {'sha': self.newer_main_sha}, 'merge_base_commit': {'sha': self.squash_sha},
+        }
+        approved = self.ship_approve(self.squash_sha, client_ref='ship-refusals')
+
+        # Commit outside main also refused at admission (e.g. force-pushed main).
+        self.compare_reply = {
+            'status': 'diverged', 'ahead_by': 1, 'behind_by': 1,
+            'base_commit': {'sha': self.newer_main_sha}, 'merge_base_commit': {'sha': 'd' * 40},
+        }
+        with self.assertRaises(adm.Refusal) as off_err:
+            self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-off-main')
+        self.assertEqual(off_err.exception.code, 'not_github_main')
+        self.compare_reply = {
+            'status': 'behind', 'ahead_by': 0, 'behind_by': 1,
+            'base_commit': {'sha': self.newer_main_sha}, 'merge_base_commit': {'sha': self.squash_sha},
+        }
+
+        # Failing checks on exact squash commit refused.
+        self.checks = {'passed': 1, 'failing': ['PR Checks'], 'pending': []}
+        with self.assertRaises(adm.Refusal) as chk_err:
+            self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-checks')
+        self.assertEqual(chk_err.exception.code, 'checks_failing')
+        self.checks = {'passed': 2, 'failing': [], 'pending': []}
+
+        # Archive changed after card -> refused, card remains unspent.
+        with patch.dict(self.asset, digest='sha256:' + 'f' * 64), self.assertRaises(adm.Refusal):
+            self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-archive')
+        self.assertNotIn('confirm_operation', self.requests.get(approved['id']))
+
+        # Tag moved after card -> refused, card remains unspent.
+        with patch.dict(self.tag_ref['object'], sha='e' * 40), self.assertRaises(adm.Refusal):
+            self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-tag')
+        self.assertNotIn('confirm_operation', self.requests.get(approved['id']))
+
+        # Stop refuses admission and spends nothing.
+        proposer = copy.deepcopy(self.requests.get(approved['id'])['decision']['proposer'])
+        self.admin.stop('fixture', 'j3w1 stopped before install')
+        with self.assertRaises(adm.Refusal) as stop_err:
+            self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-stop')
+        self.assertEqual(stop_err.exception.code, 'stopped')
+        self.assertNotIn('confirm_operation', self.requests.get(approved['id']))
+        self.admin.resume('fixture', 'j3w1 resumed')
+
+        # Old checkout-format card created before update is refused clearly on a release host.
+        old_decision = {
+            'type': 'confirm', 'capability': decisions.SHIP_CAPABILITY,
+            'args': {'sha': self.squash_sha},
+            'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': self.squash_sha})[1],
+            'reason': 'Old checkout format card before update.',
+            'proposer': proposer,
+            'binding': {'repo': 'j3w1/os', 'base': self.base_sha, 'candidate': self.squash_sha},
+        }
+        old_row = self.requests.create(
+            thread={'project': 'os', 'task': 'Director', 'route': 'standalone'},
+            source={'kind': 'orca', 'observed': self.native.terminals['term_director']},
+            kind='question', decision=old_decision,
+            reference='confirm:dev.release.install:old0000000000000', revision='old-checkout-card',
+            question='confirm', options=decisions.SHIP_OPTIONS,
+            expires_in_s=decisions.SHIP_TAP_SECONDS, epoch=self.store.state()['epoch'],
+        )
+        old_answered = self.tap(self.shown(old_row['id']), option=0)
+        self.deliver(old_answered['id'])
+        with self.assertRaises(adm.Refusal) as old_err:
+            self.ship_install(old_row['id'], self.squash_sha, client_ref='refuse-old-card')
+        self.assertEqual(old_err.exception.code, 'ship_binding')
+        self.assertIn('old checkout format', str(old_err.exception))
+        self.assertNotIn('confirm_operation', self.requests.get(old_row['id']))
+
+
 if __name__ == '__main__':
     unittest.main()
