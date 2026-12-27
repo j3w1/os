@@ -965,6 +965,22 @@ class ApplyCase(PreserveRepoCase):
 
 
 class DestinationTests(ApplyCase):
+    def test_retargeted_legacy_cache_never_seeds_an_empty_destination(self):
+        self.assertEqual(self.apply(), 0)
+        old = self.head()
+        pr.git('r', pr.REPO_DIR, 'config', '--unset', 'preserve.destination')
+        target = self.base / 'empty.git'
+        pr.git('r', self.base, 'init', '--bare', '-b', 'main', str(target))
+        pr.git('r', pr.REPO_DIR, 'remote', 'set-url', 'origin', target.as_uri())
+        self.settings['state_repo'] = 'j3w1/new-destination'
+        with patch.object(pr, 'remote_url', return_value=target.as_uri()), patch.object(pr, 'capture') as capture:
+            with self.assertRaisesRegex(pr.Refused, 'inspect'):
+                self.apply()
+            self.assertIsNone(pr.remote_head('r', 'main'))
+        capture.assert_not_called()
+        self.assertEqual(pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip(), old)
+        self.assertEqual(pr.git('r', pr.REPO_DIR, 'config', '--get', 'preserve.destination', check=False).returncode, 1)
+
     def test_preservation_identifies_the_configured_host(self):
         keys = self.base / 'keys'
         key = keys / 'deploy_key'

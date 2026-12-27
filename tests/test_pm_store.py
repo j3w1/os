@@ -485,7 +485,8 @@ class Document(StoreCase):
                                                                   'generation': 2, 'at': '2026-10-16T00:00:00Z',
                                                                   'commit': None, 'sha256': None}))
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
-                         {'generation': 2, 'backed_up_generation': 2, 'pending_changes': 0})
+                         {'generation': 2, 'backed_up_generation': None, 'pending_changes': 0,
+                          'backup_warning': 'Changes counted from restore. No verified backup at this destination.'})
 
 
 # ---------- validation of every field ----------

@@ -724,6 +724,17 @@ class Cli44(unittest.TestCase):
 # ---------- reads ----------
 
 class Reads(Harness):
+    def test_tree_distinguishes_changes_since_restore_from_a_verified_backup(self):
+        reply = self.broker.op_tree({'alias': 'password-manager'})
+        reply['backup'] = {'generation': 7, 'backed_up_generation': None, 'pending_changes': 2,
+                           'backup_warning': 'Changes counted from restore. No verified backup at this destination.'}
+        with patch.object(self.broker, 'op_tree', return_value=reply):
+            code, out, _ = self.main('tree', 'password-manager')
+        self.assertEqual(code, 0)
+        self.assertIn(reply['backup']['backup_warning'], out)
+        self.assertIn('changes not backed up: 2', out)
+        self.assertNotIn('never backed up', out)
+
     def test_get_by_name_entry_and_field(self):
         code, out, _ = self.main('get', 'password-manager', 'EXAMPLE_DEMO_PASSWORD')
         self.assertEqual((code, out), (0, OLD))
