@@ -630,7 +630,7 @@ class PreviewsChromium(tbu.Harness):
         board_calls = 0
         track_board_ticks = scenario in ('behavior', 'slow-refresh')
 
-        async def om_board_reply():
+        async def om_board_reply(*_args, **_kwargs):
             nonlocal board_calls
             board_calls += 1
             return {
