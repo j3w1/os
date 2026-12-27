@@ -122,13 +122,18 @@ async def wait_for(awaitable, timeout, cpu=120):
     """asyncio.wait_for whose limit counts only the time in which this process and its children waited; it also ends
     once they have used `cpu` seconds of processor time."""
     loop, clock, spent, waited = asyncio.get_running_loop(), _ThreadClock(), _Spent(os.getpid()), 0.0
+    trace = []
 
     def tick():
         nonlocal waited, timer
         alone = clock.waited()
-        if not working(tree(os.getpid()), skip=threading.get_native_id()):
+        busy = working(tree(os.getpid()), skip=threading.get_native_id())
+        if not busy:
             waited += alone
-        if waited >= timeout or spent.seconds() >= cpu:
+        used = spent.seconds()
+        trace.append((round(alone, 3), busy, round(waited, 3), round(used, 3)))
+        if waited >= timeout or used >= cpu:
+            print(f'Idle clock timeout (waited, cpu, samples): {waited=}, {used=}, {trace[-30:]=}', flush=True)
             scope.reschedule(loop.time())
         else:
             timer = loop.call_later(TICK, tick)
