@@ -13233,6 +13233,12 @@ class WatchSweepTests(WatchCase):
         prepared = dict(ok=True, issue=899, state='prepared', terminal=terminal, route=route)
         submitted = []
         write = st.write_atomic
+        read_text = pathlib.Path.read_text
+
+        def monitor_cgroup(path, *args, **kwargs):
+            if path == pathlib.Path('/proc/self/cgroup'):
+                return '0::/system.slice/ce-monitor.service\n'
+            return read_text(path, *args, **kwargs)
 
         def unit(code, *args, **kwargs):
             if code == mon.WATCH_READY_START_CODE:
@@ -13249,7 +13255,7 @@ class WatchSweepTests(WatchCase):
 
         with (patch.object(self.monitor, '_watch_upkeep', return_value={'status': 'ran'}),
               patch.object(mon.os, 'geteuid', return_value=0),
-              patch.object(mon.pathlib.Path, 'read_text', return_value='0::/system.slice/ce-monitor.service\n'),
+              patch.object(pathlib.Path, 'read_text', monitor_cgroup),
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'),
               patch.object(self.monitor, '_prepare_after_look', return_value=(prepared, [])),
               patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
