@@ -170,7 +170,13 @@ export async function startServer({ env = process.env, port = 0, inbox } = {}) {
   });
   await new Promise((ok, bad) => { server.once('error', bad); server.listen(port, '127.0.0.1', ok); });
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  return { baseUrl, hits, rows, close: () => new Promise(r => server.close(() => r())) };
+  return {
+    baseUrl, hits, rows,
+    close: () => new Promise(r => {
+      server.closeAllConnections?.();
+      server.close(() => r());
+    }),
+  };
 }
 
 // ---- browser helpers ----
