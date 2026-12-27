@@ -1548,7 +1548,7 @@ commands document that requested operation; they are not a prerequisite for ordi
 
 ```bash
 sudo omctl host browser backup                # the plan; changes nothing
-sudo omctl host browser backup apply          # publish to j3w1/private-state, branch ce-browser
+sudo omctl host browser backup apply          # publish to the configured repository, branch ce-browser
 sudo omctl host browser backup DEST apply     # or one encrypted file DEST
 ```
 
@@ -1568,7 +1568,10 @@ reaches the disk, and the secret is in no command line, environment, log or mani
 Set up the shared recovery recipient on a registered workstation before the first backup
 ([Hermes setup, step 6](../agents/HERMES.md#set-it-up)).
 
-**To the state repository (default).** Backups go to the private `j3w1/private-state`, on their own branch
+Set [`state_repo`](../agents/HERMES.md#preservation-and-restore) in `/etc/ce-dev/hermes.json`
+before backup or restore, including a file backup or a transport key request.
+
+**To the state repository (default).** Backups go to the configured private repository on their own branch
 `ce-browser`, never `main`: `ce-browser/payload/<UTC time>.tar.zst.age` (Git LFS) and a record of numbers
 beside it (sizes, versions, exclusions, the SHA-256 of the encrypted file). Publishing works the way OM Hermes
 preserve does: the same root-only deploy key, GitHub's pinned host key, hooks off, objects first, a push that

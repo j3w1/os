@@ -14,6 +14,15 @@ sudo omctl host update integrity  # are the installed files exactly what the rel
 newer than the pins, or a new kernel waiting for a reboot. The last two are your decisions, and it
 labels them so. Add `--json` for the machine-readable form.
 
+On installed OS, `omctl host update status` compares the installed version and commit with
+the newest published release on GitHub, including pre-releases. If the lookup fails, status
+shows **not checked**. A matching version with a different commit requires investigation.
+The Workboard reads the release list from the background GitHub cache.
+It marks a pre-release separately from Latest and uses the installed receipt for the current
+version. A commit on `main` is **merged**. It becomes **released** on this host when the
+installed commit contains it. If local history cannot prove containment, the board reports
+the comparison as not checked. A stale list cannot establish current publication status.
+
 Live tailnet link latency on the System page (for configured workstations, the phone, and
 `ce-edge`) is sampled inside the existing `ce-om-comms.service` collector over Tailscale's
 observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
