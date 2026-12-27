@@ -20,8 +20,11 @@ CLAUDE = '.local/state/claude/settings.json'
 FILES = (CLAUDE, '.local/state/claude/.claude.json', '.local/state/codex/config.toml',
          '.gemini/config/mcp_config.json')
 PLUGIN = '.gemini/config/plugins/ce-dev'
+PROJECT_FILES = ('.local/state/claude/.claude.json', '.local/state/codex/config.toml')
 ETC = Path('/etc/ce-dev')
-OLD_PATH = re.compile(r'/(?:usr/local/lib|etc|\.cache)/ce-dev(?:box)?/')
+TEMPLATES = Path(__file__).resolve().parents[1] / 'kit/templates'
+OLD_PATH = re.compile(r'/(?:usr/local/lib|etc|var/(?:cache|lib)|\.cache)/ce-dev(?:box)?/')
+TOML_PROJECT = re.compile(r'^(\s*\[projects\.)("(?:[^"\\\n]|\\.)*"|\'[^\'\n]*\')(\]\s*)(#.*)?$')
 MARKERS = (hooks.COMMAND_MARKER, hooks.PREVIOUS_MARKER)
 
 
@@ -30,6 +33,11 @@ def read(path, uid):
     if info and (info.st_uid != uid or info.st_mode & 0o022):
         raise ValueError('unsafe settings')
     return info, raw
+
+
+def stat_key(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_uid, info.st_gid, info.st_mode)
 
 
 def write(path, before, raw, text):
@@ -46,7 +54,8 @@ def write(path, before, raw, text):
             os.fchmod(fd, stat.S_IMODE(before.st_mode))
             os.fsync(fd)
         current, latest = read(path, before.st_uid)
-        if current != before or latest != raw or os.stat(path.name, dir_fd=parent, follow_symlinks=False) != before:
+        if (current is None or stat_key(current) != stat_key(before) or latest != raw
+                or stat_key(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != stat_key(before)):
             raise ValueError('settings changed')
         os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
         os.fsync(parent)
@@ -63,7 +72,7 @@ def old_hooks():
     for group, prefix in ((hooks.settings(), ''), (hooks.mail_settings(), ': mail-check; ')):
         command = hooks.LEGACY_COMMAND
         if prefix:
-            command = command.replace('; fi', ' --mail-check; fi')
+            command = command.replace('ce-agent-question-hook; fi', 'ce-agent-question-hook --mail-check; fi')
         for marker in (*MARKERS, ''):
             value = marker + prefix + command
             if marker == hooks.PREVIOUS_MARKER:
@@ -162,6 +171,45 @@ def servers(doc, text, toml, fields, back, warn):
     return text
 
 
+def allowed_project_key(key, home):
+    if not isinstance(key, str):
+        return False
+    for prefix in (str(home / '.cache/ce-dev') + '/', str(home / '.cache/ce-devbox') + '/'):
+        if key.startswith(prefix):
+            rest = key[len(prefix):]
+            return bool(rest) and '..' not in Path(rest).parts and not OLD_PATH.search(rest)
+    return False
+
+
+def kept_project_keys(doc, text, home, toml):
+    projects = doc.get('projects')
+    if not isinstance(projects, dict):
+        return 0, bool(OLD_PATH.search(text))
+    scrubbed = {}
+    kept = 0
+    for key, value in projects.items():
+        if allowed_project_key(key, home):
+            kept += 1
+            scrubbed[f'kept-{kept}'] = value
+        else:
+            scrubbed[key] = value
+    check_doc = dict(doc, projects=scrubbed)
+    if OLD_PATH.search(json.dumps(check_doc, ensure_ascii=False, default=str)):
+        return kept, True
+    if toml:
+        for line in text.splitlines():
+            match = TOML_PROJECT.match(line)
+            if match:
+                key = tomllib.loads('k = ' + match.group(2))['k']
+                if allowed_project_key(key, home) and key in projects:
+                    if OLD_PATH.search(match.group(4) or ''):
+                        return kept, True
+                    continue
+            if OLD_PATH.search(line):
+                return kept, True
+    return kept, False
+
+
 def transform(path, home, raw, fields, back, warn):
     text = raw.decode()
     toml = path.suffix == '.toml'
@@ -172,9 +220,33 @@ def transform(path, home, raw, fields, back, warn):
         text = servers(doc, text, toml, fields, back, warn)
     if not toml and doc != json.loads(raw):
         text = json.dumps(doc, ensure_ascii=False, indent=2) + '\n'
-    if not back and OLD_PATH.search(text):
-        raise ValueError('unknown old path')
+    if not back:
+        if any(path == home / rel for rel in PROJECT_FILES):
+            kept, bad = kept_project_keys(doc, text, home, toml)
+            if bad:
+                raise ValueError('unknown old path')
+            if kept:
+                fields['kept_projects'] = kept
+        elif OLD_PATH.search(text):
+            raise ValueError('unknown old path')
     return text
+
+
+def expected_installed_plugin():
+    import om_settings
+    defaults = om_settings.fallback_values()
+    settings_path = ETC / 'settings.toml'
+    settings = om_settings.load(settings_path, check_machine=False) if settings_path.is_file() else defaults
+    source_home = re.escape(defaults['home'])
+    source_owner = re.escape(defaults['owner_name'])
+    ident = re.compile(rf'(?P<home>{source_home}(?=/))|(?P<owner_name>(?<![\w-]){source_owner}(?![\w-]| [Tt]heme\b))')
+    render = lambda text: ident.sub(lambda match: settings[match.lastgroup], text)
+    policy = render((TEMPLATES / 'AGENTS.md').read_text())
+    info, raw = managed.read_regular_stable(ETC / 'owner-rules.md', require_single_link=True)
+    if info and info.st_uid == 0 and not info.st_mode & 0o022 and raw:
+        policy = policy.rstrip() + '\n\n' + raw.decode('utf-8')
+    profiles = render((TEMPLATES / 'PROFILES.md').read_text())
+    return {'plugin.json': install.AGY_PLUGIN_MANIFEST_TEXT, 'rules/AGENTS.md': policy.rstrip() + '\n\n' + profiles}
 
 
 def plugin(home, uid, fields, mode):
@@ -191,13 +263,17 @@ def plugin(home, uid, fields, mode):
         raise ValueError('unexpected plugin rules')
     manifest = install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
     policy = (ETC / 'AGENTS.md').read_text().rstrip() + '\n\n' + (ETC / 'PROFILES.md').read_text()
+    expected_new = None
     for name, prior in (('plugin.json', manifest), ('rules/AGENTS.md', policy)):
         info, raw = read(path / name, uid)
         if mode == 'plan' and raw != prior.encode():
             raise ValueError('unrecognized plugin file')
         if mode == 'back' and raw != prior.encode():
             if hashlib.sha256(raw).hexdigest() != fields.get(name):
-                raise ValueError('changed plugin field')
+                if expected_new is None:
+                    expected_new = expected_installed_plugin()
+                if raw != expected_new[name].encode():
+                    raise ValueError('changed plugin field')
             write(path / name, info, raw, prior)
     if mode == 'plan':
         fields['plugin'] = True
@@ -229,7 +305,8 @@ def main(state, mode):
                 info, raw = read(home / rel, uid)
                 if raw is None and mode == 'plan':
                     continue
-                text = transform(home / rel, home, raw, fields, mode == 'back', issues.append)
+                text = transform(home / rel, home, raw, fields, mode == 'back',
+                                 lambda field, r=rel: issues.append(f'{r} ({field})'))
                 if mode != 'plan':
                     if mode == 'forward' and fields and fields != plan[rel]:
                         raise ValueError('agent field changed')
@@ -238,9 +315,14 @@ def main(state, mode):
                 plan[rel] = fields
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             issues.append(rel)
+    if mode == 'plan':
+        kept = {rel: row['kept_projects'] for rel, row in plan.items() if row.get('kept_projects')}
+        if kept:
+            state['kept_project_keys'] = kept
     if issues:
         detail = 'Agent fields require attention: ' + ', '.join(issues)
         if mode != 'back':
             raise ValueError(detail) from None
         print(detail, file=__import__('sys').stderr)
+    return issues
 

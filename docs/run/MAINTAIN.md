@@ -157,13 +157,30 @@ first. Keep every other update and configuration writer stopped until verificati
    contents before executing anything. Confirm the installed release has a clean
    integrity report and the independent backup has been read back.
 2. From the owner's original SSH session, run the first command below. Review the
-   commit against the approval. The move records its plan, verifies its backup,
-   stages the new access files and pauses for a fresh login. Check the service log
-   and the last completed step before continuing.
+   commit against the approval. The move records its plan, saves the original SSH
+   configuration, stages the new access files and pauses for a fresh login. Check the
+   service log and the last completed step before continuing.
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    second command. It proves the login and sudo before retiring either original
-   policy. The service continues independently. The command returning only proves
-   dispatch. Inspect `/var/lib/os-move/steps.log` and `journalctl -u os-layout-move`.
+   policy. The service stops managed services and the downloads mount, verifies the
+   post-quiesce backup (measuring its duration separately and skipping rebuildable
+   or aside-moved caches), renames the layout, installs the verified release and
+   starts services. The command returning only proves dispatch. Inspect
+   `/var/lib/os-move/steps.log` and `journalctl -u os-layout-move`.
+4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
+   previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
+   its build cache moves in place to `/var/cache/om-hermes-build`, so the installer
+   rebuilds Hermes into `/opt/om-hermes` during step 3 when network is available. If
+   `/opt/om-hermes/current` is absent (for example after a transient network error),
+   the move defers starting `om-hermes.service` and reports
+   `Hermes: not started, rebuild owed` — never treat that as green. In the same
+   window, run `sudo omctl host update apply` (if `/opt/om-hermes/current` is still
+   absent) and `sudo omctl host hermes start apply` (or `restart apply`), then
+   verify `om-hermes.service` is active and answers `omctl host hermes status`.
+   Accept the window only when Hermes is running and verified; if the rebuild or
+   readback fails, return with `--back` (which restores `/opt/.os-before-hermes`,
+   `/etc/hermes/config.yaml` and the matching saved Hermes state even if the new
+   Hermes already ran once).
 
 ```bash
 sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py

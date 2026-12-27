@@ -85,7 +85,8 @@ EXTERNAL = {'ce-edge', 'ce-preview-smoke',
             'ce-browser-profile', 'ce-browser-backup', 'ce-browser-backup-record',
             'ce-dev-analysts', 'ce-dev-managed-question-hook', 'ce-devbox', 'ce_stop'}
 MIGRATION = {'ce-dev', 'ce-editor', 'ce-owner', 'ce-dev-stage-d', 'ce-browser-downloads', 'ce_browser',
-             'ce-browser', 'ce-hermes', 'ce-secrets', 'ce-om-digest', 'ce-browser-api', 'ce-dev-'}
+             'ce-browser', 'ce-hermes', 'ce-hermes-build', 'ce-gd', 'ce-secrets', 'ce-om-digest',
+             'ce-browser-api', 'ce-dev-'}
 PROBES = {'CE-EXAMPLE', 'CE-Browser', 'CE-CSRF', 'CE_STATE_DIR', 'CE-started', 'CE_SETTINGS',
           'ce-edge-1', 'ce-edge-old', 'ce-edge/v2', 'ce-work-board/v9', 'ce-director-tmp'}
 
@@ -106,7 +107,7 @@ class LegacyNames(unittest.TestCase):
             if rel == 'tools/move-layout.py':
                 allowed |= MIGRATION | {'ce-monitor', 'ce-om-projection', 'ce-om-projection-inputs'}
             if rel == 'tools/move_agents.py':
-                allowed |= {'ce-dev', 'ce-browser', 'ce-browser-mcp'}
+                allowed |= {'ce-dev', 'ce-browser', 'ce-browser-mcp', 'ce-agent-question-hook'}
             if rel in ('kit/lib/om_agent_questions.py', 'tests/test_agent_questions.py'):
                 # Previously shipped hook bytes and the removed managed marker.
                 allowed |= {'CE_DEV_OWNER_SESSION', 'CE_AGENT_UNIT', 'CE_CONTEXT', 'ce-agent-question-hook',
@@ -295,10 +296,11 @@ class MoveTests(unittest.TestCase):
     def test_no_login_proof_means_no_old_file_is_removed(self):
         m = self.move
         state = dict(done=[], commit='a' * 40)
-        with patch.object(m, 'backup'), patch.object(m, 'access'), patch.object(m, 'quiesce') as stop:
+        with patch.object(m, 'backup') as bak, patch.object(m, 'access'), patch.object(m, 'quiesce') as stop:
             m.forward(state, {})
+            bak.assert_not_called()
             stop.assert_not_called()
-            self.assertEqual(state['done'], ['backup', 'access'])
+            self.assertEqual(state['done'], ['access'])
 
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
@@ -322,19 +324,64 @@ class MoveTests(unittest.TestCase):
         m = self.move
         roles = self.root / 'roles'
         roles.mkdir()
+        proc = self.root / 'proc'
+        proc.mkdir()
+        (proc / '10').mkdir()
+        (proc / '10/environ').write_bytes(b'')
+        (proc / '11').mkdir()
+        (proc / '11/environ').write_bytes(b'PATH=/usr/bin\0ORCA_TERMINAL_HANDLE=term_other\0')
+        (proc / '13').mkdir()  # vanished process (no environ file)
         record = roles / 'lead-sample.json'
         row = dict(role='lead', project='sample', state='retired', terminal=None, pending=None,
                    worktree=str(self.root / 'worktrees/sample/lead'), branch='orca/ce-lead')
         record.write_text(json.dumps(row))
         original = record.read_bytes()
-        state = dict(home=str(self.root), edits=[])
+        state = dict(home=str(self.root), owner='owner', edits=[])
         with patch.object(m, 'ROLES', roles), patch.object(m.om_kit, '_owned', return_value=True), \
-                patch.object(m, 'OLD', self.root), patch.object(m, 'git') as git_step:
+                patch.object(m, 'OLD', self.root), patch.object(m, 'PROC', proc), patch.object(m, 'git') as git_step:
             m.role_plan(state)
             self.assertEqual(state['records_without_folder'], ['sample'])
             self.assertEqual(state['branches'], [])
             self.assertEqual(record.read_bytes(), original)
-            for change in (dict(state='running'), dict(terminal='term_active'), dict(state='unknown')):
+            # Retired lead retaining a dead terminal passes when Orca is inactive and /proc has no match.
+            record.write_text(json.dumps(dict(row, terminal='term_old')))
+            with patch.object(m, 'run', return_value='inactive'):
+                m.role_plan(state)
+                self.assertEqual(state['records_without_folder'], ['sample'])
+            # Passes when Orca is active with a complete list that omits term_old.
+            orca_ok = json.dumps({'ok': True, 'result': {
+                'terminals': [{'handle': 'term_other'}], 'truncated': False, 'nextCursor': None, 'totalCount': 1,
+            }})
+            with patch.object(m, 'run', side_effect=['active', orca_ok]):
+                m.role_plan(state)
+                self.assertEqual(state['records_without_folder'], ['sample'])
+            # Refuses if term_old is listed in Orca, if Orca list is truncated/unreadable, or if /proc holds it.
+            orca_live = json.dumps({'ok': True, 'result': {
+                'terminals': [{'handle': 'term_old'}], 'truncated': False, 'nextCursor': None, 'totalCount': 1,
+            }})
+            with patch.object(m, 'run', side_effect=['active', orca_live]), \
+                    self.assertRaisesRegex(ValueError, 'live Orca terminal'):
+                m.role_plan(state)
+            orca_trunc = json.dumps({'ok': True, 'result': {
+                'terminals': [], 'truncated': True, 'nextCursor': 'next', 'totalCount': 1,
+            }})
+            with patch.object(m, 'run', side_effect=['active', orca_trunc]), \
+                    self.assertRaisesRegex(ValueError, 'Orca'):
+                m.role_plan(state)
+            with patch.object(m, 'run', side_effect=['active', subprocess.CalledProcessError(1, 'orca')]), \
+                    self.assertRaisesRegex(ValueError, 'Orca'):
+                m.role_plan(state)
+            (proc / '12').mkdir()
+            (proc / '12/environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_old\0')
+            with self.assertRaisesRegex(ValueError, 'live process'):
+                m.role_plan(state)
+            (proc / '12/environ').unlink()
+            (proc / '12').rmdir()
+            # Permission error while scanning /proc refuses; vanished process does not.
+            with patch.object(pathlib.Path, 'read_bytes', side_effect=PermissionError('denied')), \
+                    self.assertRaisesRegex(ValueError, 'process environment'):
+                m.proc_terminals()
+            for change in (dict(state='running'), dict(state='unknown')):
                 record.write_text(json.dumps(dict(row, **change)))
                 with self.assertRaisesRegex(ValueError, 'missing lead folder'):
                     m.role_plan(state)
@@ -457,6 +504,424 @@ class MoveTests(unittest.TestCase):
             (old_dir / 'rules/AGENTS.md').write_text('custom owner edit\n')
             with self.assertRaisesRegex(ValueError, 'Agent fields'):
                 a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
+
+    def test_literal_pre_move_claude_mail_hook_migrates_and_reverts(self):
+        import json
+        import os
+        a = self.move.move_agents
+        literal_mail_cmd = (
+            ': ce-dev-managed-question-hook; : mail-check; '
+            'if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+            'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
+            '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+            '/usr/local/lib/ce-dev/bin/ce-agent-question-hook --mail-check; fi'
+        )
+        mail_hook = {'matcher': '^Bash$', 'hooks': [{'type': 'command', 'command': literal_mail_cmd, 'timeout': 5}]}
+        path = self.root / a.CLAUDE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'hooks': {'PreToolUse': [mail_hook]}}))
+        path.chmod(0o600)
+        state = dict(home=str(self.root), uid=os.getuid())
+        a.main(state, 'plan')
+        a.main(state, 'forward')
+        migrated = json.loads(path.read_bytes())['hooks']['PreToolUse']
+        self.assertIn(a.hooks.mail_settings(), migrated)
+        self.assertNotIn(literal_mail_cmd, path.read_text())
+        a.main(state, 'back')
+        self.assertEqual(json.loads(path.read_bytes())['hooks']['PreToolUse'], [mail_hook])
+
+    def test_project_cache_keys_kept_byte_for_byte_and_other_old_paths_refused(self):
+        import json
+        import os
+        a = self.move.move_agents
+        p1 = str(self.root / '.cache/ce-dev/tasks/demo/one')
+        p2 = str(self.root / '.cache/ce-devbox/tasks/demo/two')
+        claude_json = self.root / '.local/state/claude/.claude.json'
+        codex_toml = self.root / '.local/state/codex/config.toml'
+        for p in (claude_json, codex_toml):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        claude_raw = json.dumps({
+            'projects': {p1: {'allowedTools': []}, p2: {'hasTrustDialogAccepted': True}},
+            'unrelated': 'keep',
+        }, indent=2) + '\n'
+        codex_raw = (
+            f'[projects."{p1}"]\ntrust_level = "trusted"\n\n'
+            f'[projects."{p2}"]\ntrust_level = "trusted"\n'
+        )
+        claude_json.write_text(claude_raw)
+        codex_toml.write_text(codex_raw)
+        for p in (claude_json, codex_toml):
+            p.chmod(0o600)
+        state = dict(home=str(self.root), uid=os.getuid())
+        a.main(state, 'plan')
+        self.assertEqual(state['kept_project_keys'], {
+            '.local/state/claude/.claude.json': 2,
+            '.local/state/codex/config.toml': 2,
+        })
+        self.assertNotIn(p1, json.dumps(state))
+        self.assertNotIn(p2, json.dumps(state))
+        a.main(state, 'forward')
+        self.assertEqual(claude_json.read_text(), claude_raw)
+        self.assertEqual(codex_toml.read_text(), codex_raw)
+        a.main(state, 'back')
+        self.assertEqual(claude_json.read_text(), claude_raw)
+        self.assertEqual(codex_toml.read_text(), codex_raw)
+        # Refusals beside .claude.json: old path inside value, /var/cache key, non-projects key.
+        for bad_doc in (
+            {'projects': {p1: {'cwd': p1}}},
+            {'projects': {p1: {'hook': '/etc/ce-dev/x'}}},
+            {'projects': {'/var/cache/ce-dev/tasks/demo': {'allowedTools': []}}},
+            {'other': {p1: {}}},
+        ):
+            claude_json.write_text(json.dumps(bad_doc))
+            with self.assertRaisesRegex(ValueError, r'\.claude\.json'):
+                a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
+        claude_json.write_text(claude_raw)
+        # Refusals beside Codex config.toml: old path in body, /var/cache table, old path in comment.
+        for bad_toml in (
+            f'[projects."{p1}"]\ntrust_level = "trusted"\ncwd = "{p1}"\n',
+            '[projects."/var/cache/ce-dev/tasks/demo"]\ntrust_level = "trusted"\n',
+            f'[projects."{p1}"] # /etc/ce-dev/old\ntrust_level = "trusted"\n',
+        ):
+            codex_toml.write_text(bad_toml)
+            with self.assertRaisesRegex(ValueError, r'config\.toml'):
+                a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
+
+    def test_failed_units_and_preflight_collect_all_stops_with_recovery_action(self):
+        import json
+        m = self.move
+        ledger = self.root / 'install-files.json'
+        drifted = self.root / 'etc-file'
+        drifted.write_text('edited')
+        ledger.write_text(json.dumps({str(drifted): '0' * 64}))
+        state = dict(home=str(self.root), units=[['ce-monitor.service', 'om-monitor.service'],
+                                                 ['ce-project-audit.service', 'om-project-audit.service']],
+                     access=[], active=[], enabled=[])
+        errors = []
+        with patch.object(m, 'OLD', self.root / 'old'), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'run', side_effect=['failed', 'failed']), \
+                patch.object(m, 'Path', side_effect=lambda p: ledger if str(p) == '/var/lib/ce-dev/install-files.json' else pathlib.Path(p)):
+            m.plan_files(state, lambda ok, msg: None if ok else errors.append(msg))
+        joined = '\n'.join(errors)
+        self.assertIn('Managed file drift', joined)
+        self.assertIn('ce-monitor.service', joined)
+        self.assertIn('journalctl -u ce-monitor.service', joined)
+        self.assertIn('systemctl reset-failed ce-monitor.service', joined)
+        self.assertIn('ce-project-audit.service', joined)
+        self.assertIn('systemctl reset-failed ce-project-audit.service', joined)
+
+    def test_browser_policies_and_renamed_originals_cleaned_forward_and_back(self):
+        import json
+        m = self.move
+        self.assertEqual(m.managed_name('/etc/ce-dev/browser-policies/ce-cert-window.json'),
+                         '/etc/om/browser-policies/om-cert-window.json')
+        self.assertEqual(m.managed_name('/etc/systemd/system/ce.slice'), '/etc/systemd/system/om.slice')
+        self.assertEqual(m.managed_name('/etc/systemd/system/home-demo-Downloads-ce\\x2dbrowser.mount'),
+                         '/etc/systemd/system/home-demo-Downloads-om\\x2dbrowser.mount')
+        etc_old = self.root / 'etc/ce-dev'
+        etc_new = self.root / 'etc/om'
+        (etc_new / 'browser-policies').mkdir(parents=True)
+        for name in ('ce-browser.json', 'ce-cert-window.json'):
+            (etc_new / 'browser-policies' / name).write_text('{}')
+        (etc_new / 'AGENTS.md').write_text('keep')
+        native = self.root / 'etc/chromium/native-messaging-hosts/com.example.ce_browser.json'
+        bash_c = self.root / 'etc/bash_completion.d/ce-dev'
+        zsh_c = self.root / 'usr/local/share/zsh/site-functions/_ce-dev'
+        for p in (native, bash_c, zsh_c):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('old')
+        orig_sshd = self.root / 'original-sshd'
+        orig_sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        sshd = self.root / 'sshd_config'
+        sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        data = self.root / 'var/lib/om'
+        data.mkdir(parents=True)
+        state = dict(
+            home=str(self.root), ledger={}, access=[], units=[],
+            moves=[[str(etc_old), str(etc_new), etc_new.stat().st_dev, etc_new.stat().st_ino]],
+            originals=[
+                str(etc_old / 'browser-policies/ce-browser.json'),
+                str(etc_old / 'browser-policies/ce-cert-window.json'),
+                str(etc_old / 'AGENTS.md'),
+                str(native), str(bash_c), str(zsh_c),
+            ],
+            targets=[
+                str(etc_new / 'browser-policies/om-browser.json'),
+                str(etc_new / 'browser-policies/om-cert-window.json'),
+                str(etc_new / 'AGENTS.md'),
+            ],
+            done=[], attempted=['files', 'move:' + str(etc_old)], branches=[], accounts=[], edits=[],
+            active=[], enabled=[], records={}, commit='a' * 40,
+        )
+        with patch.object(m, 'DATA', data), patch.object(m, 'SSH', sshd), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'):
+            m.prepare_files(state)
+        self.assertFalse((etc_new / 'browser-policies/ce-browser.json').exists())
+        self.assertFalse((etc_new / 'browser-policies/ce-cert-window.json').exists())
+        self.assertFalse(native.exists())
+        self.assertFalse(bash_c.exists())
+        self.assertFalse(zsh_c.exists())
+        self.assertTrue((etc_new / 'AGENTS.md').exists())
+        # Simulate install writing om-browser.json and om-cert-window.json; --back must unlink them before moving /etc/om back.
+        (etc_new / 'browser-policies/om-browser.json').write_text('{}')
+        (etc_new / 'browser-policies/om-cert-window.json').write_text('{}')
+        with patch.object(m.om_kit, '_owned', return_value=True), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'):
+            m.back(state)
+        self.assertTrue(etc_old.is_dir())
+        self.assertEqual(sorted(p.name for p in (etc_old / 'browser-policies').iterdir()), [])
+
+    def test_config_json_writable_profiles_migrates_known_and_refuses_unknown(self):
+        import json
+        m = self.move
+        etc_old = self.root / 'etc/ce-dev'
+        etc_new = self.root / 'etc/om'
+        etc_old.mkdir(parents=True)
+        cfg = etc_old / 'config.json'
+        cfg.write_text(json.dumps({
+            'version': 2,
+            'writable_profiles': ['.local/state/pod', '.local/state/ce-gd', '.local/state/ce-dev/reports', 'custom'],
+        }))
+        roles = self.root / 'roles'
+        roles.mkdir()
+        state = dict(home=str(self.root), edits=[])
+        with patch.object(m, 'OLD', etc_old), patch.object(m, 'ROLES', roles), \
+                patch.object(m.om_kit, '_owned', return_value=True):
+            m.role_plan(state)
+        self.assertIn(str(cfg), state['edits'])
+        etc_old.rename(etc_new)
+        with patch.object(m, 'managed_name', side_effect=lambda s: s.replace('/etc/ce-dev', '/etc/om')), \
+                patch.object(m.os, 'chown'):
+            m.edit(state, str(cfg))
+        updated = json.loads((etc_new / 'config.json').read_bytes())
+        self.assertEqual(updated['writable_profiles'],
+                         ['.local/state/pod', '.local/state/om-gd', '.local/state/om/reports', 'custom'])
+        # Unknown legacy entry must stop preflight with a named error.
+        etc_new.rename(etc_old)
+        cfg.write_text(json.dumps({'writable_profiles': ['.local/state/ce-custom/data']}))
+        with patch.object(m, 'OLD', etc_old), patch.object(m, 'ROLES', roles), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                self.assertRaisesRegex(ValueError, r'ce-custom/data'):
+            m.role_plan(dict(home=str(self.root), edits=[]))
+
+    def test_backup_runs_after_quiesce_and_records_timing_and_named_exclusions(self):
+        import os
+        m = self.move
+        order = []
+        pid = os.getpid()
+        started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        state = dict(commit='a' * 40, original_login=[pid, started], approved=m.today(),
+                     done=['access', 'login'], moves=[], accounts=[], branches=[], edits=[],
+                     records={}, active=[], enabled=[], targets=[], units=[], access=[], home=str(self.root))
+        with patch.object(m, 'quiesce', side_effect=lambda _: order.append('stop')), \
+                patch.object(m, 'backup', side_effect=lambda _: order.append('backup')), \
+                patch.object(m, 'om_settings'), patch.object(m, 'prepare_files'), patch.object(m, 'install'), \
+                patch.object(m, 'compatibility'), patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'control'), patch.object(m, 'exists', return_value=False):
+            m.forward(state, {})
+        self.assertEqual(order, ['stop', 'backup'])
+        # Verify backup() excludes caches/aside-moved trees, names them, and records backup_seconds.
+        cache_dir = self.root / '.cache/ce-dev'
+        cache_dir.mkdir(parents=True)
+        keep_dir = self.root / 'keep'
+        keep_dir.mkdir()
+        (keep_dir / 'file.txt').write_text('ok')
+        tar_calls = []
+        def fake_run(*args, **kw):
+            tar_calls.append(args)
+            if '-cpf' in args:
+                (self.root / 'before.tar').write_bytes(b'archive')
+        bak_state = dict(home=str(self.root), originals=[], edits=[],
+                         moves=[[str(cache_dir), str(self.root / '.cache/om')], [str(keep_dir), str(self.root / 'keep2')]])
+        with patch.object(m, 'run', side_effect=fake_run):
+            m.backup(bak_state)
+        self.assertIn(str(cache_dir), bak_state['backup_excluded'])
+        self.assertIsInstance(bak_state['backup_seconds'], float)
+        cpf_args = tar_calls[0]
+        self.assertIn(str(keep_dir).lstrip('/'), cpf_args)
+        self.assertNotIn(str(cache_dir).lstrip('/'), cpf_args)
+
+    def test_hermes_deferred_start_and_rollback_after_new_hermes_mutated_state(self):
+        import io
+        import os
+        import tarfile
+        m = self.move
+        pid = os.getpid()
+        started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        state = dict(commit='a' * 40, original_login=[pid, started], approved=m.today(),
+                     done=['access', 'login'], moves=[], accounts=[], branches=[], edits=[],
+                     records={}, active=['ce-hermes.service', 'ce-browser.service'], enabled=[],
+                     targets=[], units=[['ce-hermes.service', 'om-hermes.service'],
+                                        ['ce-browser.service', 'om-browser.service']],
+                     access=[], home=str(self.root))
+        started_units = []
+        with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'om_settings'), \
+                patch.object(m, 'prepare_files'), patch.object(m, 'install'), patch.object(m, 'compatibility'), \
+                patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'control', side_effect=lambda act, u: started_units.extend(u) if act == 'start' else None), \
+                patch.object(m, 'exists', return_value=False), \
+                patch('sys.stdout', new_callable=io.StringIO) as out, \
+                patch('sys.stderr', new_callable=io.StringIO) as err:
+            m.forward(state, {})
+        self.assertTrue(state.get('hermes_deferred'))
+        self.assertEqual(started_units, ['om-browser.service'])
+        self.assertIn('Hermes: not started, rebuild owed', out.getvalue())
+        self.assertIn('Hermes: not started, rebuild owed', err.getvalue())
+        # Rollback after new Hermes ran once and mutated /home/ce-hermes, /var/lib/ce-dev/hermes, and /etc/hermes/config.yaml.
+        fs = self.root / 'fs'
+        h_home = fs / 'home/ce-hermes'
+        h_state = fs / 'var/lib/ce-dev/hermes'
+        h_cfg = fs / 'etc/hermes/config.yaml'
+        (h_home / '.hermes').mkdir(parents=True)
+        h_state.mkdir(parents=True)
+        h_cfg.parent.mkdir(parents=True)
+        (h_home / '.hermes/jobs.json').write_text('{"old": true}\n')
+        (h_state / 'admin-mode.json').write_text('{"mode": "old"}\n')
+        h_cfg.write_text('old: true\n')
+        archive = self.root / 'before.tar'
+        with tarfile.open(archive, 'w') as tar:
+            tar.add(h_home, arcname='home/ce-hermes')
+            tar.add(h_state, arcname='var/lib/ce-dev/hermes')
+            tar.add(h_cfg, arcname='etc/hermes/config.yaml')
+        # Mutate as if new Hermes ran once on the moved directories.
+        (h_home / '.hermes/jobs.json').write_text('{"mutated": true}\n')
+        (h_home / '.hermes/om-only.txt').write_text('extra')
+        (h_state / 'new-run.json').write_text('extra')
+        h_cfg.write_text('new: true\n')
+        rstate = dict(
+            home=str(self.root),
+            backup=__import__('hashlib').sha256(archive.read_bytes()).hexdigest(),
+            originals=[], edits=[], records={},
+            reversing=['install', 'hermes-config'],
+            hermes_backup=['/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes/config.yaml'],
+        )
+        def fake_tar(*args, **kw):
+            names = list(args[args.index('--') + 1:])
+            with tarfile.open(archive, 'r') as tar:
+                members = [mem for mem in tar.getmembers()
+                           if any(mem.name == n or mem.name.startswith(n + '/') for n in names)]
+                tar.extractall(fs, members=members, filter='data')
+        real_path = pathlib.Path
+        def remap(p):
+            s = str(p)
+            for prefix in ('/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes'):
+                if s == prefix or s.startswith(prefix + '/'):
+                    return fs / s.lstrip('/')
+            return real_path(p)
+        with patch.object(m, 'Path', side_effect=remap), patch.object(m, 'run', side_effect=fake_tar), \
+                patch.object(m, 'records', return_value={}):
+            m.restore(rstate)
+        self.assertEqual((h_home / '.hermes/jobs.json').read_text(), '{"old": true}\n')
+        self.assertFalse((h_home / '.hermes/om-only.txt').exists())
+        self.assertFalse((h_state / 'new-run.json').exists())
+        self.assertEqual((h_state / 'admin-mode.json').read_text(), '{"mode": "old"}\n')
+        self.assertEqual(h_cfg.read_text(), 'old: true\n')
+
+    def test_forced_failure_between_install_and_start_stops_units_and_reverts_plugin(self):
+        import os
+        m = self.move
+        a = m.move_agents
+        # Part 1 (a2.6): install ran, failed before enable/start; back() must stop, disable and unlink om-* units.
+        units_dir = self.root / 'systemd'
+        units_dir.mkdir()
+        for unit in ('om-phone.socket', 'om-disk-hygiene.timer', 'om-orca-restart-report.service'):
+            (units_dir / unit).write_text('[Unit]\n')
+        state = dict(
+            commit='a' * 40, home=str(self.root), done=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['ce-disk-hygiene.timer', 'om-disk-hygiene.timer']],
+            targets=[str(units_dir / 'om-disk-hygiene.timer')],
+            active=[], enabled=[], records={},
+        )
+        ctl = []
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=lambda act, u: ctl.append((act, list(u)))), \
+                patch.object(m, 'restore'), patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state)
+        stopped = [u for act, us in ctl if act == 'stop' for u in us]
+        disabled = [u for act, us in ctl if act == 'disable' for u in us]
+        for unit in ('om-phone.socket', 'om-disk-hygiene.timer', 'om-orca-restart-report.service'):
+            self.assertIn(unit, stopped)
+            self.assertIn(unit, disabled)
+            self.assertFalse((units_dir / unit).exists())
+        # Part 2 (a2.7): install overwrote AGY plugin before agent-readback ran; back() must still revert cleanly.
+        etc = self.root / 'etc'
+        etc.mkdir()
+        (etc / 'AGENTS.md').write_text('old orders\n')
+        (etc / 'PROFILES.md').write_text('old profiles\n')
+        old_dir = self.root / a.PLUGIN
+        new_dir = self.root / a.install.AGY_PLUGIN_DIR
+        (old_dir / 'rules').mkdir(parents=True)
+        old_manifest = a.install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
+        old_rules = 'old orders\n\nold profiles\n'
+        (old_dir / 'plugin.json').write_text(old_manifest)
+        (old_dir / 'rules/AGENTS.md').write_text(old_rules)
+        for p in (old_dir / 'plugin.json', old_dir / 'rules/AGENTS.md'):
+            p.chmod(0o600)
+        pstate = dict(home=str(self.root), uid=os.getuid())
+        with patch.object(a, 'ETC', etc):
+            a.main(pstate, 'plan')
+            a.main(pstate, 'forward')
+            expected = a.expected_installed_plugin()
+            (new_dir / 'plugin.json').write_text(expected['plugin.json'])
+            (new_dir / 'rules/AGENTS.md').write_text(expected['rules/AGENTS.md'])
+            # Deliberately skip a.main(pstate, 'installed') to simulate failure before agent-readback.
+            a.main(pstate, 'back')
+            self.assertFalse(new_dir.exists())
+            self.assertEqual((old_dir / 'plugin.json').read_text(), old_manifest)
+            self.assertEqual((old_dir / 'rules/AGENTS.md').read_text(), old_rules)
+            # Hand-edited rules without agent-readback must still be preserved (not overwritten).
+            a.main(pstate, 'plan')
+            a.main(pstate, 'forward')
+            (new_dir / 'rules/AGENTS.md').write_text('hand edited by owner\n')
+            with patch('sys.stderr', new_callable=__import__('io').StringIO) as err:
+                a.main(pstate, 'back')
+            self.assertIn(a.PLUGIN, err.getvalue())
+            self.assertEqual((new_dir / 'rules/AGENTS.md').read_text(), 'hand edited by owner\n')
+
+    def test_agent_write_tolerates_atime_update_and_back_fails_when_agent_unrestored(self):
+        import io
+        import json
+        import os
+        m = self.move
+        a = m.move_agents
+        path = self.root / a.CLAUDE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"env":{"CLAUDE_CODE_TMPDIR":"' + str(self.root / '.cache/om/claude') + '"}}')
+        path.chmod(0o600)
+        info, raw = a.read(path, os.getuid())
+        # Updating access time alone (as relatime does on first read) must NOT block write/restore.
+        os.utime(path, ns=(info.st_atime_ns + 10_000_000_000, info.st_mtime_ns))
+        restored = '{"env":{"CLAUDE_CODE_TMPDIR":"' + str(self.root / '.cache/ce-dev/claude') + '"}}\n'
+        a.write(path, info, raw, restored)
+        self.assertEqual(path.read_text(), restored)
+        # Changing file content MUST still be refused.
+        info2, raw2 = a.read(path, os.getuid())
+        path.write_text('{"env":{"CLAUDE_CODE_TMPDIR":"/owner-edit"}}\n')
+        with self.assertRaisesRegex(ValueError, 'settings changed'):
+            a.write(path, info2, raw2, '{"env":{}}\n')
+        self.assertEqual(path.read_text(), '{"env":{"CLAUDE_CODE_TMPDIR":"/owner-edit"}}\n')
+        # In back(), if an agent file cannot be restored, everything else comes back first, then back() errors.
+        state = dict(
+            commit='a' * 40, home=str(self.root), uid=os.getuid(),
+            done=['access', 'login', 'stop', 'backup', 'agents'],
+            attempted=['access', 'login', 'stop', 'backup', 'agents'],
+            moves=[], accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=['ce-browser.service'], enabled=['ce-browser.service'], records={},
+            agent_fields={a.CLAUDE: {'temp': True}},
+        )
+        ctl = []
+        with patch.object(m, 'control', side_effect=lambda act, u: ctl.append((act, list(u)))), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, r'\.local/state/claude/settings\.json \(CLAUDE_CODE_TMPDIR\)'):
+                m.back(state)
+        self.assertIn(('enable', ['ce-browser.service']), ctl)
+        self.assertIn(('start', ['ce-browser.service']), ctl)
+        self.assertEqual(json.loads(m.JOURNAL.read_bytes())['last'], ['back', 'incomplete'])
 
 
 if __name__ == '__main__':
