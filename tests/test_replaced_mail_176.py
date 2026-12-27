@@ -142,7 +142,7 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
 
         # Confirm delivery through watch_mail -> marks batch and msg IDs in watch['seen'].
         save = self._make_save(watch, [])
-        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified'}):
+        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified', 'message': 'msg-delivered-1'}):
             sent = self.monitor.watch_mail(native, key, mail, save, False, lambda _r: False)
         self.assertTrue(sent)
         self.assertNotIn(key, watch['rows'])
@@ -187,7 +187,7 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         self.assertIn('could not be read', mail['body'])
 
         save = self._make_save(watch, [])
-        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified'}):
+        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified', 'message': 'msg-delivered-1'}):
             sent = self.monitor.watch_mail(native, key, mail, save, False, lambda _r: False)
         self.assertTrue(sent)
         self.assertNotIn(key, watch['rows'])
@@ -439,6 +439,40 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
             second = self._run_round(native, role_rows, watch)
             self.assertEqual(len(second), 1)
             self.assertIn('term_bud-0000', second[0][1]['body'])
+
+    def test_a2_2_many_former_runs_rotate_without_starving_later_runs_or_tabs(self):
+        # 16 former Runs (>= READY_WAKE_LIST=15) plus 2 former terminal handles.
+        # Pass 1 checks 14 runs + 1 tab; pass 2 rotates to reach the remaining 2 runs (including run_many-0000)
+        # and the second tab (term_many-0000).
+        history = [{'prior': {'run': f'run_many-{i:04d}'}} for i in range(16)]
+        history.append({'prior': {'terminal': 'term_many-0000'}})
+        history.append({'prior': {'terminal': 'term_many-0001'}})
+        role_rows = [
+            {
+                'role': 'lead',
+                'project': 'os',
+                'state': 'running',
+                'run': 'run_lead-manycur',
+                'terminal': 'term_lead-manycur',
+                'runtime_history': history,
+            },
+        ]
+        native = FakeNative({
+            'run:run_many-0000': {'ok': True, 'result': {'messages': [_msg('msg-many-run', created_at=NOW - 600)]}},
+            'term_many-0000': {'ok': True, 'result': {'messages': [_msg('msg-many-tab', created_at=NOW - 300)]}},
+        })
+        watch = {'rows': {}, 'seen': {}}
+
+        first = self._run_round(native, role_rows, watch)
+        self.assertEqual(first, [])
+        self.assertEqual(len(native.calls), mon.READY_WAKE_LIST)
+        self.assertEqual(native.calls[-1][3], 'term_many-0001')
+
+        second = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(second), 2)
+        bodies = ' '.join(mail['body'] for _, mail in second)
+        self.assertIn('run:run_many-0000', bodies)
+        self.assertIn('term_many-0000', bodies)
 
 
 if __name__ == '__main__':

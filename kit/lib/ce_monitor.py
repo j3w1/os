@@ -7014,13 +7014,27 @@ class Monitor:
                     if isinstance(item, str):
                         in_flight_marks.add(item)
 
-        # Check all former Run mailboxes first in every pass; rotate only through former terminal handles.
+        # Check all former Run mailboxes first in every pass when under the cap; if former Runs reach
+        # READY_WAKE_LIST, rotate through them via replaced_mail_run_cursor and reserve 1 slot for tabs.
+        run_cursor = watch.get('replaced_mail_run_cursor')
+        run_keys = [mb for mb, _ in ordered_runs]
+        if len(ordered_runs) >= READY_WAKE_LIST:
+            run_start = (run_keys.index(run_cursor) + 1) % len(ordered_runs) if run_cursor in run_keys else 0
+            rotated_runs = ordered_runs[run_start:] + ordered_runs[:run_start]
+            term_slots = 1 if ordered_terms else 0
+            run_slots = READY_WAKE_LIST - term_slots
+        else:
+            rotated_runs = ordered_runs
+            run_slots = len(ordered_runs)
+            term_slots = max(0, READY_WAKE_LIST - run_slots)
+
         cursor = watch.get('replaced_mail_cursor')
         term_keys = [mb for mb, _ in ordered_terms]
         term_start = (term_keys.index(cursor) + 1) % len(ordered_terms) if cursor in term_keys else 0
         rotated_terms = ordered_terms[term_start:] + ordered_terms[:term_start]
-        to_check = (ordered_runs + rotated_terms)[:READY_WAKE_LIST]
+        to_check = rotated_runs[:run_slots] + rotated_terms[:term_slots]
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
+        last_checked_run = None
         last_checked_term = None
 
         for mailbox, recipient in to_check:
@@ -7032,7 +7046,9 @@ class Monitor:
                 'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
                 timeout=call_timeout, bounded_read=True,
             )
-            if mailbox in term_candidates:
+            if mailbox in run_candidates:
+                last_checked_run = mailbox
+            elif mailbox in term_candidates:
                 last_checked_term = mailbox
             parsed = _parse_replaced_inbox(reply)
             if parsed is None:
@@ -7080,9 +7096,14 @@ class Monitor:
             save('rows', batch_key, mail_row)
             in_flight_marks.update(msg_marks)
 
-        if last_checked_term is not None and last_checked_term != watch.get('replaced_mail_cursor'):
-            watch_change(self.store, lambda w: w.__setitem__('replaced_mail_cursor', last_checked_term), now)
-            watch['replaced_mail_cursor'] = last_checked_term
+        cursor_updates = {}
+        if len(ordered_runs) >= READY_WAKE_LIST and last_checked_run is not None and last_checked_run != run_cursor:
+            cursor_updates['replaced_mail_run_cursor'] = last_checked_run
+        if last_checked_term is not None and last_checked_term != cursor:
+            cursor_updates['replaced_mail_cursor'] = last_checked_term
+        if cursor_updates:
+            watch_change(self.store, lambda w: w.update(cursor_updates), now)
+            watch.update(cursor_updates)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
