@@ -2079,8 +2079,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(native.call_count, 2)
             code, prepared = start_ready.prepare_watch_start(self.lead_run, env=env)
             self.assertEqual((code, prepared['state'], prepared['terminal']), (0, 'prepared', binding))
-            ready_screen = {'terminal': {'handle': binding['handle'], 'source': 'screen', 'status': 'running', 'tail': ['> ']}}
-            native.side_effect = [{'terminal': shown}, {'worktrees': []}, ready_screen, subprocess.TimeoutExpired('orca', 5)]
+            native.side_effect = [{'terminal': shown}, {'worktrees': []}, subprocess.TimeoutExpired('orca', 5)]
             native.reset_mock()
             self.assertFalse(submit(digest)['ok'])
             self.assertEqual(native.call_args.args[1:3], ('terminal', 'send'))
@@ -2092,7 +2091,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             native.assert_not_called()
 
             path.write_text(json.dumps(saved), encoding='utf-8')
-            native.side_effect = [{'terminal': shown}, {'worktrees': []}, ready_screen,
+            native.side_effect = [{'terminal': shown}, {'worktrees': []},
                                   {'send': {'accepted': True, 'handle': binding['handle'],
                                             'prompt': {'stages': ['input_accepted', 'turn_started'],
                                                        'observation': 'turn_started'}}}]

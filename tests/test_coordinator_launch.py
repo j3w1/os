@@ -16046,7 +16046,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 patch.object(launch, '_launch_coordinator_pane', return_value={
                     'terminal': {'handle': 'term_new1231'}, 'route': sol,
                 }) as spawn, \
-                patch.object(launch, '_verify_coordinator_replacement', return_value=({}, None)), \
+                patch.object(launch, '_verify_coordinator_replacement', return_value=(
+                        {'provider_session': '877a3f7c-5678-4bee-9876-000000000123'}, None)), \
                 patch('ce_core.HOME', pathlib.Path('/home/j3w1')), patch.object(launch, '_coordinator_receipts', return_value=[]), \
                 patch.object(launch, '_startup_shell_process') as shell_process:
             for case, child_free, fresh_frame, fresh_term, split in (
@@ -16124,7 +16125,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     patch.object(launch, '_launch_coordinator_pane', side_effect=lambda _, route, **kwargs: {
                         'terminal': replacement, 'route': route,
                     }) as spawn, \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({}, None)):
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=(
+                        {'provider_session': '877a3f7c-5678-4bee-9876-000000000123'}, None)):
                 native.return_value = {'terminals': [], 'totalCount': 0, 'truncated': False,
                                        'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
                 result = launch.resume_coordinator(

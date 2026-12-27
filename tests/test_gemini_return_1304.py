@@ -69,7 +69,9 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
                 return 128, b'', b"fatal: path 'CHANGELOG.md' does not exist"
             return plain(argv, **options)
 
-        with (patch.object(self.desk, 'call', call), patch.object(self.desk, 'start', self.start_antigravity),
+        # Exercise the recovery safeguards with a simulated compatible Antigravity launcher.
+        with (patch.object(cl, 'coordinator_launch_block', return_value=None),
+              patch.object(self.desk, 'call', call), patch.object(self.desk, 'start', self.start_antigravity),
               patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True), patch.object(broker, 'HOME', self.home),
               patch.object(cl, '_read_coordinator_quota', return_value={'ok': quota}),
               patch.object(cl, '_read_coordinator_claude_usage', return_value=None),
@@ -81,6 +83,10 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertEqual((item['status'], item['code'], item['associated']), ('fresh', 'fenced_fresh_session', True), item)
         self.assertEqual((self.desk.closed(), len(self.created())), ([desks.PANE], 1))
         self.assertEqual(self.desk.runs[desks.RUN]['coordinator_handle'], item['handle'])
+
+    def test_current_namespace_holds_a_sleeping_coordinator_before_closing_its_tab(self):
+        self.asleep()
+        self.assertUntouched(self.recover()[1], 'coordinator_no_eligible_route')
 
     def test_a_sleeping_gemini_coordinator_comes_back_once_in_one_new_tab(self):
         self.asleep()
