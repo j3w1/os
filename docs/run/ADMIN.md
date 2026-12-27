@@ -969,17 +969,23 @@ unknown. The fixed provider read and Orca MainPID read each take at most five se
 the remaining budget. The final join rechecks actual projection freshness and process identity.
 An uncertain read cleanup remains `read_cleanup_unknown` and starts no further native read.
 This bounds the leaf read; the surrounding terminal/Run/epoch brackets retain their own limits.
-When Claude forks a running Director or lead into a background session, the next role status
-check can update its session and PID together. OS refreshes the inventory and verifies the
-fork's status line for the unique inventory PID, its exact worktree and the live process chain
-through Claude's background PTY host to the previously recorded provider. Every process in that
-chain must belong to the owner and carry the bound terminal and pane. Each role process publishes
-its own status line so the prior process can keep refreshing without overwriting the fork's proof.
-If a callback cannot be attributed to its Claude process, the reader needs a fresh projection.
-A missing link or a competing session leaves the previous binding in place. This includes a fork
-served by a spare or shared daemon whose launch cannot be traced to the recorded provider.
-Any role status check can record this verified move.
-The Director can continue in the same tab without running a command.
+
+In Claude Code, pressing Left Arrow on an empty input line or using `/bg` moves the
+conversation into the background. Role status reports `role_process_duplicate` when it
+finds both processes. To disable the Left Arrow shortcut, run
+`claude -p "/config leftArrowOpensAgents=false"` as the owner. This is a global Claude
+setting.
+
+If a background copy caused the duplicate, write a handoff note first. Keep the agent view
+enabled (`disableAgentView` off) so you can identify the copy's ID in `claude agents --json`.
+Run `claude stop ID` followed by `claude rm ID` without force. Avoid Esc in the Claude agent
+list because it exits Claude in that tab. For recovery by adoption, exit Claude normally
+and leave the role tab open.
+Get the owner's approval and follow the [tab adoption procedure](#manual-role-recovery)
+from that shell.
+Read the role status again with `omctl tasks roles director status --json` or
+`omctl tasks roles lead PROJECT status --json`.
+
 A fresh positive mismatch or native limit records one coalesced owner notice per
 invocation, code and administration epoch in Needs you, and pending deliveries
 name it. The same record admits one model-free Telegram notice and keeps its
@@ -1138,7 +1144,8 @@ retired in R3 and refuse). From the Director's tab, propose one confirmation car
 One card displays and approves the whole batch and its saved role binding generations.
 If a target binding changes before approval takes effect, ask for a new card. Omitting `action` switches the role
 to a fresh session, on the retained route when no route options are supplied. Use `"action":"bring-back"` to
-resume the exact saved provider session and route for a parked or retired role. Bring-back accepts the role and,
+resume the exact saved provider session and route for a parked or retired role, or a role whose program
+has already exited. Bring-back accepts the role and,
 for a lead, its project. OS requires the saved session file, positive exit evidence, a clear role worktree and
 the retained Run. After creating the pane, it verifies the resumed provider and Run before recording the role as
 running. An unproved launch holds with the available evidence. The Director runs last when included.
@@ -1202,8 +1209,10 @@ role's workspace must have no tab.
 
 OS reads the full retained Run and a complete same-runtime terminal inventory before creating
 the pane and again before binding the Run. A Run can be used when it is unbound or when its recorded
-previous holder is positively absent. For a bring-back card, an exact native exit on a disconnected pane
-also proves that the previous holder stopped. Hold on a live or reused handle, unreadable or changed binding,
+previous holder is positively absent. If the program exited but its tab is still open, you can run
+`bring-back` without closing the tab. OS uses the same exit evidence as a switch and checks that no
+process still holds the session or terminal. If the old pane is still listed, Orca must confirm its exit
+again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
 or retired Run. A missing retained Run holds the launch, including `reestablish`. Recoverable
 replacement needs native support for persisting the exact request before dispatch. First Run
 creation uses the existing start path. That path has no native request staging for a lost reply.
@@ -3308,7 +3317,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   refusal says so. At most four wait per Run, not counting CI runs that have finished (at the limit,
   `omctl tasks wake` reads them on GitHub); there is no list and no cancel. A timed wake fires on the first
   sweep after it is due (typically up to about six minutes late), before the CI-wake reads. Only the standing
-  `os` lead's timed wake waits for its lists later in the pass. The CI-wake reads run next
+  `os` lead's timed wake waits for overlap and duplicate findings later in the pass. The CI-wake reads run next
   (before slow watchers) so long sweeps cannot starve them, and once more at the end of the sweep when it has
   time left, so a run that ends during a sweep is usually mailed by that sweep (measured over 313 mails on
   5.0.597+: 1.3 minutes median delay, 8.8 minutes maximum, one over 5 minutes). Watch has 150 seconds a sweep and starts no mail in the
@@ -3317,8 +3326,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   `gh run list` call first, in each of the two looks, for all of them. Then `gh run view` reads a single wake, a run outside the
   newest 100 or one whose list call failed, the least recently asked first. A read may take six seconds; three failed
   reads end the turn, and single reads stop at half of it so the mail still fits. Failed-run job lookups are optional:
-  only within the first three reads and with no unrelated mail queued. A completed CI wake delayed more than
-  15 minutes appears on the Workboard; nobody gets a second mail about it. Asking again for a wake that still
+  only within the first three reads and with no unrelated mail queued.
+  Asking again for a wake that still
   waits or is sending changes nothing and says so. For a CI completion wake, transient Orca outages and
   receiptless or unproved replies keep the sending intent under the same `--retry-request` id for bounded
   retries; timed wakes and CI expiry notices keep Watch's standard mail delivery, except that a send Orca did not
@@ -3362,6 +3371,8 @@ when the record is read, the rows beside it are kept, and the record as found is
 fresh from that moment: waiting wakes are lost and nothing older is mailed. A sweep in which Watch
 fails or drops a mail raises the `monitor/watch` finding, and `sudo omctl host admin monitor --json`
 shows the last sweep's counts under `watch`.
+
+Watch records a missed weekly observation immediately in `watch.json` and retries from the monitor state if that write fails. If neither file can be written, the sweep reports the failure on standard error and the weekly count can miss the gap.
 
 `ce-monitor.timer` starts `ce-monitor.service` about three minutes after boot, then about every five
 minutes; a failure of `ce-telegram-relay.service` or `ce-hermes.service` starts one at once. The
@@ -3464,6 +3475,13 @@ or `/var/lib/ce-dev/monitor/state.json` (root 0600; a damaged one is kept as
 healthy), **MAINTENANCE**, **PAUSED** and **DEFERRED**, marked ✅ ℹ️ ⚠️ ❌ ❔ 🔧 ⏸ ◌ on Telegram, always
 beside the words. If dev or its network is down, nothing on dev can report it: use the out-of-band
 routes in [SECURITY.md](../secure/SECURITY.md#remote-access).
+
+If the monitor cannot read its state because of an I/O or permission error, it keeps the file
+and pending notices intact, records a weekly gap and fails the sweep. The next sweep tries
+again. While ordinary monitor alerts are blocked, the monitor asks the relay to warn you
+directly. The relay suppresses repeats for 24 hours. Check the unit with
+`systemctl status ce-monitor.service`. A missing file still starts a fresh state and malformed
+content is still set aside for diagnosis.
 
 ## The boundary probe
 

@@ -645,8 +645,9 @@ create and bind because Orca 1.4.261 cannot compare them atomically.
 For release installations, `dev.release.install` requires the
 sealed `oq-…` ship card, merged PR and exact merged SHA through `ce-govr`, and by operating rule agents must
 use that governed typed flow rather than direct CLI sudo (working sudo in a Director Orca tab grants no
-direct post-merge dev release install, even though raw `sudo omctl host update apply` enforces only the exact
-protected checkout copy rather than the `host admin` SSH principal guard). Separate from that Director flow,
+direct post-merge dev release install). Raw `sudo omctl host update apply` checks the verified archive on OS
+and the exact protected checkout copy on legacy hosts. The `host admin` SSH principal guard applies separately.
+Outside the Director flow,
 the owner can inspect the plan and apply the exact approved commit.
 What typed operations add is the record: each call is an operation with its plan, locks, receipts and outcome. Director request custody
 (routing a request on, binding a programme requirement) was the Hermes Director's. Its record is retired and no
@@ -1864,12 +1865,33 @@ the Cut workflow, hosted runner, main branch and tag commit. It treats the archi
 data, validates member types, paths and size limits, then checks the manifest and
 release identity. It removes the temporary files and grants no installation authority.
 
+The verified OS updater requires those same checks for each automatic install.
+Before running target code, it reads two declarations as data from the verified
+target’s `kit/lib/ce_release.py`. The single line `INSTALL_LAYOUT = 'ce-dev'`
+identifies the expected OS folders, accounts and services. An absent declaration
+means the original `ce-dev` layout. A different, malformed or repeated declaration
+stops automatic handover. Use the target release’s manual migration steps.
+
+The second declaration is `LOCKED_RELEASE_BASE = True`. A missing marker
+requires the [manual procedure](../run/MAINTAIN.md#first-switch-and-manual-upgrades)
+with no other update running. Older updaters lack the check under the transaction lock.
+
+Root publishes a fresh protected tree with its proof, manifest digest and starting
+release identity. A shared directory lock protects it from cleanup through handover
+and final readback. The child rechecks the manifest and compares the starting
+identity under the transaction lock. A changed installation stops the attempt.
+An unreadable installation during promotion cannot select the legacy Git path.
+Selecting an older release requires both the tag and the full commit, followed by
+typing the commit. A sealed card also requires the approved merge and the exact
+archive selected by its plan. Admission stages its temporary file under the existing
+administrator directory, where the confined verifier can read it by name.
+
 For a manual Cut install, root must already have a protected, separately verified copy.
 The updater checks the manifest first and compares the protected record's commit, tree
 and path to the unpacked release. The version in `RELEASE.json` must match `VERSION`.
 The record's state alone cannot establish provenance.
 
-Coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
+On legacy hosts, coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
 A planted `core.fsmonitor` makes `git status` call a changed tree clean, and `SHA256SUMS` sits in
 the same writable tree, so it proves nothing about that tree. So on dev,
 `sudo omctl host update apply` (and `plan`) never runs or installs the working tree:
@@ -1905,8 +1927,8 @@ The administrator's release and maintenance steps install from the same protecte
 Distinguish governed typed enforcement from the operating rule: `dev.release.install` enforces the sealed
 `oq-…` ship card, merged PR and exact merged SHA through `ce-govr-…`, and by operating rule agents must use
 it for post-merge `main` dev installs (working sudo in a Director Orca tab grants no direct post-merge dev
-release install under the Standing Orders), whereas raw `sudo omctl host update apply` enforces the exact
-protected checkout copy rather than the `host admin` SSH principal guard.
+release install under the Standing Orders). Raw `sudo omctl host update apply` checks the verified archive on
+OS and the exact protected checkout copy on legacy hosts. The `host admin` SSH principal guard applies separately.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract in
 `ce_admin_fam_dev.py` does not create an owner CLI subcommand). Separate from the Director's post-merge
 `main` flow, j3w1's own owner SSH apply is `omctl host update plan` and
@@ -1947,11 +1969,11 @@ Residuals:
   a merged non-fork PR, and exact two-parent ancestry; Hermes cannot request a
   latest-`main` install). Naming a commit the owner did not read in
   `sudo omctl host update apply --commit FULL_COMMIT` would still install it. Always review the exact commit.
-- **Dev control-plane recovery** runs the reviewed post-retirement checkout's own code as root
-  with `sudo bash install.sh dev recovery`. It repairs from that checkout and enforces the
-  Docker-free floor even when the installed kit is missing. Ordinary releases start through the
-  installed updater or governed install. Direct root execution of an older checkout bypasses those
-  entry points and can restore retired software.
+- **Dev control-plane recovery** uses the [offline repair procedure](../run/MAINTAIN.md#when-omctl-itself-is-broken).
+  System tools check ownership, permissions, release identity and every file before running
+  the protected installer. Without a usable saved copy, start from an archive whose digest
+  comes independently from the attested release. Never run a checkout script as root.
+  Recovery enforces the Docker-free floor even when the installed kit is missing.
 
 ## Canonical vault retrieval
 

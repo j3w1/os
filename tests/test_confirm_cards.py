@@ -18,6 +18,7 @@ import re
 import shlex
 import time
 import unittest
+from functools import partial
 from unittest.mock import patch
 
 import support
@@ -1270,6 +1271,8 @@ class AdmissionRaceTests(CardCase):
         with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(roles, '_reopened_provider', side_effect=provider),
               patch.object(roles, 'standing_role_process', return_value=None),
+              patch.object(roles, '_prove_session_absent',
+                           partial(roles._prove_session_absent, proc=self.store.root / 'empty-proc')),
               patch.object(roles, 'read_status_file', side_effect=provider_status),
               patch.object(roles, '_local_role_call', side_effect=native_call),
               patch.object(roles, 'orca_service_group_before', return_value=(111, '/ce.slice/ce-workloads.slice/orca-serve.service')), patch.object(roles, 'process_stat', return_value={}),
@@ -1612,6 +1615,7 @@ class AdmissionRaceTests(CardCase):
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
+                      patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
                       patch('ce_orca_proc.session_file', return_value=True)):
@@ -1709,6 +1713,8 @@ class AdmissionRaceTests(CardCase):
         good_op = self.deliver(good_card['id'])['confirm_operation']
         with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle),
+              patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+              patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=empty_proc)),
               patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
               patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
               patch('ce_orca_proc.session_file', return_value=True)):
@@ -2490,6 +2496,138 @@ class DrainCardTests(CardCase):
         self.drain_list_dir = self.tmp / 'drain-lists'
         self.drain_list_dir.mkdir(exist_ok=True)
         stack.enter_context(patch.object(om, 'DRAIN_LIST_DIR', self.drain_list_dir))
+
+    def _one_tap(self, seats, *, failed_source=None, runtime=None, reason=REASON, client_ref='card-1'):
+        import ce_orca_maintenance as om
+        sources = {name: {'ok': name != failed_source, 'code': None, 'detail': None}
+                   for name in ('roles', 'terminals', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')}
+        complete = not failed_source and all(s['status'] != 'UNKNOWN' for s in seats)
+        report = {'runtime': runtime or self.orca.runtime, 'seats': seats, 'sources': sources,
+                  'ok': complete, 'complete': complete}
+        with (patch('ce_seat_report.build_report', return_value=report),
+              patch('ce_maintenance_inputs.load_plan', return_value={'plan': {}}),
+              patch.object(om, '_read_pod_implement_hold', return_value=None),
+              patch('ce_neighbour_restart.restart_blocker', return_value=None),
+              patch.object(adm.families, 'planner', return_value=lambda args, ctx: dict(PLANNED['dev.system.maintain']))):
+            return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True},
+                                reason=reason, client_ref=client_ref)
+
+    def test_settled_restart_cards_do_not_block_a_reader_with_the_old_binding_keys(self):
+        import ce_seat_report as sr
+        from ce_work.status import _live_owner_card
+
+        parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        confirm = decisions.confirm
+
+        def old_confirm(value):
+            if value['capability'] == 'dev.system.maintain' and value['args'].get('reboot'):
+                decisions.exact(value['binding'], {'down', 'runtime', 'count', 'names', 'digest', 'rows'})
+            return confirm(value)
+
+        for state in ('delivered', 'expired'):
+            with self.subTest(state=state):
+                card = self._one_tap([parked], client_ref='restart-' + state)['card']
+                row = self.shown(card)
+                if state == 'delivered':
+                    self.tap(row, option=1)
+                    self.deliver(card)
+                else:
+                    self.now += 3600
+                    self.requests.expire()
+                saved = self.requests.get(card)
+                self.assertEqual(saved['state'], state)
+                self.assertEqual(saved['decision']['binding']['inactive_seats'], ['os lead'])
+                with patch.object(decisions, 'confirm', side_effect=old_confirm):
+                    with self.assertRaises(q.Refused):
+                        decisions.validate(saved['decision'])
+                    self.assertIsNone(_live_owner_card(saved, saved['epoch'], self.now))
+                    self.assertEqual(self.admin.reconcile().unreadable, 0)
+                    other = self.propose('dev.reboot', client_ref='other-' + state)['card']
+                    listed = self.as_relay({'v': 1, 'op': 'owner.cards'})['requests']
+                    self.assertIn(other, [item['id'] for item in listed])
+                    self.assertEqual(self.shown(other)['card']['status'], 'sent')
+                    self.assertEqual(self.requests.get(card)['decision'], saved['decision'])
+
+    def test_one_tap_claim_publishes_when_package_count_pushes_names_over_limit(self):
+        import ce_orca_maintenance as om
+        import ce_seat_report as sr
+        parked = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        self.orca.terminals = [
+            dict(self.orca.terminals[0], handle=f'term_agent{i}', ptyId=f'pty-{i}', tabId=f'tab-{i}',
+                 worktreePath=f'/tasks/{i}/work', worktreeId=f'wt-{i}', title=f'Task {i:02d} ' + 'x' * 51)
+            for i in range(50)]
+        self.cgroup_census.update(tty_sessions=50, fg_agents=50)
+        card = self._one_tap([parked], reason='Update.')['card']
+        self.assertFalse(om.drain_names_need_workboard(self.requests.get(card)))
+        with patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['tool'] * 12}}):
+            sent, _ = self._deliver_card_via_relay(card)
+        self.assertIn('12 packages', sent[0]['body'])
+        self.assertIn('All names: Workboard', sent[0]['body'])
+        data = om.read_drain_list(q.workboard_card_id(card), directory=self.drain_list_dir)
+        self.assertIsNotNone(data)
+        self.assertEqual(data['inactive_seats'], ['pod lead'])
+        self.assertEqual(data['names'], self.requests.get(card)['decision']['binding']['names'])
+
+    def test_one_tap_names_inactive_seats_separately_from_live_sessions(self):
+        import ce_seat_report as sr
+        import ce_telegram_relay as telegram
+        leads = [sr._classify_role(dict(self.roles.get('lead', project), state=state),
+                                   [], set(), None, None, self.admin.registered)
+                 for project, state in (('os', 'parked'), ('example.com', 'retired'))]
+        idle = sr._seat('coordinator', 'coordinator:os:demo', 'coordinator os demo', 'UNKNOWN',
+                        worktree='/work/demo', run='run_demo', run_state='live',
+                        reason='coordinator_association_unproved', detail='run_holder_unbound')
+        reply = self._one_tap([*leads, idle])
+        self.assertEqual([c[:2] for c in self.orca.calls].count(('terminal', 'list')), 1)
+        self.assertIn(idle['seat'], [item.get('seat') for item in reply['notices']])
+        row = self.requests.get(reply['card'])
+        self.assertEqual(row['decision']['binding']['count'], 2)
+        self.assertEqual(row['decision_seal'], st.digest(row['decision']))
+        for message in (row['question'], telegram.Relay._update_restart_card_html(row)):
+            self.assertIn('coordinator os demo', message)
+            self.assertIn('pod lead', message)
+        self.assertEqual(self._one_tap([])['card'], reply['card'])
+
+    def test_one_tap_refuses_live_or_unproved_seats(self):
+        import ce_seat_report as sr
+        parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        live = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
+                                 [], set(), None, None, self.admin.registered)
+        for seat, options in (
+                (live, {}), (dict(live, status='DUPLICATE'), {}),
+                (dict(parked, run_holder='term_director'), {}),
+                (dict(parked, recorded_handle='term_director'), {}),
+                (dict(parked, status='UNKNOWN', reason='rebind_launch_unverified'), {}),
+                (parked, {'failed_source': 'roles'}), (parked, {'failed_source': 'terminals'}),
+                (parked, {'runtime': 'other-runtime'})):
+            with self.subTest(seat=seat, options=options), self.assertRaisesRegex(adm.Refusal, 'card_plan'):
+                self._one_tap([seat], **options)
+        self.cgroup_census = None
+        with self.assertRaisesRegex(adm.Refusal, 'cgroup process census'):
+            self._one_tap([parked])
+        self.assertEqual(self.cards(), [])
+
+    def test_one_tap_long_notice_keeps_the_complete_list_on_workboard(self):
+        import ce_browser_ui.server as ui
+        import ce_orca_maintenance as om
+        import ce_seat_report as sr
+        import ce_telegram_relay as telegram
+        seats = [sr._seat('analyst', f'analyst:{i}', f'analyst <{i}> ' + 'example ' * 7, 'OWED',
+                          worktree='/work/lab', run=f'run_{i}', run_state='live') for i in range(80)]
+        row = self.requests.get(self._one_tap(seats)['card'])
+        self.assertTrue(om.drain_names_need_workboard(row))
+        message = telegram.Relay._update_restart_card_html(row)
+        self.assertLessEqual(telegram._utf16_len(telegram._TelegramHTML(message).text), 4096)
+        self.assertIn('80 seats', message)
+        card_id = q.workboard_card_id(row['id'])
+        om.publish_drain_list(card_id, row['decision']['binding'], directory=self.drain_list_dir)
+        data = om.read_drain_list(card_id, directory=self.drain_list_dir)
+        self.assertEqual(data['count'], 2)
+        self.assertEqual(data['inactive_seats'], [s['label'] for s in seats])
+        self.assertIn('analyst &lt;79&gt;', ui.render_drain_list_html(data))
 
     def _run_real_maintain_step(self, op_id, *, systemctl_calls, update_calls=None, before_ready=None,
                                 native_ports=False, update_runner=None):
@@ -5006,6 +5144,7 @@ class RecoverCardTests(CardCase):
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
+                      patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
                       patch('ce_orca_proc.session_file', return_value=True)):

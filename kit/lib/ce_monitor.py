@@ -97,9 +97,6 @@ WATCH_READS = 3      # Watch: such reads a hanging service can cost a sweep; mai
 WATCH_BUDGET_S = 150 # Watch: its share of one sweep; the CI-wake turn at its start leaves the last 50 s (#1293)
 SEAT_READERS = 4     # Watch: seats the usage-limit search reads at once (#1293)
 WATCH_CI_BATCH_LIMIT = 100  # Watch: recent runs read per repo in one `gh run list` call (#1268)
-CI_WAKE_LATE_S = 15 * 60    # Watch: a completed CI wake older than 15m is shown on Workboard (#1268)
-LATE_CI_WAKE_BOARD_TTL_S = 3600  # Watch: keep late CI wake visible on Workboard for 1h (#1268)
-LATE_CI_WAKE_MAX_ITEMS = 50      # Watch: bound late_ci_wakes Workboard list in watch.json (#1268)
 UNKNOWN_WAKE_S = 1800  # Watch: unknown operations wake the Director in one grouped mail, then every 30 minutes (#649)
 CHECKOUT_NEWER_HOLD_S = 1800  # Watch: hold CHECKOUT_NEWER for 30 minutes with no active cut/install job before mailing lead (#1102)
 BOUNDARY_RERUN_HOLD_S = 1800  # Watch: hold post-install hermes/boundary UNKNOWN for 30 minutes before alerting (#1377)
@@ -108,7 +105,6 @@ OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
 READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
-EMPTY_QUEUE_WAKE_BODY_MAX_BYTES = 16 * 1024  # Bound --body well below Linux's 131,072-byte per-arg limit
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
 _DEFAULT_HOME_AT_IMPORT = c.HOME
@@ -123,25 +119,6 @@ def _default_orca_db() -> pathlib.Path:
     return c.HOME / '.config' / 'orca' / 'orchestration.db'
 
 
-class _ObservedWaitEntries(list):
-    """Wait-entry list carrying explicit observation completeness and timestamp separate from fallback rows."""
-    __slots__ = ('complete', 'observed_at')
-
-    def __init__(self, rows=(), *, complete=False, observed_at=None):
-        super().__init__(rows)
-        self.complete = bool(complete)
-        self.observed_at = observed_at
-
-
-class _ObservedIdleMap(dict):
-    """Idle-coordinator map carrying explicit observation completeness so Orca failures never close open episodes."""
-    __slots__ = ('complete',)
-
-    def __init__(self, mapping=(), *, complete=False):
-        super().__init__(mapping)
-        self.complete = bool(complete)
-
-
 def _truncate_utf8(text: str, max_bytes: int) -> str:
     raw = text.encode('utf-8')
     if len(raw) <= max_bytes:
@@ -154,66 +131,10 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
     return cut + '...'
 
 
-def _format_empty_queue_wake_body(unfiled_view, unready_view, *, max_bytes=EMPTY_QUEUE_WAKE_BODY_MAX_BYTES) -> str:
-    """Format the empty-queue episode wake body bounded strictly by UTF-8 bytes with omitted summaries."""
-    header = 'Watch observed two consecutive proved-empty queue passes with free build slots.'
-    unfiled_header = 'Unfiled Analyst plan items:'
-    unready_header = 'Unready without reason:'
-
-    # Build unready section first (capped at READY_WAKE_LIST items, concise).
-    unready_lines = [unready_header]
-    if unready_view and unready_view['items']:
-        shown_unready = unready_view['items'][:READY_WAKE_LIST]
-        for item_line in shown_unready:
-            unready_lines.append(_truncate_utf8(f'- {item_line}', 384))
-        extra_unready = len(unready_view['items']) - len(shown_unready)
-        if extra_unready > 0:
-            unready_lines.append(f'- ... and {extra_unready} more unready item(s) omitted')
-    elif not unready_view or not unready_view['complete']:
-        unready_lines.append('- unknown (unready inventory unavailable)')
-    else:
-        unready_lines.append('- none')
-    unready_block = '\n'.join(unready_lines)
-
-    lines = [header, unfiled_header]
-    reserve = len(('\n' + unready_block).encode('utf-8')) + 160
-    used = len('\n'.join(lines).encode('utf-8'))
-    omitted_unfiled = 0
-    if unfiled_view and unfiled_view['items']:
-        total_items = len(unfiled_view['items'])
-        for idx, (label, entries) in enumerate(unfiled_view['items']):
-            raw_line = f'- {label}: {", ".join(entries)}'
-            line = _truncate_utf8(raw_line, 1024)
-            needed = len(('\n' + line).encode('utf-8'))
-            if used + needed + reserve > max_bytes:
-                omitted_unfiled = total_items - idx
-                break
-            lines.append(line)
-            used += needed
-        if omitted_unfiled > 0:
-            cap_kib = max(1, max_bytes // 1024)
-            lines.append(f'- ... and {omitted_unfiled} more unfiled plan item(s) omitted (body capped at {cap_kib} KiB)')
-        if not unfiled_view['complete']:
-            lines.append('- additional open plans: unknown (partial or malformed read)')
-    elif not unfiled_view or not unfiled_view['complete']:
-        lines.append('- unknown (partial or unreadable Analyst plan inventory)')
-    else:
-        lines.append('- none')
-
-    lines.extend(unready_lines)
-    body = '\n'.join(lines)
-    if len(body.encode('utf-8')) > max_bytes:
-        body = _truncate_utf8(body, max_bytes)
-    return body
 WATCH_STANDSTILL_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
     'from ce_monitor import standstill_logs; '
     'print(json.dumps(standstill_logs(float(sys.argv[2]), json.loads(sys.stdin.buffer.read() or b"null"))))'
-)
-WATCH_UNREADY_OBSERVE_CODE = (
-    'import json, sys; sys.path.insert(0, sys.argv[1]); '
-    'import ce_start_ready; '
-    'print(json.dumps(ce_start_ready.observe_ready_issue_numbers(timeout=5.0, unready_only=True)))'
 )
 WATCH_PRIORITY_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
@@ -233,13 +154,6 @@ WATCH_DELIVERY_PRESSURE_CODE = (
     'else:\n'
     '    print(json.dumps({"ok": True, **result}))'
 )
-WATCH_READY_RESERVE_CODE = (
-    'import json, sys; sys.path.insert(0, sys.argv[1]); '
-    'from ce_start_ready import reserve_watch_issue; '
-    '_, result = reserve_watch_issue(int(sys.argv[2]), sys.argv[3]); '
-    'print(json.dumps(result if result["ok"] else {"ok": False, "code": result["code"]}))'
-)
-WATCH_READY_RESERVE_TIMEOUT = 60
 WATCH_LOOK_SECONDS = 60             # How long one step may go on looking at one more worktree with a stuck tab.
 WATCH_LOOK_AGAIN_SECONDS = 60       # Two looks at the same stuck tab are at least this far apart.
 WATCH_STUCK_SECONDS = 24 * 3600     # How long a job with a stuck tab is left out before it is looked for afresh.
@@ -269,23 +183,8 @@ WATCH_READY_START_CODE = (
     'if result.get("weekly_error"):\n'
     '    out["weekly_recorded"] = False\n'
     '    out["weekly_error"] = result["weekly_error"]\n'
+    '    if "weekly_error_at" in result: out["weekly_error_at"] = result["weekly_error_at"]\n'
     'print(json.dumps(out))'
-)
-WATCH_QUEUE_STATE_CODE = (
-    'import contextlib, json, sys; sys.path.insert(0, sys.argv[1]); '
-    'import ce_pod_reads as pod_reads; '
-    'from ce_start_ready import evaluate_watch_queue_state, record_watch_empty_episode; '
-    '\nwith contextlib.redirect_stdout(sys.stderr):\n'
-    '    try:\n'
-    '        if len(sys.argv) == 6 and sys.argv[2] == "--empty-episode":\n'
-    '            result = record_watch_empty_episode(float(sys.argv[3]), float(sys.argv[4]), sys.argv[5])\n'
-    '        else:\n'
-    '            ext = pod_reads.loads(sys.argv[3], parse_int=pod_reads._bounded_int) if len(sys.argv) == 4 else None\n'
-    '            result = evaluate_watch_queue_state(sys.argv[2], external_handoff_hops=ext)\n'
-    '    except (ValueError, RecursionError):\n'
-    '        result = {"ok": True, "queue_state": "unavailable", "reason": "watch_queue_state_unreadable", '
-    '"eligible": 0, "working": None}\n'
-    'print(json.dumps(result))'
 )
 WATCH_RESTART_STOPPED_CODE = (
     'import contextlib, json, sys; sys.path.insert(0, sys.argv[1]); '
@@ -575,8 +474,6 @@ def _sweep_mail_marks(key, mark):
         return key, 'director-told-dropped:' + key[len(TOLD_PREFIX):]
     if key.startswith('checkout-newer:'):
         return key, 'checkout-newer-dropped:' + key[len('checkout-newer:'):]
-    if key.startswith('empty-queue:'):
-        return key, 'empty-queue-dropped:' + key[len('empty-queue:'):]
     if key.startswith('seat-blocked:'):
         return key, 'seat-blocked-dropped:' + key[len('seat-blocked:'):]
     if key.startswith('limit-menu:'):
@@ -797,7 +694,6 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              'edge-result': (int, float), 'edge-result-dropped': (int, float),
              'checkout-newer': (int, float), 'checkout-newer-dropped': (int, float),
              'director-told': (int, float), 'director-told-dropped': (int, float),
-             'empty-queue': (int, float), 'empty-queue-dropped': (int, float),
              'seat-blocked': (int, float), 'seat-blocked-dropped': (int, float),
              'limit-menu': (int, float), 'limit-menu-dropped': (int, float),
              'release-wait-active': (int, float),
@@ -828,7 +724,22 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             # Watch no longer sends late CI wake mails (#1293), sidebar findings (#1314), unread-worker wakes
             # (#1334), refused-worker wakes (#1334), or bad-address notices (#1322): what an earlier release
             # still had queued for them is never sent and its retired state is dropped cleanly.
-            watch.pop('pending_late_ci_alarms', None)
+            # Retired reports are not live mail or corrupt data. Keep unrelated wakes and receipts.
+            for key in ('pending_late_ci_alarms', 'late_ci_wakes', 'empty_queue', 'applied_empty_gaps'):
+                watch.pop(key, None)
+            report = watch.get('stale_waits')
+            if isinstance(report, dict):
+                for field in ('idle_episodes', 'unready_episodes', 'idle_complete', 'unready_complete',
+                              'unready_observed_at', 'idle_episodes_bounded', 'unready_episodes_bounded'):
+                    report.pop(field, None)
+                if isinstance(report.get('items'), list):
+                    from ce_release_waits import current_wait_items
+                    report['items'] = current_wait_items(report['items'])
+            if 'weekly_counters' in watch:
+                from ce_delivery_admission import validate_weekly_counters
+                weekly = validate_weekly_counters(watch['weekly_counters'])
+                if weekly is not None:
+                    watch['weekly_counters'] = weekly
             watch.pop('sidebar_placement_scan', None)
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
@@ -836,7 +747,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             for name in ('rows', 'seen'):
                 watch[name] = {key: value for key, value in watch[name].items()
                                if not key.startswith((
-                                   'late-ci-wake', 'sidebar-placement:', 'sidebar-placement-dropped:',
+                                   'late-ci-wake', 'empty-queue:', 'empty-queue-dropped:', 'sidebar-placement:', 'sidebar-placement-dropped:',
                                    'unread-worker-wake:', 'unread-worker-wake-failed:', 'unread-worker-wake-failed-dropped:',
                                    'worker-refusal:', 'worker-refusal-dropped:',
                                    'bad-address:', 'bad-address-dropped:',
@@ -845,13 +756,10 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             kept = {'rows': {key: row for key, row in watch['rows'].items() if whole(key, row)},
                     'seen': {key: mark for key, mark in watch['seen'].items()
                              if type(mark) in marks.get(key.split(':')[0], ())}}
-            bad_late_ci = 'late_ci_wakes' in watch and not _valid_late_ci_wakes(watch['late_ci_wakes'])
-            if any(len(kept[name]) != len(watch[name]) for name in kept) or bad_late_ci:
+            if any(len(kept[name]) != len(watch[name]) for name in kept):
                 with contextlib.suppress(OSError):
                     st.write_atomic(aside, st.canonical(watch))
                 watch.update(kept)
-                if bad_late_ci:
-                    watch.pop('late_ci_wakes', None)
         except FileNotFoundError:
             watch = {'since': time.time() if now is None else now, 'rows': {}, 'seen': {}}
         except ValueError:
@@ -935,24 +843,6 @@ def mail_operation_end(store, op, *, native=None):
 _CI_FAILED_CONCLUSIONS = ('failure', 'timed_out', 'startup_failure', 'action_required')
 _CI_SHA = re.compile(r'^[0-9a-fA-F]{7,40}$')
 _CI_MAX_FAILING_JOBS = 17
-
-
-def _valid_late_ci_item(item) -> bool:
-    return (isinstance(item, dict)
-            and all(isinstance(item.get(k), str) and item[k] for k in ('key', 'ci_run', 'repository', 'run'))
-            and all(type(item.get(k)) in (int, float) for k in ('completed_at', 'observed_at', 'delay_s'))
-            and ('project' not in item or item['project'] is None or isinstance(item['project'], str))
-            and ('attempt' not in item or (type(item['attempt']) is int and item['attempt'] >= 1))
-            and ('reason' not in item or item['reason'] in ('observation', 'delivery_delay')))
-
-
-def _valid_late_ci_wakes(value) -> bool:
-    if not isinstance(value, dict) or type(value.get('epoch')) is not int or type(value.get('observed_at')) not in (int, float):
-        return False
-    items = value.get('items')
-    if not isinstance(items, list) or len(items) > LATE_CI_WAKE_MAX_ITEMS:
-        return False
-    return all(_valid_late_ci_item(item) for item in items)
 
 
 def _resolve_wake_project(repository, stored_project=None):
@@ -5196,8 +5086,8 @@ class Monitor:
                 raise ValueError('schema')
         except FileNotFoundError:
             state = {}
-        except (OSError, ValueError, st.StoreError):
-            # Keep the unreadable one beside it for diagnosis; start counting again.
+        except (ValueError, st.StoreError):
+            # Only malformed content is set aside. A failed read must leave pending notices in place.
             with contextlib.suppress(OSError):
                 os.replace(self.state_path, self.state_path.with_name('state.json.unreadable-' + str(int(self.clock()))))
             state = {}
@@ -5210,8 +5100,10 @@ class Monitor:
         # The removed scratch sweep's request state, the removed Codex quota guard's state, the removed objective
         # trackers' state (#403), and the removed #636 implementation-quota pause state (#655).
         for key in ('scratch_daily', 'scratch_upkeep', 'codex_guard', 'objectives', 'objective_cursor',
-                    'objective_upkeep', 'implementation_quota_last'):
+                    'objective_upkeep', 'implementation_quota_last', 'empty_queue_pending_gaps'):
             state.pop(key, None)
+        if isinstance(state.get('watch'), dict):
+            state['watch'].pop('empty_queue', None)
         if isinstance(state.get('quota_handoff'), dict):
             for key in ('implementation', 'implementation_resume'):
                 state['quota_handoff'].pop(key, None)
@@ -5264,12 +5156,6 @@ class Monitor:
         )
         return (json.dumps(ext_hops, sort_keys=True),) if ext_hops else ()
 
-    @staticmethod
-    def _new_open_episode_count(previous, current, key_fn) -> int:
-        prev_open = {key_fn(ep) for ep in previous if isinstance(ep, dict) and 'ended' not in ep and key_fn(ep) is not None}
-        curr_open = {key_fn(ep) for ep in (current or ()) if isinstance(ep, dict) and 'ended' not in ep and key_fn(ep) is not None}
-        return len(curr_open - prev_open)
-
     def watch(self, now, *, ci_only=False):
         """Streamlined Watch (R2): delivers finished operation replies and `tasks wake` (--at / --ci-run) mail
         without Watch-agent polling, Silence couriers, or `CE relay · Watch` popup spam. When a recipient is
@@ -5284,27 +5170,9 @@ class Monitor:
         watch = watch_change(self.store, lambda w: w, now)
         rows, done = watch['rows'], {'status': 'ran', 'mailed': 0, 'dropped': 0}
 
-        def save(section, key, value=None, mark=None, stale_marks=(), *, delivered_at=None, before_replace=None):
+        def save(section, key, value=None, mark=None, stale_marks=(), *, before_replace=None):
             stored = copy.deepcopy(value) if value is not None else None
             mark_names = [mark] if isinstance(mark, str) else list(mark or ())
-            late_commit = None
-            if section == 'rows' and stored is None and key.startswith('wake:') and delivered_at != 'unknown':
-                cur_row = watch['rows'].get(key)
-                if (isinstance(cur_row, dict) and cur_row.get('wake') is True
-                        and cur_row.get('epoch') == epoch and type(cur_row.get('completed_at')) in (int, float)
-                        and isinstance(cur_row.get('ci_run'), str) and isinstance(cur_row.get('repository'), str)):
-                    # Use original receipt delivery time when known, else sample confirmation/refusal time before write (#1268 a7.3, a8.3, a9.7).
-                    eff_at = float(delivered_at) if type(delivered_at) in (int, float) else self.clock()
-                    if eff_at - cur_row['completed_at'] > CI_WAKE_LATE_S:
-                        att = cur_row.get('attempt')
-                        if type(att) is not int or att < 1:
-                            mark_s = str(cur_row.get('mark') or '')
-                            tail = mark_s.rsplit(':', 1)[-1]
-                            att = int(tail) if tail.isdigit() else 1
-                        ent = build_late_entry(key, cur_row, cur_row['completed_at'], att,
-                                               reason='delivery_delay', at=eff_at)
-                        if ent is not None:
-                            late_commit = (ent, att, eff_at)
 
             def mutate(w):
                 previous = w[section].pop(key, None)
@@ -5322,14 +5190,6 @@ class Monitor:
                     notified = report.get('notified')
                     prior = {m for m in notified if isinstance(m, str)} if isinstance(notified, list) else set()
                     report['notified'] = sorted(prior.union(stale_marks))
-                if late_commit is not None and previous and previous.get('epoch') == epoch:
-                    # Commit the Workboard entry atomically with the fired mark (#1268 a7.3).
-                    ent, att, deliv_at = late_commit
-                    rec_items = ((w.get('late_ci_wakes') or {}).get('items')
-                                 if isinstance(w.get('late_ci_wakes'), dict) else ())
-                    if not any(isinstance(it, dict) and it.get('key') == key and it.get('attempt', 1) == att
-                               for it in (rec_items or ())):
-                        upsert_late_in_watch(w, copy.deepcopy(ent), at=deliv_at)
 
             watch_change(self.store, mutate, now, before_replace=before_replace)
             mutate(watch)
@@ -5359,87 +5219,6 @@ class Monitor:
                     and current.get('ci_run') == expected['ci_run']
                     and current.get('repository') == expected['repository']
                     and current.get('expires') == expected['expires'])
-
-        def build_late_entry(key, row, completed_at, attempt_num, *, reason='observation', at=None):
-            obs_at = self.clock() if at is None else at
-            if completed_at is None or obs_at - completed_at <= CI_WAKE_LATE_S:
-                return None
-            project = _resolve_wake_project(row.get('repository'), row.get('project'))
-            entry = {
-                'key': key,
-                'ci_run': row['ci_run'],
-                'repository': row['repository'],
-                'run': row.get('run') or str(row.get('to') or '').removeprefix('run:'),
-                'completed_at': float(completed_at),
-                'observed_at': float(obs_at),
-                'delay_s': float(obs_at - completed_at),
-                'attempt': int(attempt_num),
-                'reason': reason,
-            }
-            if project:
-                entry['project'] = project
-            return entry
-
-        def upsert_late_in_watch(w, entry, *, at=None):
-            cur_at = max(now, float(entry.get('observed_at', now)), self.clock() if at is None else at)
-            rec = w.get('late_ci_wakes')
-            items = (list(rec['items']) if isinstance(rec, dict) and rec.get('epoch') == epoch
-                     and isinstance(rec.get('items'), list) else [])
-            ent_att = entry.get('attempt', 1)
-            kept_items = [
-                it for it in items
-                if isinstance(it, dict) and type(it.get('observed_at')) in (int, float)
-                and 0 <= cur_at - it['observed_at'] <= LATE_CI_WAKE_BOARD_TTL_S
-                and not (it.get('key') == entry['key'] and it.get('attempt', 1) == ent_att)
-            ]
-            kept_items.append(entry)
-            w['late_ci_wakes'] = {
-                'epoch': epoch,
-                'observed_at': float(cur_at),
-                'items': kept_items[-LATE_CI_WAKE_MAX_ITEMS:],
-            }
-
-        ci_receipt_state = {}
-
-        def reconcile_late_ci_wakes():
-            """Put sending CI wakes that aged past 15 minutes on the Workboard (#1268)."""
-            cur_at = self.clock()
-            # Check any active sending CI wake that aged past 15 minutes since completion (keyed by key + attempt).
-            # Runs AFTER early_send_keys has reconciled/delivered existing sending wakes so an on-time delivery whose
-            # settlement failed (or a budget-deferred existing retry) never shows a false late entry (#1268 a8.3, a9.5).
-            new_entries = []
-            for k, r in list(rows.items()):
-                if (isinstance(r, dict) and r.get('state') == 'sending' and r.get('epoch') == epoch
-                        and k.startswith('wake:') and r.get('wake') is True
-                        and type(r.get('completed_at')) in (int, float)
-                        and cur_at - r['completed_at'] > CI_WAKE_LATE_S
-                        and isinstance(r.get('ci_run'), str) and isinstance(r.get('repository'), str)):
-                    rcpt_info = ci_receipt_state.get(k)
-                    if rcpt_info in ('pending_reconcile', 'unknown'):
-                        continue
-                    if type(rcpt_info) in (int, float) and rcpt_info - r['completed_at'] <= CI_WAKE_LATE_S:
-                        continue
-                    if (isinstance(r.get('send'), dict) and r['send'].get('retry_request')
-                            and k not in early_attempted_keys):
-                        # Existing unresolved send did not get a reconciliation turn this sweep (budget-deferred, a9.5).
-                        continue
-                    att = r.get('attempt')
-                    if type(att) is not int or att < 1:
-                        mark_s = str(r.get('mark') or '')
-                        tail = mark_s.rsplit(':', 1)[-1]
-                        att = int(tail) if tail.isdigit() else 1
-                    rec_items = (watch.get('late_ci_wakes') or {}).get('items') if isinstance(watch.get('late_ci_wakes'), dict) else ()
-                    if not any(isinstance(it, dict) and it.get('key') == k and it.get('attempt', 1) == att
-                               for it in (rec_items or ())):
-                        entry = build_late_entry(k, r, r['completed_at'], att, reason='delivery_delay', at=cur_at)
-                        if entry is not None:
-                            new_entries.append(entry)
-            if new_entries:
-                def add_aged(w):
-                    for entry in new_entries:
-                        upsert_late_in_watch(w, entry)
-                watch_change(self.store, add_aged, cur_at)
-                add_aged(watch)
 
         def timed_wake_text(row):
             return 'Your one-shot wake for ' + iso(row['due']) + ' is due.'
@@ -5472,24 +5251,15 @@ class Monitor:
                 send_dl = time.monotonic() + float(WATCH_READ_S) + 2.0
                 if early_deadline is not None:
                     send_dl = min(send_dl, early_deadline - 48.0)
-                is_existing_ci_wake = (
-                    sk.startswith('wake:') and srow.get('wake') is True
-                    and isinstance(srow.get('send'), dict) and bool(srow['send'].get('retry_request'))
-                )
                 if send_dl - time.monotonic() <= 2.0:
-                    if is_existing_ci_wake:
-                        ci_receipt_state.setdefault(sk, 'pending_reconcile')
                     continue
                 early_attempted_keys.add(sk)
                 srow = copy.deepcopy(srow)
                 try:
                     final = srow.get('reads', 0) >= WATCH_TRIES or gone(srow)
                     sent = self.watch_mail(native, sk, srow, save, final, gone,
-                                           deadline=send_dl, charge_before_send=True,
-                                           receipt_state=ci_receipt_state)
+                                           deadline=send_dl, charge_before_send=True)
                 except Exception as error:
-                    if is_existing_ci_wake:
-                        ci_receipt_state.setdefault(sk, 'pending_reconcile')
                     sent, done['problem'] = None, 'mail ' + type(error).__name__
                 disposition = srow.get('send', {}).get('disposition') if isinstance(srow.get('send'), dict) else None
                 if disposition:
@@ -5760,13 +5530,8 @@ class Monitor:
                     mail_row['attempt'] = int(attempt_num)
                     if isinstance(row.get('project'), str) and row['project']:
                         mail_row['project'] = row['project']
-                    completed_at = _ci_updated_at(ci)
-                    if completed_at is not None:
-                        mail_row['completed_at'] = completed_at
-                    late_entry = build_late_entry(k, row, completed_at, attempt_num)
 
-                    def queue_early_ci(w, key_i=k, expected=row, sm=seen_mark, dm=dropped_mark, mr=mail_row,
-                                       le=late_entry):
+                    def queue_early_ci(w, key_i=k, expected=row, sm=seen_mark, dm=dropped_mark, mr=mail_row):
                         current = w['rows'].get(key_i)
                         if not same_waiting_ci(current, expected):
                             return ('changed', copy.deepcopy(current), None)
@@ -5776,8 +5541,6 @@ class Monitor:
                             return ('suppressed', None, seen_copy)
                         stored = copy.deepcopy(mr)
                         w['rows'][key_i] = stored
-                        if le is not None:
-                            upsert_late_in_watch(w, le)
                         return ('queued', copy.deepcopy(stored), None)
 
                     queued, updated_row, synced_seen = watch_change(self.store, queue_early_ci, now)
@@ -5788,17 +5551,11 @@ class Monitor:
                     if synced_seen:
                         watch['seen'].update(synced_seen)
                     if queued == 'queued':
-                        if late_entry is not None:
-                            upsert_late_in_watch(watch, late_entry)
                         new_early_keys.append(k)
                 except Exception as error:
                     done['problem'] = 'wake ' + type(error).__name__
         early_send_keys = existing_early_keys + [k for k in new_early_keys if k not in existing_early_keys]
         deliver_early_keys(early_send_keys)
-        try:
-            reconcile_late_ci_wakes()
-        except Exception as error:
-            done['problem'] = 'late ci wake ' + type(error).__name__
         if ci_only:
             return done
 
@@ -5817,9 +5574,8 @@ class Monitor:
             self.scratch_round_watch(watch, save, letter, quiet, now)
         except Exception as error:
             done['problem'] = 'scratch round ' + type(error).__name__
-        lead_run, lead_asks = None, None
         try:
-            lead_run, lead_asks = self.lead_asks_watch(watch, save, letter, now, quiet)
+            self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
 
@@ -5865,30 +5621,16 @@ class Monitor:
             deferred_answers.update(key for key in rows if key.startswith((OVERDUE_ANSWER_PREFIX, ORPHANED_ANSWER_PREFIX, FINAL_REFUSED_ANSWER_PREFIX)))
         release_waits = {'rows': None}
         pending_stale = {}
-        stale_waits_saved = False
         try:
             release_waits, report = self.release_wait_watch(native, watch, save, letter, now, quiet)
             if report is not None:
-                release_waits.update(lead_run=lead_run, lead_asks=lead_asks)
                 done['release_waits'] = report
                 items = self._stale_waits(native, watch, release_waits, now, epoch)
                 repository = f'{c.OWNER}/os'
                 items.extend(release_waits.get('unbound_duplicates', ()))
-                unready_complete = False
-                unready_observed_at = None
                 if 'installed' in release_waits:
                     items.extend(self._overlap_wait_entries(native, watch, now, repository))
-                    unready_rows = self._unready_wait_entries(native, watch, now, repository)
-                    items.extend(unready_rows)
-                    unready_complete = bool(getattr(unready_rows, 'complete', True))
-                    unready_observed_at = getattr(unready_rows, 'observed_at', now) if unready_complete else None
-                record, by_mark, notified, new_idle, new_unready = self._save_stale_waits_record(
-                    self.store, watch, now, epoch, repository,
-                    items=items, unready_complete=unready_complete, unready_observed_at=unready_observed_at,
-                    idle_complete=bool(release_waits.get('idle_complete', True)),
-                )
-                stale_waits_saved = True
-                self._unready_invalidation_failed = False
+                by_mark, notified = self._save_stale_waits_record(self.store, watch, now, epoch, items)
                 in_flight = {mark for key, row in rows.items() if row.get('epoch') == epoch
                              for mark in _stale_wake_marks(key, row)}
                 pending_stale = {
@@ -5898,10 +5640,6 @@ class Monitor:
                 }
         except Exception as error:
             done['problem'] = 'release waits ' + type(error).__name__
-        if not stale_waits_saved:
-            self._unready_invalidation_failed = True
-            self._invalidate_stale_waits_unready(self.store, watch, now, epoch)
-            self._unready_invalidation_failed = False
         active_owner_waits = None
         try:
             active_owner_waits = self.undelivered_owner_card_checks(native, watch, save, letter, now, epoch, deferred_answers)
@@ -5909,48 +5647,14 @@ class Monitor:
             done['problem'] = 'owner cards ' + type(error).__name__
             deferred_answers.update(key for key in rows if key.startswith(UNDELIVERED_CARD_PREFIX))
         deadline, reads = admission_deadline(), detail_reads
-        eq_doc = watch.get('empty_queue') if isinstance(watch.get('empty_queue'), dict) else {}
-        open_empty_marks = set()
-        if eq_doc.get('episode_open') is True:
-            eq_wake = eq_doc.get('wake_key')
-            if isinstance(eq_wake, str) and eq_wake:
-                open_empty_marks.add(eq_wake)
-                _, eq_drop = _sweep_mail_marks(eq_wake, eq_wake)
-                if eq_drop:
-                    open_empty_marks.add(eq_drop)
-            eq_ep = eq_doc.get('episode_id')
-            if isinstance(eq_ep, str) and eq_ep:
-                open_empty_marks.add(f'empty-queue:{eq_ep}')
-                open_empty_marks.add(f'empty-queue-dropped:{eq_ep}')
         for key in [k for k, at in watch['seen'].items()
-                    if (k.startswith(('wake:', 'wake-dropped:',
+                    if k.startswith(('wake:', 'wake-dropped:',
                                       'seat-blocked:', 'seat-blocked-dropped:', 'limit-menu:', 'limit-menu-dropped:',
                                       'pod-afk-select:', 'pod-afk-select-dropped:',
                                       'pod-afk-claim:', 'pod-afk-claim-dropped:',
                                       'afk-reask:', 'afk-reask-dropped:', 'afk-summary:', 'waiting-issues:'))
-                        or ((k.startswith('empty-queue:') or k.startswith('empty-queue-dropped:'))
-                            and k not in open_empty_marks))
                     and at <= now - 8 * 86400]:
             save('seen', key)
-        if isinstance(watch.get('late_ci_wakes'), dict):
-            prune_now = max(now, self.clock())
-
-            def prune_late(w, cur_at=prune_now):
-                rec = w.get('late_ci_wakes')
-                if not isinstance(rec, dict) or rec.get('epoch') != epoch:
-                    w.pop('late_ci_wakes', None)
-                    return
-                kept_items = [
-                    it for it in (rec.get('items') or ())
-                    if isinstance(it, dict) and type(it.get('observed_at')) in (int, float)
-                    and 0 <= cur_at - it['observed_at'] <= LATE_CI_WAKE_BOARD_TTL_S
-                ]
-                if kept_items:
-                    rec['items'] = kept_items[-LATE_CI_WAKE_MAX_ITEMS:]
-                else:
-                    w.pop('late_ci_wakes', None)
-            watch_change(self.store, prune_late, prune_now)
-            prune_late(watch)
 
         lead_run = None
         lead_checked = False
@@ -5966,7 +5670,7 @@ class Monitor:
             if row['state'] != 'waiting':
                 continue
             try:
-                text, seen_mark, ci_for_late, attempt_for_late = None, None, None, None
+                text, seen_mark = None, None
                 if row['epoch'] != epoch or row['run'] in quiet:
                     save('rows', key)
                 elif 'due' in row:
@@ -5977,7 +5681,6 @@ class Monitor:
                     ci = ci_results.pop(key)
                     attempt_num = _ci_attempt(ci) if ci and ci.get('status') == 'completed' else None
                     if attempt_num is not None:
-                        ci_for_late, attempt_for_late = ci, attempt_num
                         seen_mark = key + ':' + str(attempt_num)
                         already_settled = (
                             seen_mark in watch['seen']
@@ -6028,18 +5731,12 @@ class Monitor:
                         mail_row['ci_run'] = row['ci_run']
                         mail_row['repository'] = row['repository']
                         mail_row['run'] = row['run']
-                        if attempt_for_late is not None:
-                            mail_row['attempt'] = int(attempt_for_late)
+                        mail_row['attempt'] = int(attempt_num)
                         if isinstance(row.get('project'), str) and row['project']:
                             mail_row['project'] = row['project']
-                        completed_at = _ci_updated_at(ci_for_late) if ci_for_late is not None else None
-                        if completed_at is not None:
-                            mail_row['completed_at'] = completed_at
-                        late_entry = (build_late_entry(key, row, completed_at, attempt_for_late)
-                                      if attempt_for_late is not None else None)
                         dropped_mark = _wake_dropped_mark(seen_mark)
 
-                        def queue_ci(w, le=late_entry):
+                        def queue_ci(w):
                             current = w['rows'].get(key)
                             if not same_waiting_ci(current, row):
                                 return ('changed', copy.deepcopy(current), None)
@@ -6050,8 +5747,6 @@ class Monitor:
                                 return ('suppressed', None, seen_copy)
                             stored = copy.deepcopy(mail_row)
                             w['rows'][key] = stored
-                            if le is not None:
-                                upsert_late_in_watch(w, le)
                             return ('queued', copy.deepcopy(stored), None)
 
                         queued, updated_row, synced_seen = watch_change(self.store, queue_ci, now)
@@ -6063,8 +5758,6 @@ class Monitor:
                         if synced_seen:
                             watch['seen'].update(synced_seen)
                         if queued == 'queued':
-                            if late_entry is not None:
-                                upsert_late_in_watch(watch, late_entry)
                             if lead_run is not None and row.get('run') == lead_run:
                                 standing_lead_ci_keys.append(key)
                     else:
@@ -6234,13 +5927,6 @@ class Monitor:
                             return key != current_edge_notice or gone(mail)
                         final = final or edge_result_gone(row)
                         sent = self.watch_mail(native, key, row, save, final, edge_result_gone)
-                    elif key.startswith('empty-queue:'):
-                        eq = watch.get('empty_queue') if isinstance(watch.get('empty_queue'), dict) else {}
-                        def empty_queue_gone(mail):
-                            return (gone(mail) or not eq.get('episode_open')
-                                    or eq.get('wake_key') != key or eq.get('nothing_left') is True)
-                        final = final or empty_queue_gone(row)
-                        sent = self.watch_mail(native, key, row, save, final, empty_queue_gone)
                     else:
                         final = final or gone(row)
                         sent = self.watch_mail(native, key, row, save, final, gone)
@@ -7565,41 +7251,23 @@ class Monitor:
         return (observed[1], observed[2]) if observed is not None else None
 
     @staticmethod
-    def _idle_wait_observation(native, rows, now, blocked_runs, *, survey_rows=None, context=None):
-        import contextlib
+    def _duplicate_tabs(native, rows, blocked_runs):
         import sqlite3
         from ce_core import _open_orca_db_ro
-        from ce_peer import Refusal
-        from ce_release_waits import bound_coordinators, idle_coordinators, unbound_duplicates
         from ce_installed_release import SweepRefused
+        from ce_peer import Refusal
+        from ce_release_waits import bound_coordinators, unbound_duplicates
 
-        survey_rows = rows if survey_rows is None else survey_rows
-        if not survey_rows:
-            if context is not None:
-                context['idle_complete'] = True
-            return _ObservedIdleMap({}, complete=True)
-        try:
-            observed = Monitor._watch_pane_inventory(native)
-            if observed is None:
-                if context is not None:
-                    context['idle_complete'] = False
-                return _ObservedIdleMap({}, complete=False)
-            worktrees, terminals = observed
-            db = _default_orca_db()
-            with contextlib.closing(_open_orca_db_ro(db)) as conn:
-                bound = bound_coordinators(survey_rows, worktrees, terminals, conn, blocked_runs=blocked_runs)
-                lead_asks = (context or {}).get('lead_asks')
-                lead_run = (context or {}).get('lead_run')
-                idle = idle_coordinators(rows, worktrees, terminals, conn, now=now, blocked_runs=blocked_runs,
-                                         bound=bound, lead_asks=lead_asks, lead_run=lead_run)
-                if context is not None:
-                    context['unbound_duplicates'] = list(unbound_duplicates(survey_rows, bound, worktrees, terminals, conn))
-                    context['idle_complete'] = True
-                return _ObservedIdleMap(idle, complete=True)
-        except (OSError, ValueError, sqlite3.Error, SweepRefused, Refusal):
-            if context is not None:
-                context['idle_complete'] = False
-            return _ObservedIdleMap({}, complete=False)
+        if rows:
+            try:
+                observed = Monitor._watch_pane_inventory(native)
+                if observed is not None:
+                    with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                        bound = bound_coordinators(rows, *observed, conn, blocked_runs=blocked_runs)
+                        return list(unbound_duplicates(rows, bound, *observed, conn))
+            except (OSError, ValueError, sqlite3.Error, SweepRefused, Refusal):
+                pass
+        return []
 
     def _overlap_wait_entries(self, native, watch, now, repository):
         from ce_release_waits import read_stale_entries
@@ -7626,67 +7294,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if row['reasons'] == ['overlap']]
 
     @staticmethod
-    def _invalidate_stale_waits_unready(store, watch, now, epoch):
-        """Invalidate cached unready completion proof and mark weekly inventory gap when release_wait_watch skips/fails."""
-        import ce_delivery_admission as admission
-
-        ts = float(now)
-
-        def _clear(state):
-            doc = state.get('stale_waits')
-            if isinstance(doc, dict):
-                updated = dict(doc)
-                updated['unready_complete'] = False
-                updated['unready_observed_at'] = None
-                updated['idle_complete'] = False
-                state['stale_waits'] = updated
-            else:
-                state['stale_waits'] = {
-                    'observed_at': ts,
-                    'unready_complete': False,
-                    'unready_observed_at': None,
-                    'idle_complete': False,
-                    'epoch': epoch,
-                    'items': [],
-                    'notified': [],
-                }
-            state['weekly_counters'] = admission.record_weekly_pass(
-                state.get('weekly_counters'), now=ts, gap=True, count_pass=False,
-            )
-
-        watch_change(store, _clear, now)
-        prev = watch.get('stale_waits')
-        if isinstance(prev, dict):
-            watch['stale_waits'] = dict(prev, unready_complete=False, unready_observed_at=None, idle_complete=False)
-
-    @staticmethod
-    def _preserve_open_episodes(previous, items, now, *, key_from_item, valid_prev, key_fn, make_entry, limit=128):
-        """Keep existing open episodes alive across incomplete or truncated observations until absence is proved."""
-        from ce_release_waits import _bound_episodes, _bounded_epoch
-
-        history = [
-            dict(ep) for ep in previous
-            if isinstance(ep, dict) and valid_prev(ep) and _bounded_epoch(ep.get('since'))
-        ]
-        known = {key_fn(ep) for ep in history if 'ended' not in ep}
-        current = {}
-        for item in items:
-            pair = key_from_item(item)
-            if pair is not None:
-                current[pair[0]] = pair[1]
-        for key, since in sorted(current.items()):
-            if key not in known:
-                history.append(make_entry(key, since))
-        return _bound_episodes(history, limit=limit)
-
-    @classmethod
-    def _save_stale_waits_record(cls, store, watch, now, epoch, repository, *,
-                                 items, unready_complete=False, unready_observed_at=None,
-                                 idle_complete=True):
-        """Persist `stale_waits` while tracking unready and idle observation completeness separately."""
-        from ce_release_waits import _bounded_epoch, idle_episodes, unready_episodes
-
-        truncated = len(items) > 128
+    def _save_stale_waits_record(store, watch, now, epoch, items):
+        """Keep the current findings and receipt marks for overlap and duplicate notifications."""
         bounded_items = list(items[:128])
         by_mark = {st.digest([item['repository'], item['objective'], item['reasons']]
                              if item.get('detail') else item): item for item in bounded_items}
@@ -7695,148 +7304,17 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if (isinstance(previous, dict) and previous.get('epoch') == epoch
                 and isinstance(previous.get('notified'), list)):
             notified = {mark for mark in previous['notified'] if isinstance(mark, str) and mark in by_mark}
-        same_prev = previous if isinstance(previous, dict) and previous.get('epoch') == epoch else {}
-        effective_complete = bool(unready_complete) and not truncated and isinstance(unready_observed_at, (int, float))
-        effective_idle_complete = bool(idle_complete) and not truncated
-        effective_obs_at = (
-            float(unready_observed_at)
-            if effective_complete
-            else (
-                same_prev.get('unready_observed_at')
-                if isinstance(same_prev.get('unready_observed_at'), (int, float)) else None
-            )
-        )
-        record = {
-            'observed_at': now,
-            'unready_complete': effective_complete,
-            'unready_observed_at': effective_obs_at,
-            'idle_complete': effective_idle_complete,
-            'epoch': epoch,
-            'items': bounded_items,
-            'notified': sorted(notified),
-        }
-        prev_unready_list = same_prev.get('unready_episodes') if isinstance(same_prev.get('unready_episodes'), list) else []
-        if effective_complete:
-            episodes = unready_episodes(prev_unready_list, bounded_items, now)
-        else:
-            episodes = cls._preserve_open_episodes(
-                prev_unready_list, items, now,
-                key_from_item=lambda it: (
-                    (it['objective'], now)
-                    if isinstance(it, dict) and 'unready' in (it.get('reasons') or ())
-                    and isinstance(it.get('objective'), str) else None
-                ),
-                valid_prev=lambda ep: isinstance(ep.get('issue'), str),
-                key_fn=lambda ep: ep['issue'],
-                make_entry=lambda issue, since: {'issue': issue, 'since': since},
-            )
-        if episodes:
-            record['unready_episodes'] = list(episodes)
-        if getattr(episodes, 'bounded', False):
-            record['unready_episodes_bounded'] = True
-        new_unready = cls._new_open_episode_count(
-            prev_unready_list, episodes,
-            lambda ep: ep['issue'] if isinstance(ep.get('issue'), str) else None,
-        )
-        prev_idle_list = same_prev.get('idle_episodes') if isinstance(same_prev.get('idle_episodes'), list) else []
-        if effective_idle_complete:
-            idle_eps = idle_episodes(prev_idle_list, bounded_items, now)
-        else:
-            idle_eps = cls._preserve_open_episodes(
-                prev_idle_list, items, now,
-                key_from_item=lambda it: (
-                    ((it['repository'], it['objective']),
-                     it['since'] if _bounded_epoch(it.get('since')) and it['since'] <= now else now)
-                    if isinstance(it, dict) and 'idle' in (it.get('reasons') or ())
-                    and isinstance(it.get('repository'), str) and isinstance(it.get('objective'), str) else None
-                ),
-                valid_prev=lambda ep: isinstance(ep.get('objective'), str),
-                key_fn=lambda ep: (ep.get('repository') or 'j3w1/os', ep['objective']),
-                make_entry=lambda key, since: {'repository': key[0], 'objective': key[1], 'since': since},
-            )
-        if idle_eps:
-            record['idle_episodes'] = list(idle_eps)
-        if getattr(idle_eps, 'bounded', False):
-            record['idle_episodes_bounded'] = True
-        new_idle = cls._new_open_episode_count(
-            prev_idle_list, idle_eps,
-            lambda ep: (ep.get('repository') or repository, ep['objective'])
-            if isinstance(ep.get('objective'), str) else None,
-        )
-        import ce_delivery_admission as admission
-
-        inventory_incomplete = bool(
-            not record.get('unready_complete')
-            or not record.get('idle_complete')
-            or record.get('unready_episodes_bounded')
-            or record.get('idle_episodes_bounded')
-        )
-
-        def _commit_stale_waits(state):
-            state['stale_waits'] = record
-            if new_idle or new_unready or inventory_incomplete:
-                state['weekly_counters'] = admission.record_weekly_pass(
-                    state.get('weekly_counters'),
-                    now=float(now),
-                    idle_new=new_idle,
-                    unready_new=new_unready,
-                    gap=inventory_incomplete,
-                    count_pass=False,
-                )
-
-        watch_change(store, _commit_stale_waits, now)
+        record = {'observed_at': now, 'epoch': epoch, 'items': bounded_items, 'notified': sorted(notified)}
+        watch_change(store, lambda state: state.update(stale_waits=record), now)
         watch['stale_waits'] = copy.deepcopy(record)
-        return record, by_mark, notified, new_idle, new_unready
-
-    @staticmethod
-    def _unready_wait_entries(native, watch, now, repository):
-        from ce_admin_fam_pod import pod_state_env
-        from ce_peer import Refusal
-        from ce_release_waits import read_stale_entries
-
-        try:
-            argv = [PYTHON, '-I', '-B', '-c', WATCH_UNREADY_OBSERVE_CODE, str(c.INSTALLED / 'lib')]
-            rc, raw, _ = native.call(argv, timeout=WATCH_READ_S, bounded_read=True,
-                                     cwd=str(c.HOME / 'dev/os'),
-                                     env_extra=pod_state_env(home=c.HOME) or None)
-            payload = json.loads(raw) if rc == 0 and isinstance(raw, bytes) and len(raw) <= WATCH_READY_MAX_BYTES else None
-            if isinstance(payload, dict) and payload.get('ok') is True and isinstance(payload.get('unready'), list):
-                raw_unready = payload['unready']
-                incomplete = bool(payload.get('incomplete')) or bool(payload.get('truncated')) or len(raw_unready) > 128
-                rows = []
-                for issue in raw_unready[:128]:
-                    number, title = issue['number'], issue['title']
-                    if type(number) is not int or not 1 <= number <= 9_999_999 or not isinstance(title, str):
-                        raise ValueError('Unready issue readback is malformed.')
-                    blocker = issue.get('blocker')
-                    if blocker is not None and (
-                        not isinstance(blocker, str)
-                        or not re.fullmatch(r'closed blocker #[1-9][0-9]{0,6} has no installed release evidence', blocker)
-                    ):
-                        raise ValueError('Install blocker readback is malformed.')
-                    rows.append({'repository': repository,
-                                 'objective': f'install-blocker-{number}' if blocker else f'unready-{number}',
-                                 'reasons': ['install_blocker'] if blocker else ['unready'],
-                                 'detail': f'{title} — {blocker or "Unready without reason"}'})
-                validated = read_stale_entries({'observed_at': now, 'items': rows}, now)
-                if len(validated) == len(rows):
-                    return _ObservedWaitEntries(
-                        validated,
-                        complete=not incomplete,
-                        observed_at=(now if not incomplete else None),
-                    )
-        except (OSError, ValueError, TypeError, KeyError, Refusal):
-            pass
-        fallback = [row for row in read_stale_entries(watch.get('stale_waits'), now)
-                    if row['reasons'] in (['unready'], ['install_blocker'])]
-        return _ObservedWaitEntries(fallback, complete=False, observed_at=None)
+        return by_mark, notified
 
     def _stale_waits(self, native, watch, context, now, epoch):
         import ce_pod_reads as pod_reads
         from ce_owner_requests import IDENT, Requests, card_delivery_state, verified_answer_evidence
         from ce_peer import Refusal
-        from ce_release_waits import (ISSUE, STALE_WAIT_SECONDS, accepted_candidates, designer_met_at,
-                                      issue_number, names_live_release, release_target, stale_entries)
+        from ce_release_waits import (ISSUE, accepted_candidates, designer_met_at,
+                                      issue_number, release_target, stale_entries)
         from ce_installed_release import _expected_owner_uid
 
         repository = f'{c.OWNER}/os'
@@ -7852,7 +7330,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                            and ISSUE.fullmatch(row['work'][1:])}
         requests = Requests(self.store)
         cards = {}
-        observed_idle = None
         for row in rows:
             for wait in row.waits:
                 if wait.type != 'owner' or not IDENT.fullmatch(wait.value) or wait.value in cards:
@@ -7908,17 +7385,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                           if row.get('state') == 'open' and isinstance(row.get('source'), dict)}
             survey_rows = [row for row in rows if row.repository == repository and row.run and row.worktree
                            and row.run not in context.get('quiet', ())]
-            observed_idle = self._idle_wait_observation(
-                native, [row for row in survey_rows if (row.repository, row.objective) not in candidates
-                         and all(met_at(row, wait) is not None for wait in row.waits)],
-                now, open_cards, survey_rows=survey_rows, context=context,
-            )
-            if 'idle_complete' not in context:
-                context['idle_complete'] = bool(getattr(observed_idle, 'complete', True))
-        else:
-            context['idle_complete'] = False
+            context['unbound_duplicates'] = self._duplicate_tabs(native, survey_rows, open_cards)
         return stale_entries(rows, now, met_at=met_at, owner_warning=owner_warning,
-                             candidates=candidates, idle=observed_idle,
+                             candidates=candidates, include_untyped='installed' not in context,
                              unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None},
                              unknown_issues={key for key, live in context.get('issues', {}).items() if live is None})
 
@@ -8164,23 +7633,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         state = self._project_lead_state(project)
         return state if isinstance(state, str) else None
 
-    def _reserve_ready_issue(self, issue):
-        """Reserve a single issue in the fixed owner unit after proving the standing lead."""
-        if os.geteuid() != 0:
-            return {'ok': False, 'code': 'watch_required'}
-        if type(issue) is not int or not 1 <= issue <= 9_999_999:
-            return {'ok': False, 'code': 'invalid_issue'}
-        lead_run = self._dev_os_lead_run()
-        if lead_run is None:
-            return {'ok': False, 'code': 'lead_run_unknown'}
-
-        result = self._watch_ready_unit(WATCH_READY_RESERVE_CODE, str(issue), lead_run,
-                                        timeout=WATCH_READY_RESERVE_TIMEOUT)
-        expected = {'ok': True, 'issue': issue, 'state': 'reserved', 'lead_run': lead_run}
-        if result == expected and result['ok'] is True and type(result['issue']) is int:
-            return expected
-        return result if result.get('ok') is False else {'ok': False, 'code': 'reservation_unknown'}
-
     def _watch_ready_unit(self, code, *args, timeout, task_deadline_ns=None, native=None):
         from ce_admin_fam_pod import Native, pod_state_env
         from ce_peer import Refusal
@@ -8214,7 +7666,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return result
         if (isinstance(result, dict)
                 and {'ok', 'code'}.issubset(result)
-                and set(result).issubset({'ok', 'code', 'eligible', 'weekly_recorded', 'weekly_error', 'passed',
+                and set(result).issubset({'ok', 'code', 'eligible', 'weekly_recorded', 'weekly_error', 'weekly_error_at', 'passed',
                                            'never_started', 'never_started_more', 'unseen'})
                 and _valid_more(result.get('never_started_more', 0))
                 and ('unseen' not in result or _valid_unseen(result['unseen']))
@@ -8270,7 +7722,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except (OSError, ValueError, st.StoreError):
             return {'ok': False, 'code': 'watch_control_unavailable'}
 
-    def _watch_start_ready(self, epoch, *, quota_state=None):
+    def _watch_start_ready(self, epoch, *, quota_state=None, on_accounting_gap=None):
         """Start at most one ready coordinator under the monitor service and its existing owner unit."""
         from ce_admin_fam_pod import Native
         import ce_coordinator_launch as launch
@@ -8285,9 +7737,23 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def active():
             return self._watch_control_active(epoch)[0]
 
-        def mark_accounting_gap():
+        def mark_accounting_gap(at=None):
+            from ce_pod_reads import _bounded_epoch
+            now = self.clock()
+            if not _bounded_epoch(at) or at > now:
+                at = now  # Older owner replies have no observation time.
+            if on_accounting_gap is not None:
+                on_accounting_gap(at)
+                return
             with contextlib.suppress(Exception):
-                self._record_watch_weekly_episodes(self.store, gap=True, count_pass=False, now=self.clock())
+                self._record_watch_pass(at, gap=True, count_pass=False)
+
+        def owner_reply(code, lead, *args, timeout):
+            reply = self._watch_ready_unit(code, lead, *args, timeout=timeout)
+            if (reply.get('weekly_recorded') is False or reply.get('weekly_error')
+                    or (args[:1] == ('--fail',) and reply.get('ok') is not True)):
+                mark_accounting_gap(reply.get('weekly_error_at'))
+            return reply
 
         ok_ctl, ctl = self._watch_control_active(epoch)
         if not ok_ctl:
@@ -8300,9 +7766,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if lead_run is None:
             return {'ok': False, 'code': 'lead_run_unknown'}
         ext_args = self._watch_ext_handoff_args(quota_state)
-        prepared, _ = self._prepare_after_look(WATCH_READY_START_CODE, lead_run, ext_args, epoch)
-        if prepared.get('weekly_recorded') is False or prepared.get('weekly_error'):
-            mark_accounting_gap()
+        prepared, _ = self._prepare_after_look(WATCH_READY_START_CODE, lead_run, ext_args, epoch, unit=owner_reply)
         if prepared.get('ok') is False or (prepared.get('ok') is True and prepared.get('state') == 'none'):
             return prepared
         issue, terminal = prepared.get('issue'), prepared.get('terminal')
@@ -8317,21 +7781,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if finalized:
                 return
             finalized = True
-            recorded_ok = False
             if type(fail_issue) is int and 1 <= fail_issue <= 9_999_999:
                 try:
-                    fail_res = self._watch_ready_unit(
-                        WATCH_READY_START_CODE, lead_run, '--fail', str(fail_issue), str(fail_code), timeout=30,
-                    )
-                    recorded_ok = (
-                        isinstance(fail_res, dict) and fail_res.get('ok') is True
-                        and fail_res.get('weekly_recorded') is not False
-                        and not fail_res.get('weekly_error')
-                    )
+                    owner_reply(WATCH_READY_START_CODE, lead_run, '--fail', str(fail_issue), str(fail_code), timeout=30)
+                    return
                 except Exception:
-                    recorded_ok = False
-            if not recorded_ok:
-                mark_accounting_gap()
+                    pass
+            mark_accounting_gap()
 
         if (prepared.get('state') != 'prepared' or type(issue) is not int or not 1 <= issue <= 9_999_999
                 or not launch.valid_coordinator_binding(terminal)
@@ -8377,10 +7833,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 else 'watch_launch_unconfirmed',
             )
             raise
-        result = self._watch_ready_unit(WATCH_READY_START_CODE, lead_run, str(issue), terminal_json,
-                                        receipt_digest, timeout=50)
-        if isinstance(result, dict) and (result.get('weekly_recorded') is False or result.get('weekly_error')):
-            mark_accounting_gap()
+        result = owner_reply(WATCH_READY_START_CODE, lead_run, str(issue), terminal_json, receipt_digest, timeout=50)
         expected = {'ok': True, 'issue': issue, 'state': 'started'}
         if (isinstance(result, dict) and result.get('ok') is True
                 and result.get('issue') == issue and result.get('state') == 'started'
@@ -8393,545 +7846,59 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         )
         return {'ok': False, 'code': fail_code, 'issue': issue}
 
-    @staticmethod
-    def _record_watch_weekly_episodes(store, *, idle_new=0, unready_new=0, empty_episode_seconds=None,
-                                      empty_reason='proved_empty', gap=False, count_pass=False, now=None):
-        """Persist bounded China-ISO-week delivery counters directly in `watch.json` (independent of report rotation)."""
+    def _begin_watch_pass(self, state, now):
+        """Persist the latest observation while retaining the loaded marks for the locked write."""
         import ce_delivery_admission as admission
 
-        ts = time.time() if now is None else float(now)
-
-        def mutate(w):
-            w['weekly_counters'] = admission.record_weekly_pass(
-                w.get('weekly_counters'),
-                now=ts,
-                empty_episode_seconds=empty_episode_seconds,
-                empty_reason=empty_reason,
-                idle_new=idle_new,
-                unready_new=unready_new,
-                gap=gap,
-                count_pass=count_pass,
-            )
-
-        watch_change(store, mutate, ts)
-
-    def _watch_queue_state(self, lead_run, *, quota_state=None):
-        """Run the confined owner unit to classify Watch's non-start queue state after restart."""
-        return self._watch_ready_unit(
-            WATCH_QUEUE_STATE_CODE, lead_run, *self._watch_ext_handoff_args(quota_state), timeout=60,
-        )
-
-    @staticmethod
-    def _normalize_pending_gap_batches(raw) -> dict:
-        """Normalize pending unpersisted empty-queue gaps into `{batch_id: {week: {count, first_at, last_at}}}`."""
-        import ce_delivery_admission as admission
-
-        batches: dict = {}
+        raw = state.get('pending_watch_gaps')
+        pending = {}
         if isinstance(raw, dict):
-            for batch_id, weeks_map in raw.items():
-                if not isinstance(batch_id, str) or not batch_id or not isinstance(weeks_map, dict):
-                    continue
-                cleaned_weeks = {}
-                for wk, entry in weeks_map.items():
-                    if not isinstance(wk, str) or not isinstance(entry, dict):
-                        continue
-                    cnt = entry.get('count')
-                    first_at = entry.get('first_at')
-                    last_at = entry.get('last_at')
-                    if (type(cnt) is int and cnt > 0
-                            and isinstance(first_at, (int, float))
-                            and isinstance(last_at, (int, float))):
-                        lo, hi = min(float(first_at), float(last_at)), max(float(first_at), float(last_at))
-                        cleaned_weeks[wk] = {'count': cnt, 'first_at': lo, 'last_at': hi}
-                if cleaned_weeks:
-                    kept = sorted(cleaned_weeks)[-admission.WEEKLY_MAX_WEEKS:]
-                    batches[batch_id] = {k: cleaned_weeks[k] for k in kept}
-        elif isinstance(raw, (list, tuple)):
-            # Backward compatibility for any legacy list of float timestamps.
-            ts_list = [float(t) for t in raw if isinstance(t, (int, float))]
-            if ts_list:
-                legacy_weeks: dict = {}
-                for t in ts_list:
-                    wk = admission.china_iso_week(t)
-                    cur = legacy_weeks.get(wk)
-                    if cur is None:
-                        legacy_weeks[wk] = {'count': 1, 'first_at': t, 'last_at': t}
-                    else:
-                        cur['count'] += 1
-                        cur['first_at'] = min(cur['first_at'], t)
-                        cur['last_at'] = max(cur['last_at'], t)
-                kept = sorted(legacy_weeks)[-admission.WEEKLY_MAX_WEEKS:]
-                legacy_id = 'legacy-' + st.digest([round(t, 3) for t in ts_list])[7:23]
-                batches[legacy_id] = {k: legacy_weeks[k] for k in kept}
-        return batches
+            for week in admission._recent_china_weeks(now, admission.WEEKLY_MAX_WEEKS):
+                at = raw.get(week)
+                if type(at) in (int, float) and 0 < at <= now and admission.china_iso_week(at) == week:
+                    pending[week] = at
+        # An older mark may already be committed. It must not hide this sweep if writes fail.
+        state['pending_watch_gaps'] = {**pending, admission.china_iso_week(now): now}
+        try:
+            self.save(state)
+        except (OSError, st.StoreError):
+            self._record_watch_pass(now, gap=True, pending=pending)
+            raise  # The flushed outbox must be durable before Watch proceeds.
+        return pending
 
-    @classmethod
-    def _merge_pending_gap_batches(cls, *sources, add_ts: float | None = None) -> dict:
-        """Merge pending gap batch dicts without losing per-week counts/bounds or duplicating same-batch counts."""
+    def _record_watch_pass(self, now, *, gap=False, count_pass=True, pending=None):
+        """Reconcile interrupted observations and this pass in the same locked weekly write."""
         import ce_delivery_admission as admission
 
-        merged: dict = {}
-        for src in sources:
-            for batch_id, weeks_map in cls._normalize_pending_gap_batches(src).items():
-                dest = merged.setdefault(batch_id, {})
-                for wk, entry in weeks_map.items():
-                    cur = dest.get(wk)
-                    if cur is None:
-                        dest[wk] = dict(entry)
-                    else:
-                        cur['count'] = max(cur['count'], entry['count'])
-                        cur['first_at'] = min(cur['first_at'], entry['first_at'])
-                        cur['last_at'] = max(cur['last_at'], entry['last_at'])
-        if add_ts is not None:
-            ts = float(add_ts)
-            wk = admission.china_iso_week(ts)
-            batch_id = next(reversed(merged)) if merged else ('eg-' + secrets.token_hex(8))
-            dest = merged.setdefault(batch_id, {})
-            cur = dest.get(wk)
-            if cur is None:
-                dest[wk] = {'count': 1, 'first_at': ts, 'last_at': ts}
-            else:
-                cur['count'] += 1
-                cur['first_at'] = min(cur['first_at'], ts)
-                cur['last_at'] = max(cur['last_at'], ts)
-        for batch_id, weeks_map in list(merged.items()):
-            kept = sorted(weeks_map)[-admission.WEEKLY_MAX_WEEKS:]
-            merged[batch_id] = {k: weeks_map[k] for k in kept}
-        if len(merged) > 8:
-            keep_ids = list(merged.keys())[-8:]
-            merged = {k: merged[k] for k in keep_ids}
-        return merged
-
-    @classmethod
-    def _unapplied_gap_deltas(cls, pending_batches: dict, applied_map: dict | None) -> list[tuple[str, str, int, float, float]]:
-        """Return `(batch_id, week, delta_count, first_at, last_at)` for unapplied pending gaps."""
-        applied = applied_map if isinstance(applied_map, dict) else {}
-        deltas = []
-        for batch_id, weeks_map in pending_batches.items():
-            already = applied.get(batch_id) if isinstance(applied.get(batch_id), dict) else {}
-            for wk in sorted(weeks_map):
-                entry = weeks_map[wk]
-                prev_cnt = already.get(wk)
-                prev_n = int(prev_cnt) if type(prev_cnt) is int and prev_cnt >= 0 else 0
-                delta = int(entry['count']) - prev_n
-                if delta > 0:
-                    deltas.append((batch_id, wk, delta, float(entry['first_at']), float(entry['last_at'])))
-        return deltas
-
-    @classmethod
-    def _apply_pending_gap_deltas(cls, counters, applied_map, pending_batches: dict):
-        """Apply unapplied pending per-week gap deltas into `weekly_counters` and update `applied_empty_gaps`."""
-        import ce_delivery_admission as admission
-
-        new_applied = {
-            k: dict(v) for k, v in (applied_map.items() if isinstance(applied_map, dict) else ())
-            if isinstance(k, str) and isinstance(v, dict)
-        }
-        deltas = cls._unapplied_gap_deltas(pending_batches, new_applied)
-        updated = counters
-        for batch_id, wk, delta, first_at, last_at in deltas:
-            updated = admission.record_weekly_pass(updated, now=first_at, gap=True, count_pass=True)
-            if delta > 1:
-                updated = admission.record_weekly_pass(updated, now=last_at, gap=True, count_pass=True)
-            if delta > 2 and isinstance(updated, dict) and wk in updated.get('weeks', {}):
-                updated['weeks'][wk]['passes'] += (delta - 2)
-                updated['weeks'][wk]['gaps'] += (delta - 2)
-            b_rec = new_applied.setdefault(batch_id, {})
-            b_rec[wk] = int(pending_batches[batch_id][wk]['count'])
-        if len(new_applied) > 32:
-            keep = list(new_applied.keys())[-32:]
-            new_applied = {k: new_applied[k] for k in keep}
-        return updated, new_applied, bool(deltas)
-
-    def _record_empty_queue_unavailable(self, now, epoch, reason, *, pending_gaps=None):
-        """Persist an unavailable empty-queue pass to break any prior empty streak and record a weekly gap.
-
-        Returns True when the update was persisted to watch.json, False when unpersisted (carried forward).
-        """
-        import ce_delivery_admission as admission
-
-        ts = float(now)
-        safe_reason = str(reason or 'unavailable')
-        carried_batches = self._merge_pending_gap_batches(
-            pending_gaps, getattr(self, '_pending_empty_gaps', None),
-        )
-        if isinstance(getattr(self, '_empty_queue_broken_at', None), (int, float)) and not carried_batches:
-            carried_batches = self._merge_pending_gap_batches(add_ts=float(self._empty_queue_broken_at))
-
-        def _mutate(w):
-            prev = w.get('empty_queue') if isinstance(w.get('empty_queue'), dict) else {}
-            same_epoch = prev.get('epoch') == epoch
-            episode_open = bool(prev.get('episode_open')) if same_epoch else False
-            pending_j = list(prev.get('pending_empty_journal') or [])[-8:] if same_epoch else []
-            w['empty_queue'] = {
-                'observed_at': ts,
-                'epoch': epoch,
-                'state': 'unavailable',
-                'reason': safe_reason,
-                'eligible': 0,
-                'working': None,
-                'consecutive_empty': 0,
-                'episode_open': episode_open,
-                'episode_id': prev.get('episode_id') if (same_epoch and episode_open) else None,
-                'episode_seq': int(prev.get('episode_seq', 0)) if isinstance(prev.get('episode_seq'), int) else 0,
-                'opened_at': prev.get('opened_at') if (same_epoch and episode_open) else None,
-                'last_empty_at': prev.get('last_empty_at') if (same_epoch and episode_open) else None,
-                'wake_key': prev.get('wake_key') if (same_epoch and episode_open) else None,
-                'nothing_left': False,
-                'status_text': 'unavailable',
-                **({'pending_empty_journal': pending_j} if pending_j else {}),
-            }
-            counters, applied_gaps, _ = self._apply_pending_gap_deltas(
-                w.get('weekly_counters'), w.get('applied_empty_gaps'), carried_batches,
-            )
-            if applied_gaps:
-                w['applied_empty_gaps'] = applied_gaps
-            w['weekly_counters'] = admission.record_weekly_pass(
-                counters, now=ts, gap=True, count_pass=True,
-            )
+        def update(w):
+            counters = admission.validate_weekly_counters(w.get('weekly_counters'))
+            for week, at in (pending or {}).items():
+                bucket = counters['weeks'].get(week, {}) if counters else {}
+                # A failed replace may have committed. Never replay a pass or a launch.
+                if (bucket.get('last_pass_at') or 0) < at:
+                    counters = admission.record_weekly_pass(counters, now=at, gap=True)
+            current = counters['weeks'].get(admission.china_iso_week(now), {}) if counters else {}
+            if gap is not None and (not count_pass or (current.get('last_pass_at') or 0) < now):
+                counters = admission.record_weekly_pass(counters, now=now, gap=gap, count_pass=count_pass)
+            w['weekly_counters'] = counters
 
         try:
-            watch_change(self.store, _mutate, ts)
-            self._empty_queue_broken_at = None
-            self._pending_empty_gaps = {}
+            watch_change(self.store, update, now)
             return True
-        except Exception:
-            self._empty_queue_broken_at = ts
-            self._pending_empty_gaps = self._merge_pending_gap_batches(carried_batches, add_ts=ts)
+        except (OSError, ValueError, st.StoreError):
+            print('ce-monitor: weekly delivery counters unavailable', file=sys.stderr)
             return False
 
-    def _watch_empty_queue_pass(self, now, epoch, start_result, restart_result, *,
-                                quota_state=None, native=None, unready_sweep_ts=None,
-                                break_streak=False, pending_gaps=None):
-        """Evaluate Watch's queue state AFTER the restart outcome (#1070 R1/R2/R3).
-
-        Reports `started`, `restart`, `held`, `unavailable`, or `empty`. Only two consecutive
-        qualifying `empty` passes open an empty episode; intervening non-empty resets the streak,
-        and new work during an open episode closes it and journals its duration.
-        """
-        from ce_admin_fam_pod import Native
-        from ce_release_waits import STALE_REPORT_AGE, read_stale_entries
-        from ce_start_ready import _classify_refusal_non_start
-        from ce_work import analyst_plans
-
-        ts = float(now)
-        try:
-            watch_active, _ = self._watch_control_active(epoch)
-            lead_run = self._dev_os_lead_run() if watch_active else None
-        except (OSError, ValueError, st.StoreError) as exc:
-            watch_active, lead_run = False, None
-            control_err = type(exc).__name__
-        else:
-            control_err = None
-
-        start_res = start_result if isinstance(start_result, dict) else {}
-        restart_res = restart_result if isinstance(restart_result, dict) else {}
-
-        watch = watch_change(self.store, lambda w: w, ts)
-        prev = watch.get('empty_queue') if isinstance(watch.get('empty_queue'), dict) else {}
-        same_epoch = prev.get('epoch') == epoch
-        pending_batches = self._merge_pending_gap_batches(
-            pending_gaps, getattr(self, '_pending_empty_gaps', None),
-        )
-        if isinstance(getattr(self, '_empty_queue_broken_at', None), (int, float)) and not pending_batches:
-            pending_batches = self._merge_pending_gap_batches(add_ts=float(self._empty_queue_broken_at))
-        unapplied_deltas = self._unapplied_gap_deltas(pending_batches, watch.get('applied_empty_gaps'))
-        streak_broken = bool(break_streak or unapplied_deltas)
-        prev_streak = 0 if streak_broken else (int(prev.get('consecutive_empty', 0)) if same_epoch else 0)
-        episode_open = bool(prev.get('episode_open')) if same_epoch else False
-        episode_id = prev.get('episode_id') if (same_epoch and episode_open) else None
-        opened_at = prev.get('opened_at') if (same_epoch and episode_open) else None
-        last_empty_at = prev.get('last_empty_at') if (same_epoch and episode_open) else None
-        wake_key = prev.get('wake_key') if (same_epoch and episode_open) else None
-        episode_seq = int(prev.get('episode_seq', 0)) if isinstance(prev.get('episode_seq'), int) else 0
-        pending_journal = [
-            dict(item) for item in (prev.get('pending_empty_journal') or [])[-8:]
-            if isinstance(item, dict) and isinstance(item.get('opened_at'), (int, float))
-            and isinstance(item.get('closed_at'), (int, float))
-        ] if same_epoch else []
-
-        pass_state = 'unavailable'
-        reason = 'watch_inactive'
-        eligible = 0
-        working = None
-
-        if control_err is not None:
-            pass_state, reason = 'unavailable', control_err
-        elif not watch_active:
-            pass_state, reason = 'unavailable', 'watch_inactive'
-        elif lead_run is None:
-            pass_state, reason = 'unavailable', 'lead_run_unknown'
-        elif start_res.get('ok') is True and start_res.get('state') in ('started', 'prepared'):
-            pass_state, reason = 'started', 'coordinator_started'
-        elif restart_res.get('ok') is True and restart_res.get('state') in ('restarted', 'prepared', 'started'):
-            pass_state, reason = 'restart', 'coordinator_restarted'
-        elif start_res.get('ok') is False:
-            code = str(start_res.get('code') or 'start_failed')
-            pass_state, reason = _classify_refusal_non_start(code), code
-            if type(start_res.get('eligible')) is int and start_res['eligible'] >= 0:
-                eligible = start_res['eligible']
-            elif type(start_res.get('issue')) is int:
-                eligible = 1
-            elif episode_open:
-                probe = self._watch_queue_state(lead_run, quota_state=quota_state)
-                if isinstance(probe, dict) and type(probe.get('eligible')) is int and probe['eligible'] >= 0:
-                    eligible = probe['eligible']
-        elif restart_res.get('ok') is False:
-            code = str(restart_res.get('code') or 'restart_failed')
-            pass_state, reason = _classify_refusal_non_start(code), code
-            if type(start_res.get('eligible')) is int and start_res['eligible'] >= 0:
-                eligible = start_res['eligible']
-            elif type(restart_res.get('eligible')) is int and restart_res['eligible'] >= 0:
-                eligible = restart_res['eligible']
-            elif episode_open:
-                probe = self._watch_queue_state(lead_run, quota_state=quota_state)
-                if isinstance(probe, dict) and type(probe.get('eligible')) is int and probe['eligible'] >= 0:
-                    eligible = probe['eligible']
-        elif start_res.get('queue_state') == 'restart':
-            pass_state, reason = 'restart', str(start_res.get('reason') or 'restart_won')
-            if type(start_res.get('eligible')) is int and start_res['eligible'] >= 0:
-                eligible = start_res['eligible']
-        elif start_res.get('queue_state') in ('empty', 'held', 'restart', 'unavailable'):
-            pass_state = start_res['queue_state']
-            reason = str(start_res.get('reason') or pass_state)
-            eligible = int(start_res.get('eligible') or 0)
-            working = start_res.get('working')
-        else:
-            probe = self._watch_queue_state(lead_run, quota_state=quota_state)
-            if isinstance(probe, dict) and probe.get('queue_state') in ('empty', 'held', 'restart', 'unavailable'):
-                pass_state = probe['queue_state']
-                reason = str(probe.get('reason') or pass_state)
-                eligible = int(probe.get('eligible') or 0)
-                working = probe.get('working')
-            else:
-                pass_state = 'unavailable'
-                reason = str((probe or {}).get('code') or 'queue_state_unreadable')
-
-        nothing_left = False
-        status_text = pass_state
-        closed_duration = None
-        closed_opened_at = None
-        unfiled_view = None
-        unready_view = None
-
-        if pass_state == 'empty':
-            streak = prev_streak + 1
-            if streak >= 2 or episode_open:
-                if not episode_open:
-                    episode_seq += 1
-                    episode_open = True
-                    opened_at = ts
-                    episode_id = f'ep-{epoch}-{episode_seq}-{int(ts)}'
-                    wake_key = f'empty-queue:{episode_id}'
-                last_empty_at = ts
-                # R2: check open Analyst plans' Unfiled: entries and #1065's unready-without-reason list.
-                try:
-                    owner_uid = c.uidgid()[0]
-                    unfiled_info = analyst_plans.unfiled_summary(c.HOME / 'evidence', owner_uid=owner_uid)
-                except (KeyError, OSError, ValueError):
-                    unfiled_info = {'complete': False, 'status': 'unknown', 'items': (), 'unreadable': ['inventory']}
-                stale_doc = watch.get('stale_waits') if isinstance(watch.get('stale_waits'), dict) else None
-                unready_obs_at = stale_doc.get('unready_observed_at') if isinstance(stale_doc, dict) else None
-                sweep_ts_match = (
-                    True if unready_sweep_ts is None
-                    else (isinstance(unready_obs_at, (int, float)) and abs(float(unready_obs_at) - float(unready_sweep_ts)) <= 1e-6)
-                )
-                stale_fresh = (
-                    not getattr(self, '_unready_invalidation_failed', False)
-                    and sweep_ts_match
-                    and isinstance(stale_doc, dict) and stale_doc.get('epoch') == epoch
-                    and stale_doc.get('unready_complete') is True
-                    and isinstance(unready_obs_at, (int, float))
-                    and 0 <= ts - unready_obs_at <= STALE_REPORT_AGE
-                )
-                if stale_fresh:
-                    unready_items = [
-                        item.get('detail') or item['objective']
-                        for item in read_stale_entries(stale_doc, ts)
-                        if 'unready' in item.get('reasons', ())
-                    ]
-                    unready_complete = True
-                else:
-                    unready_items = []
-                    unready_complete = False
-
-                unfiled_view = {
-                    'complete': bool(unfiled_info['complete']),
-                    'status': unfiled_info['status'],
-                    'items': [[label, list(entries)] for label, entries in unfiled_info['items']],
-                }
-                unready_view = {
-                    'complete': unready_complete,
-                    'status': 'unknown' if not unready_complete else ('unready' if unready_items else 'none'),
-                    'items': list(unready_items),
-                }
-                has_unfiled = bool(unfiled_info['items'])
-                unfiled_unknown = not unfiled_info['complete']
-                has_unready = bool(unready_items)
-                unready_unknown = not unready_complete
-                if not has_unfiled and not unfiled_unknown and not has_unready and not unready_unknown:
-                    nothing_left = True
-                    status_text = 'nothing left to start'
-                else:
-                    nothing_left = False
-                    status_text = 'empty_episode_open'
-            else:
-                status_text = 'empty_pending'
-        else:
-            streak = 0
-            new_work = pass_state in ('started', 'restart') or eligible > 0
-            if episode_open and new_work:
-                closed_opened_at = float(opened_at) if isinstance(opened_at, (int, float)) else ts
-                closed_duration = max(0.0, ts - closed_opened_at)
-                episode_open = False
-                episode_id = None
-                opened_at = None
-                last_empty_at = None
-                wake_key = None
-            elif episode_open:
-                # Preserve open episode without falsely showing 'nothing left to start' during a hold/outage.
-                nothing_left = False
-                status_text = pass_state
-
-        if closed_duration is not None and closed_opened_at is not None:
-            key = (float(closed_opened_at), float(ts))
-            if not any((float(e['opened_at']), float(e['closed_at'])) == key for e in pending_journal):
-                pending_journal.append({'opened_at': float(closed_opened_at), 'closed_at': float(ts), 'reason': 'proved_empty'})
-                pending_journal = pending_journal[-8:]
-
-        # Phase 1: Commit closure, weekly delta, applied gap watermark, and pending journal entries FIRST.
-        record = {
-            'observed_at': ts,
-            'epoch': epoch,
-            'state': pass_state,
-            'reason': reason,
-            'eligible': eligible,
-            'working': working,
-            'consecutive_empty': streak,
-            'episode_open': episode_open,
-            'episode_id': episode_id,
-            'episode_seq': episode_seq,
-            'opened_at': opened_at,
-            'last_empty_at': last_empty_at,
-            'wake_key': wake_key,
-            'nothing_left': nothing_left,
-            'status_text': status_text,
-            **({'unfiled': unfiled_view} if unfiled_view is not None else {}),
-            **({'unready': unready_view} if unready_view is not None else {}),
-            **({'pending_empty_journal': list(pending_journal)} if pending_journal else {}),
-        }
-
-        def _update_watch(w):
-            import ce_delivery_admission as admission
-
-            w['empty_queue'] = copy.deepcopy(record)
-            counters, applied_gaps, _ = self._apply_pending_gap_deltas(
-                w.get('weekly_counters'), w.get('applied_empty_gaps'), pending_batches,
-            )
-            if applied_gaps:
-                w['applied_empty_gaps'] = applied_gaps
-            w['weekly_counters'] = admission.record_weekly_pass(
-                counters,
-                now=ts,
-                empty_episode_seconds=closed_duration,
-                empty_reason='proved_empty',
-                gap=(pass_state == 'unavailable'),
-                count_pass=True,
-            )
-
-        watch_change(self.store, _update_watch, ts)
-        self._empty_queue_broken_at = None
-        self._pending_empty_gaps = {}
-
-        # Phase 2: Deliver committed pending journal entries idempotently and acknowledge delivered entries.
-        if pending_journal:
-            delivered_keys = set()
-            for entry in pending_journal:
-                try:
-                    jres = self._watch_ready_unit(
-                        WATCH_QUEUE_STATE_CODE, '--empty-episode',
-                        str(entry['opened_at']), str(entry['closed_at']), str(entry.get('reason') or 'proved_empty'),
-                        timeout=30,
-                        **({'native': native} if native is not None else {}),
-                    )
-                    if isinstance(jres, dict) and jres.get('ok') is True:
-                        delivered_keys.add((float(entry['opened_at']), float(entry['closed_at'])))
-                except Exception:
-                    pass
-            if delivered_keys:
-                still_pending = [
-                    e for e in pending_journal
-                    if (float(e['opened_at']), float(e['closed_at'])) not in delivered_keys
-                ]
-
-                def _ack_journal(w):
-                    eq_cur = w.get('empty_queue')
-                    if isinstance(eq_cur, dict) and isinstance(eq_cur.get('pending_empty_journal'), list):
-                        rem = [
-                            e for e in eq_cur['pending_empty_journal']
-                            if not (isinstance(e, dict)
-                                    and isinstance(e.get('opened_at'), (int, float))
-                                    and isinstance(e.get('closed_at'), (int, float))
-                                    and (float(e['opened_at']), float(e['closed_at'])) in delivered_keys)
-                        ]
-                        if rem:
-                            eq_cur['pending_empty_journal'] = rem
-                        else:
-                            eq_cur.pop('pending_empty_journal', None)
-
-                with contextlib.suppress(Exception):
-                    watch_change(self.store, _ack_journal, ts)
-                if still_pending:
-                    record['pending_empty_journal'] = still_pending
-                else:
-                    record.pop('pending_empty_journal', None)
-
-        # Deliver or reconcile the single lead wake when an empty episode is open with work/unknown left.
-        if (episode_open and not nothing_left and wake_key and lead_run and pass_state == 'empty'
-                and watch_active):
-            watch = watch_change(self.store, lambda w: w, ts)
-            _, dropped_mark = _sweep_mail_marks(wake_key, wake_key)
-            already_done = wake_key in watch['seen'] or (dropped_mark and dropped_mark in watch['seen'])
-            if not already_done:
-                mail_row = watch['rows'].get(wake_key)
-                if mail_row is None:
-                    ref = st.digest(wake_key)[7:19]
-                    mail_row = {
-                        'state': 'sending',
-                        'to': 'run:' + lead_run,
-                        'epoch': epoch,
-                        'ref': ref,
-                        'subject': 'OS Watch: free slots, empty queue · ' + ref[:6],
-                        'body': _format_empty_queue_wake_body(unfiled_view, unready_view),
-                        'mark': wake_key,
-                    }
-                    watch_change(self.store, lambda w: w['rows'].__setitem__(wake_key, copy.deepcopy(mail_row)), ts)
-
-                def _save_row(section, key, value=None, mark=None, stale_marks=()):
-                    stored = copy.deepcopy(value) if value is not None else None
-                    mark_names = [mark] if isinstance(mark, str) else list(mark or ())
-
-                    def mutate(w):
-                        w[section].pop(key, None)
-                        if stored is not None:
-                            w[section][key] = copy.deepcopy(stored)
-                        for name in mark_names:
-                            w['seen'][name] = ts
-
-                    watch_change(self.store, mutate, ts)
-
-                mail_native = native if native is not None else Native('os', store=self.store)
-                quiet, _ = watch_quiet(self.store)
-
-                def _gone(mail):
-                    cur = self.store.state()
-                    return (cur.get('mode') != 'normal' or mail.get('epoch') != cur.get('epoch')
-                            or str(mail.get('to'))[4:] in quiet)
-
-                with contextlib.suppress(Exception):
-                    self.watch_mail(mail_native, wake_key, copy.deepcopy(mail_row), _save_row, False, _gone)
-
-        return record
+    def _finish_watch_pass(self, state, now, pending, gap):
+        # A stopped Watch or a sweep outside the monitor service has no current observation.
+        # Reconcile earlier failures even when this sweep has no automatic start to measure.
+        if gap is None:
+            state['pending_watch_gaps'] = pending
+        if gap is not None or pending:
+            if not self._record_watch_pass(now, gap=gap, pending=pending):
+                return False
+        state.pop('pending_watch_gaps', None)
+        return True
 
     def _watch_restart_stopped(self, epoch, *, quota_state=None):
         """Restart at most one stopped coordinator; `passed` names the ones refused before it (#1334)."""
@@ -9030,7 +7997,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 self._stuck_jobs(lambda kept: kept.pop(job, None))
         return sorted(self._stuck_jobs()), list(still.values())
 
-    def _prepare_after_look(self, code, lead_run, ext_args, epoch):
+    def _prepare_after_look(self, code, lead_run, ext_args, epoch, *, unit=None):
         """Ask the owner unit to prepare one coordinator; look at each worktree it names, then ask again.
 
         A job whose old tab stays open is left out, here and in the next sweeps, until a look finds that tab gone. So
@@ -9042,7 +8009,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def ask():
             words = (*(ext_args or ('null',)), json.dumps(look)) if look['seen'] or look['skip'] else ext_args
             left = 180 - (time.monotonic() - began)
-            return dict(self._watch_ready_unit(code, lead_run, *words, timeout=int(min(120, max(60, left)))))
+            return dict((unit or self._watch_ready_unit)(code, lead_run, *words, timeout=int(min(120, max(60, left)))))
 
         answer = ask()
         while answer.get('ok') is False and (unseen := answer.pop('unseen', None)):
@@ -10141,32 +9108,15 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         return None if unknown else set(owner_waits)
 
     @staticmethod
-    def _receipt_delivery_ts(message):
-        """Parse an Orca receipt message's delivery/creation timestamp into epoch seconds, or None."""
-        if not isinstance(message, dict):
-            return None
-        raw = message.get('delivered_at') or message.get('created_at')
-        if type(raw) in (int, float):
-            return float(raw)
-        if isinstance(raw, str) and raw.strip():
-            try:
-                parsed = dt.datetime.fromisoformat(raw.strip().replace('Z', '+00:00'))
-                if parsed.tzinfo is not None:
-                    return parsed.timestamp()
-            except ValueError:
-                return None
-        return None
-
-    @classmethod
-    def _wake_receipt_with_time(cls, native, row, send, *, deadline=None):
-        """Return (confirmed, delivery_ts) for an exact frozen Watch send receipt (#1268 a8.3)."""
+    def answer_alert_receipt(native, row, send, *, deadline=None):
+        """Reconcile the exact frozen Watch send before allowing a different destination."""
         from ce_admin_fam_pod import SERVICE_SENDER, _sha
 
         rid = send['retry_request']
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0.05:
-                return None, None
+                return None
             shown = native.orca('orchestration', 'request-show', '--request', rid,
                                 timeout=min(float(WATCH_READ_S), remaining),
                                 deadline=deadline, min_timeout=0.05, bounded_read=True)
@@ -10174,9 +9124,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             shown = native.orca('orchestration', 'request-show', '--request', rid)
         result = shown.get('result') if shown.get('ok') else None
         if not isinstance(result, dict) or result.get('requestId') != rid:
-            return None, None
+            return None
         if result.get('state') == 'absent':
-            return False, None
+            return False
         if (result.get('state') == 'failed' and result.get('method') == 'orchestration.send'
                 and result.get('message') is None):
             receipt = result.get('receipt')
@@ -10184,14 +9134,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             err_code = err.get('code') if isinstance(err, dict) else result.get('code')
             if (not (isinstance(receipt, dict) and receipt.get('message') is not None)
                     and err_code == 'run_not_found'):
-                return False, None
+                return False
         if (result.get('state') != 'completed' or result.get('method') != 'orchestration.send'
                 or result.get('missing_mail')):
-            return None, None
+            return None
         receipt = result.get('receipt')
         message = receipt.get('message') if isinstance(receipt, dict) else None
         if not isinstance(message, dict):
-            return None, None
+            return None
         expected_run_ok = (message.get('run_id') in (None, row['to'].removeprefix('run:'))
                            if row['to'].startswith('run:') else True)
         if (isinstance(message.get('id'), str) and message['id'].strip()
@@ -10199,17 +9149,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 and expected_run_ok
                 and message.get('subject') == row['subject'] and isinstance(message.get('body'), str)
                 and _sha(message['body']) == send['text_sha256']):
-            return True, cls._receipt_delivery_ts(message)
-        return None, None
-
-    @staticmethod
-    def answer_alert_receipt(native, row, send, *, deadline=None):
-        """Reconcile the exact frozen Watch send before allowing a different destination."""
-        confirmed, _ = Monitor._wake_receipt_with_time(native, row, send, deadline=deadline)
-        return confirmed
+            return True
+        return None
 
     def watch_mail(self, native, key, row, save, final, gone, *, cancel_on_uncertain=False, deadline=None,
-                   charge_before_send=False, receipt_state=None):
+                   charge_before_send=False):
         """One step for one `sending` wake/op mail row through direct root -> Run send (R3)."""
         from ce_admin_fam_pod import OUTAGE, SERVICE_SENDER, _sha, send_to_run
 
@@ -10316,27 +9260,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if not charge_before_send:
                 row['send'] = send
                 save('rows', key, row)
-        ci_wake = key.startswith('wake:') and row.get('wake') is True
 
-        def save_confirmed(rcpt_ts=None):
-            if ci_wake and rcpt_ts is not None:
-                save('rows', key, mark=confirmed_mark, stale_marks=stale_marks, delivered_at=rcpt_ts)
-            else:
-                save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
+        def save_confirmed():
+            save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
 
-        def check_receipt(*, use_deadline=True):
-            dl = deadline if use_deadline else None
-            if ci_wake:
-                c_ok, r_ts = self._wake_receipt_with_time(native, row, send, deadline=dl)
-                if c_ok is True and r_ts is None:
-                    # Timestampless confirmed CI receipt: never fall back to replay clock when already >15m (#1268 a10.1).
-                    obs = self.clock()
-                    if type(row.get('completed_at')) in (int, float) and obs - row['completed_at'] <= CI_WAKE_LATE_S:
-                        r_ts = obs
-                    else:
-                        r_ts = 'unknown'
-                return c_ok, r_ts
-            return self.answer_alert_receipt(native, row, send, deadline=dl), None
+        def check_receipt():
+            return self.answer_alert_receipt(native, row, send, deadline=deadline)
 
         if not final:
             final = gone(row)
@@ -10351,17 +9280,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     return False
                 return None
             if receipt_wake and existing:
-                confirmed, rcpt_ts = check_receipt()
+                confirmed = check_receipt()
                 if confirmed is True:
-                    if ci_wake and receipt_state is not None and rcpt_ts is not None:
-                        receipt_state[key] = rcpt_ts
-                    save_confirmed(rcpt_ts)
+                    save_confirmed()
                     return True
                 if pod_afk_wake and confirmed is None:
                     return None
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
-                    if ci_wake and existing and receipt_state is not None:
-                        receipt_state[key] = 'pending_reconcile'
                     return None
                 send['disposition'] = 'wake_unproved'
                 save('rows', key, mark=dropped_mark)
@@ -10373,13 +9298,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     send['disposition'] = 'wake_unproved'
             save('rows', key)
             return delivered
-        if key.startswith('empty-queue:') and existing:
-            receipt_ok = self.answer_alert_receipt(native, row, send)
-            if receipt_ok is True:
-                save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
-                return True
-            if receipt_ok is None:
-                return None
         reconcile_unknown = pod_afk_wake or key.startswith('standstill:')
         if reconcile_unknown and existing and send.get('disposition') == 'operation_unknown':
             receipt_ok = self.answer_alert_receipt(native, row, send, deadline=deadline)
@@ -10415,17 +9333,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     with contextlib.suppress(OSError):
                         save('rows', key)
                     return False
-                confirmed, rcpt_ts = check_receipt()
+                confirmed = check_receipt()
                 if confirmed is True:
-                    if ci_wake and receipt_state is not None and rcpt_ts is not None:
-                        receipt_state[key] = rcpt_ts
-                    save_confirmed(rcpt_ts)
+                    save_confirmed()
                     return True
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
                     if charged:
                         _rollback_unsent_charge()
-                    if ci_wake and existing and receipt_state is not None:
-                        receipt_state[key] = 'pending_reconcile'
                     return None
                 send['disposition'] = 'wake_unproved'
                 save('rows', key, mark=dropped_mark)
@@ -10435,8 +9349,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return _handle_gone()
             budgeted = deadline is not None and key.startswith(('standstill:', 'wake:'))
             if budgeted and deadline - time.monotonic() <= 2:
-                if ci_wake and existing and receipt_state is not None:
-                    receipt_state[key] = 'pending_reconcile'
                 return None
 
             class _PreSendAbort(Exception):
@@ -10463,29 +9375,22 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             except _PreSendAbort as abort:
                 _restore_unsent_row()
                 if abort.reason == 'budget':
-                    if ci_wake and existing and receipt_state is not None:
-                        receipt_state[key] = 'pending_reconcile'
                     return None
                 return _handle_gone(charged=False)
             except OSError:
                 # If write_atomic replaced watch.json and then failed on directory fsync (EIO), send_to_run was
-                # never called; roll back unsent charge/intent (#1268 a12.4) and mark pending_reconcile for
-                # existing ci_wake rows (#1268 a15.1). If rollback I/O also fails, leaving the committed
+                # never called; roll back the unsent charge and intent. If rollback I/O also fails, the committed
                 # retry_request conservative is the single-file crash-safety boundary (#1268 a14.1).
                 _rollback_unsent_charge()
-                if ci_wake and existing and receipt_state is not None:
-                    receipt_state[key] = 'pending_reconcile'
                 raise
             except BaseException:
                 # Non-OSError from _pre_send_fence (e.g. ControlStateError from store.state()) aborted before
-                # os.replace; restore in-memory row and suppress false same-sweep late aging (#1268 a15.1).
+                # os.replace. Restore the in-memory row.
                 _restore_unsent_row()
-                if ci_wake and existing and receipt_state is not None:
-                    receipt_state[key] = 'pending_reconcile'
                 raise
             # Post-save fence: check phase budget, atomic locked snapshot (quiet/mode/epoch/lead/budget), custom
             # gone(), and final deadline; any unexpected exception before send_to_run rolls back the unsent charge
-            # and preserves pending_reconcile for existing ci_wake rows (#1268 a13.1, a13.3, a14.2).
+            # before the next attempt (#1268 a13.1, a13.3, a14.2).
             from ce_peer import Refusal
             post_abort = None
             try:
@@ -10524,13 +9429,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                             )
             except BaseException:
                 _rollback_unsent_charge()
-                if ci_wake and existing and receipt_state is not None:
-                    receipt_state[key] = 'pending_reconcile'
                 raise
             if post_abort == 'budget':
                 _rollback_unsent_charge()
-                if ci_wake and existing and receipt_state is not None:
-                    receipt_state[key] = 'pending_reconcile'
                 return None
             if post_abort == 'gone':
                 return _handle_gone(charged=True)
@@ -10551,7 +9452,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         wake_handoff = (
             row.get('wake') is True
             or 'release_wait' in row
-            or key.startswith((FOLLOW_UP_PREFIX, 'lead-ask:', 'empty-queue:'))
+            or key.startswith((FOLLOW_UP_PREFIX, 'lead-ask:'))
         )
         outcome = send_to_run(native, row['to'], row['subject'], row['body'], retry_request=send['retry_request'],
                               sender_handle=SERVICE_SENDER,
@@ -10583,28 +9484,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if outcome.get('state') == 'verified':
                 message = outcome.get('message')
                 confirmed = isinstance(message, str) and bool(message.strip())
-                rcpt_ts = None
-                local_obs = self.clock()
                 if not confirmed:
-                    c_ok, rcpt_ts = check_receipt()
-                    confirmed = c_ok is True
-                    if not confirmed and ci_wake and receipt_state is not None:
-                        # Any receiptless verified reply whose confirmation did not complete (including a 6s
-                        # request-show timeout with phase budget still remaining) stays pending_reconcile (#1268 a12.5).
-                        receipt_state[key] = 'pending_reconcile'
-                elif (ci_wake and type(row.get('completed_at')) in (int, float)
-                        and local_obs - row['completed_at'] > CI_WAKE_LATE_S):
-                    # First or replayed receipt past 15m: recover original delivery time so on-time delivery
-                    # never causes a false alarm, and timestampless/unreadable receipt never confirms late (#1268 a8.3, a9.6, a10.1).
-                    c_ok, rcpt_ts = self._wake_receipt_with_time(native, row, send, deadline=deadline)
-                    if rcpt_ts is None and (c_ok is None or c_ok is True):
-                        rcpt_ts = 'unknown'
+                    confirmed = check_receipt() is True
                 if confirmed:
-                    eff_ts = rcpt_ts if rcpt_ts is not None else (local_obs if ci_wake else None)
-                    if ci_wake and receipt_state is not None and eff_ts is not None:
-                        # Record on-time/known observation BEFORE settlement write so ENOSPC never false-ages (#1268 a10.2).
-                        receipt_state[key] = eff_ts
-                    save_confirmed(eff_ts)
+                    save_confirmed()
                     return True
                 record_pod_afk_attempt()
                 return None
@@ -10625,18 +9508,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 save('rows', key, mark=dropped_mark)
                 return False
             if existing:
-                confirmed, rcpt_ts = check_receipt()
+                confirmed = check_receipt()
                 if confirmed is True:
-                    if ci_wake and receipt_state is not None and rcpt_ts is not None:
-                        receipt_state[key] = rcpt_ts
-                    save_confirmed(rcpt_ts)
+                    save_confirmed()
                     return True
                 if pod_afk_wake and confirmed is None:
                     record_pod_afk_attempt()
                     return None
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
-                    if ci_wake and receipt_state is not None:
-                        receipt_state[key] = 'pending_reconcile'
                     return None
                 send['disposition'] = 'wake_unproved'
                 save('rows', key, mark=dropped_mark)
@@ -11286,36 +10165,39 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except Exception:
             return False
 
+    def _load_sweep_state(self):
+        try:
+            return self.load()
+        except OSError:
+            # A persistent read failure prevents the normal failed-unit check and outbox flush.
+            # The relay keeps the same notice key for 24 hours, including across monitor restarts.
+            with contextlib.suppress(Exception):
+                self._record_watch_pass(self.clock(), gap=True)
+            with contextlib.suppress(Exception):
+                self.send('⚠️ <b>Watch cannot read its state file</b>\n\n'
+                          'Other monitor alerts must wait until Watch can read '
+                          f'<code>{html.escape(str(self.state_path))}</code> again.\n\n'
+                          'Check the service with <code>systemctl status ce-monitor.service</code>.\n'
+                          '<i>The monitor will retry on the next sweep.</i>',
+                          'ce-monitor:state-unreadable')
+            raise
+
     def sweep(self) -> dict:
         with self.exclusive() as mine:
             if not mine:
                 return {'skipped': 'another sweep is running'}
             try:
                 admin_state = self.store.state()
-            except Exception as error:
-                now = self.clock()
-                saved_ok = False
-                updated_batches = {}
-                with contextlib.suppress(Exception):
-                    state = self.load()
-                    disk_gaps = state.get('empty_queue_pending_gaps')
-                    updated_batches = self._merge_pending_gap_batches(
-                        disk_gaps, getattr(self, '_pending_empty_gaps', None), add_ts=float(now),
-                    )
-                    state['empty_queue_pending_gaps'] = updated_batches
+            except Exception:
+                state, now = self._load_sweep_state(), self.clock()
+                pending = self._begin_watch_pass(state, now)
+                if self._finish_watch_pass(state, now, pending, True):
                     self.save(state)
-                    saved_ok = True
-                if not saved_ok:
-                    updated_batches = self._merge_pending_gap_batches(
-                        getattr(self, '_pending_empty_gaps', None), add_ts=float(now),
-                    )
-                self._empty_queue_broken_at = float(now)
-                self._pending_empty_gaps = updated_batches
                 raise
             prof = profile(admin_state)
             if prof is None:
                 return {'skipped': 'monitoring is not active'}
-            state = self.load()
+            state = self._load_sweep_state()
             now = self.clock()
             sweep_id = 'sw-' + secrets.token_hex(4)
             try:            # seats come back in their own service (#1304); the sweep only starts it when some are owed
@@ -11335,25 +10217,21 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 steps.append(f'{name}={step_at - step_from:.0f}')
                 step_from = step_at
 
-            self.flush(state)                      # anything the last sweep could not deliver goes first
-            self.save(state)                       # a crash later must not send it again unlabelled
-            prior_unpersisted_gaps = self._normalize_pending_gap_batches(state.get('empty_queue_pending_gaps'))
+            try:
+                self.flush(state)                  # anything the last sweep could not deliver goes first
+            except (OSError, st.StoreError):
+                self._record_watch_pass(now, gap=True)
+                raise  # Never send past a failed outbox migration fence.
+            pending = self._begin_watch_pass(state, now)  # also saves the flushed outbox before Watch
+            gap = None
             try:
                 from ce_admin_store import admission_budget
                 from ce_peer import Refusal
                 with admission_budget(seconds=WATCH_BUDGET_S):     # as a deadline the shorter default would win (#1293)
                     state['watch'] = self._watch_upkeep(now)
             except Exception as error:
-                persisted = self._record_empty_queue_unavailable(
-                    now, admin_state.get('epoch'), type(error).__name__, pending_gaps=prior_unpersisted_gaps,
-                )
-                if persisted:
-                    state.pop('empty_queue_pending_gaps', None)
-                else:
-                    state['empty_queue_pending_gaps'] = copy.deepcopy(getattr(self, '_pending_empty_gaps', {}))
+                gap = True
                 state['watch'] = {'status': 'failed', 'problem': type(error).__name__}
-                with contextlib.suppress(Exception):
-                    self.save(state)
             step_done('watch')
             if state['watch'].get('status') == 'ran' and os.geteuid() == 0:
                 try:
@@ -11363,19 +10241,33 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     in_monitor_service = False
                     state['watch']['coordinator_start'] = {'ok': False, 'code': type(error).__name__}
                     state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
-                    persisted = self._record_empty_queue_unavailable(
-                        now, admin_state.get('epoch'), type(error).__name__, pending_gaps=prior_unpersisted_gaps,
-                    )
-                    if persisted:
-                        state.pop('empty_queue_pending_gaps', None)
-                    else:
-                        state['empty_queue_pending_gaps'] = copy.deepcopy(getattr(self, '_pending_empty_gaps', {}))
-                    state['watch']['empty_queue'] = {'state': 'unavailable', 'reason': type(error).__name__}
+                    gap = True
                 if in_monitor_service:
+                    import ce_delivery_admission as admission
+                    owner_gap_week = None
+
+                    def note_accounting_gap(at):
+                        nonlocal owner_gap_week
+                        owner_gap_week = admission.china_iso_week(at)
+                        if self._record_watch_pass(at, gap=True, pending=pending):
+                            pending.clear()
+                            return
+                        week = owner_gap_week
+                        pending[week] = max(at, pending.get(week, 0))
+                        marks = state['pending_watch_gaps']
+                        marks[week] = max(pending[week], marks.get(week, 0))
+                        if len(marks) > admission.WEEKLY_MAX_WEEKS:
+                            del marks[min(marks)]
+                        try:
+                            self.save(state)
+                        except (OSError, st.StoreError):
+                            print('ce-monitor: weekly gap could not be saved in either store', file=sys.stderr)
+
                     try:
                         with admission_budget(seconds=180):
                             state['watch']['coordinator_start'] = self._watch_start_ready(
                                 admin_state.get('epoch'), quota_state=state.get('quota_handoff'),
+                                on_accounting_gap=note_accounting_gap,
                             )
                     except Exception as error:
                         state['watch']['coordinator_start'] = {'ok': False, 'code': type(error).__name__}
@@ -11390,32 +10282,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                         state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
                     self._record_delivery_turn(state['watch']['coordinator_restart'])
                     step_done('restart')
-                    try:
-                        with admission_budget(seconds=90):
-                            state['watch']['empty_queue'] = self._watch_empty_queue_pass(
-                                now,
-                                admin_state.get('epoch'),
-                                state['watch'].get('coordinator_start'),
-                                state['watch'].get('coordinator_restart'),
-                                quota_state=state.get('quota_handoff'),
-                                unready_sweep_ts=now,
-                                pending_gaps=prior_unpersisted_gaps,
-                            )
-                        state.pop('empty_queue_pending_gaps', None)
-                        with contextlib.suppress(Exception):
-                            self.save(state)
-                    except Exception as error:
-                        persisted = self._record_empty_queue_unavailable(
-                            now, admin_state.get('epoch'), type(error).__name__, pending_gaps=prior_unpersisted_gaps,
-                        )
-                        if persisted:
-                            state.pop('empty_queue_pending_gaps', None)
-                        else:
-                            state['empty_queue_pending_gaps'] = copy.deepcopy(getattr(self, '_pending_empty_gaps', {}))
-                        state['watch']['empty_queue'] = {'state': 'unavailable', 'reason': type(error).__name__}
-                        with contextlib.suppress(Exception):
-                            self.save(state)
-                    step_done('empty-queue')
+                    from ce_start_ready import _classify_refusal_non_start
+                    start = state['watch']['coordinator_start']
+                    if owner_gap_week is not None:
+                        # The immediate write covered its week. Only a distinct sweep week still needs a pass.
+                        gap = None if owner_gap_week == admission.china_iso_week(now) else False
+                    else:
+                        gap = (start.get('queue_state') == 'unavailable' or
+                               (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable'))
                     try:
                         state['watch']['delivery_pressure'] = self._watch_delivery_pressure(admin_state.get('epoch'))
                     except Exception as error:
@@ -11451,6 +10325,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     except (OSError, ValueError, st.StoreError):
                         pass
                     step_done('queues')
+            if not self._finish_watch_pass(state, now, pending, gap):
+                state['watch'].setdefault('problem', 'weekly counters unavailable')
+            if state['watch'].get('status') == 'failed':
+                with contextlib.suppress(Exception):
+                    self.save(state)
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')

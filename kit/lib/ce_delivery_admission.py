@@ -57,8 +57,7 @@ def _read_private_json(target, *, limit, owner_uid=None, mode_mask=0o077, dir_fd
     return json.loads(raw)
 
 
-def _bump_bounded_reason(by_reason, reason, delta, *, round_digits=None):
-    zero = 0.0 if round_digits is not None else 0
+def _bump_bounded_reason(by_reason, reason):
     if reason in by_reason:
         key = reason
     else:
@@ -74,11 +73,9 @@ def _bump_bounded_reason(by_reason, reason, delta, *, round_digits=None):
                     break
                 _, victim = min(candidates, key=lambda pair: (pair[0], pair[1]))
                 moved = by_reason.pop(victim)
-                folded = by_reason.get('other', zero) + moved
-                by_reason['other'] = round(folded, round_digits) if round_digits is not None else folded
+                by_reason['other'] = by_reason.get('other', 0) + moved
                 target_len = WEEKLY_REASON_LIMIT
-    total = by_reason.get(key, zero) + delta
-    by_reason[key] = round(total, round_digits) if round_digits is not None else total
+    by_reason[key] = by_reason.get(key, 0) + 1
 
 
 def read_turn_history(path, *, owner_uid=0):
@@ -567,7 +564,7 @@ def journal_rows(dir_fd, owner_uid):
         return []
     if not isinstance(rows, list) or len(rows) > JOURNAL_LIMIT or any(not isinstance(row, dict) for row in rows):
         raise ValueError('Invalid refusal journal')
-    return rows
+    return [row for row in rows if row.get('source') != 'watch_empty']
 
 
 def update_journal(rows, *, source, candidate, now, policy, refusal, eligible=None, admitted=False):
@@ -652,9 +649,6 @@ def _empty_week_bucket(now, *, count_pass=True):
         'passes': 0,
         'gaps': 0,
         'never_started': {'total': 0, 'by_reason': {}},
-        'empty_episodes': {'count': 0, 'seconds': 0.0, 'by_reason': {}},
-        'idle_episodes': 0,
-        'unready_episodes': 0,
     }
 
 
@@ -695,8 +689,7 @@ def validate_weekly_counters(doc):
         if not _finite_nonneg(first_at) or not _finite_nonneg(last_at) or last_at < first_at:
             return None
         passes, gaps = bucket.get('passes', 0), bucket.get('gaps', 0)
-        idle_ep, unready_ep = bucket.get('idle_episodes', 0), bucket.get('unready_episodes', 0)
-        if not all(_nonneg_int(v) for v in (passes, gaps, idle_ep, unready_ep)):
+        if not all(_nonneg_int(v) for v in (passes, gaps)):
             return None
         legacy_raw = bucket.get('legacy_unverified', False)
         if type(legacy_raw) is not bool:
@@ -721,7 +714,6 @@ def validate_weekly_counters(doc):
             first_pass_at = None
             last_pass_at = None
         ns = bucket.get('never_started') or {'total': 0, 'by_reason': {}}
-        ee = bucket.get('empty_episodes') or {'count': 0, 'seconds': 0.0, 'by_reason': {}}
         if (not isinstance(ns, dict) or not _nonneg_int(ns.get('total', 0))
                 or not isinstance(ns.get('by_reason', {}), dict)
                 or len(ns.get('by_reason', {})) > WEEKLY_REASON_LIMIT):
@@ -731,16 +723,6 @@ def validate_weekly_counters(doc):
             if not isinstance(rk, str) or not rk or len(rk) > 64 or not _nonneg_int(rv):
                 return None
             ns_reasons[rk] = rv
-        if (not isinstance(ee, dict) or not _nonneg_int(ee.get('count', 0))
-                or not _finite_nonneg(ee.get('seconds', 0.0))
-                or not isinstance(ee.get('by_reason', {}), dict)
-                or len(ee.get('by_reason', {})) > WEEKLY_REASON_LIMIT):
-            return None
-        ee_reasons = {}
-        for rk, rv in ee.get('by_reason', {}).items():
-            if not isinstance(rk, str) or not rk or len(rk) > 64 or not _finite_nonneg(rv):
-                return None
-            ee_reasons[rk] = round(float(rv), 3)
         weeks[key] = {
             'first_at': float(first_at),
             'last_at': float(last_at),
@@ -749,10 +731,6 @@ def validate_weekly_counters(doc):
             'passes': passes,
             'gaps': gaps,
             'never_started': {'total': ns.get('total', 0), 'by_reason': ns_reasons},
-            'empty_episodes': {'count': ee.get('count', 0), 'seconds': round(float(ee.get('seconds', 0.0)), 3),
-                               'by_reason': ee_reasons},
-            'idle_episodes': idle_ep,
-            'unready_episodes': unready_ep,
             **({'legacy_unverified': True} if legacy_unverified else {}),
         }
     kept_keys = sorted(weeks)[-WEEKLY_MAX_WEEKS:]
@@ -792,9 +770,7 @@ def read_weekly_counters_file(path, *, owner_uid=None):
     return validate_weekly_counters(raw_doc) if raw_doc is not None else None
 
 
-def record_weekly_pass(doc, *, now, never_started_reason=None, empty_episode_seconds=None,
-                       empty_reason='proved_empty', idle_new=0, unready_new=0, gap=False,
-                       count_pass=True):
+def record_weekly_pass(doc, *, now, never_started_reason=None, gap=False, count_pass=True):
     """Record one Watch/start-ready observation into bounded durable China-ISO-week buckets."""
     ts = float(now)
     state = validate_weekly_counters(doc) or default_weekly_counters()
@@ -822,74 +798,13 @@ def record_weekly_pass(doc, *, now, never_started_reason=None, empty_episode_sec
     if never_started_reason is not None:
         ns = bucket['never_started']
         ns['total'] += 1
-        _bump_bounded_reason(ns['by_reason'], _sanitize_reason(never_started_reason), 1)
-    if empty_episode_seconds is not None and _finite_nonneg(empty_episode_seconds):
-        dur = round(float(empty_episode_seconds), 3)
-        ee = bucket['empty_episodes']
-        ee['count'] += 1
-        ee['seconds'] = round(ee['seconds'] + dur, 3)
-        _bump_bounded_reason(ee['by_reason'], _sanitize_reason(empty_reason), dur, round_digits=3)
-    if type(idle_new) is int and idle_new > 0:
-        bucket['idle_episodes'] += idle_new
-    if type(unready_new) is int and unready_new > 0:
-        bucket['unready_episodes'] += unready_new
+        _bump_bounded_reason(ns['by_reason'], _sanitize_reason(never_started_reason))
     kept_keys = sorted(state['weeks'])[-WEEKLY_MAX_WEEKS:]
     state['weeks'] = {k: state['weeks'][k] for k in kept_keys}
     return state
 
 
-def record_empty_episode_journal(rows, *, opened_at, closed_at, policy, reason='proved_empty'):
-    """Append a bounded closed empty-episode duration entry to `#1058`'s refusal journal."""
-    dur = round(max(0.0, float(closed_at) - float(opened_at)), 3)
-    entry = {
-        'first_at': float(opened_at),
-        'last_at': float(closed_at),
-        'source': 'watch_empty',
-        'candidate': None,
-        'reason': _sanitize_reason(reason),
-        'category': 'empty_queue',
-        'policy_version': policy['policy_version'],
-        'observations': 1,
-        'active': False,
-        'blocked_seconds': dur,
-        'duration_seconds': dur,
-        'observed': None,
-        'limit': None,
-        'unit': 'seconds',
-    }
-    updated = list(rows)
-    updated.append(entry)
-    return updated[-JOURNAL_LIMIT:]
-
-
-def _format_duration_short(seconds):
-    total = int(round(max(0.0, float(seconds))))
-    if total < 60:
-        return f'{total}s'
-    mins = total // 60
-    if mins < 60:
-        return f'{mins}m'
-    hours, rem = divmod(mins, 60)
-    return f'{hours}h {rem}m' if rem else f'{hours}h'
-
-
-def _stale_episode_counts_by_week(stale_waits):
-    """Fallback per-week dated episode counts from Watch's bounded stale_waits history."""
-    idle_by_week, unready_by_week = {}, {}
-    if not isinstance(stale_waits, dict):
-        return idle_by_week, unready_by_week
-    for item in stale_waits.get('idle_episodes') or ():
-        if isinstance(item, dict) and _finite_nonneg(item.get('since')):
-            wk = china_iso_week(item['since'])
-            idle_by_week[wk] = idle_by_week.get(wk, 0) + 1
-    for item in stale_waits.get('unready_episodes') or ():
-        if isinstance(item, dict) and _finite_nonneg(item.get('since')):
-            wk = china_iso_week(item['since'])
-            unready_by_week[wk] = unready_by_week.get(wk, 0) + 1
-    return idle_by_week, unready_by_week
-
-
-def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_waits=None,
+def build_weekly_view(*, start_ready_counters=None, watch_counters=None,
                       now=None, num_weeks=2):
     """Build the unified weekly delivery counter view for Workboard and 09:00 digest.
 
@@ -898,7 +813,6 @@ def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_w
     ts = time.time() if now is None else float(now)
     sr_doc = validate_weekly_counters(start_ready_counters) if start_ready_counters is not None else None
     w_doc = validate_weekly_counters(watch_counters) if watch_counters is not None else None
-    idle_fb, unready_fb = _stale_episode_counts_by_week(stale_waits)
 
     week_keys = _recent_china_weeks(ts, num_weeks=num_weeks)
     current_week = week_keys[0]
@@ -926,16 +840,12 @@ def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_w
         start_ts, end_ts = china_week_bounds(wk)
         sr_b = sr_doc['weeks'].get(wk) if sr_doc else None
         w_b = w_doc['weeks'].get(wk) if w_doc else None
-        if sr_b is None and w_b is None and wk not in idle_fb and wk not in unready_fb:
+        if sr_b is None and w_b is None:
             rows.append({
                 'week': wk,
                 'coverage': 'not_measured',
                 'never_started': None,
                 'never_started_by_reason': {},
-                'empty_episodes': None,
-                'empty_seconds': None,
-                'idle_episodes': None,
-                'unready_episodes': None,
                 'summary': f'{wk}: not measured',
             })
             continue
@@ -949,34 +859,6 @@ def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_w
             for rk, rv in b['never_started']['by_reason'].items():
                 ns_reasons[rk] = ns_reasons.get(rk, 0) + rv
         ns_total = ns_obs if (sr_b is not None or ns_obs > 0) else None
-
-        ee_count_obs = 0
-        ee_sec_obs = 0.0
-        for b in (sr_b, w_b):
-            if not b:
-                continue
-            ee_count_obs += b['empty_episodes']['count']
-            ee_sec_obs = round(ee_sec_obs + b['empty_episodes']['seconds'], 3)
-        has_ee = w_b is not None or ee_count_obs > 0 or ee_sec_obs > 0.0
-        ee_count = ee_count_obs if has_ee else None
-        ee_seconds = ee_sec_obs if has_ee else None
-
-        if w_b is not None:
-            idle_count = w_b['idle_episodes'] + (sr_b['idle_episodes'] if sr_b is not None else 0)
-            unready_count = w_b['unready_episodes'] + (sr_b['unready_episodes'] if sr_b is not None else 0)
-        else:
-            if wk in idle_fb:
-                idle_count = idle_fb[wk]
-            elif sr_b is not None and sr_b['idle_episodes'] > 0:
-                idle_count = sr_b['idle_episodes']
-            else:
-                idle_count = None
-            if wk in unready_fb:
-                unready_count = unready_fb[wk]
-            elif sr_b is not None and sr_b['unready_episodes'] > 0:
-                unready_count = sr_b['unready_episodes']
-            else:
-                unready_count = None
 
         total_gaps = (sr_b['gaps'] if sr_b else 0) + (w_b['gaps'] if w_b else 0)
         both_complete = (
@@ -997,14 +879,7 @@ def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_w
             if ns_total is None
             else f'never-started {ns_total}' + (f' ({reason_parts})' if reason_parts else '')
         )
-        ee_label = (
-            'empty unknown'
-            if ee_count is None
-            else f'empty {ee_count}' + (f' ({_format_duration_short(ee_seconds)})' if ee_count or (ee_seconds or 0.0) > 0 else '')
-        )
-        idle_label = 'idle unknown' if idle_count is None else f'idle {idle_count}'
-        unready_label = 'unready unknown' if unready_count is None else f'unready {unready_count}'
-        parts = [ns_label, ee_label, idle_label, unready_label]
+        parts = [ns_label]
         if coverage == 'gap':
             parts.append(f'gaps ({total_gaps}): not measured')
         elif coverage == 'partial':
@@ -1014,10 +889,6 @@ def build_weekly_view(*, start_ready_counters=None, watch_counters=None, stale_w
             'coverage': coverage,
             'never_started': ns_total,
             'never_started_by_reason': ns_reasons,
-            'empty_episodes': ee_count,
-            'empty_seconds': ee_seconds,
-            'idle_episodes': idle_count,
-            'unready_episodes': unready_count,
             'summary': f"{wk}: {' · '.join(parts)}",
         })
 
@@ -1039,7 +910,6 @@ def weekly_view_from_reader(read, now, *, num_weeks=2):
     return build_weekly_view(
         start_ready_counters=_safe('delivery_weekly_counters'),
         watch_counters=_safe('watch_weekly_counters'),
-        stale_waits=_safe('stale_waits'),
         now=now,
         num_weeks=num_weeks,
     )

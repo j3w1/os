@@ -460,6 +460,21 @@ def release_facts(sha=None) -> dict:
     candidate runs before it is installed."""
     import ce_admin_store as st
     import ce_kit
+    if ce_kit.release_host():
+        import ce_install
+        try:
+            with ce_kit.verified_release(commit=sha, admission=True) as record:
+                paths = ce_install.changed_paths(pathlib.Path(record['path']) / 'kit')
+                release = {key: record[key] for key in ('tag', 'version', 'commit', 'archive_name', 'archive_sha256')}
+                plan = dict(commit=record['commit'], version=record['version'], installed=installed_identity(),
+                            release=release, manifest_digest=record['manifest_digest'],
+                            source_tree=record['source_tree'], diff_error=None,
+                            paths=[dict(status=status, path=path) for status, entries in paths.items() for path in entries])
+            main = ce_kit.release_ref('heads/main')
+        except (OSError, ValueError) as exc:
+            raise PlanError('github', 'Release not checked: ' + str(exc)[:200]) from None
+        return dict(plan=plan, plan_digest=st.digest(plan), github_main=main == plan['commit'],
+                    main=main, main_error=None)
     checkout = ce_kit.source_root()
     try:
         main, main_error = ce_kit.github_main(), None
@@ -600,11 +615,20 @@ def plan_release_install(args, ctx) -> dict:
     ship = None
     if ship_binding is not None:
         import ce_kit
-        ship = verify_ship_merge(ce_kit.source_root(), plan['commit'], ship_binding)
+        checkout = ce_kit.source_root()
+        try:
+            ship = verify_ship_merge(checkout, plan['commit'], ship_binding)
+        except PlanError as error:
+            # Archive planning needs no Git objects. Only the card's ancestry check does.
+            if 'release' not in plan or error.code != 'commit_unreadable':
+                raise
+            fetch_main(checkout)
+            ship = verify_ship_merge(checkout, plan['commit'], ship_binding)
     return {'commit': plan['commit'], 'version': plan['version'], 'installed': plan['installed'],
             'paths': len(plan['paths']), 'plan_digest': out['plan_digest'],
             'checks': 'passed' if not checks['failing'] else 'failed, installed on the owner\'s override: '
             + names(checks['failing']),
+            **({key: plan[key] for key in ('release', 'manifest_digest', 'source_tree')} if 'release' in plan else {}),
             **({'ship': ship} if ship is not None else {})}
 
 
@@ -678,11 +702,22 @@ def apply_argv(tree, words, extra=()) -> list[str]:
     return [PYTHON, '-I', '-B', '-c', APPLY, str(tree), ','.join(words), 'host', 'update', 'apply', *extra, '--no-pull']
 
 
-def _protected(commit, origin, before_verify=None) -> dict:
+def _protected(commit, origin, before_verify=None, *, release=None, maintenance=False, copies=None) -> dict:
     import ce_kit
     try:
-        record = ce_kit.materialize_release(ce_kit.source_root(), commit, origin)
-    except ValueError as e:
+        if ce_kit.release_host():
+            if not maintenance and not isinstance(release, dict):
+                raise ValueError('Missing release proof. Plan the install again.')
+            installed = ce_kit.installed_release()
+            tag = 'v' + installed['version'] if maintenance and installed.get('version') else None
+            record = copies.enter_context(ce_kit.verified_release(tag, commit=commit, expected=release, persist=True))
+            if maintenance and (record['base'] != installed or not ce_kit.release_matches(record, installed)):
+                raise ValueError('Maintenance requires the exact installed release.')
+        else:
+            if release is not None:
+                raise ValueError('Release source changed after the plan.')
+            record = ce_kit.materialize_release(ce_kit.source_root(), commit, origin)
+    except (OSError, ValueError) as e:
         raise StepError('protected_tree', str(e)[:300])
     if before_verify is not None:
         before_verify(record)
@@ -754,7 +789,20 @@ def _apply_from(record, step, words, extra, timeout, *, selected=None, attempt=N
 def _transaction() -> dict:
     d = _json(_var('release-update-status.json'))
     return {k: d.get(k) for k in ('id', 'status', 'phase', 'source_sha', 'to_version', 'started_at', 'completed_at',
-                                  'error', 'browser_controllers')}
+                                  'error', 'browser_controllers', 'source_commit', 'manifest_sha256')}
+
+
+def _matches_planned_release(facts, tx):
+    """Older checkout requests predate archive binding and still use the original readback."""
+    if 'release' not in facts:
+        return True
+    import ce_kit
+    installed = ce_kit.installed_release()
+    digest = facts.get('manifest_digest')
+    return (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest) is not None
+            and SHA.fullmatch(str(facts.get('source_tree'))) is not None and facts.get('version')
+            and ce_kit.release_matches(facts, installed) and digest == tx.get('manifest_sha256')
+            and facts['commit'] == tx.get('source_commit') and facts['version'] == tx.get('to_version'))
 
 
 def _note(record, **changes):
@@ -787,6 +835,11 @@ def release_plan(step, *, open_=None) -> dict:
 
 
 def release_install(step, *, open_=None) -> dict:
+    with contextlib.ExitStack() as copies:
+        return _release_install(step, copies)
+
+
+def _release_install(step, copies):
     facts = step.get('facts') or {}
     commit = facts.get('commit')
     if not SHA.fullmatch(str(commit)) or (step['args'].get('sha') and commit != step['args']['sha']):
@@ -798,12 +851,19 @@ def release_install(step, *, open_=None) -> dict:
         # Claim verification start under Store.lock before candidate code runs (without claiming updater dispatch);
         # _apply_from separately claims updater dispatch under Store.lock after rechecking Stop/epoch/freshness.
         record = _protected(commit, 'planned ' + str(step.get('op')),
-                            lambda rec: _check_ship_binding(rec, step, claim='verifying'))
+                            lambda rec: _check_ship_binding(rec, step, claim='verifying'),
+                            release=facts.get('release'), copies=copies)
     else:
-        record = _protected(commit, 'planned ' + str(step.get('op')))
+        record = _protected(commit, 'planned ' + str(step.get('op')), release=facts.get('release'), copies=copies)
+    if 'release' in facts and (record.get('manifest_digest') != facts.get('manifest_digest')
+                               or record.get('source_tree') != facts.get('source_tree')
+                               or installed_identity() != facts.get('installed')):
+        raise StepError('plan_changed', 'Release or installed identity changed. Plan again.')
     rc, tail = _apply_from(record, step, ('INSTALL',), (), _timeout('dev.release.install'))
     now, tx = installed_identity(), _transaction()
-    if rc != 0 or now['commit'] != commit or tx.get('status') != 'complete':
+    if (rc != 0 or now['commit'] != commit or tx.get('status') != 'complete'
+            or not _matches_planned_release(facts, tx)
+            or ('release' in facts and now['tree'] != record['source_tree'])):
         reason = ('update apply exited ' + str(rc) + '; release.json names ' + str(now['commit'])[:12]
                   + '; transaction ' + str(tx.get('status')) + ' at ' + str(tx.get('phase')))
         _note(record, state='failed', reason=reason)
@@ -825,12 +885,17 @@ def release_install(step, *, open_=None) -> dict:
 def system_maintain(step, *, open_=None) -> dict:
     """--system over a protected copy of the installed release itself: the release part
     changes nothing, the Arch upgrade and the developer tools run, Orca keeps running."""
+    with contextlib.ExitStack() as copies:
+        return _system_maintain(step, copies)
+
+
+def _system_maintain(step, copies):
     started_at = time.time()
     facts = step.get('facts') or {}
     installed = installed_identity()
     if installed != facts.get('installed') or not SHA.fullmatch(str(installed['commit'])):
         raise StepError('installed_changed', 'The installed release changed after it was planned; nothing was changed.')
-    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')))
+    record = _protected(installed['commit'], 'maintenance ' + str(step.get('op')), maintenance=True, copies=copies)
     import ce_maintenance_inputs
     selected = facts.get('selected')
     if not isinstance(selected, dict):
@@ -1358,7 +1423,7 @@ def readback_release_install(op):
     tx, now = _transaction(), installed_identity()
     started = _iso(tx.get('started_at'))
     if started is not None and started >= since and commit.startswith(str(tx.get('source_sha') or '-')):
-        if tx.get('status') == 'complete' and now['commit'] == commit:
+        if tx.get('status') == 'complete' and now['commit'] == commit and _matches_planned_release(facts, tx):
             return 'succeeded'
         return 'failed' if tx.get('status') in ('failed', 'refused', 'stopped') else None
     return None

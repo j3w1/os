@@ -250,6 +250,8 @@ def _jobs(kind, commit='*'):
 
 
 def _reported(job, active):
+    if job['state'] == 'queued' and job['id'] == active:
+        return {**job, 'state': 'starting'}
     if job['state'] == 'running' and job['id'] != active:
         current = _read(_record(job['kind'], job['id']))
         if current['state'] not in PENDING:
@@ -388,6 +390,11 @@ def start(kind, commit, run, *, retry=None):
                 # The worker must durably claim the receipt before any effect. An
                 # earlier submission reaching PID 1 late can only claim it once.
                 return _submit(previous)
+            if previous['state'] == 'passed':
+                receipt = _installed_transaction(commit)
+                if not receipt or not previous.get('transaction') or previous['transaction'] != receipt.get('id'):
+                    return {'ok': False, 'reason': 'Cannot verify the previous job against the current installation.',
+                            'job': {**previous, 'state': 'superseded' if receipt else 'unverified'}}
             if _needs_mail(previous):
                 return _submit(previous, 'finish')
             return {'ok': previous['state'] == 'passed', 'job': _reported(previous, None)}
@@ -423,7 +430,14 @@ def _installed_transaction(commit):
     release = installed_release()
     if release.get('state') != 'ok' or release.get('source_commit') != commit:
         return None
-    return completed_dev_release(SweepEnv(), release)
+    receipt = completed_dev_release(SweepEnv(), release)
+    if receipt and str(release.get('version')).startswith('0.'):
+        # A detached OS install must read back the same archive the transaction promoted.
+        digest = release.get('manifest_digest')
+        if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or receipt.get('manifest_sha256') != digest):
+            return None
+    return receipt
 
 
 def _install(job):

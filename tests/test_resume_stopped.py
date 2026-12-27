@@ -4046,8 +4046,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(held_reasons, ['prepared_route_held'])
 
 
-            # 7. a3.2: Queue evaluation with the disabled approved restart pane MUST return held / prepared_route_held,
-            #    NEVER proved_empty! Wire real gh/orca CLI replies on sr_dis.run_cmd so classify_objectives runs end-to-end.
+            # 7. Start preparation must respect the same restart hold.
             base_cmd = sr_dis.run_cmd
 
             def full_dis_cmd(args, *, timeout=30):
@@ -4066,7 +4065,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 return base_cmd(args, timeout=timeout)
 
             sr_dis.run_cmd = full_dis_cmd
-            q_dis = sr.evaluate_watch_queue_state(self.lead_run, env=sr_dis)
+            _, q_dis = sr.prepare_watch_start(self.lead_run, env=sr_dis, include_queue_state=True)
             self.assertEqual(q_dis['queue_state'], 'held', q_dis)
             self.assertEqual(q_dis['reason'], 'prepared_route_held', q_dis)
 
@@ -4168,7 +4167,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertEqual(len(prompts), 1)
             record_path.unlink(missing_ok=True)
 
-    def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_queue_evaluation(self):
+    def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_start(self):
         import ce_core as c
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles_thin
@@ -4276,7 +4275,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 return base_cmd(args, timeout=timeout)
 
             sr_dis.run_cmd = full_dis_cmd
-            q_state = sr.evaluate_watch_queue_state(self.lead_run, env=sr_dis)
+            _, q_state = sr.prepare_watch_start(self.lead_run, env=sr_dis, include_queue_state=True)
             self.assertEqual(q_state['queue_state'], 'held', q_state)
             self.assertEqual(q_state['reason'], 'prepared_route_held', q_state)
 

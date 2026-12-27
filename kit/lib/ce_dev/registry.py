@@ -279,7 +279,7 @@ REGISTRY = (
                 handler='ce_dev.handlers:board', json=True),
     CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once, at a time or when a CI run ends.',
                 handler='ce_dev.handlers:wake', json=True, mutating=True,
-                warning='Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read, sends due timed wakes before those reads, and lists a completed CI wake delayed more than 15 minutes on the Workboard). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.'),
+                warning='Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.'),
     CommandSpec(('tasks', 'operation', 'request'), 'Request a typed operation as this verified native caller.',
                 handler='ce_dev.handlers:operation', json=True, mutating=True,
                 warning='JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks j3w1 on Telegram for an operation on the confirmation list, and OS runs it after their tap.'),
@@ -644,11 +644,11 @@ OPTION_HELP = {
     '--missing': 'Also install declared packages and OS tools that are missing, at the reviewed pins; nothing installed changes.',
     '--yes': 'Answer the documented install/package prompts, not DRAINED.',
     '--activate': 'With --orca or --all, pre-answer the DRAINED the Orca part asks.',
-    '--pull': 'Approve a fast-forward of the source checkout.',
-    '--no-pull': 'Do not pull the source checkout.',
-    '--tag <v0.6.N>': 'With --check-only, verify a specific published release, including an older version.',
+    '--pull': 'Approve a fast-forward on a legacy checkout only.',
+    '--no-pull': 'Skip the Git pull. Installed OS still verifies the published release.',
+    '--tag <v0.6.N>': 'Select a published release. Installation requires --commit and typing that full commit. Targets without the locked release check require manual installation.',
     '--check-only': 'Download and verify the release in temporary storage without installing or asking for confirmation.',
-    '--commit <sha>': 'On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it.',
+    '--commit <sha>': 'Install only the full commit you reviewed. Without this option, root asks you to type the commit.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',
     '--resume-job <job>': 'With a detached dev install, resume pending checks or service activation for the exact job and installed commit.',
     '--transaction <id>': 'Install lane recovery only: the exact transaction id from the recorded recovery command; recovery refuses any other.',
@@ -1351,13 +1351,13 @@ HELP_NOTES = {
                             'deletes it, and replaces it. The transport key is destroyed after any apply that decrypted.'),
     ('secrets', 'password-manager'): ('Plans, then on apply writes the schema 4 binding through the configure '
                                       'transaction: lock, previous catalog kept, exact readback, bootstrap unchanged.',),
-    ('host', 'update', 'plan'): ('The default plan is local and cheap. --system, --orca and --all add a network '
+    ('host', 'update', 'plan'): ('Installed OS verifies the newest published release before planning. --system, --orca and --all add a network '
                          'lookup of the newest versions, for the selected part only.',
                          'When Orca GitHub metadata is unavailable, the plan downloads and reads the vendor AppImage without '
                          'running it. Updates from that source require its version, byte count and SHA-256 to match the reviewed pin.'),
     ('host', 'update', 'apply'): ('With --check-only, verify a GitHub release in temporary storage. No copy is kept and nothing is installed.',
-                          'Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, '
-                          'verifies the checkout, promotes source atomically, reconciles generated '
+                          'Installed OS verifies the GitHub archive and build proof. Legacy hosts still use the reviewed checkout.',
+                          'Without maintenance flags, the updater promotes verified source, reconciles generated '
                           'configuration and stages changed Orca policy. It does '
                           'not update Arch or developer tools, and it never restarts Orca; a staged policy '
                           'is reported as pending activation. On dev it restarts a running Telegram relay '

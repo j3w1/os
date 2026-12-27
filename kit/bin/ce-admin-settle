@@ -1,10 +1,21 @@
 #!/usr/bin/env python3
 """ExecStopPost of a ce-govx unit, as root: settle the step from the unit's private result."""
+import errno
 import os
 import pathlib
 import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 import ce_admin  # noqa: E402
+
+
+def _format_error(prefix: str, error: BaseException) -> str:
+    """Only fixed diagnostics belong in the journal. Even a filename can contain secrets."""
+    detail = 'operation failed [REDACTED]'
+    if isinstance(error, OSError) and error.errno in errno.errorcode:
+        detail = f'[Errno {error.errno}] {os.strerror(error.errno)}'
+        if error.filename == str(ce_admin.c.CONFIG):
+            detail += f' at {ce_admin.c.CONFIG}'
+    return f'{prefix}: {type(error).__name__}: {detail}'
 
 
 def main(argv):
@@ -17,7 +28,7 @@ def main(argv):
             if store.foreign():
                 raise StoreError('The local administration anchor does not match the store.')
         except Exception as e:
-            print('ce-admin-settle --init: ' + type(e).__name__, file=sys.stderr)
+            print(_format_error('ce-admin-settle --init', e), file=sys.stderr)
             return 1
         return 0
     if len(argv) == 2 and argv[0] in ('--front', '--launch'):
@@ -27,21 +38,21 @@ def main(argv):
             admin = ce_admin.Admin()
             (admin.run_front if argv[0] == '--front' else admin.run_launch)(argv[1])
         except Exception as e:
-            print('ce-admin-settle --front: ' + type(e).__name__, file=sys.stderr)
+            print(_format_error('ce-admin-settle ' + argv[0], e), file=sys.stderr)
             return 1
         return 0
     if len(argv) == 2 and argv[0] == '--ended':
         try:
             ce_admin.Admin().ended(argv[1], os.environ.get('SERVICE_RESULT', ''))
         except Exception as e:
-            print('ce-admin-settle --ended: ' + type(e).__name__, file=sys.stderr)
+            print(_format_error('ce-admin-settle --ended', e), file=sys.stderr)
             return 1
         return 0
     if argv == ['--reconcile']:
         try:
             ce_admin.Admin().reconcile()
         except Exception as e:
-            print('ce-admin-settle --reconcile: ' + type(e).__name__, file=sys.stderr)
+            print(_format_error('ce-admin-settle --reconcile', e), file=sys.stderr)
             return 1
         return 0
     if len(argv) != 2 or not argv[1].isdigit():
@@ -51,7 +62,7 @@ def main(argv):
         ce_admin.Admin().settle(argv[0], int(argv[1]), service_result=os.environ.get('SERVICE_RESULT', ''),
                                 exit_status=os.environ.get('EXIT_STATUS', ''))
     except Exception as e:  # the record stays as it was; reconcile marks it unknown
-        print('ce-admin-settle: ' + type(e).__name__, file=sys.stderr)
+        print(_format_error('ce-admin-settle', e), file=sys.stderr)
         return 1
     return 0
 

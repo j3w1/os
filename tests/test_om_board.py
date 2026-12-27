@@ -19513,7 +19513,7 @@ for (const [id, node] of M.byId) {{
         self.assertNotIn('issue_names', notes_by_ver['5.0.9'])
         self.assertLessEqual(board._wire(projected), board.REPLY_BYTES)
 
-    def test_1070_workboard_shows_nothing_left_to_start_and_weekly_counters_with_not_measured_gaps(self):
+    def test_1070_workboard_shows_weekly_counters_with_not_measured_gaps(self):
         import ce_delivery_admission as admission
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -19526,16 +19526,6 @@ for (const [id, node] of M.byId) {{
             week_now = admission.china_iso_week(now)
             week_prev = admission.china_iso_week(now - 7 * 86400)
             watch_doc = {
-                'empty_queue': {
-                    'observed_at': now - 30,
-                    'epoch': store.state()['epoch'],
-                    'state': 'empty',
-                    'reason': 'proved_empty',
-                    'consecutive_empty': 2,
-                    'episode_open': True,
-                    'nothing_left': True,
-                    'status_text': 'nothing left to start',
-                },
                 'weekly_counters': {
                     'schema': admission.WEEKLY_SCHEMA,
                     'measured_since': now - 3600,
@@ -19546,9 +19536,6 @@ for (const [id, node] of M.byId) {{
                             'passes': 10,
                             'gaps': 0,
                             'never_started': {'total': 2, 'by_reason': {'host_memory_low': 2}},
-                            'empty_episodes': {'count': 1, 'seconds': 900.0, 'by_reason': {'proved_empty': 900.0}},
-                            'idle_episodes': 3,
-                            'unready_episodes': 1,
                         },
                     },
                 },
@@ -19560,17 +19547,10 @@ for (const [id, node] of M.byId) {{
             }, now - 10)), patch('ce_core.HOME', root):
                 out = board.view(admin, now=now, part='board', initial=True)
 
-            # Empty queue row says 'nothing left to start'.
-            empty_row, = [item for item in out['work'] if item['id'] == 'watch-empty-queue']
-            self.assertEqual(empty_row['next'], 'nothing left to start')
-
             # Weekly delivery view renders observed counts and marks partial week & unmeasured prior week 'not measured'.
             weekly = out['build'][0]['weekly_delivery']
             by_week = {row['week']: row for row in weekly['weeks']}
             self.assertEqual(by_week[week_now]['never_started'], 2)
-            self.assertEqual(by_week[week_now]['empty_episodes'], 1)
-            self.assertEqual(by_week[week_now]['idle_episodes'], 3)
-            self.assertEqual(by_week[week_now]['unready_episodes'], 1)
             self.assertEqual(by_week[week_now]['coverage'], 'partial')
             self.assertIn('not measured', by_week[week_now]['summary'])
             self.assertEqual(by_week[week_prev]['coverage'], 'not_measured')
