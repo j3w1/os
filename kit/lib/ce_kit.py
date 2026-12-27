@@ -724,6 +724,20 @@ def require_release_base(record):
         raise ValueError('The installed release changed during preparation. Plan again.')
 
 
+def _require_compatible_installer(tree):
+    """Read the verified target as data. Only the installed code supplies the expected layout."""
+    from ce_release import INSTALL_LAYOUT
+    child = tree / 'kit/lib/ce_release.py'
+    lines = child.read_bytes().splitlines() if child.is_file() else []
+    # Releases predating this declaration use ce-dev, even after a future migration.
+    layouts = [line for line in lines if line.lstrip().startswith(b'INSTALL_LAYOUT')]
+    if (layouts or [b"INSTALL_LAYOUT = 'ce-dev'"]) != [f"INSTALL_LAYOUT = '{INSTALL_LAYOUT}'".encode()]:
+        raise ValueError("Incompatible OS layout. Follow the target release's manual migration steps. "
+                         "Run no other update meanwhile.")
+    if b'LOCKED_RELEASE_BASE = True' not in lines:
+        raise ValueError('Use the verified manual procedure in MAINTAIN.md. Run no other update meanwhile.')
+
+
 @contextmanager
 def verified_release(tag=None, *, commit=None, expected=None, persist=False, admission=False, check_only=False):
     """Only an installation keeps a protected copy. Every attempt gets fresh verified bytes."""
@@ -774,9 +788,8 @@ def verified_release(tag=None, *, commit=None, expected=None, persist=False, adm
         record = dict(release, schema_version=1, origin='github-release', source_tree=identity['tree'],
                       path=str(tree), files=count, manifest_digest=digest, attestation=proof,
                       state='verified', reason=None, created_at=iso_now().isoformat(), base=installed)
-        child = tree / 'kit/lib/ce_release.py'
-        if automatic and (not child.is_file() or b'LOCKED_RELEASE_BASE = True' not in child.read_bytes().splitlines()):
-            raise ValueError('Use the verified manual procedure in MAINTAIN.md. Run no other update meanwhile.')
+        if automatic:
+            _require_compatible_installer(tree)
         if not persist:
             yield record
             return

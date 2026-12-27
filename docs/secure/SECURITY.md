@@ -1865,8 +1865,13 @@ data, validates member types, paths and size limits, then checks the manifest an
 release identity. It removes the temporary files and grants no installation authority.
 
 The verified OS updater requires those same checks for each automatic install.
-It reads the `LOCKED_RELEASE_BASE = True` marker as data from the verified
-target’s `kit/lib/ce_release.py` before running target code. A missing marker
+Before running target code, it reads two declarations as data from the verified
+target’s `kit/lib/ce_release.py`. The single line `INSTALL_LAYOUT = 'ce-dev'`
+identifies the expected OS folders, accounts and services. An absent declaration
+means the original `ce-dev` layout. A different, malformed or repeated declaration
+stops automatic handover. Use the target release’s manual migration steps.
+
+The second declaration is `LOCKED_RELEASE_BASE = True`. A missing marker
 requires the [manual procedure](../run/MAINTAIN.md#first-switch-and-manual-upgrades)
 with no other update running. Older updaters lack the check under the transaction lock.
 

@@ -146,6 +146,10 @@ Install the first release with this updater by hand using the
 The following commands require that updater on the host and a target that checks
 the starting release under the transaction lock. Earlier targets such as
 `v0.6.630` require the manual procedure with no other update running.
+If a release expects different OS folders, accounts or services, the automatic
+updater stops before changing the machine. Follow that release’s manual migration
+steps with no other update running. The ordinary manual upgrade assumes the same layout.
+
 Review the full commit on GitHub and use the owner's SSH session.
 
 ```bash
