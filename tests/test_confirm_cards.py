@@ -2497,6 +2497,58 @@ class DrainCardTests(CardCase):
         self.drain_list_dir.mkdir(exist_ok=True)
         stack.enter_context(patch.object(om, 'DRAIN_LIST_DIR', self.drain_list_dir))
 
+    def _one_tap(self, seats, *, failed_source=None, runtime=None):
+        import ce_orca_maintenance as om
+        sources = {name: {'ok': name != failed_source, 'code': None, 'detail': None}
+                   for name in ('roles', 'terminals', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')}
+        complete = not failed_source and all(s['status'] != 'UNKNOWN' for s in seats)
+        report = {'runtime': runtime or self.orca.runtime, 'seats': seats, 'sources': sources,
+                  'ok': complete, 'complete': complete}
+        with (patch('ce_seat_report.build_report', return_value=report),
+              patch('ce_maintenance_inputs.load_plan', return_value={'plan': {}}),
+              patch.object(om, '_read_pod_implement_hold', return_value=None),
+              patch('ce_neighbour_restart.restart_blocker', return_value=None),
+              patch.object(adm.families, 'planner', return_value=lambda args, ctx: dict(PLANNED['dev.system.maintain']))):
+            return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True})
+
+    def test_one_tap_names_inactive_seats_separately_from_live_sessions(self):
+        import ce_seat_report as sr
+        import ce_telegram_relay as telegram
+        leads = [sr._classify_role(dict(self.roles.get('lead', project), state=state),
+                                   [], set(), None, None, self.admin.registered)
+                 for project, state in (('os', 'parked'), ('example.com', 'retired'))]
+        idle = sr._seat('coordinator', 'coordinator:os:demo', 'coordinator os demo', 'UNKNOWN',
+                        worktree='/work/demo', run='run_demo', run_state='live',
+                        reason='coordinator_association_unproved', detail='run_holder_unbound')
+        reply = self._one_tap([*leads, idle])
+        self.assertEqual([c[:2] for c in self.orca.calls].count(('terminal', 'list')), 1)
+        self.assertIn(idle['seat'], [item.get('seat') for item in reply['notices']])
+        row = self.requests.get(reply['card'])
+        self.assertEqual(row['decision']['binding']['count'], 2)
+        self.assertEqual(row['decision_seal'], st.digest(row['decision']))
+        for message in (row['question'], telegram.Relay._update_restart_card_html(row)):
+            self.assertIn('coordinator os demo', message)
+            self.assertIn('pod lead', message)
+        self.assertEqual(self._one_tap([])['card'], reply['card'])
+
+    def test_one_tap_refuses_live_or_unproved_seats(self):
+        import ce_seat_report as sr
+        parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        live = dict(parked, worktree=self.orca.terminals[1]['worktreePath'])
+        for seat, options in (
+                (live, {}), (dict(live, status='DUPLICATE'), {}),
+                (dict(parked, run_holder='term_director'), {}),
+                (dict(parked, status='UNKNOWN', reason='rebind_launch_unverified'), {}),
+                (parked, {'failed_source': 'roles'}), (parked, {'failed_source': 'terminals'}),
+                (parked, {'runtime': 'other-runtime'})):
+            with self.subTest(seat=seat, options=options), self.assertRaisesRegex(adm.Refusal, 'card_plan'):
+                self._one_tap([seat], **options)
+        self.cgroup_census = None
+        with self.assertRaisesRegex(adm.Refusal, 'cgroup process census'):
+            self._one_tap([parked])
+        self.assertEqual(self.cards(), [])
+
     def _run_real_maintain_step(self, op_id, *, systemctl_calls, update_calls=None, before_ready=None,
                                 native_ports=False, update_runner=None):
         """Exercise real maintain_step, real ce_orca_window.unit/begin/LifecycleGrant/ce_orca_resume."""
