@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
+import ce_admin  # noqa: E402
 import ce_admin_store as cl_store  # noqa: E402
 import ce_coordinator_launch as cl  # noqa: E402
 import ce_hermes_broker as broker  # noqa: E402
@@ -85,13 +86,39 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertEqual((self.desk.closed(), len(self.created())), ([desks.PANE], 1))
         self.assertEqual(self.desk.runs[desks.RUN]['coordinator_handle'], item['handle'])
 
-    def recover_current(self, *, paused=()):
+    def recover_current(self, *, paused=(), effect_check=None):
         from test_coordinator_launch import BatchA5CoordinatorLaunchRegressionTests
 
         quota = BatchA5CoordinatorLaunchRegressionTests._healthy_quota(time.time())
         with (patch.object(cl, '_owner_pod_config', return_value=self.pod(paused_agents=list(paused))),
               patch.object(cl, '_read_coordinator_quota', return_value=quota)):
-            return self.recover()[1]
+            return self.recover(effect_check=effect_check)[1]
+
+    def test_revocation_after_codex_start_preserves_the_receipt_and_run(self):
+        desk = self.asleep()
+        start = desk.start
+        launched = []
+
+        def launch_then_stop(handle, command):
+            start(handle, command)
+            path = cl.coordinator_status_path(self.worktree, handle)
+            launched.append((path, path.read_bytes()))
+
+        def check_authority():
+            if launched:
+                raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+
+        with patch.object(desk, 'start', launch_then_stop):
+            item = self.recover_current(effect_check=check_authority)
+        self.assertEqual(len(launched), 1)
+        path, before = launched[0]
+        self.assertEqual(json.loads(before)['route'], desks.CODEX)
+        self.assertNotIn('provider_session', json.loads(before))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual((item['status'], item['code']), ('held', 'administration_stopped'))
+        self.assertEqual(desk.runs[desks.RUN]['coordinator_handle'], desks.OLD)
+        self.assertEqual(desk.uses(), [])
+        self.assertEqual(desk.sent(), ['ce-coordinator-launch start'])
 
     def test_sleeping_coordinator_uses_the_next_eligible_route_in_the_same_run(self):
         for paused, route in (((), desks.CODEX), (('codex',), roles.COORDINATOR_DEFAULT_ROUTES[2])):
