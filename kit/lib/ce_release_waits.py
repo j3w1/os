@@ -429,6 +429,26 @@ def stale_entries(rows, now, *, met_at, owner_warning, candidates, include_untyp
     return entries
 
 
+def current_wait_items(items):
+    """Discard retired observations without hiding a live reason on the same objective."""
+    if not isinstance(items, list) or len(items) > 128:
+        return items
+    current = []
+    for item in items:
+        reasons = item.get('reasons') if isinstance(item, dict) else None
+        if isinstance(reasons, list) and reasons:
+            kept = [r for r in reasons if r not in ('idle', 'unready', 'install_blocker')]
+            if not kept:
+                continue
+            if kept != reasons:
+                item = dict(item, reasons=kept)
+                item.pop('since', None)
+                if 'overlap' not in kept and 'unbound_duplicate' not in kept:
+                    item.pop('detail', None)
+        current.append(item)
+    return current
+
+
 def read_stale_entries(value, now):
     """Read the bounded Watch report for projection; unknown and expired records yield no rows."""
     if not isinstance(value, dict) or not _bounded_epoch(value.get('observed_at')):
@@ -437,7 +457,7 @@ def read_stale_entries(value, now):
     if not 0 <= now - value['observed_at'] <= STALE_REPORT_AGE or not isinstance(entries, list) or len(entries) > 128:
         return []
     valid = {}
-    for item in entries:
+    for item in current_wait_items(entries):
         if not isinstance(item, dict):
             return []
         repo, objective, reasons = item.get('repository'), item.get('objective'), item.get('reasons')

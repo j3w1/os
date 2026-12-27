@@ -7748,6 +7748,9 @@ class WatchWakeTests(WatchCase):
             sent_meta = {}
 
             def capture_send(native, to_run, subject, body, *, retry_request=None, **kwargs):
+                if sent_meta:
+                    self.assertEqual(retry_request, sent_meta['rid'])
+                    return {'state': 'verified'}
                 sent_meta.update(rid=retry_request, to=to_run, subject=subject, body=body)
                 return {'state': 'verified', 'message': 'msg_9503_ontime'}
 
@@ -7768,6 +7771,7 @@ class WatchWakeTests(WatchCase):
 
             def replay_receipt(*argv, **kwargs):
                 if argv[:2] == ('orchestration', 'request-show') and '--request' in argv:
+                    sent_meta['lookup'] = argv[argv.index('--request') + 1]
                     return {'ok': True, 'result': {
                         'requestId': sent_meta['rid'], 'state': 'completed', 'method': 'orchestration.send',
                         'receipt': {'message': {
@@ -7784,6 +7788,7 @@ class WatchWakeTests(WatchCase):
             with patch.object(self.orca, 'orca', side_effect=replay_receipt), \
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 r_9503 = self.watch(after=4)
+            self.assertEqual(sent_meta['lookup'], sent_meta['rid'])
             self.outcome.side_effect = None
             self.assertEqual(r_9503['mailed'], 1, 'only the on-time CI wake settled; zero false late lead alarm (a8.3)')
             w_9503 = json.loads((self.store.root / 'watch.json').read_text())
@@ -7810,6 +7815,9 @@ class WatchWakeTests(WatchCase):
             sent_meta = {}
 
             def cap_9601(native, to_run, subject, body, *, retry_request=None, **kwargs):
+                if sent_meta:
+                    self.assertEqual(retry_request, sent_meta['rid'])
+                    return {'state': 'verified'}
                 sent_meta.update(rid=retry_request, to=to_run, subject=subject, body=body)
                 return {'state': 'verified', 'message': 'msg_9601'}
 
@@ -7837,6 +7845,7 @@ class WatchWakeTests(WatchCase):
 
             def rcpt_899(*argv, **kwargs):
                 if argv[:2] == ('orchestration', 'request-show') and '--request' in argv:
+                    sent_meta['lookup'] = argv[argv.index('--request') + 1]
                     return {'ok': True, 'result': {
                         'requestId': sent_meta['rid'], 'state': 'completed', 'method': 'orchestration.send',
                         'receipt': {'message': {
@@ -7852,6 +7861,7 @@ class WatchWakeTests(WatchCase):
                     patch.object(st, 'write_atomic', side_effect=fail_seen_9601), \
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 self.watch(after=2)
+            self.assertEqual(sent_meta['lookup'], sent_meta['rid'])
             self.outcome.side_effect = None
             w_fail2 = json.loads((self.store.root / 'watch.json').read_text())
             self.assertIn(key, w_fail2['rows'])
@@ -7874,10 +7884,11 @@ class WatchWakeTests(WatchCase):
             def slow_first_send(native, to_run, subject, body, *, retry_request=None, **kwargs):
                 first_meta.update(rid=retry_request, to=to_run, subject=subject, body=body)
                 self.clock.advance(4)  # Reply arrives at 903s, but message created_at was 899s
-                return {'state': 'verified', 'message': 'msg_9602'}
+                return {'state': 'verified'}
 
             def rcpt_first_899(*argv, **kwargs):
                 if argv[:2] == ('orchestration', 'request-show') and '--request' in argv:
+                    first_meta['lookup'] = argv[argv.index('--request') + 1]
                     return {'ok': True, 'result': {
                         'requestId': first_meta['rid'], 'state': 'completed', 'method': 'orchestration.send',
                         'receipt': {'message': {
@@ -7894,6 +7905,7 @@ class WatchWakeTests(WatchCase):
             with patch.object(self.orca, 'orca', side_effect=rcpt_first_899), \
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 r_first = self.watch(after=0)
+            self.assertEqual(first_meta['lookup'], first_meta['rid'])
             self.outcome.side_effect = None
             self.assertEqual(r_first['mailed'], 1, 'first send with created_at=899s must not false-alarm (a9.6)')
             w_first = json.loads((self.store.root / 'watch.json').read_text())
@@ -7954,10 +7966,11 @@ class WatchWakeTests(WatchCase):
             def send_9701(native, to_run, subject, body, *, retry_request=None, **kwargs):
                 meta.update(rid=retry_request, to=to_run, subject=subject, body=body)
                 self.clock.advance(4)  # Reply at +903s
-                return {'state': 'verified', 'message': 'msg_9701'}
+                return {'state': 'verified'}
 
             def rcpt_no_ts(*argv, **kwargs):
                 if argv[:2] == ('orchestration', 'request-show') and '--request' in argv:
+                    meta['lookup'] = argv[argv.index('--request') + 1]
                     return {'ok': True, 'result': {
                         'requestId': meta['rid'], 'state': 'completed', 'method': 'orchestration.send',
                         'receipt': {'message': {
@@ -7973,6 +7986,7 @@ class WatchWakeTests(WatchCase):
             with patch.object(self.orca, 'orca', side_effect=rcpt_no_ts), \
                     patch.object(self.monitor, '_project_lead_run', return_value='run_fixture_lead'):
                 r1 = self.watch(after=0)
+            self.assertEqual(meta['lookup'], meta['rid'])
             self.outcome.side_effect = None
             self.assertEqual(r1['mailed'], 1, 'timestampless receipt must not trigger false late alarm (a10.1)')
             self.assertIn(key + ':1', self.record()['seen'])
@@ -9851,6 +9865,8 @@ class WatchWakeTests(WatchCase):
 
 
 class WatchRecordTests(WatchCase):
+    """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
+
     def test_mixed_legacy_wait_keeps_overlap_receipt_through_failed_refresh(self):
         from ce_release_waits import read_stale_entries
 
@@ -9880,8 +9896,6 @@ class WatchRecordTests(WatchCase):
         marks, notified = self.monitor._save_stale_waits_record(self.store, watch, now + 600, self.epoch, current)
         self.assertEqual(set(marks), {mark})
         self.assertEqual(notified, {mark})
-
-    """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
 
     def put(self, section, key, value):
         record = self.record()

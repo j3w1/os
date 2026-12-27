@@ -739,8 +739,8 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                               'unready_observed_at', 'idle_episodes_bounded', 'unready_episodes_bounded'):
                     report.pop(field, None)
                 if isinstance(report.get('items'), list):
-                    report['items'] = [item for item in report['items'] if isinstance(item, dict)
-                                       and item.get('reasons') not in (['idle'], ['unready'], ['install_blocker'])]
+                    from ce_release_waits import current_wait_items
+                    report['items'] = current_wait_items(report['items'])
             if 'weekly_counters' in watch:
                 from ce_delivery_admission import validate_weekly_counters
                 weekly = validate_weekly_counters(watch['weekly_counters'])
@@ -7869,19 +7869,45 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         )
         return {'ok': False, 'code': fail_code, 'issue': issue}
 
-    def _record_watch_pass(self, now, *, gap=False, count_pass=True):
+    def _record_watch_pass(self, now, *, gap=False, count_pass=True, recover=False):
         """Keep never-started coverage independent of the owner unit's start records."""
         import ce_delivery_admission as admission
 
         def update(w):
+            if recover:
+                # A write can fail after replace. Check under the same lock as the update.
+                counters = admission.validate_weekly_counters(w.get('weekly_counters'))
+                if counters:
+                    bucket = counters['weeks'].get(admission.china_iso_week(now), {})
+                    if (bucket.get('last_pass_at') or 0) >= now:
+                        return
             w['weekly_counters'] = admission.record_weekly_pass(
                 w.get('weekly_counters'), now=now, gap=gap, count_pass=count_pass)
 
         try:
             watch_change(self.store, update, now)
+            return True
         except (OSError, ValueError, st.StoreError):
-            # Do not retry a possibly committed write or a coordinator launch.
             print('ce-monitor: weekly delivery counters unavailable', file=sys.stderr)
+            return False
+
+    def _recover_watch_gap(self, state, now):
+        """Reconcile failed sweeps before replacing the monitor's evidence, without repeating a start."""
+        watch, last = state.get('watch'), state.get('last_sweep')
+        if not isinstance(watch, dict) or not isinstance(last, dict):
+            return
+        if watch.get('status') != 'failed' and not (watch.get('problem') and 'coordinator_start' in watch):
+            return
+        at = self._parse_iso_epoch(last.get('at'))
+        if at is None or at > now:
+            return
+        # A sustained outage can straddle the week boundary. The monitor retains
+        # the first failure of the incident as well as the most recent sweep.
+        incident = state['keys'].get('monitor/watch')
+        since = self._parse_iso_epoch(incident.get('since')) if isinstance(incident, dict) else None
+        if since is not None and since < at:
+            self._record_watch_pass(since, gap=True, recover=True)
+        self._record_watch_pass(at, gap=True, recover=True)
 
     def _watch_restart_stopped(self, epoch, *, quota_state=None):
         """Restart at most one stopped coordinator; `passed` names the ones refused before it (#1334)."""
@@ -10182,6 +10208,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
 
             self.flush(state)                      # anything the last sweep could not deliver goes first
             self.save(state)                       # a crash later must not send it again unlabelled
+            self._recover_watch_gap(state, now)
             try:
                 from ce_admin_store import admission_budget
                 from ce_peer import Refusal
@@ -10201,7 +10228,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     in_monitor_service = False
                     state['watch']['coordinator_start'] = {'ok': False, 'code': type(error).__name__}
                     state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
-                    self._record_watch_pass(now, gap=True)
+                    if not self._record_watch_pass(now, gap=True):
+                        state['watch'].setdefault('problem', 'weekly counters unavailable')
                 if in_monitor_service:
                     try:
                         with admission_budget(seconds=180):
@@ -10225,7 +10253,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     start = state['watch']['coordinator_start']
                     gap = (start.get('queue_state') == 'unavailable' or
                            (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable'))
-                    self._record_watch_pass(now, gap=gap)
+                    if not self._record_watch_pass(now, gap=gap):
+                        state['watch'].setdefault('problem', 'weekly counters unavailable')
                     try:
                         state['watch']['delivery_pressure'] = self._watch_delivery_pressure(admin_state.get('epoch'))
                     except Exception as error:
