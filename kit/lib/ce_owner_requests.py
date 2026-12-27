@@ -4571,7 +4571,7 @@ class Service:
                 if due or (not row.get('compacted_at') and not consulting(row)
                            and card['status'] not in ('not_required', 'preparing')
                            and (row['state'] not in SETTLED
-                                or (card.get('message_id') and card.get('edit_status') in CARD_REDRAW_UNCERTAIN)
+                                or (card.get('message_id') and card.get('edit_status') == 'unknown')
                                 or card.get('edited_state') != row['state']
                                 or card.get('edited_view') != card_view(row, now=now, store=self.admin.store))):
                     cards.append(_with_restart_facts({**row, 'delivery_due': due}))
@@ -4657,7 +4657,11 @@ class Service:
                     return  # Only confirmed edits clear a pending options refresh.
                 if same_view:
                     row['card']['edited_state'] = row['state']
-                    row['card']['edit_status'] = status
+                    # Settling a redraw must retain the fence against another correction reply.
+                    row['card']['edit_status'] = (
+                        'correction_sending' if status in ('edited', 'failed')
+                        and row['card'].get('edit_status') in CARD_REDRAW_UNCERTAIN
+                        and not is_ship_confirm(row) else status)
                     if current_view is not None:
                         row['card']['edited_view'] = current_view
                     else:
