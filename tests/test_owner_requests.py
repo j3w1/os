@@ -3530,7 +3530,7 @@ class _RoleLifecycleNative:
         return 'kept'
 
 
-class RoleAnswerReadbackTests(unittest.TestCase):
+class RoleAnswerCase(unittest.TestCase):
     def setUp(self):
         support.role_folders(self)
         self.tmp = tempfile.TemporaryDirectory()
@@ -3582,6 +3582,8 @@ class RoleAnswerReadbackTests(unittest.TestCase):
             rc = cli.main(argv)
         return rc, buf.getvalue()
 
+
+class RoleAnswerReadbackTests(RoleAnswerCase):
     def test_open_request_readback_refusal_does_not_call_it_answered(self):
         import ce_roles_thin as rt
 
@@ -3908,8 +3910,11 @@ class RoleAnswerReadbackTests(unittest.TestCase):
         self.assertTrue(nr_settled['delivery'].get('final'))
 
 
-class OwnerQuestionTypedPartsTests(RequestCase):
+class OwnerQuestionTypedPartsTests(unittest.TestCase):
     """#784 R4b / PoD#3b: question cards accept typed parts via the shared validator and project them safely."""
+
+    setUp = RequestCase.setUp
+    card = RequestCase.card
 
     def test_question_card_accepts_validates_and_projects_typed_parts(self):
         from ce_work import status as om_status
@@ -4431,7 +4436,7 @@ class OwnerWaitAnswerVerificationTests(unittest.TestCase):
         self.assertIs(q._readback_view(multipart)['has_parts'], True)
 
 
-class OrphanedAnswerTests(RoleAnswerReadbackTests):
+class OrphanedAnswerTests(RoleAnswerCase):
     """#1201: orphaned answered cards stop retrying, allow successor takeover or Director retire, and fail closed."""
 
     @staticmethod
