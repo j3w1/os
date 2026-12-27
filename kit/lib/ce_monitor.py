@@ -106,7 +106,7 @@ OM_RETRY_S = 120
 OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
-READY_WAKE_LIST = 15    # Watch: ready issue numbers named on a os lead wake (#895)
+READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
 EMPTY_QUEUE_WAKE_BODY_MAX_BYTES = 16 * 1024  # Bound --body well below Linux's 131,072-byte per-arg limit
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
@@ -5514,7 +5514,7 @@ class Monitor:
 
         if not ci_only:
             # Due timed wakes go before every GitHub read, so a slow or failed read never holds them back (#1293). The
-            # standing os lead's wake waits for its lists, which are known only later in the round.
+            # standing os lead's wake can carry overlap and duplicate findings from later in the round.
             try:
                 timed = [k for k, r in sorted(rows.items(), key=lambda item: (item[1].get('due', 0), item[0]))
                          if k.startswith('wake:') and r.get('epoch') == epoch and r.get('wake') is not True
@@ -6252,7 +6252,7 @@ class Monitor:
         records = {(name, run): (closed, issue) for r, name, run, closed, issue in logs['jobs'] if r in aliases}
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
-            raise ValueError('Pod')
+            return {}, 'Pod logs or waits'
         live = {t['handle']: t for t in panes[1] if t.get('executionHostId') == 'local'
                 and t.get('connected') and not t.get('orphaned')}
         holders = {run: live[h]['worktreePath'] for run, h in conn.execute(
@@ -6263,7 +6263,7 @@ class Monitor:
         active = {row.run for row in jobs}
         for row in seats:
             owned.update((row.pr, records[row.objective, row.run][1]))
-            if row.run in wakes or row.run in cards or _run_busy(conn, row, now):
+            if row.run and (row.run in wakes or row.run in cards or _run_busy(conn, row, now)):
                 continue
             match = bound.get((row.repository, row.objective))
             since = None
@@ -6281,7 +6281,7 @@ class Monitor:
                 errors.add('wait evidence')
                 continue
             detail = ', '.join(f'{w.type}:{w.value} since {format_china_time(w.at, now)}' for w in row.waits)
-            key = st.digest([row.objective, row.run, since, [dataclasses.astuple(w) for w in row.waits]])
+            key = st.digest([row.objective, row.run, row.opened, since, [dataclasses.astuple(w) for w in row.waits]])
             items['idle:' + key] = f'Standing still — {row.objective} · ' + (detail or 'no wait')
         closed = {(run, holders[run]): name for (name, run), (ended, _) in records.items()
                   if ended and run in holders and run not in active
@@ -6304,7 +6304,8 @@ class Monitor:
                 labels = item['labels']
                 names = {label['name'] for label in labels['nodes']}
                 if len(names) != labels['totalCount']:
-                    raise ValueError('GitHub labels')
+                    errors.add('GitHub labels')
+                    continue
                 if any(n.startswith(('wait:', 'on-hold:')) for n in names) or rows and 'priority:later' in names:
                     continue
             age = now - self._parse_iso_epoch(item['updatedAt' if pr else 'createdAt'])
@@ -6353,7 +6354,7 @@ class Monitor:
         for role in roles:
             run, project = role.get('run'), role.get('project')
             if (role['role'] == 'lead' and role['state'] == 'running'
-                    and not role.get('pending') and not role.get('exit_proof')
+                    and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
                     and isinstance(run, str) and RUN.fullmatch(run)
                     and sum(other.get('run') == run for other in roles) == 1
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
@@ -6397,6 +6398,9 @@ class Monitor:
                 conn.execute('BEGIN')
                 seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
                 for project, lead in leads.items():
+                    if deadline is not None and deadline - time.monotonic() < 8:
+                        result[project] = lead['run'], {}, 'time budget'
+                        continue
                     run, repo = lead['run'], origins[project]
                     match = seats.get((run, lead['worktree']))
                     if not match or not _exact_role_pane(match[0], lead):
@@ -6408,6 +6412,8 @@ class Monitor:
                     try:
                         items, error = self._standstill_items(native, project, repo, jobs, logs, search.get(repo),
                                                               panes, conn, cards, wakes, now)
+                        if deadline is not None and time.monotonic() >= deadline:
+                            items, error = {}, 'time budget'
                         result[project] = run, items, error
                     except Exception as exc:
                         result[project] = run, {}, 'Pod, Orca or GitHub (' + type(exc).__name__ + ')'
@@ -6422,7 +6428,10 @@ class Monitor:
 
         seen = watch['seen']
         nine = now - (now - 3600) % 86400  # 09:00 in China
-        director = self.answer_alert_target()
+        try:
+            director = self.answer_alert_target()
+        except (OSError, ValueError, st.StoreError):
+            director = None
 
         def notices(project, reading):
             lead, items, problem = reading
@@ -6458,7 +6467,10 @@ class Monitor:
                         continue
                     else:
                         mark = repeat
-                    lines.append(text)
+                    if sum(len(line.encode()) for line in lines) >= 12000:
+                        lines.append('More items will follow.')
+                        break
+                    lines.append(_truncate_utf8(text, 1024))
                     marks.append(mark)
                 if lines:
                     if problem and (not failed or notified):
@@ -8808,10 +8820,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                         w[section].pop(key, None)
                         if stored is not None:
                             w[section][key] = copy.deepcopy(stored)
-                        if previous and mark == key and key.startswith('standstill:'):
-                    for item in previous.get('standstill_marks', ()):
-                        w['seen'][item] = now
-                for name in mark_names:
+                        for name in mark_names:
                             w['seen'][name] = ts
 
                     watch_change(self.store, mutate, ts)
@@ -11811,9 +11820,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     w[section].pop(key, None)
                 else:
                     w[section][key] = copy.deepcopy(value)
-                if previous and mark == key and key.startswith('standstill:'):
-                    for item in previous.get('standstill_marks', ()):
-                        w['seen'][item] = now
                 for name in mark_names:
                     w['seen'][name] = now
             watch_change(self.store, mutate, now)
