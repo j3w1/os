@@ -3087,7 +3087,21 @@ class RunWriterTests(unittest.TestCase):
                 self.assertFalse(result['record']['advisor_enabled'])
                 self.assertFalse(any(write for _, write in native.calls))
 
-    def test_retain_only_unbound_or_proved_absent_holder(self):
+    def test_bring_back_refuses_a_missing_provider_session_even_with_an_empty_process_tree(self):
+        native = RunWriterNative(self.record)
+        absent = rt._prove_session_absent
+        with (tempfile.TemporaryDirectory() as proc,
+              patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+              patch.object(rt, '_prove_session_absent',
+                           side_effect=lambda row, **kw: absent(row, proc=pathlib.Path(proc), **kw))):
+            result = self.apply(native)
+        self.assertEqual((result['outcome'], result['code']), ('held', 'rebind_process_unverified'))
+        self.assertEqual(native.mutations(), [])
+        self.assertEqual(self.records.get('director'), self.record)
+
+    # The Run writer cases below supply a successful census to exercise the separate Run gate.
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_retain_only_unbound_or_proved_absent_holder(self, _absent):
         native = RunWriterNative(self.record, live=True)
         native.old['incarnationId'] = 'inc-reused'
         self.assertEqual(self.apply(native)['code'], 'role_pane_conflict')
@@ -3103,7 +3117,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertEqual(result['record']['run_generation'], 4)
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
 
-    def test_retained_run_drift_after_create_holds_created_pane(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_retained_run_drift_after_create_holds_created_pane(self, _absent):
         native = RunWriterNative(self.record)
 
         def created(_):
@@ -3219,7 +3234,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertIsNotNone(saved_bad['pending'])
         self.assertEqual(saved_bad['run'], self.record['run'])
 
-    def test_unknown_use_replays_only_the_exact_reported_request(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_unknown_use_replays_only_the_exact_reported_request(self, _absent):
         native = RunWriterNative(self.record)
         receipt = dict(native.run, coordinator_handle=native.new['handle'], consumer_generation=4)
 
@@ -3240,7 +3256,8 @@ class RunWriterTests(unittest.TestCase):
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use'),
                                               ('orchestration', 'run-use')])
 
-    def test_unresolved_use_preserves_pane_and_pending_request(self):
+    @patch.object(rt, '_prove_session_absent', return_value=True)
+    def test_unresolved_use_preserves_pane_and_pending_request(self, _absent):
         native = RunWriterNative(self.record)
         native.overrides[('orchestration', 'run-use')] = lambda _: {
             'ok': False, 'code': 'runtime_timeout', 'run_request': native.request}
