@@ -1327,6 +1327,7 @@ def _save_coordinators(store, op_id) -> str:
             import ce_orca_resume
             import ce_orca_window
             from ce_admin_fam_pod import Native
+            ce_orca_resume.withdraw(op_id)      # This attempt replaces what one that never ended this boot left.
             with st.admission_budget(seconds=REBOOT_SAVE_S * .75):
                 found = ce_orca_resume.capture_coordinators(Native('os', store=store), diagnostics=why, reboot=True)
             if found:

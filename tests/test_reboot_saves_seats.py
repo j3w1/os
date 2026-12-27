@@ -32,8 +32,9 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.store = st.Store(self.home / 'admin', self.home / 'anchor/instance')
         self.store.init()
         self.store.update_state(lambda state: state.update(setup={'at': '2026-12-25T00:00:00Z'}, mode='normal', epoch=1))
-        self.op = self.store.create({'capability': 'dev.reboot', 'args': {}, 'epoch': 1, 'state': 'running',
-                                     'source': {'kind': 'owner-card'}, 'initiator': {'kind': 'owner-card'}})['id']
+        self.request = {'capability': 'dev.reboot', 'args': {}, 'epoch': 1, 'state': 'running',
+                        'source': {'kind': 'owner-card'}, 'initiator': {'kind': 'owner-card'}}
+        self.op = self.store.create(dict(self.request))['id']
         self.dispatched, self.exit = [], 0
         self.never_cut, self.neighbour, self.busy, self.later = None, None, False, 0
 
@@ -289,6 +290,20 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         with self.assertRaises(ex.StepError):
             self.reboot()
         self.assertEqual(len(self.files()), 1)      # The machine may be going down.
+
+    def test_a_later_attempt_replaces_what_an_earlier_one_left(self):
+        works, self.run_command.side_effect = self.run_command.side_effect, ex.StepError('timeout', 'No answer.')
+        with self.assertRaises(ex.StepError):
+            self.reboot()
+        first, = self.files()
+        self.run_command.side_effect = works
+        self.op = self.store.create({**self.request, 'args': {'consequence': 'Again.'}})['id']
+        self.reboot()
+        second, = self.files()
+        self.assertNotEqual(first, second)
+        self.desk.end(OLD, 'gone')      # Closed before the next attempt: no older record may bring it back.
+        self.reboot()
+        self.assertEqual(self.files(), [])
 
     def test_a_record_whose_writer_failed_after_publishing_goes_too(self):
         def published(path, data, **options):

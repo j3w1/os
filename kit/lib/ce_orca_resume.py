@@ -147,14 +147,18 @@ def save(manifest: dict, *, root=None) -> None:
 
 
 def withdraw(operation: str) -> None:
-    """Remove what this reboot operation saved once it is refused: a version before `reboot_from` would read it.
+    """Remove what this reboot operation, or an earlier one that never ended this boot, saved about its seats.
 
-    Found by its operation, so a record whose writer failed after publishing it goes as well."""
-    root = root_folder()
+    A version before `reboot_from` would read it, and after a later reboot it would tell of seats closed since. Found by
+    its content, so a record whose writer failed after publishing it goes as well."""
+    root, boot = root_folder(), None
+    with contextlib.suppress(OSError):
+        boot = st.boot_id()
     for path in sorted(root.glob('win-*.json')):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):     # Another record's fault is not ours.
             manifest = load(path.stem, root=root)
-            if 'reboot_from' in manifest and manifest.get('operation') == operation:
+            if 'reboot_from' in manifest and (manifest.get('operation') == operation
+                                              or boot and manifest['reboot_from'] == boot):
                 path.unlink(missing_ok=True)
 
 
