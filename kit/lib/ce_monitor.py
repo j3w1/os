@@ -4621,6 +4621,9 @@ def advance(state, judged, covers, now, *, boot_id=None) -> list:
     for f in judged:
         key = f['key']
         seen.add(key)
+        if f.get('cached'):
+            # One remembered collector answer counts as one round, however often it is replayed.
+            continue
         rec = keys.setdefault(key, {'resource': f['resource'], 'condition': f['condition'], 'phase': 'ok'})
         is_pressure = key == PRESSURE_MEMORY_KEY
         if is_pressure and boot_id:
@@ -10832,6 +10835,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     'open': sorted(k for k, r in state['keys'].items() if r.get('phase') in ('open', 'flapping')),
                     'investigation': None, 'observation': None, 'notice_settlement': notice_settlement}
 
+    def _installed_release_stamp(self) -> list | None:
+        rel = self._read_installed_release()
+        if not isinstance(rel, dict):
+            return None
+        return [rel.get('version'), rel.get('source_commit'), rel.get('source_tree')]
+
     def collect(self, state=None):
         defaults = self.collectors is None
         collectors = self.default_collectors() if defaults else self.collectors
@@ -10839,14 +10848,19 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         findings, covers, extra = [], [], {}
         cache = state.setdefault('collector_cache', {}) if (defaults and isinstance(state, dict)) else None
         sweep_num = int((state or {}).get('counters', {}).get('sweeps', 0)) if isinstance(state, dict) else 0
+        release_stamp = self._installed_release_stamp() if (cache is not None and 'update-status' in collectors) else None
 
         to_run = {}
         for name, fn in collectors.items():
             cadence = COLLECTOR_CADENCE.get(name, 1) if cache is not None else 1
             if cache is not None and cadence > 1 and (sweep_num % cadence != 0) and name in cache:
                 cached = cache[name]
-                findings += list(cached.get('findings', ()))
-                covers += list(cached.get('covers', ()))
+                if name == 'update-status' and (
+                    'installed_stamp' not in cached or cached.get('installed_stamp') != release_stamp
+                ):
+                    to_run[name] = fn
+                    continue
+                findings += [dict(item, cached=True) for item in cached.get('findings', ())]
                 extra.update(cached.get('context') or {})
                 if name == 'update-status':
                     extra['release_cached'] = True
@@ -10879,9 +10893,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                                 findings.append(finding('orca', 'sidebar-gone:' + digest, 'INFO', path,
                                                         source='Orca sidebar', investigable=False))
                     if cache is not None:
-                        cache[name] = {'findings': list(out.get('findings', ())),
-                                       'covers': list(out.get('covers', ())),
-                                       'context': dict(out.get('context') or {})}
+                        entry = {'findings': list(out.get('findings', ())),
+                                 'covers': list(out.get('covers', ())),
+                                 'context': dict(out.get('context') or {})}
+                        if name == 'update-status':
+                            entry['installed_stamp'] = release_stamp
+                        cache[name] = entry
                     findings += out.get('findings', [])
                     covers += out.get('covers', [])
                     extra.update(out.get('context') or {})
