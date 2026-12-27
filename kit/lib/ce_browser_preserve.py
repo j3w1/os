@@ -1503,10 +1503,10 @@ def restore_import(path, target, do_apply) -> int:
     decrypted with the transport key, the key is destroyed, whatever follows."""
     if target not in ('scratch', 'live'):
         raise Refused('--target is scratch (a root-only scratch folder) or live (replaces the live profile).')
+    state_settings()
     problems = live_problems() if target == 'live' else []
     if problems and do_apply:
         raise Refused('The live profile cannot be replaced now: ' + '; '.join(problems) + '. Nothing was changed.')
-    state_settings()
     key = transport()
     src = open_import(path)
     live = target == 'live' and do_apply
