@@ -6342,7 +6342,10 @@ class Monitor:
             if item['__typename'] == 'PullRequest':
                 commits[item['headRefOid']] = item['commits']['nodes'][0]['commit']
         for oid, commit in commits.items():
-            if commit is None or commit['oid'] != oid:
+            if commit is None:  # An error-free lookup of an unpushed head has no hosted checks.
+                by_head[oid] = []
+                continue
+            if commit['oid'] != oid:
                 errors.add('GitHub head')
                 continue
             rollup = commit['statusCheckRollup']
