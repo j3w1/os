@@ -3953,7 +3953,7 @@ class WatchStandstillTests(WatchCase):
     def dependency(self):
         from ce_pod_reads import Wait
         self.orca.objectives[0] = dataclasses.replace(self.job, pr=28,
-            waits=(Wait('task', 'parked', 'after-pr-23', T0 - 200),))
+            waits=(Wait('task', 'parked', 'merge-order-pr23', T0 - 200),))
         return self.add_job('second', 23)
 
     def branch_check(self, conclusion, *, head='a', age=60, branch='main', pr=28, running=False):
@@ -4033,18 +4033,14 @@ class WatchStandstillTests(WatchCase):
         self.dependency()
         self.orca.objectives[1] = dataclasses.replace(self.orca.objectives[1], waits=(Wait('second', 'issue', '31', T0),))
         self.add_job('third', 31, waits=(Wait('third', 'parked', 'after-#32', T0),))
-        self.add_job('fourth', 32)
-        with self.lead_db:
-            self.lead_db.execute("INSERT INTO runs VALUES ('run_fourth','term_fourth',NULL,0)")
-            self.lead_db.execute("INSERT INTO messages VALUES ('q','run_lead','term_fourth','run:run_lead',"
-                                 "'question',NULL,?,NULL,NULL)", (self.stamp(T0 - 200),))
-        self.watch(0)
+        job = self.add_job('fourth', 32)
+        question = dict(id='oq-' + 'c'*24, kind='question', source={'answer_run': job.run},
+                        state='open', created_at=T0 - 200, epoch=self.epoch)
+        with patch('ce_owner_requests.Requests.rows', return_value=[question]):
+            self.watch(0)
         body, = self.notices()
         self.assertIn('PR 28', body)
         self.assertEqual(body.count('question since'), 1)
-        with self.lead_db:
-            self.lead_db.execute("INSERT INTO messages VALUES ('r','run_fourth','term_lead','run:run_fourth',"
-                                 "'status',NULL,?,NULL,'q')", (self.stamp(T0),))
         self.orca.objectives[1] = dataclasses.replace(self.orca.objectives[1], waits=(Wait('second','issue','28',T0),))
         self.watch(1)
         self.watch(1)
@@ -4167,6 +4163,36 @@ class WatchStandstillTests(WatchCase):
         pr['headRefOid'] = 'b'*40
         self.watch(1)
         self.assertEqual(len(self.notices()), 3)
+
+    def test_unowned_pr_without_checks_is_only_in_the_hourly_list(self):
+        self.item(66)
+        self.watch(0)
+        self.item(67, pr=True)
+        self.search['nodes'][-1]['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
+        self.watch(1)
+        self.assertEqual(len(self.notices()), 1)
+        self.watch(3599)
+        self.assertIn('#67', self.notices()[1])
+
+    def test_thirty_five_quiet_pr_heads_share_one_read_and_one_recheck(self):
+        self.roles.append(dict(role='lead', project='other', terminal='term_other', run='run_other',
+                               state='running', worktree=str(c.HOME / 'worktrees/other/lead')))
+        self.orca.run('run_other', 'term_other')
+        self.add_idle_pane(self.roles[-1])
+        for n in range(100, 135):
+            self.add_job('job-' + str(n), n)
+            log = self.logs[-1]
+            log['last_at'] = self.stamp(T0 - 4000)
+            self.item(n, pr=True)
+            pr = self.search['nodes'][-1]
+            pr['headRefOid'] = support.git(log['worktree'], 'rev-parse', 'HEAD').stdout.strip()
+            rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+            rollup.update(state='SUCCESS', contexts={'totalCount': 1, 'nodes': [
+                {'id': 'ci-' + str(n), 'status': 'COMPLETED', 'completedAt': self.stamp(T0 - 3700)}]})
+        self.watch(0)
+        self.assertEqual(self.notices()[0].count('last Pod record'), 35)
+        self.assertEqual(len(self.queries), 3)  # two repositories, only the affected one reread
+        self.assertFalse([c for c in self.orca.calls if c[:3] == ('gh', 'run', 'list')])
 
     def test_missing_lead_is_not_a_success_and_recovery_reaches_director(self):
         self.watch(0)
