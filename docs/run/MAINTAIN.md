@@ -1006,7 +1006,9 @@ an inventory check. Add each new `tests/test_*.py` module to exactly one list in
 [`tools/ci-groups.py`](../../tools/ci-groups.py). A focused PR runs **Affected modules**.
 The required result stays **PR checks passed**.
 
-Each test job summarizes failures, skips and its ten slowest tests. The full inventory
+Each test job summarizes failures, skips and its ten slowest tests. Public annotations
+name up to ten failures per job with the exception type and test line when available.
+Details such as the exception message stay in the job log. The full inventory
 uses the newest report for each group in that run and commit, including when only failed
 jobs rerun. Cut requires all ten jobs to finish successfully on the same Main run.
 

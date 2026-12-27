@@ -457,7 +457,7 @@ if os.getpid() == pid:
                    'ran': result.testsRun, 'skipped': len(skipped), 'skip_ids': skipped,
                    'skip_details': skip_details, 'skip_reasons': skip_reasons,
                    'seen': seen, 'guard': native_guard.armed(), 'failed_tests': failed,
-                   'failure_sites': failure_sites,
+                   'failure_sites': {t: failure_sites[t] for t in failed if t in failure_sites},
                    'peak_rss_bytes': max(self_rss, child_rss), 'memory_error': memory_error}, f)
     os.replace(out + '.part', out)
 

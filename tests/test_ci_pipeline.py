@@ -97,6 +97,19 @@ class HostedGroupsTests(unittest.TestCase):
                 read()
             upload(2, 9, 'test_b')
             self.assertEqual(len(read()), 2)
+            out = root / 'inventory'
+            with patch.object(self.ci, 'GROUPS', groups), patch.dict(os.environ, GITHUB_RUN_ID='42', GITHUB_SHA=TREE):
+                self.ci.inventory(root, out, {'test_a', 'test_b'})
+                self.assertEqual((out / 'tests-ran.txt').read_text(), 'test_a.T.test_ok\ntest_b.T.test_ok\n')
+                self.assertEqual((out / 'tests-ran.txt').read_bytes(), (out / 'tests-planned.txt').read_bytes())
+                latest = root / f'timings-42-{TREE}-2-9/tests-2.json'
+                row = json.loads(latest.read_text())
+                for bad in (dict(started_tests=[]), dict(planned_units=[]),
+                            dict(started_tests=row['started_tests'] * 2),
+                            dict(skipped_tests=[dict(id='test_b.T.missing@123', reason='skip')])):
+                    with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                        latest.write_text(json.dumps(dict(row, **bad)))
+                        self.ci.inventory(root, out, {'test_a', 'test_b'})
             upload(2, 10, 'test_b', ok=False)
             with self.assertRaises(SystemExit):
                 read()

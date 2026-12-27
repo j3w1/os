@@ -125,7 +125,47 @@ def summary(row, output=None):
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)
 
 
+def inventory(root, out, expected):
+    check_groups(GROUPS, expected)
+    out.mkdir(parents=True, exist_ok=True)
+    modules, units, times = set(), set(), {}
+    planned_all, started_all, skipped_rows = [], [], []
+    for row in reports(root, os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_SHA'], GROUPS):
+        if units.intersection(row['units']) or set(times).intersection(row['tests']):
+            raise SystemExit('Duplicate test or unit across groups')
+        units.update(row['units'])
+        times.update(row['tests'])
+        modules.update(row['modules'])
+        planned_all.extend(row['planned_tests'])
+        started_all.extend(row['started_tests'])
+        skipped_rows.extend(row['skipped_tests'])
+    if modules != expected:
+        raise SystemExit(f'Test inventory mismatch {sorted(modules ^ expected)}')
+    skipped_ids = [item['id'] for item in skipped_rows]
+    for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
+        if len(ids) != len(set(ids)):
+            raise SystemExit(f'Duplicate {label} test IDs in inventory')
+    whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
+    subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
+    started_set = set(started_all)
+    if started_set | whole_skipped != set(planned_all):
+        raise SystemExit('Planned vs started/skipped test inventory mismatch')
+    if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
+        raise SystemExit('Skipped subtest parent missing from started tests')
+    ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
+    (out / 'tests-ran.txt').write_text('\n'.join(ran_ids) + '\n')
+    (out / 'tests-planned.txt').write_text('\n'.join(sorted(planned_all)) + '\n')
+    (out / 'tests-skipped.json').write_text(
+        json.dumps(sorted(skipped_rows, key=lambda r: r['id']), indent=2) + '\n')
+    (out / 'test-times.json').write_text(json.dumps({k: times[k] for k in sorted(times)}, indent=2) + '\n')
+    print(f'{len(modules)} modules, {len(units)} units, {len(planned_all)} planned, {len(ran_ids)} ran, {len(skipped_ids)} skipped')
+
+
 def main():
+    if sys.argv[1] == 'inventory':
+        temp = pathlib.Path(os.environ['RUNNER_TEMP'])
+        expected = {p.stem for p in pathlib.Path('tests').glob('test_*.py')}
+        return inventory(temp / 'reports', temp / 'inventory', expected)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
         summary(json.loads(pathlib.Path(sys.argv[1]).read_text()), out)
 
