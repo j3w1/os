@@ -6584,11 +6584,10 @@ class Monitor:
                     director = None
             for p in affected & readings.keys():
                 lead, items, _ = readings[p]
-                if p not in fresh or fresh[p][0] != lead:
-                    readings[p] = None, {}, 'lead binding'
-                    continue
-                _, current, problem = fresh[p]
-                readings[p] = lead, {k: v for k, v in current.items() if k in items}, problem
+                current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
+                # The reread determines health. Only a lead proved on both reads may receive mail.
+                target = lead if current_lead == lead else None
+                readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
         for project, (_, _, problem) in readings.items():
             prefix = 'standstill:' + project + ':'
             if not problem:
