@@ -131,7 +131,7 @@ def _review_cap_unbound_warning(status: dict) -> str:
                           for key in ('rescope_left', 'auto_round_left'))
     if rescope or automatic:
         available = ['a rescope'] * rescope + ['an automatic review round'] * automatic
-        steps = ['for a narrow, risk-free fix run `pod record --auto-round --why "WHY"` (no card needed)'] * automatic
+        steps = ['for a risk-free fix run `pod record --auto-round --why "WHY"` (no card needed)'] * automatic
         if rescope:
             steps.append('if something can honestly be cut, run `pod record --scope "WHAT WAS CUT"` (no card needed)')
         # Pod refuses --nothing-to-cut while its automatic round is still available; when both are left,
