@@ -629,8 +629,9 @@ PANELS_DRIVER = r"""
     const asked = calls.filter((c) => c.p === '/api/pm/code').length;
     const left = await page.evaluate(() => 30 - Math.floor(Date.now() / 1000) % 30);
     await runFor(context, left * 1000 + 1500);
-    out.failed.askedAgain = calls.filter((c) => c.p === '/api/pm/code').length > asked;
     out.failed.recovered = await came(page, () => document.querySelector('#pw-quick .panel-totp .panel-code').textContent === '482 913');
+    // The browser clock drives the retry, but the route handler runs in Node.
+    out.failed.askedAgain = calls.filter((c) => c.p === '/api/pm/code').length > asked;
     out.failed.recoveredTip = await totp.getAttribute('data-tip');
     out.failed.recoveredTitle = await totp.getAttribute('title');
     out.failed.recoveredCodeTitle = await totp.locator('.panel-code').getAttribute('title');
