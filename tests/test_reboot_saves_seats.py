@@ -80,7 +80,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         return [(row['handle'], row['session']) for row in manifest['entries'] if row['kind'] == 'coordinator']
 
     def reboot(self):
-        return dev.reboot({'op': self.op, 'args': {}, 'facts': {}}, store=self.store)
+        return dev.reboot({'op': self.op, 'args': {}, 'facts': {'boot_id': BEFORE}}, store=self.store)
 
     def recovery_reboot(self):
         """The reboot button of /ce_recover, which checks for live work once more right before the reboot."""
@@ -89,7 +89,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                 raise ValueError('A worker is busy.')
 
         with patch.object(om, 'owner_reader'), patch.object(dev, '_reboot_orca_idle_check', side_effect=idle):
-            return dev.reboot({'op': self.op, 'args': {}, 'facts': {'recover_idle_guard': True}}, store=self.store)
+            return dev.reboot({'op': self.op, 'args': {}, 'facts': {'boot_id': BEFORE, 'recover_idle_guard': True}}, store=self.store)
 
     def one_tap(self):
         """The one-tap window with its real last checks; only what they read is made up."""
@@ -358,9 +358,15 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.reboot()
         second, = self.files()
         self.assertNotEqual(first, second)
+        self.op = self.store.create({**self.request, 'args': {'consequence': 'And again.'}})['id']
         self.desk.end(OLD, 'gone')      # Closed before the next attempt: no older record may bring it back.
-        self.reboot()
-        self.assertEqual(self.files(), [])
+        old = second.read_bytes()
+        for attempt in (self.reboot, self.one_tap):
+            with self.subTest(attempt.__name__), patch.object(st, 'boot_id', side_effect=OSError('unreadable')):
+                second.write_bytes(old)
+                second.chmod(0o600)
+                attempt()
+                self.assertEqual(self.files(), [])
 
     def test_a_record_whose_writer_failed_after_publishing_goes_too(self):
         def published(path, data, **options):

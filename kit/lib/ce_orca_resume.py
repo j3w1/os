@@ -146,14 +146,15 @@ def save(manifest: dict, *, root=None) -> None:
     st.write_atomic(path, raw, mode=0o600)
 
 
-def withdraw(operation: str) -> None:
+def withdraw(operation: str, boot: str | None = None) -> None:
     """Remove what this reboot operation, or an earlier one that never ended this boot, saved about its seats.
 
     A version before `reboot_from` would read it, and after a later reboot it would tell of seats closed since. Found by
-    its content, so a record whose writer failed after publishing it goes as well."""
-    root, boot = root_folder(), None
+    its content, so a record whose writer failed after publishing it goes as well. `boot` is this boot as the step's
+    plan recorded it, for when it cannot be read now."""
+    root = root_folder()
     with contextlib.suppress(OSError):
-        boot = st.boot_id()
+        boot = st.boot_id() or boot
     for path in sorted(root.glob('win-*.json')):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):     # Another record's fault is not ours.
             manifest = load(path.stem, root=root)

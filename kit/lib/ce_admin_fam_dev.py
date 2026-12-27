@@ -967,11 +967,12 @@ def _system_maintain(step, copies):
         raise StepError('store', 'Administrator store unavailable before reboot; nothing was rebooted.', definite=True)
     drain_binding = (store.read(step['op']).get('drain_card') or {}).get('binding') or {}
     sealed_rows = drain_binding.get('rows') if isinstance(drain_binding.get('rows'), list) else []
-    with _saved_for_reboot(step['op']) as asked:
+    boot = facts.get('boot_id')
+    with _saved_for_reboot(step['op'], boot) as asked:
         gate = om.begin_one_tap_reboot_window(
             store, op_id=step['op'], boot_id=facts.get('boot_id') or c.boot_id(), started_at=started_at,
             sealed_rows=sealed_rows, drain_binding=drain_binding,
-            save=lambda: _save_coordinators(store, step['op']))
+            save=lambda: _save_coordinators(store, step['op'], boot))
         if not gate.get('ok'):
             om._clear_restart_progress(store, step.get('op'))
             raise StepError(gate.get('code') or 'reboot_refused', gate.get('reason') or 'Reboot refused.', definite=True)
@@ -1315,7 +1316,7 @@ def _save_deadline(seconds):
         signal.signal(signal.SIGALRM, before)
 
 
-def _save_coordinators(store, op_id) -> str:
+def _save_coordinators(store, op_id, boot) -> str:
     """Save which conversation each coordinator is in, as before an Orca stop. Returns the line for the progress message.
 
     It runs before the last checks of a reboot, because it may take a while. It never raises: the reboot goes on without
@@ -1327,7 +1328,7 @@ def _save_coordinators(store, op_id) -> str:
             import ce_orca_resume
             import ce_orca_window
             from ce_admin_fam_pod import Native
-            ce_orca_resume.withdraw(op_id)      # This attempt replaces what one that never ended this boot left.
+            ce_orca_resume.withdraw(op_id, boot)    # This attempt replaces what one that never ended this boot left.
             with st.admission_budget(seconds=REBOOT_SAVE_S * .75):
                 found = ce_orca_resume.capture_coordinators(Native('os', store=store), diagnostics=why, reboot=True)
             if found:
@@ -1355,7 +1356,7 @@ def _save_coordinators(store, op_id) -> str:
 
 
 @contextlib.contextmanager
-def _saved_for_reboot(op_id):
+def _saved_for_reboot(op_id, boot):
     """Take back what was saved when the reboot is refused or fails: its seats run on.
 
     `asked` turns true once systemd may have accepted the reboot. Then the record stays, whatever fails afterwards; it
@@ -1367,7 +1368,7 @@ def _saved_for_reboot(op_id):
         if not asked['maybe']:
             import ce_orca_resume
             with contextlib.suppress(OSError, ValueError):
-                ce_orca_resume.withdraw(op_id)
+                ce_orca_resume.withdraw(op_id, boot)
         raise
 
 
@@ -1402,12 +1403,12 @@ def reboot(step, *, open_=None, store=None, read=None) -> dict:
     Only the sealed /ce_recover guard (`facts.recover_idle_guard is True`) also needs Orca idle or stopped, and
     accepts no consequence instead of finished work. This unit ends with the machine, so the step's
     result may never be written: reconcile settles the operation by its own dispatch record and the new boot id."""
-    op_id = step.get('op')
+    op_id, boot = step.get('op'), (step.get('facts') or {}).get('boot_id')
     if store is None and isinstance(op_id, str) and op_id:
         store = _reboot_store()
-    with _saved_for_reboot(op_id) as asked:
+    with _saved_for_reboot(op_id, boot) as asked:
         if store is not None:
-            saved = _save_coordinators(store, op_id)
+            saved = _save_coordinators(store, op_id, boot)
             with contextlib.suppress(Exception):
                 import ce_orca_maintenance as om
                 om._emit_restart_progress(store, op_id, title='Restarting dev', steps=[saved], kind='reboot')
