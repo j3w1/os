@@ -376,9 +376,12 @@ class IdentityTests(ProtectedCase):
 
 
 class ReleaseDownloadTests(unittest.TestCase):
+    installed_reader = staticmethod(ce_kit.installed_release)
+
     def setUp(self):
         self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         files = {'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
+                 'kit/lib/ce_release.py': 'LOCKED_RELEASE_BASE = True\n',
                  'AGENTS.md': 'policy\n', 'tools/verify-release.py': 'raise RuntimeError("never run this")\n'}
         files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
         repo = support.git_repo(self.base / 'src', files)
@@ -487,6 +490,93 @@ class ReleaseDownloadTests(unittest.TestCase):
                 admin.plan_release_install({'sha': self.sha}, {'ship_binding': dict(binding, candidate='e' * 40)})
             self.assertEqual(refused.exception.code, 'head_mismatch')
             fetch.assert_called_once_with(local)
+
+    def test_installed_entry_cannot_choose_git_during_the_promotion_gap(self):
+        with ce_kit.verified_release(persist=True) as record:
+            tree = pathlib.Path(record['path'])
+            self.promote(tree)
+        rename = pathlib.Path.rename
+        gap = []
+
+        def during_promotion(source, target):
+            if target == ce_kit.INSTALLED:
+                gap.append(not target.exists())
+                with (patch.object(ce_kit, 'installed_release', self.installed_reader),
+                      patch.object(ce_manage, 'authorize'), self.assertRaisesRegex(ValueError, 'installed release')):
+                    ce_kit.update_main(['apply', '--no-pull', '--commit', self.sha, '--yes'], here=target)
+            return rename(source, target)
+
+        with patch.object(inst, 'confirm'), patch.object(pathlib.Path, 'rename', during_promotion):
+            self.promote(tree)
+        self.assertEqual(gap, [True])
+
+    def test_rollback_refuses_a_verified_child_without_the_locked_check_before_prompt(self):
+        upstream = self.base / 'src'
+        (upstream / 'kit/lib/ce_release.py').write_text('raise RuntimeError("must never execute")\n')
+        git(upstream, 'commit', '-qam', 'earlier updater without a locked identity check')
+        self.sha = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
+        self.archive.unlink()
+        built = support.tool('build-release').build_archive(upstream, self.sha, '0.6.630', self.archive)
+        self.data = self.archive.read_bytes()
+        self.asset['digest'] = 'sha256:' + built['sha256']
+        self.proof['verificationResult']['statement']['subject'][0]['digest']['sha256'] = built['sha256']
+        self.ref['object']['sha'] = self.sha
+        self.installed.update(version='0.6.631')
+
+        def overtaken(*args):
+            self.installed.update(version='0.6.632', source_commit='e' * 40)
+
+        self.assertEqual(self.check('--tag', self.tag), 0)
+        with (patch('ce_manage.confirm', side_effect=overtaken) as ask, patch('ce_manage.authorize'),
+              patch.object(cli, 'replace_process') as execute, self.assertRaisesRegex(ValueError, 'manual.*no other update')):
+            ce_kit.update_main(['apply', '--tag', self.tag, '--commit', self.sha, '--yes'], here=ce_kit.INSTALLED)
+        ask.assert_not_called()
+        execute.assert_not_called()
+        self.assertFalse(ce_kit.PROTECTED.exists())
+
+    def age_during_use(self, tree):
+        import time
+        future = time.time_ns() + (ce_kit.PRUNE_AFTER_S + 10) * 10**9
+        with patch('time.time_ns', side_effect=range(future, future + 1000)):
+            for _ in range(ce_kit.KEEP_TREES + 1):
+                with ce_kit.verified_release(persist=True):
+                    pass
+        self.assertTrue((tree / 'kit/bin/omctl').is_file())
+        return future
+
+    def test_active_copy_survives_pruning_through_cli_exec_then_can_be_reclaimed(self):
+        active = []
+
+        def handover(entry, argv):
+            tree = entry.parents[2]
+            future = self.age_during_use(tree)
+            active.append((tree, future))
+            handles = [int(fd.name) for fd in pathlib.Path('/proc/self/fd').iterdir()
+                       if fd.resolve() == tree.parent]
+            self.assertTrue(any(os.get_inheritable(fd) for fd in handles))
+
+        with patch.object(cli, 'replace_process', side_effect=handover):
+            ce_kit.update_main(['apply', '--commit', self.sha], here=ce_kit.INSTALLED)
+        (tree, future), = active
+        self.assertIn(tree.parent.name, ce_kit.prune(ce_kit.PROTECTED, now_ns=future))
+
+    def test_maintenance_retains_its_own_aged_copy_until_final_readback(self):
+        import ce_admin_fam_dev as admin
+
+        with ce_kit.verified_release(persist=True) as initial:
+            self.promote(pathlib.Path(initial['path']))
+        step = dict(op='fixture', facts=dict(installed=admin.installed_identity(), selected={}))
+        state = {}
+
+        def child(argv, *, env, **kwargs):
+            tree = pathlib.Path(env['CE_KIT_SOURCE'])
+            self.age_during_use(tree)
+            state.update(operation=step['op'], attempt=env['CE_UPDATE_ATTEMPT'], scope='system', phase='accepted')
+            return subprocess.CompletedProcess(argv, 0)
+
+        with (patch('ce_maintenance_inputs.verify'), patch.object(admin, '_run', side_effect=child),
+              patch.object(admin, '_json', return_value=state), patch.object(admin, '_timeout', return_value=None)):
+            self.assertIn('accepted', admin.system_maintain(step)['verdict'])
 
     def test_newer_install_while_answering_stops_under_lock_before_effects(self):
         self.installed['manifest_digest'] = 'c' * 64
