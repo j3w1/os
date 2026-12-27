@@ -338,6 +338,29 @@ class PlanApplyTests(Home):
         model = setup.plan(['os'])
         detail = {i['item']: (i['state'], i.get('detail', '')) for i in model['items']}
         self.assertEqual(detail['owner'][0], 'skipped')
+        self.assertIn('gh auth login', detail['owner'][1])
+        self.assertEqual(detail['edge'][0], 'skipped')
+        self.assertIn('pin the verified key for gateway', detail['edge'][1])
+        self.assertEqual(detail['gateway-key'], detail['edge'])
+        self.assertEqual(detail['github-native'][0], 'skipped')
+        self.assertIn('secrets configure', detail['github-native'][1])
+        (self.home / '.ssh/known_hosts').write_text(ADDRESS + ' ' + KEY + '\n')
+        missing = {i['item']: i for i in setup.plan(self.registered)['items']}
+        self.assertEqual(missing['gateway-key']['state'], 'skipped')
+        self.assertIn('secrets configure', missing['gateway-key']['detail'])
+        (self.home / '.ssh/known_hosts').write_text('')
+        self.assertEqual(setup.run(True, ['os']), 3)
+        self.assertEqual(json.loads(self.policy.read_text()), {'schema_version': 1})
+        self.assertEqual(self.written, [])
+        # Without the owner nothing is admitted: setup says so and never brings the administrator up.
+        self.assertIn('Not set up', self.output())
+        self.assertEqual(self.brought_up, [])
+        self.assertIsNone(self.store.state()['setup'])
+        admin = adm.Admin(self.store, registered=['os'], relay=lambda r: {'ok': True})
+        self.assertFalse(admin.ready())
+        self.owner = dict(OWNER)                      # gh auth login done: the next run binds it and brings it up
+        self.assertEqual(setup.run(True, ['os']), 0)
+        self.assertEqual(len(self.brought_up), 1)
 
     def test_existing_valid_gateway_key_shows_set_when_derive_edge_skips_and_invalid_stays_skipped(self):
         # Client config names the owner account, so derive_edge() skips with the enrol hint.
@@ -366,9 +389,10 @@ class PlanApplyTests(Home):
         valid_item = next(i for i in valid_model['items'] if i['item'] == 'gateway-key')
         self.assertEqual(valid_item['state'], 'set')
         rendered = setup.render(valid_model)
-        self.assertIn(fp, rendered)
+        key_line = next(ln for ln in rendered.splitlines() if ln.strip().startswith('gateway-key'))
+        self.assertIn(fp, key_line)
         self.assertNotIn(secret_body, rendered)
-        self.assertNotIn('Enroll a dedicated gateway account', rendered)
+        self.assertNotIn('Enroll a dedicated gateway account', key_line)
 
         # 3. Loose mode (0644) -> stays skipped with reason.
         key_path.chmod(0o644)
@@ -389,29 +413,6 @@ class PlanApplyTests(Home):
         gone = next(i for i in setup.plan(self.registered)['items'] if i['item'] == 'gateway-key')
         self.assertEqual(gone['state'], 'skipped')
         self.assertIn('does not exist', gone['detail'])
-        self.assertIn('gh auth login', detail['owner'][1])
-        self.assertEqual(detail['edge'][0], 'skipped')
-        self.assertIn('pin the verified key for gateway', detail['edge'][1])
-        self.assertEqual(detail['gateway-key'], detail['edge'])
-        self.assertEqual(detail['github-native'][0], 'skipped')
-        self.assertIn('secrets configure', detail['github-native'][1])
-        (self.home / '.ssh/known_hosts').write_text(ADDRESS + ' ' + KEY + '\n')
-        missing = {i['item']: i for i in setup.plan(self.registered)['items']}
-        self.assertEqual(missing['gateway-key']['state'], 'skipped')
-        self.assertIn('secrets configure', missing['gateway-key']['detail'])
-        (self.home / '.ssh/known_hosts').write_text('')
-        self.assertEqual(setup.run(True, ['os']), 3)
-        self.assertEqual(json.loads(self.policy.read_text()), {'schema_version': 1})
-        self.assertEqual(self.written, [])
-        # Without the owner nothing is admitted: setup says so and never brings the administrator up.
-        self.assertIn('Not set up', self.output())
-        self.assertEqual(self.brought_up, [])
-        self.assertIsNone(self.store.state()['setup'])
-        admin = adm.Admin(self.store, registered=['os'], relay=lambda r: {'ok': True})
-        self.assertFalse(admin.ready())
-        self.owner = dict(OWNER)                      # gh auth login done: the next run binds it and brings it up
-        self.assertEqual(setup.run(True, ['os']), 0)
-        self.assertEqual(len(self.brought_up), 1)
 
     def test_a_placement_that_drifted_from_the_key_on_disk_is_brought_up_to_date(self):
         setup.run(True, self.registered)

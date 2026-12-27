@@ -295,8 +295,9 @@ def _verify_existing_gateway_key(have) -> None:
         os.close(fd)
     try:
         info = os.fstat(ffd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != c.uidgid()[0] or info.st_mode & 0o077
-                or info.st_size == 0 or info.st_size > OWNER_FILE_LIMIT):
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != c.uidgid()[0]
+                or stat.S_IMODE(info.st_mode) not in (0o600, 0o400)
+                or info.st_size == 0 or info.st_size > 65536):
             raise Skip(str(path) + ' must be a non-empty plain file owned by the owner with mode 0600 or 0400.')
     finally:
         os.close(ffd)
