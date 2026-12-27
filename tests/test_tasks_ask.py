@@ -2800,6 +2800,23 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertIn('run_coord', err.getvalue())
         exchange.assert_not_called()
 
+        # --kind pod-scope still enforces missing-question and review-cap-only flag guards.
+        for bad_args, expected in (
+            (['ask', 'scope-193', '--kind', 'pod-scope', '--option', 'Cut', '--option', 'Keep', '--recommend', '1'],
+             'question'),
+            (['ask', 'scope-193', 'Keep or cut?', '--kind', 'pod-scope', '--plain-summary', 'Summary.',
+              '--option', 'Cut', '--option', 'Keep', '--recommend', '1'],
+             '--kind review-cap'),
+        ):
+            with self.subTest(bad_args=bad_args), \
+                    patch.object(cli, 'exchange') as exchange, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exited:
+                    cli.main(bad_args)
+            self.assertEqual(exited.exception.code, 2)
+            self.assertIn(expected, err.getvalue())
+            exchange.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

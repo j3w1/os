@@ -66,9 +66,9 @@ def _caller_run_for_handle(handle: str):
     if not isinstance(payload, dict) or payload.get('ok') is not True:
         return False
     res = payload.get('result')
-    if not isinstance(res, dict):
+    if not isinstance(res, dict) or 'run' not in res:
         return False
-    run = res.get('run')
+    run = res['run']
     if run is None:
         return None
     if not isinstance(run, dict):
@@ -518,7 +518,11 @@ def main(args=None):
                 parser.error(str(error))
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
                 parser.error('Could not read Pod review status in this worktree.')
-        elif parsed.kind == 'pod-scope':
+        elif parsed.plain_summary is not None or parsed.known_limit is not None or parsed.second_cap or parsed.no_split:
+            parser.error('--plain-summary, --known-limit, --second-cap and --no-split require --kind review-cap.')
+        elif parsed.question is None:
+            parser.error('The following arguments are required: question')
+        if parsed.kind == 'pod-scope':
             try:
                 status = pod_card
                 if status is None and os.environ.get('ORCA_TERMINAL_HANDLE'):
@@ -531,10 +535,6 @@ def main(args=None):
                 parser.error(str(error))
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
                 parser.error('Could not read Pod status in this worktree.')
-        elif parsed.plain_summary is not None or parsed.known_limit is not None or parsed.second_cap or parsed.no_split:
-            parser.error('--plain-summary, --known-limit, --second-cap and --no-split require --kind review-cap.')
-        elif parsed.question is None:
-            parser.error('The following arguments are required: question')
     literal = None
     bold_readback_only = False
     format_refusal = None
