@@ -1061,6 +1061,32 @@ class ArchivePolicyTests(unittest.TestCase):
                     pt.unpack_archive(archive, target, 'root')
                 self.assertFalse(target.exists())
 
+    def test_archive_identity_accepts_only_optional_boolean_true_urgent_key(self):
+        base = {'schema_version': 1, 'version': '0.6.634', 'commit': 'a' * 40, 'tree': 'b' * 40}
+        with tempfile.TemporaryDirectory() as folder:
+            tree = pathlib.Path(folder)
+            (tree / 'VERSION').write_text('0.6.634\n')
+
+            (tree / 'RELEASE.json').write_text(json.dumps(base))
+            self.assertEqual(ce_kit._archive_identity(tree), base)
+
+            urgent = {**base, 'urgent': True}
+            (tree / 'RELEASE.json').write_text(json.dumps(urgent))
+            self.assertEqual(ce_kit._archive_identity(tree), urgent)
+
+            for bad in (
+                {**base, 'urgent': False},
+                {**base, 'urgent': 1},
+                {**base, 'urgent': 'true'},
+                {**base, 'urgent': None},
+                {**base, 'other': True},
+                {**base, 'urgent': True, 'other': 1},
+            ):
+                with self.subTest(bad=bad):
+                    (tree / 'RELEASE.json').write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(ValueError, 'Invalid Cut archive identity'):
+                        ce_kit._archive_identity(tree)
+
 
 if __name__ == '__main__':
     unittest.main()

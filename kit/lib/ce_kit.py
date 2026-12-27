@@ -703,7 +703,10 @@ def _archive_identity(tree):
     if meta.is_symlink() or version.is_symlink() or not meta.is_file() or not version.is_file():
         raise ValueError('Expected regular RELEASE.json and VERSION files.')
     data = json.loads(meta.read_bytes())
-    if (not isinstance(data, dict) or set(data) != {'schema_version', 'version', 'commit', 'tree'}
+    required = {'schema_version', 'version', 'commit', 'tree'}
+    extra = set(data) - required if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or not required <= set(data)
+            or (extra and (extra != {'urgent'} or data['urgent'] is not True))
             or type(data['schema_version']) is not int or data['schema_version'] != 1
             or not isinstance(data['version'], str) or data['version'] != version.read_text().strip()
             or not data['version'] or not all(isinstance(data[k], str) and SHA1.fullmatch(data[k])
