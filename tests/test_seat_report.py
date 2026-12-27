@@ -707,6 +707,76 @@ class SeatReportTests(unittest.TestCase):
             self.role_process.side_effect = roles.RoleProblem('held', 'rebind_launch_unverified', 'unreadable')
             self.assertFalse(check()['ok'])
 
+    def _card_check(self, transport, *, snapshot=None):
+        tabs = transport.terminals if snapshot is None else snapshot
+        rows = [dict(handle=t['handle'], incarnation=t['incarnationId'], sleeping=False, conversation=None,
+                     worktree=t['worktreePath'], agent=t['agentIdentity']) for t in tabs]
+        census = dict(runtime=RT1, down=False, rows=rows, count=len(rows), names=[t['title'] for t in tabs],
+                      digest='sha256:' + 'b' * 64, endpoints={t['handle']: t for t in tabs})
+        return sr.check_seats_startable(store=self.store, native=pod_fam.Native('os', run=transport),
+                                        analyst_status_root=self.analyst_root, census=lambda: census)
+
+    def test_card_missing_lead_run_with_only_a_shell(self):
+        row = _start_real_role(self.store, 'lead', 'demo-app', handle='term_old', inc='inc-old', run_id='run_missing')
+        shell = _term('term_shell', 'inc-shell', row['worktree'], agent=None)
+        tr = MockTransport(terminals=[shell])
+        result = self._card_check(tr)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([s['seat'] for s in result['inactive']], ['lead:demo-app'])
+        self.assertFalse(self._card_check(tr, snapshot=[dict(shell, agentIdentity='codex')])['ok'])
+        tr.runs['run_missing'] = (1, _error_envelope('orca_unavailable'), b'')
+        self.assertFalse(self._card_check(tr)['ok'])
+
+    def test_card_excludes_only_the_same_verified_worker_for_an_idle_coordinator(self):
+        wt = '/home/j3w1/worktrees/os/coord-inc'
+        wid = f'repo-dev::{wt}'
+        tab = _term('term_only-1', 'inc-1', wt, agent='gemini', worktree_id=wid, pty_id='pty-1')
+        worker = {'runId': 'run_cinc000001', 'terminalState': 'active', 'dispatchStatus': 'running',
+                  'agentTerminalHandle': tab['handle'], 'resource': {
+                      'terminalHandle': tab['handle'], 'worktreeId': wid, 'endpointId': RT1,
+                      'endpointIncarnation': 'pty-1:inc-1'}}
+
+        def check(**changes):
+            page = _envelope({'workers': [worker], 'scope': {'source': 'all'},
+                              'page': {'limit': 100, 'total': 1, 'hasMore': False, 'nextCursor': None}})
+            tr = MockTransport(terminals=[tab], worker_pages=[(0, page, b'')],
+                               worktrees=[_git_wt('repo-dev', wt, '11111111-1111-4111-8111-111111111111')],
+                               runs={'run_cinc000001': _run_reply('run_cinc000001', None)},
+                               objectives_payload={'schema': 'pod-objectives/v1', 'objectives': [
+                                   _pod_row('issue-inc', 'j3w1/os', wt, 'run_cinc000001')]})
+            return self._card_check(tr, snapshot=[dict(tab, **changes)])
+
+        result = check()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([s['seat'] for s in result['inactive']], ['coordinator:j3w1/os:issue-inc'])
+        for change in (dict(incarnationId='new'), dict(ptyId='other'), dict(worktreeId=None), dict(handle='term_new')):
+            with self.subTest(change=change):
+                self.assertFalse(check(**change)['ok'])
+        worker['resource']['endpointIncarnation'] = 'old:inc-1'
+        self.assertFalse(check()['ok'])
+
+    def test_card_distinguishes_idle_analyst_from_another_live_lab_workspace(self):
+        first, second = '12121212-1111-4111-8111-111111111111', '12121212-1111-4111-8111-222222222222'
+        live = self._write_analyst_with_verified_claude_launch(
+            ws_inst=first, repo='os', task='seat-plan', handle='term_live',
+            inc='inc-live', run_id='run_analyst001', obj_id='analyst-seat-1')
+        _, idle = _write_real_analyst(self.analyst_root, ws_inst=second, repo='os', task='other-plan',
+                                      handle='term_idle', inc='inc-idle', run_id='run_analyst002', obj_id='analyst-seat-2')
+        tab = _term('term_live', 'inc-live', ANALYST_ROOT, worktree_id=live['workspace_id'], worktree_instance_id=first)
+        tr = MockTransport(terminals=[tab], worktrees=[_lab_root_wt(), _lab_child_wt(first), _lab_child_wt(second)],
+                           runs={'run_analyst001': _run_reply('run_analyst001', 'term_live'),
+                                 'run_analyst002': _run_reply('run_analyst002', None)})
+        shell = _term('term_shell', 'inc-shell', ANALYST_ROOT, agent=None, worktree_id=idle['workspace_id'],
+                      worktree_instance_id=second)
+        for tabs in ([tab], [tab, shell]):
+            tr.terminals = tabs
+            result = self._card_check(tr)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual([s['seat'] for s in result['inactive']], [f'analyst:{second}'])
+        for change in (dict(worktreeId=None), dict(worktreeInstanceId=second), dict(incarnationId='other')):
+            with self.subTest(change=change):
+                self.assertFalse(self._card_check(tr, snapshot=[dict(tab, **change), shell])['ok'])
+
     def test_roles_report_skips_exited_processless_restored_rows(self):
         run = 'run_lead1146'
         old_handle = 'term_old-lead-1146'

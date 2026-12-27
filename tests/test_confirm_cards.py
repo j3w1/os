@@ -2497,7 +2497,7 @@ class DrainCardTests(CardCase):
         self.drain_list_dir.mkdir(exist_ok=True)
         stack.enter_context(patch.object(om, 'DRAIN_LIST_DIR', self.drain_list_dir))
 
-    def _one_tap(self, seats, *, failed_source=None, runtime=None):
+    def _one_tap(self, seats, *, failed_source=None, runtime=None, reason=REASON):
         import ce_orca_maintenance as om
         sources = {name: {'ok': name != failed_source, 'code': None, 'detail': None}
                    for name in ('roles', 'terminals', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')}
@@ -2509,7 +2509,29 @@ class DrainCardTests(CardCase):
               patch.object(om, '_read_pod_implement_hold', return_value=None),
               patch('ce_neighbour_restart.restart_blocker', return_value=None),
               patch.object(adm.families, 'planner', return_value=lambda args, ctx: dict(PLANNED['dev.system.maintain']))):
-            return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True})
+            return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True},
+                                reason=reason)
+
+    def test_one_tap_claim_publishes_when_package_count_pushes_names_over_limit(self):
+        import ce_orca_maintenance as om
+        import ce_seat_report as sr
+        parked = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
+                                   [], set(), None, None, self.admin.registered)
+        self.orca.terminals = [
+            dict(self.orca.terminals[0], handle=f'term_agent{i}', ptyId=f'pty-{i}', tabId=f'tab-{i}',
+                 worktreePath=f'/tasks/{i}/work', worktreeId=f'wt-{i}', title=f'Task {i:02d} ' + 'x' * 51)
+            for i in range(50)]
+        self.cgroup_census.update(tty_sessions=50, fg_agents=50)
+        card = self._one_tap([parked], reason='Update.')['card']
+        self.assertFalse(om.drain_names_need_workboard(self.requests.get(card)))
+        with patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['tool'] * 12}}):
+            sent, _ = self._deliver_card_via_relay(card)
+        self.assertIn('12 packages', sent[0]['body'])
+        self.assertIn('All names: Workboard', sent[0]['body'])
+        data = om.read_drain_list(q.workboard_card_id(card), directory=self.drain_list_dir)
+        self.assertIsNotNone(data)
+        self.assertEqual(data['inactive_seats'], ['pod lead'])
+        self.assertEqual(data['names'], self.requests.get(card)['decision']['binding']['names'])
 
     def test_one_tap_names_inactive_seats_separately_from_live_sessions(self):
         import ce_seat_report as sr
