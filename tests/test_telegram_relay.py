@@ -15132,6 +15132,83 @@ class OwnerRequestTests(RelayCase):
         self.relay.tick_owner_requests(deliver=False)
         self.assertEqual(len(self.fake.called('editMessageText')), edits_after_s)
 
+    def test_closed_card_retries_a_lost_edit_response_and_accepts_not_modified(self):
+        row, card = self.question('redraw-lost-response')
+        self.records.retire(row['id'], 'closed')
+        api = self.relay._api
+        attempts = []
+
+        def lose_response(method, params):
+            if method != 'editMessageText':
+                return api(method, params)
+            attempts.append(self.clock())
+            if len(attempts) == 1:
+                api(method, params)
+                raise r.Unreachable('private fixture payload')
+            raise r.ApiError(400, 'Bad Request: message is not modified')
+
+        with patch.object(self.relay, '_api', side_effect=lose_response):
+            self.relay.tick_owner_requests(deliver=False)
+            self.relay.tick_owner_requests(deliver=False)
+            self.assertEqual(len(attempts), 1)
+            self.clock.advance(30)
+            self.relay.tick_owner_requests(deliver=False)
+            self.relay.tick_owner_requests(deliver=False)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.records.get(row['id'])['card']['edit_status'], 'edited')
+        self.assertEqual(self.fake.messages[(OWNER, card['message_id'])]['reply_markup']['inline_keyboard'], [])
+        redraw_logs = [line for line in self.logs if line.startswith('owner card edit:')]
+        self.assertEqual(redraw_logs, ['owner card edit: Unreachable'])
+
+    def test_closed_card_never_resends_an_uncertain_correction(self):
+        row, _ = self.question('redraw-uncertain-correction')
+        self.records.retire(row['id'], 'closed')
+        api = self.relay._api
+        attempts = []
+
+        def lose_correction(method, params):
+            if method == 'editMessageText':
+                attempts.append(method)
+                raise r.ApiError(400, 'Bad Request: message cannot be edited')
+            if method == 'sendMessage':
+                attempts.append(method)
+                raise r.Unreachable('private fixture payload')
+            return api(method, params)
+
+        with patch.object(self.relay, '_api', side_effect=lose_correction):
+            self.relay.tick_owner_requests(deliver=False)
+            self.clock.advance(30)
+            self.relay.tick_owner_requests(deliver=False)
+            self.clock.advance(60)
+            self.relay.tick_owner_requests(deliver=False)
+        self.assertEqual(attempts, ['editMessageText', 'sendMessage', 'editMessageText'])
+        self.assertIn('owner card correction: Unreachable', self.logs)
+        self.assertNotIn('private fixture payload', ' '.join(self.logs))
+
+    def test_closed_card_recovers_legacy_unknown_and_stops_at_the_retry_limit(self):
+        row, _ = self.question('redraw-legacy-unknown')
+        self.records.retire(row['id'], 'closed')
+        self.admission.reply({'v': 1, 'op': 'owner.card.edited', 'id': row['id'],
+                              'state': 'closed', 'status': 'unknown'})
+        with patch.object(self.relay, '_api', side_effect=r.ApiError(502, 'private fixture payload')) as api:
+            self.relay.tick_owner_requests(deliver=False)
+            self.clock.advance(29)
+            self.relay.tick_owner_requests(deliver=False)
+            self.assertEqual(api.call_count, 1)
+            self.clock.advance(1)
+            self.relay.tick_owner_requests(deliver=False)
+            self.clock.advance(59)
+            self.relay.tick_owner_requests(deliver=False)
+            self.assertEqual(api.call_count, 2)
+            self.clock.advance(1)
+            self.relay.tick_owner_requests(deliver=False)
+            self.clock.advance(600)
+            self.relay.tick_owner_requests(deliver=False)
+        self.assertEqual([call.args[0] for call in api.call_args_list], ['editMessageText'] * 3)
+        self.assertEqual(self.records.get(row['id'])['card']['edit_status'], 'failed')
+        self.assertEqual(self.logs.count('owner card edit: ApiError'), 3)
+        self.assertNotIn('private fixture payload', ' '.join(self.logs))
+
     def test_ship_card_failed_edit_sends_no_fallback_reply_and_keeps_ordinary_card_fallback(self):
         # a36/a37 (3): When editMessageText fails on a ship card (including when its disposition changes
         # mid-edit), the relay cuts the extra Telegram fallback reply and correction_sending path completely,
