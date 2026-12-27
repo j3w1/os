@@ -419,11 +419,12 @@ def mark_backed_up(repo, commit):
         return
     st = store()
     current = live_facts(st)
-    if current.get('store_sha256') != facts.get('store_sha256') or not facts.get('store_sha256'):
-        echo('The verified snapshot differs from the live store. Keeping the current backup count.')
-        return
+    # A verified retry belongs in the audit even when only a newer snapshot can update the count.
     try:
-        write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'), repo=repo)
+        if facts.get('store_sha256') and current.get('store_sha256') == facts['store_sha256']:
+            write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'), repo=repo)
+        else:
+            echo('The verified snapshot differs from the live store. Keeping the current backup count.')
     except (OSError, Refused) as e:
         raise ValueError(BRANCH + ' holds ' + commit[:12] + ' and it was read back, but ' + str(st.folder / pms.BACKUP)
                          + ' could not be written (' + type(e).__name__ + '), so status does not count it yet. Run '
