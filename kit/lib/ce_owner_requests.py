@@ -4981,6 +4981,38 @@ class Service:
                 raise Unavailable(str(error)) from error
             return run
 
+        answer_run_fn = resolve_answer_run
+        pod_card = req.get('pod_card')
+        if isinstance(pod_card, dict) and 'append_options' not in req:
+            from ce_pod_reads import NAME as POD_NAME, RUN as POD_RUN
+
+            objective = pod_card.get('objective')
+            card_kind = pod_card.get('kind') if isinstance(pod_card.get('kind'), str) else 'review-cap'
+            if not isinstance(objective, str) or not POD_NAME.fullmatch(objective):
+                raise Refused('Pod card objective name is missing or invalid; nothing was saved or sent.')
+            resolved_run = resolve_answer_run()
+            observer = native if project == 'os' else self._native(project)
+            try:
+                objective_status = observer.pod_objective(objective, timeout=15, local=True)
+            except (OSError, ValueError, Refused, Unavailable, TimeoutError, AttributeError):
+                objective_status = None
+            job_run = (objective_status.get('run')
+                       if isinstance(objective_status, dict) and objective_status.get('objective') == objective
+                       else None)
+            if not isinstance(job_run, str) or not POD_RUN.fullmatch(job_run):
+                raise Refused(
+                    f"Could not read the job's Run from Pod for {objective}; no {card_kind} card was saved or sent. "
+                    'Confirm the objective is open with a recorded Run and ask again from its coordinator seat.'
+                )
+            if resolved_run != job_run:
+                held = resolved_run or 'no Run'
+                raise Refused(
+                    f"A {card_kind} card for {objective} must be asked from the job's own coordinator seat holding {job_run} "
+                    f'(this seat holds {held}). Mail that coordinator to run `omctl tasks ask` so Pod can accept the '
+                    'answer and another seat can confirm it in AFK mode. Nothing was saved or sent.'
+                )
+            answer_run_fn = lambda: resolved_run
+
         candidate = _role_seat_for_path(sender, project)
         role_seat_stamp = (lambda src: {'role': candidate[0], 'project': candidate[1]}
                            if candidate and _verified_role_record_locked(self.admin.store, *candidate, sender, src.get('answer_run')) else None)
@@ -5012,7 +5044,7 @@ class Service:
                                            parts=req['parts'] if 'parts' in req else _UNSET,
                                            new_question=req.get('new_question', False),
                                            expires_in_s=expiry, epoch=epoch, _before_write=still_running,
-                                           _answer_run=resolve_answer_run, _role_seat_stamp=role_seat_stamp,
+                                           _answer_run=answer_run_fn, _role_seat_stamp=role_seat_stamp,
                                            _prior_ingress=self._read_ingress, _prior_out=prior_out,
                                            _on_create=created, _retry_only=req.get('retry_only', False),
                                            _pod_card=req.get('pod_card'), _afk=req.get('afk'))
