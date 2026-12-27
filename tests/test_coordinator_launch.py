@@ -14671,11 +14671,15 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 old_flag.unlink()
 
                 # 4. Output that is not text is refused with the same code, and the folder is removed.
-                fake_agy.write_text("#!/bin/sh\nprintf '\\377\\376'\n", encoding='utf-8')
-                with self.assertRaises(launch.Refused) as ctx_bytes:
-                    launch._preflight_coordinator_agy(wt, str(fake_agy))
-                self.assertEqual(ctx_bytes.exception.code, 'coordinator_mcp_scope_unenforceable')
-                self.assertIn('UnicodeDecodeError', ctx_bytes.exception.detail or '')
+                for probe, answer in (('mcp list', ''),
+                                      ('agent', 'for last; do :; done\n'
+                                       '[ "$last" != list ] || { echo "No MCP servers configured."; exit; }\n')):
+                    with self.subTest(probe=probe):
+                        fake_agy.write_text(f"#!/bin/sh\n{answer}printf '\\377\\376'\n", encoding='utf-8')
+                        with self.assertRaises(launch.Refused) as ctx_bytes:
+                            launch._preflight_coordinator_agy(wt, str(fake_agy))
+                        self.assertEqual(ctx_bytes.exception.code, 'coordinator_mcp_scope_unenforceable')
+                        self.assertIn(f'agy {probe} probe failed: UnicodeDecodeError', ctx_bytes.exception.detail or '')
 
             self.assertEqual(list(status_root.rglob('agy-coord-*')), [])
 
@@ -15745,12 +15749,12 @@ esac
                         self.assertFalse(launch.allowed_argv([*old, *bad]))
 
                 launch._cleanup_agy_seat_dir(folder)
+                own = [os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')]
                 launch._preflight_coordinator_agy(wt, str(fake_agy))
             self.assertFalse(os.path.lexists(folder))
             self.assertEqual(sign_in.read_text(encoding='utf-8'), 'fixture')
             self.assertTrue((data / 'mcp' / 'server').is_dir())
-            self.assertEqual(seen.read_text(encoding='utf-8').split(),
-                             [os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')] * 2)
+            self.assertEqual(seen.read_text(encoding='utf-8').split(), own * 2)
 
     def test_coordinator_agy_settings_disables_feedback_survey_and_accepts_running_seats_1378(self):
         """#1378: every coordinator agy start carries showFeedbackSurvey: false while pre-release running seats stay valid."""
