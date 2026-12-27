@@ -574,7 +574,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=traced_relay)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False,
                     sleep=lambda _: None,
                     clock=lambda: 100.0,
@@ -614,7 +614,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok_first = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200120.0,
                 )
@@ -631,7 +631,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                 api.delete_fails = False
                 ok_second = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 200.0, wall_clock=lambda: 1798200180.0,
                 )
@@ -665,7 +665,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=advance, clock=lambda: now[0],
                 )
                 # Progress message was NEVER deleted while result failed to send.
@@ -676,7 +676,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                 api.send_fails = False
                 restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=advance, clock=lambda: now[0],
                 )
             self.assertEqual(len([p for m, p in api.calls if m == 'deleteMessage']), 1)
@@ -810,7 +810,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200120.0,
                 )
@@ -860,25 +860,25 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, 'POLICY', pathlib.Path(tmp) / 'policy.json'),
                   patch.object(adm, '_relay_control', side_effect=relay.control_request),
                   patch.object(restart, '_mail_director_change', side_effect=fake_mail)):
-                # Pass 1: sends 1 Telegram result, deletes progress_mid, pops restart_progress, 0 Director mails.
+                # Pass 1: sends 1 Telegram result, deletes progress_mid, pops restart_progress, 1 initial Director mail.
                 restart.return_seats(self.store, START, attempt=lambda *a, **kw: held_lead,
                                      setting=lambda: False, notify=fake_notify, sleep=lambda _: None, clock=lambda: 100.0)
-                self.assertEqual((len(tg_sent), len(director_mails)), (1, 0))
+                self.assertEqual((len(tg_sent), len(director_mails)), (1, 1))
                 self.assertNotIn('restart_progress', self.store.state())
                 self.assertEqual(restart.start_result(self.store, START)['pre_stop_seats'], ['Director', 'pod lead'])
-                # Pass 2: a brand-new coordinator (not pre-stop) appears -> 0 Telegram, 0 Director mails.
+                # Pass 2: a brand-new coordinator (not pre-stop) appears -> 0 extra Telegram, 0 extra Director mails.
                 restart.return_seats(self.store, START, attempt=lambda *a, **kw: new_coord_only,
                                      setting=lambda: False, notify=fake_notify, sleep=lambda _: None, clock=lambda: 200.0)
-                self.assertEqual((len(tg_sent), len(director_mails)), (1, 0))
-                # Pass 3: pod lead (pre-stop) comes back -> 0 extra Telegram, 1 Director mail!
+                self.assertEqual((len(tg_sent), len(director_mails)), (1, 1))
+                # Pass 3: pod lead (pre-stop) comes back -> 0 extra Telegram, 1 Director update mail!
                 restart.return_seats(self.store, START, attempt=lambda *a, **kw: lead_back,
                                      setting=lambda: False, notify=fake_notify, sleep=lambda _: None, clock=lambda: 300.0)
-                self.assertEqual((len(tg_sent), len(director_mails)), (1, 1))
-                self.assertIn('pod lead', director_mails[0][1])
+                self.assertEqual((len(tg_sent), len(director_mails)), (1, 2))
+                self.assertIn('pod lead', director_mails[1][1])
                 # Pass 4: unchanged -> 0 extra Director mails.
                 restart.return_seats(self.store, START, attempt=lambda *a, **kw: lead_back,
                                      setting=lambda: False, notify=fake_notify, sleep=lambda _: None, clock=lambda: 400.0)
-                self.assertEqual((len(tg_sent), len(director_mails)), (1, 1))
+                self.assertEqual((len(tg_sent), len(director_mails)), (1, 2))
 
     def test_no_duplicate_delivered_announcement_for_succeeded_update_restart_reboot_but_failures_always_tell_j3w1(self):
         # Actions that restart Orca suppress duplicate Delivered announcement on success, never on failure/unknown.
@@ -1312,12 +1312,12 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
             restart.return_seats(self.store, START, attempt=lambda *a, **kw: p1, setting=lambda: False,
                                  notify=lambda s, summary, op_id=None: {'state': 'sent', 'message_id': 445},
                                  sleep=lambda _: None, wall_clock=lambda: 1120.0)
-            self.assertEqual(mailed, [])
+            self.assertEqual(len(mailed), 1)
             restart.return_seats(self.store, START, attempt=lambda *a, **kw: p2, setting=lambda: False,
                                  notify=lambda s, summary, op_id=None: {'state': 'sent', 'message_id': 445},
                                  sleep=lambda _: None, wall_clock=lambda: 1180.0)
-        self.assertEqual(len(mailed), 1)
-        self.assertIn('coordinator os/issue-1304', mailed[0])
+        self.assertEqual(len(mailed), 2)
+        self.assertIn('coordinator os/issue-1304', mailed[1])
         self.assertEqual(self.store.state()['orca_start']['director_notified_sig'],
                          self.store.state()['orca_start']['pre_stop_sig'])
 
@@ -1988,7 +1988,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200240.0,  # 4 measured minutes
                 )
