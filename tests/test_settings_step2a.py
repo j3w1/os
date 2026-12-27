@@ -337,6 +337,7 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         self.enterContext(patch.object(release, 'ETC', self.folder))
         self.enterContext(patch.object(release, 'visible_memory_gib', return_value=64))
         self.enterContext(patch.object(settings, 'SETTINGS_PATH', self.path))
+        self.enterContext(patch('ce_stage_d.assert_no_hold'))
 
     def _valid_settings(self) -> dict:
         data = copy.deepcopy(settings.fallback_values())
@@ -372,14 +373,20 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
 
     def _fstat_with(self, *, uid: int = 0, mode: int | None = None):
         real_fstat = os.fstat
+        try:
+            identity = self.path.lstat()
+        except OSError:
+            identity = None
 
         def fake_fstat(fd):
             st = real_fstat(fd)
-            st_mode = st.st_mode if mode is None else (stat.S_IFMT(st.st_mode) | mode)
-            return os.stat_result((
-                st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, st.st_gid,
-                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
-            ))
+            if identity is not None and os.path.samestat(identity, st):
+                st_mode = st.st_mode if mode is None else (stat.S_IFMT(st.st_mode) | mode)
+                return os.stat_result((
+                    st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, st.st_gid,
+                    st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+                ))
+            return st
 
         return patch.object(settings.os, 'fstat', side_effect=fake_fstat)
 
@@ -409,19 +416,19 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
             ('update', lambda: release.apply('dev')),
         ):
             before = self._snapshot_dir()
-            with self.subTest(action=label, reason=reason), \
-                    self._fstat_with(uid=uid, mode=mode), \
-                    patch.object(settings, '_default_machine', return_value=probe), \
-                    patch.object(ce_core, 'require_host') as host, \
-                    patch.object(install, 'run') as run, \
-                    patch.object(install, 'sync_source') as sync, \
-                    patch.object(release, 'transaction_lock') as lock:
-                with self.assertRaisesRegex(settings.SettingsError, reason):
-                    action()
-                host.assert_not_called()
-                run.assert_not_called()
-                sync.assert_not_called()
-                lock.assert_not_called()
+            with self.subTest(action=label, reason=reason):
+                with self._fstat_with(uid=uid, mode=mode), \
+                        patch.object(settings, '_default_machine', return_value=probe), \
+                        patch.object(ce_core, 'require_host') as host, \
+                        patch.object(install, 'run') as run, \
+                        patch.object(install, 'sync_source') as sync, \
+                        patch.object(release, 'transaction_lock') as lock:
+                    with self.assertRaisesRegex(settings.SettingsError, reason):
+                        action()
+                    host.assert_not_called()
+                    run.assert_not_called()
+                    sync.assert_not_called()
+                    lock.assert_not_called()
                 self.assertEqual(self._snapshot_dir(), before)
 
     def test_refuses_missing_settings_file_before_host_change(self):
@@ -435,6 +442,18 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
     def test_refuses_directory_settings_path_before_host_change(self):
         self.path.mkdir()
         self._assert_refused_before_host_change('must be a regular file')
+
+    def test_refuses_unreadable_settings_file_before_host_change(self):
+        self._write_valid()
+        real_open = os.open
+
+        def fail_open(path, *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == self.path:
+                raise PermissionError(13, 'Permission denied')
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(settings.os, 'open', side_effect=fail_open):
+            self._assert_refused_before_host_change('cannot be read')
 
     def test_refuses_oversized_settings_file_before_host_change(self):
         self.path.write_text('# ' + ('a' * settings.MAX_BYTES) + '\n', encoding='utf-8')
