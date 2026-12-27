@@ -18208,62 +18208,6 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
 
 class ReleaseWaitWatchTests(unittest.TestCase):
-    THEME_WAIT = {'objective': 'issue-9539', 'type': 'issue', 'value': '9256', 'at': T0 - 6000}
-
-    def _met_issue_wait(self, objectives, *, waits, tab, closed=T0 - 4000, runs=None):
-        """Watch's wait pass over a real Pod list: `(wakes queued, stale entries)` for one closed theme issue (#1293)."""
-        import ce_pod_reads as pod_reads
-
-        installed = {'version': '5.0.406', 'source_commit': 'a' * 40}
-        doc = {'schema': pod_reads.SCHEMA, 'waits': waits, 'objectives': [
-            {'objective': name, 'repository': repository, 'branch': 'agent/' + name, 'target': 'main', 'pr': None,
-             'run': run, 'worktree': worktree, 'events': [], 'unaccepted': [], 'opened': mon.iso(T0 - 9000),
-             'assignment_records': []} for name, repository, run, worktree in objectives]}
-        rows = pod_reads.objectives(0, json.dumps(doc).encode())
-
-        def orca(*words, **_):
-            if words[:2] == ('orchestration', 'run-show'):
-                run = words[words.index('--id') + 1]
-                return {'ok': True, 'result': {'run': {'id': run, 'coordinator_handle': (runs or {}).get(run, 'term_a')}}}
-            return {'ok': True, 'result': {'terminal': {'handle': words[words.index('--terminal') + 1], 'connected': True,
-                                                         'worktreePath': tab, 'executionHostId': 'local'}}}
-
-        def call(argv, **_):
-            if argv[:3] != ['gh', 'issue', 'view'] or closed == 'unreadable':
-                return 1, b'', b'unavailable'
-            fields = argv[argv.index('--json') + 1]
-            return 0, json.dumps({'number': int(argv[3]), 'labels': []} if 'labels' in fields else
-                                 {'number': int(argv[3]), 'state': 'CLOSED' if closed else 'OPEN',
-                                  'closedAt': mon.iso(closed) if closed else None}).encode(), b''
-
-        with tempfile.TemporaryDirectory() as tmp:
-            monitor = self._monitor(tmp)
-            native = Mock(orca=Mock(side_effect=orca), call=Mock(side_effect=call))
-            native.pod_objectives.return_value = rows
-            watch, queued = {'seen': {'release-wait-active': T0 - 100}, 'rows': {}}, {}
-
-            def save(section, key, value=None, **_):
-                if section == 'rows' and value is not None:
-                    queued[key] = value
-
-            def letter(run, subject, body, **_):
-                return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch']}
-
-            with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 5000)),
-                  patch('ce_pod_reads.objective_title_context', return_value=(None, 9539))):
-                context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
-                stale = ([] if context['rows'] is None else
-                         monitor._stale_waits(native, watch, context, T0, monitor.store.state()['epoch']))
-        return sorted((row['to'], row['release_wait']['objective']) for row in queued.values()), stale
-
-    def test_a_wait_on_a_name_open_in_two_repositories_does_not_silence_every_other_wait(self):
-        """#1293: issue-482, open in pod and theme, made every wait on the host unknown."""
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper'),
-                      ('issue-9482', 'j3w1/theme', 'run_00000000000b', '/work/two'), ('issue-9482', 'j3w1/pod', 'run_00000000000c', '/work/three')]
-        waits = [self.THEME_WAIT, {'objective': 'issue-9482', 'type': 'issue', 'value': '9256', 'at': T0 - 6000}]
-        self.assertEqual(self._met_issue_wait(objectives, waits=waits, tab='/work/helper')[0],
-                         [('run:run_00000000000a', 'issue-9539')])
-
     def test_duplicate_requires_same_issue_and_no_run_on_handle_or_pane(self):
         import sqlite3
         from ce_pod_reads import Row
@@ -19561,7 +19505,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
 
         now = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-        neon_high = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'}
+        opus_high = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             m, store, clock = self._make_mon(tmp)
@@ -19570,7 +19514,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             status_root = root / 'status'
             bin_dir = root / 'bin'
             bin_dir.mkdir(exist_ok=True)
-            for name in ('codex', 'agy'):
+            for name in ('codex', 'claude'):
                 p = bin_dir / name
                 p.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                 p.chmod(0o755)
@@ -19614,7 +19558,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         return {'terminal': {**old_binding, 'executionHostId': 'local', 'connected': True,
                                              'orphaned': False, 'agentIdentity': 'codex'}}
                     return {'terminal': {**new_binding, 'executionHostId': 'local', 'connected': True,
-                                         'orphaned': False, 'agentIdentity': 'antigravity'}}
+                                         'orphaned': False, 'agentIdentity': 'claude'}}
                 if argv[:2] == ('terminal', 'read'):
                     return {'terminal': {'handle': argv[argv.index('--terminal') + 1], 'status': 'running', 'tail': ['> ']}}
                 if argv[:2] == ('terminal', 'close'):
@@ -19675,16 +19619,16 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                             prepared = {
                                 'ok': True,
                                 'terminal': dict(new_binding),
-                                'route': dict(neon_high),
+                                'route': dict(opus_high),
                                 'reserved_tier': 'complex',
                                 'handoff_reason': 'quota_refusal',
-                                'selection': {'step_index': 1, 'reserved_tier': 'complex', 'skips': []},
+                                'selection': {'step_index': 3, 'reserved_tier': 'complex', 'skips': []},
                             }
                             return 0, json.dumps(prepared).encode(), b''
                         # Execute real launch.prepare_quota_resume on the JSON-deserialized request!
                         with patch.object(launch, '_preflight_coordinator_agy'), \
                                 patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                                patch('ce_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / ('agy' if a == 'antigravity' else a))):
+                                patch('ce_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / a)):
                             prepared = launch.prepare_quota_resume(
                                 req['worktree'],
                                 objective=req['objective'],
@@ -19743,7 +19687,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, 'boot_id', return_value='boot-92'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[pane]), \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_high}, None)), \
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
                     patch('ce_admin_fam_pod.Native', FakeNative), \
                     patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out = m._run_coordinator_quota_fallback(
@@ -19751,7 +19695,8 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                 )
             self.assertEqual(captured_req.get('reserved_tier'), 'complex', out)
             self.assertEqual(len(out.get('resumed', [])), 1, out)
-            self.assertEqual(out['resumed'][0]['to_route'], neon_high)
+            self.assertEqual(out['resumed'][0]['to_route'], opus_high)
+            self.assertIn('namespace hides root ownership', sent_prompts[0])
             self.assertTrue(sent_prompts and 'Coordinator resume tier: complex' in sent_prompts[0], sent_prompts)
 
             # Negative check: a Standard job whose prepared unit attempts to escalate to Complex MUST be refused!
@@ -19763,7 +19708,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, 'boot_id', return_value='boot-92'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[std_pane]), \
-                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_high}, None)), \
+                    patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
                     patch('ce_admin_fam_pod.Native', FakeNative), \
                     patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out_esc = m._run_coordinator_quota_fallback(

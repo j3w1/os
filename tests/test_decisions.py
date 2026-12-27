@@ -34,7 +34,7 @@ def stored_standing(operation='activate', basis='owner_tap'):
                          **({'scope_digest': 'c' * 64} if activate else {})}}
 
 
-class DecisionCase(unittest.TestCase):
+class DecisionFixture(unittest.TestCase):
     def setUp(self):
         fixtures.RequestCase.setUp(self)
         self.admin.state = self.store.state
@@ -56,6 +56,8 @@ class DecisionCase(unittest.TestCase):
         return self.requests.answer(nonce=row['card']['nonce'], message_id=10, owner=fixtures.OWNER,
             chat=fixtures.OWNER, source=dict(SOURCE), option=option)
 
+
+class DecisionCase(DecisionFixture):
     def test_no_text_other_explain_or_answer_in_tab_can_answer_a_decision(self):
         row = self.create_decision()
         self.requests.claim_card(row['id'])
@@ -107,7 +109,7 @@ def stored_row(case, value, *, state='open', origin='owner-card', card='sent', *
     return row
 
 
-class RetiredDecisionTests(DecisionCase):
+class RetiredDecisionTests(DecisionFixture):
     """OS relays no merge consent and no yolo scope to Pod any more. What an earlier release stored stays a
     readable record; nothing validates, answers, delivers or creates one again."""
 

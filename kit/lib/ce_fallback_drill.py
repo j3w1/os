@@ -133,6 +133,7 @@ def _row(name, chain, unavailable, *, role, enabled, holds, snapshot, claude_rea
     scenario_holds = dict(holds, paused_agents=set(holds['paused_agents']) | unavailable)
     first = None
     landing = None
+    held = []
     for route in chain:
         if unavailable.intersection(quota._coordinator_hold_targets(route)):
             continue
@@ -143,6 +144,11 @@ def _row(name, chain, unavailable, *, role, enabled, holds, snapshot, claude_rea
         reasons = list(blocked) + assessment['reasons']
         if label not in enabled:
             reasons.append('route_disabled')
+        if role == 'coordinator':
+            if reason := launch.coordinator_launch_block(route):
+                reasons.append(reason)
+            if reasons and first is not None:
+                held.append(f"{route['agent'].title()} unavailable ({', '.join(r.replace('_', ' ') for r in reasons)})")
         attempt = {'route': label, 'eligible': not reasons, 'reasons': reasons,
                    'last_launch': short_time(history.get((name, label)), now) or None}
         if first is None:
@@ -151,7 +157,8 @@ def _row(name, chain, unavailable, *, role, enabled, holds, snapshot, claude_rea
             landing = attempt
             break
     return {'role': name, 'first_after_simulated_outage': first, 'landing': landing,
-            'reason': None if landing else ('no_eligible_route' if first else 'no_route_in_scenario')}
+            'reason': None if landing else ('no_eligible_route' if first else 'no_route_in_scenario'),
+            **({'held_reasons': held} if held and not landing else {})}
 
 
 def build_report(config, snapshot, *, tiers, complex_projected, history, now, claude_reading=None):
@@ -229,8 +236,10 @@ def _format_report(report):
             else:
                 desc = 'held'
             if first and first != landing:
-                desc += (f"  {first['route']}  {', '.join(first['reasons'])}"
+                desc += (f"  {first['route']}  {', '.join(map(launch.coordinator_skip_reason, first['reasons']))}"
                          f"  last confirmed launch {first['last_launch'] or 'unobserved'}")
+            if row.get('held_reasons'):
+                desc += '  ' + '. '.join(row['held_reasons'])
             lines.append(f"  {row['role']:<22} {desc}")
     lines.append('Read-only capacity estimate using provider quota readings and recorded launches.')
     return '\n'.join(lines)

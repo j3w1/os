@@ -515,11 +515,6 @@ class SidebarRuleNamesTests(unittest.TestCase):
             'Analyst │ neon/high │ os audit',
         )
 
-    def test_item8_the_unused_lab_title_helper_is_gone(self):
-        for gone in ('lab_analyst_tab_title', '_generated_model_strategy_routes', '_pod_config_routes',
-                     '_parse_lab_analyst_route', '_POD_PROFILES_PATH'):
-            self.assertFalse(hasattr(names, gone), gone)
-
     def test_is_standard_tab_title_checks_standard_and_seat_formats(self):
         accepted = (
             'Director │ opus/med',

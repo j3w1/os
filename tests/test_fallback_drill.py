@@ -53,8 +53,8 @@ class FallbackDrillTests(unittest.TestCase):
                           for scenario in report['scenarios'])
         self.assertEqual(set(standard), expected)
         self.assertEqual(set(both), expected)
-        self.assertEqual(standard['coordinator-standard']['landing']['route'], NEON)
-        self.assertEqual(standard['coordinator-complex']['landing']['route'], 'antigravity/gemini-4-neon/high')
+        self.assertEqual(standard['coordinator-standard']['landing']['route'], 'claude/claude-opus-5-6/medium')
+        self.assertEqual(standard['coordinator-complex']['landing']['route'], 'claude/claude-opus-5-6/high')
         self.assertEqual(standard['scout-fast']['landing']['route'], SONNET)
         self.assertEqual(both['scout-fast']['landing']['route'], HYDROGEN)
         self.assertIsNotNone(both['scout-fast']['landing']['last_launch'])
@@ -66,16 +66,44 @@ class FallbackDrillTests(unittest.TestCase):
         self.assertEqual(by_role['scout-fast']['first_after_simulated_outage']['reasons'], ['pod_paused'])
         self.assertEqual(by_role['scout-fast']['landing']['route'], HYDROGEN)
         standard = by_role['coordinator-standard']
-        self.assertEqual(standard['first_after_simulated_outage']['reasons'], ['route_disabled'])
+        self.assertEqual(standard['first_after_simulated_outage']['reasons'],
+                         ['route_disabled', 'coordinator_namespace_hides_root'])
         self.assertEqual(standard['landing']['route'], 'claude/claude-opus-5-6/medium')
 
+    def test_held_coordinator_shows_the_first_route_history_and_all_reasons(self):
+        self.config['paused_agents'] = ['agy-gemini']
+        self.snapshot['pools']['claude-max'] = pool(0)
+        report = self.report()
+        row = report['scenarios'][0]['roles'][0]
+        row['first_after_simulated_outage']['last_launch'] = '19:02'
+        text = drill._format_report(dict(report, history_complete=True))
+        line = next(line for line in text.splitlines() if 'coordinator-standard' in line)
+        for part in (NEON, '19:02', 'pod_paused', 'namespace hides root ownership', 'Claude unavailable'):
+            self.assertIn(part, line)
+
     def test_claude_quota_never_holds_other_providers(self):
-        expected = [[row['landing'] for row in scenario['roles']] for scenario in self.report()['scenarios']]
+        def workers(report):
+            return [[row['landing'] for row in scenario['roles'] if row['role'] in drill.PROFILES]
+                    for scenario in report['scenarios']]
+
+        expected = workers(self.report())
         for remaining in (15, 1, 0):
             self.snapshot['pools']['claude-max'] = pool(remaining)
             with self.subTest(remaining=remaining):
-                self.assertEqual([[row['landing'] for row in scenario['roles']]
-                                  for scenario in self.report()['scenarios']], expected)
+                report = self.report()
+                self.assertEqual(workers(report), expected)
+                for scenario in report['scenarios']:
+                    standard, complex_row = scenario['roles'][:2]
+                    for row, effort in ((standard, 'medium'), (complex_row, 'high')):
+                        if remaining:
+                            self.assertEqual(row['landing']['route'], f'claude/claude-opus-5-6/{effort}')
+                        else:
+                            self.assertIsNone(row['landing'])
+                if not remaining:
+                    text = drill._format_report(dict(report, history_complete=True))
+                    self.assertIn('Simulated unavailable codex', text)
+                    self.assertIn('Antigravity cannot run git push', text)
+                    self.assertIn('Claude unavailable', text)
 
     def test_codex_outage_with_held_gemini_uses_claude_until_it_is_empty(self):
         self.config['paused_agents'] = ['agy-gemini']
@@ -117,7 +145,8 @@ class FallbackDrillTests(unittest.TestCase):
         self.assertIsNone(report['observed_codex']['weekly'])
         self.assertEqual(report['observed_codex']['credits'], 'unknown')
         rows = {row['role']: row for row in report['scenarios'][0]['roles']}
-        self.assertEqual(rows['coordinator-standard']['landing']['route'], NEON)
+        self.assertIsNone(rows['coordinator-standard']['landing'])
+        self.assertIn('Claude unavailable (claude quota unreadable)', rows['coordinator-standard']['held_reasons'])
         self.config['paused_agents'] = ['agy-gemini']
         rows = {row['role']: row for row in self.report()['scenarios'][0]['roles']}
         self.assertIsNone(rows['coordinator-standard']['landing'])

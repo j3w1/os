@@ -11,8 +11,8 @@ Subcommands:
                   trial (and negative-control failed-install check).
   select-ship     Validate an open v0.6.N pre-release to promote with Ship.
   render-notes    Render release notes in the agreed order: previous release link,
-                  headline, new, fixes by topic, and every pull request with author
-                  and number.
+                  headline, supplied text or automatic New and Fixes sections,
+                  and every pull request with author and number.
 """
 from __future__ import annotations
 
@@ -1929,6 +1929,37 @@ def _is_fix_pr(pr: dict) -> bool:
     return bool(FIX_TITLE_RE.search(title))
 
 
+def _automatic_release_sections(ordered_prs: list[dict]) -> list[str]:
+    new_items: list[str] = []
+    fixes_by_topic: dict[str, list[str]] = {}
+    for pr in ordered_prs:
+        number = pr['number']
+        title = ' '.join(str(pr.get('title') or '').strip().split())
+        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
+        entry = f'- {summary} (#{number})'
+        if _is_fix_pr(pr):
+            topic = _pr_topic(pr)
+            fixes_by_topic.setdefault(topic, []).append(entry)
+        elif summary.lower().removesuffix('.') != 'no user-facing change':
+            new_items.append(entry)
+
+    lines = ['## New', '']
+    lines.extend(new_items or ['- No new features in this release.'])
+    lines.extend(['', '## Fixes', ''])
+    if fixes_by_topic:
+        topics = sorted((t for t in fixes_by_topic if t != 'General'), key=str.lower)
+        if 'General' in fixes_by_topic:
+            topics.append('General')
+        for idx, topic in enumerate(topics):
+            if idx:
+                lines.append('')
+            lines.extend([f'### {topic}', ''])
+            lines.extend(fixes_by_topic[topic])
+    else:
+        lines.append('- No bug fixes in this release.')
+    return lines
+
+
 def render_notes(
     *,
     repo: str,
@@ -1937,14 +1968,9 @@ def render_notes(
     prs: list[dict],
     prev_tag: str = '',
     headline: str = '',
+    release_text: str = '',
 ) -> str:
-    """Render release notes in the agreed order:
-    1. Link to the version before
-    2. Headline
-    3. New
-    4. Fixes by topic
-    5. Every pull request with author and number
-    """
+    """Render the release introduction, summary, and full pull request list."""
     num = parse_tag_number(tag)
     if num is None:
         raise ReleaseError(f'Invalid tag {tag!r}; expected v0.6.N.')
@@ -1959,7 +1985,6 @@ def render_notes(
         unique_prs[pr['number']] = pr
     ordered_prs = [unique_prs[n] for n in sorted(unique_prs)]
 
-    # 1. Link to the version before
     if prev_tag:
         prev_line = (
             f'Previous release: [{prev_tag}](https://github.com/{repo}/releases/tag/{prev_tag}) · '
@@ -1969,48 +1994,16 @@ def render_notes(
     else:
         prev_line = f'First public release of OS · Commit `{commit}`'
 
-    # 2. Headline
     clean_headline = ' '.join(headline.strip().split())
     if not clean_headline:
         count = len(ordered_prs)
         noun = 'pull request' if count == 1 else 'pull requests'
         clean_headline = f'OS {version} bundles {count} merged {noun}.'
 
-    # 3. New & 4. Fixes by topic
-    new_items: list[str] = []
-    fixes_by_topic: dict[str, list[str]] = {}
-    for pr in ordered_prs:
-        number = pr['number']
-        title = ' '.join(str(pr.get('title') or '').strip().split())
-        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
-        entry = f'- {summary} (#{number})'
-        if _is_fix_pr(pr):
-            topic = _pr_topic(pr)
-            fixes_by_topic.setdefault(topic, []).append(entry)
-        else:
-            new_items.append(entry)
+    lines = [prev_line, '', clean_headline, '']
+    release_text = release_text.strip()
+    lines.extend([release_text] if release_text else _automatic_release_sections(ordered_prs))
 
-    lines: list[str] = [prev_line, '', clean_headline, '', '## New', '']
-    if new_items:
-        lines.extend(new_items)
-    else:
-        lines.append('- No new features in this release.')
-
-    lines.extend(['', '## Fixes', ''])
-    if fixes_by_topic:
-        topics = sorted((t for t in fixes_by_topic if t != 'General'), key=str.lower)
-        if 'General' in fixes_by_topic:
-            topics.append('General')
-        for idx, topic in enumerate(topics):
-            if idx:
-                lines.append('')
-            lines.append(f'### {topic}')
-            lines.append('')
-            lines.extend(fixes_by_topic[topic])
-    else:
-        lines.append('- No bug fixes in this release.')
-
-    # 5. Every pull request with author and number
     lines.extend(['', '## Pull requests', ''])
     if ordered_prs:
         for pr in ordered_prs:
@@ -2266,6 +2259,10 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
+    release_text = os.environ.get('OS_RELEASE_TEXT', '')
+    if len(release_text) > 3000:
+        raise ReleaseError('Release text must be at most 3000 characters.')
+
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
         prs = json.loads(pathlib.Path(args.prs_json).read_text(encoding='utf-8'))
@@ -2296,6 +2293,7 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         prs=prs,
         prev_tag=args.prev_tag,
         headline=args.headline,
+        release_text=release_text,
     )
     if args.out:
         out_path = pathlib.Path(args.out)

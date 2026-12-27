@@ -104,7 +104,7 @@ class OldWorkerRowTests(CoordinatorDesk):
             ['term_worker-now'], [{'handle': 'term_worker-old', 'worktree_id': 'wt-1', 'run': 'run_worker0001'}]))
 
 
-class OwnSleepingTabTests(CoordinatorDesk):
+class SleepingTabCase(CoordinatorDesk):
     """R1.3: the coordinator's own old tab goes first. No close, no start."""
 
     def setUp(self):
@@ -133,6 +133,8 @@ class OwnSleepingTabTests(CoordinatorDesk):
         desk.agents = []
         return tab
 
+
+class OwnSleepingTabTests(SleepingTabCase):
     def order(self):
         return [words[1] for words in self.desk.calls if words[0] == 'terminal' and words[1] in ('close', 'create')]
 
@@ -471,6 +473,7 @@ class UnreadUsageTests(CoordinatorDesk):
                 with (patch.object(self.desk, 'start', self.start_antigravity),
                       patch.object(cl, '_prove_agy_coordinator_process', side_effect=prove),
                       patch.object(cl, '_assess_kept_coordinator_route', side_effect=cl.Refused(code)),
+                      patch.object(cl, 'coordinator_launch_block', return_value=None),
                       patch.object(cl, '_preflight_coordinator_agy'),
                       patch.object(roles, '_rebind_live_process', return_value=None)):
                     item = self.recover()[1]
