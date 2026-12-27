@@ -486,6 +486,22 @@ class TaskPropsTests(unittest.TestCase):
                     'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'PNPM_HOME'):
             self.assertTrue(env[key].startswith(str(self.scratch)), key)
 
+    def test_task_tool_paths_and_environment_use_the_configured_linux_owner(self):
+        default_environment = hp.task_env(self.scratch)
+        default_properties = hp.task_props(self.canon, self.wt, self.scratch)
+        with patch.object(hp, 'OWNER_HOME', pathlib.Path('/home/alex-work'), create=True), \
+                patch.object(hp, 'OWNER', 'alex', create=True):
+            environment = hp.task_env(self.scratch)
+            properties = hp.task_props(self.canon, self.wt, self.scratch)
+
+        self.assertEqual(environment, dict(default_environment, USER='alex', LOGNAME='alex',
+                                          PATH='/home/alex-work/.npm-global/bin:/usr/local/bin:/usr/bin'))
+        old = 'BindReadOnlyPaths=-/home/j3w1/.npm-global -/home/j3w1/.local/share/pnpm'
+        new = 'BindReadOnlyPaths=-/home/alex-work/.npm-global -/home/alex-work/.local/share/pnpm'
+        self.assertIn(old, default_properties)
+        self.assertIn(new, properties)
+        self.assertEqual(properties, [new if prop == old else prop for prop in default_properties])
+
 
 class TelegramTokenTests(unittest.TestCase):
     """2.29.0: the bot token is asked for hidden, stored root-only outside the Hermes home, and
@@ -2232,7 +2248,7 @@ class SeedTests(unittest.TestCase):
         self.assertIn("'/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/bin/ce-om-digest'", st.DIGEST_SHIM_TEXT)
         self.assertEqual(len(st.DIGEST_SHIM_TEXT.splitlines()), 2)
         compile(st.DIGEST_SHIM_TEXT, 'ce-om-digest.py', 'exec')
-        self.assertIn('kit/bin/ce-om-digest', __import__('ce_inventory').INSTALLED_RUNTIME_PATHS)
+        self.assertIn('bin/ce-om-digest', __import__('ce_install').source_files(ROOT / 'kit'))
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], [], 'an identical shim is left alone')
         shim.write_text('print("an old copy of the helper")\n')
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], ['scripts/ce-om-digest.py'])
