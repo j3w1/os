@@ -1,31 +1,21 @@
 #!/usr/bin/env python3
 """ExecStopPost of a ce-govx unit, as root: settle the step from the unit's private result."""
+import errno
 import os
 import pathlib
-import re
 import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 import ce_admin  # noqa: E402
 
-_CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]+')
-
 
 def _format_error(prefix: str, error: BaseException) -> str:
-    """Format one readable, secret-scrubbed stderr line for a failing settle invocation."""
-    name = type(error).__name__
-    try:
-        from ce_redact import sanitize
-        text = str(error)
-        if text:
-            cleaned, _ = sanitize(text)
-            cleaned = ' '.join(_CONTROL_CHARS.sub(' ', cleaned).split())
-            if cleaned:
-                if len(cleaned) > 256:
-                    cleaned = cleaned[:253] + '...'
-                return f'{prefix}: {name}: {cleaned}'
-    except Exception:
-        pass
-    return f'{prefix}: {name}'
+    """Only fixed diagnostics belong in the journal. Even a filename can contain secrets."""
+    detail = 'operation failed [REDACTED]'
+    if isinstance(error, OSError) and error.errno in errno.errorcode:
+        detail = f'[Errno {error.errno}] {os.strerror(error.errno)}'
+        if error.filename == str(ce_admin.c.CONFIG):
+            detail += f' at {ce_admin.c.CONFIG}'
+    return f'{prefix}: {type(error).__name__}: {detail}'
 
 
 def main(argv):

@@ -5557,6 +5557,8 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))
     if cap.id == 'dev.journal':
         props.append('SupplementaryGroups=systemd-journal')
+    # The unit's mounts hide the configuration and store even from the privileged
+    # post-stop command. Only settlement needs PID 1's view of those paths.
     props.append('ExecStopPost=+' + NSENTER + ' --mount=/proc/1/ns/mnt -- ' + PYTHON + ' -I ' + str(SETTLE_BIN)
                  + ' ' + op_id + ' ' + str(n))
     return props
@@ -5599,8 +5601,7 @@ def root_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'Environment=HOME=/root', 'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]
     for cred in list(cap.audience) + list(extra):
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))
-    props.append('ExecStopPost=+' + NSENTER + ' --mount=/proc/1/ns/mnt -- ' + PYTHON + ' -I ' + str(SETTLE_BIN)
-                 + ' ' + op_id + ' ' + str(n))
+    props.append('ExecStopPost=+' + PYTHON + ' -I ' + str(SETTLE_BIN) + ' ' + op_id + ' ' + str(n))
     return props
 
 

@@ -7952,6 +7952,7 @@ class SettleMountNamespaceTests(unittest.TestCase):
                 stop_posts = [p for p in props if p.startswith('ExecStopPost=+')]
                 self.assertEqual(len(stop_posts), 1)
                 self.assertIn(str(adm.SETTLE_BIN), stop_posts[0])
+                self.assertTrue(stop_posts[0].startswith('ExecStopPost=+' + adm.PYTHON + ' -I '))
                 if restrictive:
                     self.assertTrue(
                         stop_posts[0].startswith('ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt -- '),
@@ -7981,6 +7982,7 @@ class SettleMountNamespaceTests(unittest.TestCase):
                 lines = buf.getvalue().splitlines()
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith(expected_prefix + ': FileNotFoundError: '), lines[0])
+                self.assertIn('[Errno 2]', lines[0])
                 self.assertIn('/etc/ce-dev/config.json', lines[0])
 
         # Secrets and newlines are scrubbed into one readable line.
@@ -7998,15 +8000,18 @@ class SettleMountNamespaceTests(unittest.TestCase):
         self.assertNotIn('supersecretvalue', lines[0])
         self.assertIn('[REDACTED]', lines[0])
 
-        # If redaction itself fails, never leak raw exception text.
+        # An unlabelled secret must stay out even when redaction is unavailable.
         import ce_redact
         buf = io.StringIO()
-        with patch.object(mod.ce_admin, 'Admin', side_effect=RuntimeError('raw ' + token)), \
+        with patch.object(mod.ce_admin, 'Admin', side_effect=RuntimeError('unlabelled-value ' + token)), \
                 patch.object(ce_redact, 'sanitize', side_effect=RuntimeError('boom')), \
                 patch.object(mod.sys, 'stderr', buf):
             rc = mod.main(['op-0123456789ab', '1'])
         self.assertEqual(rc, 1)
-        self.assertEqual(buf.getvalue().strip(), 'ce-admin-settle: RuntimeError')
+        self.assertNotIn('unlabelled-value', buf.getvalue())
+        self.assertEqual(buf.getvalue().strip(), 'ce-admin-settle: RuntimeError: operation failed [REDACTED]')
+        err = OSError(13, 'unlabelled-value', '/private/unlabelled-value')
+        self.assertNotIn('unlabelled-value', mod._format_error('ce-admin-settle', err))
 
 
 if __name__ == '__main__':

@@ -1271,23 +1271,26 @@ reply = ce_admin.Admin().request(
 )
 op = reply.get('op') if isinstance(reply, dict) else None
 result = reply.get('result') if isinstance(reply, dict) else None
-steps = op.get('steps') if isinstance(op, dict) else None
+# Admin.view deliberately omits step details. Read the durable record directly,
+# before any reconciliation can mask a failed ExecStopPost.
+stored = store.read(op['id']) if isinstance(op, dict) and op.get('id') else {}
+steps = stored.get('steps')
 step = steps[0] if isinstance(steps, list) and steps else {}
 unit = str(step.get('unit') or '')
-stored = store.read(op['id']) if isinstance(op, dict) and op.get('id') else None
 
 ok = (
     isinstance(op, dict)
     and op.get('state') == 'succeeded'
     and isinstance(result, dict)
     and result.get('ok') is True
-    and unit.startswith('ce-govx-')
+    and unit == 'ce-govx-' + op['id'][3:] + '-1.service'
     and step.get('state') == 'succeeded'
-    and isinstance(stored, dict)
+    and step.get('service_result') == 'success'
     and stored.get('state') == 'succeeded'
 )
 if not ok:
-    print('ce-govx trial did not settle to succeeded:', json.dumps({'reply': reply, 'stored': stored}), file=sys.stderr)
+    print('ce-govx trial did not settle to succeeded:', stored.get('state'), step.get('state'),
+          step.get('service_result'), stored.get('verdict'), file=sys.stderr)
     journal_cmd = ['journalctl', '--no-pager', '-n', '40', '-u', 'ce-gov-credential@*']
     if unit:
         journal_cmd.extend(['-u', unit])
@@ -1301,7 +1304,13 @@ if not ok:
 print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': result['ok']}, sort_keys=True))
 '''
         govx_proc = dexec(['/usr/bin/python3', '-I', '-c', govx_script, version])
-        govx_trial = json.loads(govx_proc.stdout) if govx_proc.stdout.strip() else None
+        try:
+            govx_trial = json.loads(govx_proc.stdout)
+        except ValueError as error:
+            raise ReleaseError('Missing or invalid ce-govx trial result.') from error
+        if (not isinstance(govx_trial, dict) or govx_trial.get('state') != 'succeeded'
+                or govx_trial.get('ok') is not True or not str(govx_trial.get('unit')).startswith('ce-govx-')):
+            raise ReleaseError('ce-govx trial did not settle to succeeded.')
 
         return {
             'mode': mode,

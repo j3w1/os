@@ -1220,6 +1220,9 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 
 class RunTrialOrchestrationTests(unittest.TestCase):
+    govx_output = json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
+                              'unit': 'ce-govx-0123456789ab-1.service', 'ok': True})
+
     def setUp(self):
         self.trial_keyboards = {}
         self.fixed = ce_settings.fallback_values()
@@ -1303,6 +1306,8 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         )
                     if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
                         return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
+                    if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                        return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
                 return subprocess.CompletedProcess(argv, 0, '', '')
 
             with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
@@ -1404,6 +1409,8 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
                         if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
+                        if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                            return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
                         if inner[:2] == ['python3', '-c']:
                             return subprocess.CompletedProcess(argv, 0, json.dumps({
                                 'version': '0.6.631',
@@ -1486,7 +1493,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
             archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
             self._make_tiny_archive(archive, '0.6.630', with_settings=True)
 
-            def run_case(*, govx_rc=0):
+            def run_case(*, govx_rc=0, output=self.govx_output):
                 calls: list[list[str]] = []
 
                 def fake_run(argv, **kwargs):
@@ -1524,12 +1531,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                                 return subprocess.CompletedProcess(
                                     argv, govx_rc, '', 'ce-govx trial did not settle to succeeded\n'
                                 )
-                            return subprocess.CompletedProcess(
-                                argv, 0,
-                                json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
-                                            'unit': 'ce-govx-0123456789ab-1.service', 'ok': True}) + '\n',
-                                '',
-                            )
+                            return subprocess.CompletedProcess(argv, 0, output, '')
                     return subprocess.CompletedProcess(argv, 0, '', '')
 
                 with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
@@ -1545,6 +1547,9 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
             with self.assertRaisesRegex(build_release.ReleaseError, 'ce-govx trial did not settle'):
                 run_case(govx_rc=2)
+            for output in ('', '{}', self.govx_output.replace('succeeded', 'starting')):
+                with self.subTest(output=output), self.assertRaises(build_release.ReleaseError):
+                    run_case(output=output)
 
 
 if __name__ == '__main__':
