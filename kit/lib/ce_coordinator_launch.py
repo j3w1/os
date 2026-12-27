@@ -3528,7 +3528,7 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
                 notes.append(f'The new conversation was not given its start message ({gap}).')
         left = ('' if live_only else roles.wake_waiting_mail(
             adapter, record['run'], binding['handle'], runtime,
-            always=code != 'already_live', process=updated.get('process'), proc=proc))
+            always=code not in ('already_live', 'relinked'), process=updated.get('process'), proc=proc))
         if left:
             notes.append(left)
         status = 'fresh' if code == 'fenced_fresh_session' else 'back'
