@@ -16289,6 +16289,53 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     for detail in ('permission', pane['title'], binding['handle'], 'owner'):
                         self.assertIn(detail, body)
 
+    def test_second_wait_dialog_resolves_standing_lead_and_stops_input(self):
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            wt = home / 'worktrees/os/issue-41'
+            wt.mkdir(parents=True)
+            binding = self._binding(wt)
+            pane = dict(terminal=binding, title='Coordinator', route=route)
+            lead = dict(role='lead', project='os', state='running', terminal='term_lead41',
+                        worktree=str(home / 'worktrees/os/lead'))
+            run = dict(id='run_lead41', coordinator_handle=lead['terminal'], legacy=0, consumer_generation=1)
+            events = []
+
+            def native(*args, **kwargs):
+                if args[:2] == ('terminal', 'wait'):
+                    events.append('wait')
+                    return {'wait': {'satisfied': False, 'blockedReason': 'permission' if 'esc' in events else None}}
+                if args[:2] == ('terminal', 'read'):
+                    text = 'Trust?' if 'esc' in events else 'Auto is now the default agent mode. Esc to dismiss'
+                    return {'terminal': {'source': 'screen', 'tail': [text]}}
+                if args[:2] == ('terminal', 'show'):
+                    return {'terminal': {**binding, 'agentWait': {'state': 'idle'}}}
+                if args[:2] == ('terminal', 'send'):
+                    self.assertEqual(args[args.index('--text') + 1], '\x1b')
+                    events.append('esc')
+                    return {'send': {'accepted': True}}
+                if args[:2] == ('orchestration', 'run-list'):
+                    return {'runs': [run], 'nextCursor': None}
+                if args[:2] == ('orchestration', 'run-show'):
+                    return {'run': run}
+                self.fail(args)
+
+            with patch('ce_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
+                    patch.object(launch, '_launch_coordinator_pane', return_value=pane), \
+                    patch.object(launch, '_read_standing_roles', return_value=[lead]), \
+                    patch.object(launch._LocalOrcaAdapter, 'orca', return_value={
+                        'ok': True, 'result': {'message': {'id': 'msg_received'}}}) as mail:
+                result = launch.start_guarded_coordinator(wt, route, issue_number=41, native=native,
+                                                          lock_held=True, wait_ms=100)
+            self.assertEqual(events, ['wait', 'esc', 'wait'])
+            mail.assert_called_once()
+            self.assertIn('run:run_lead41', mail.call_args.args)
+            self.assertTrue(result['lead_notified'])
+            self.assertFalse(result['confirmed'])
+            self.assertFalse(result['prompt_attempted'])
+            self.assertEqual(result['code'], 'coordinator_start_unconfirmed')
+
     def test_unconfirmed_lead_mail_keeps_the_block_and_does_not_retry(self):
         pane = dict(terminal=self._binding('/worktree'), title='Coordinator', route={'agent': 'claude'})
         with patch.object(launch._LocalOrcaAdapter, 'orca', return_value={'ok': False}) as mail:

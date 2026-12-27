@@ -596,6 +596,90 @@ class RepositoryTrustTests(unittest.TestCase):
         self.assertEqual(self.managed.read_text(), refusal)
         self.assertFalse(self.codex.exists())
 
+    def test_concurrent_refusal_stays_live_even_if_another_save_follows(self):
+        import ce_manage
+        rename = ce_manage._renameat2
+        refusal = f"[projects.'{self.checkout}']\ntrust_level = 'untrusted'\n"
+        for target in (self.codex, self.managed, self.claude):
+            for again in (False, True):
+                with self.subTest(file=target, again=again):
+                    self.codex.write_text('# source\n')
+                    self.managed.write_text('# runtime\n')
+                    self.claude.write_text('{"projects":{}}')
+                    first = (json.dumps({'projects': {str(self.checkout): {'hasTrustDialogAccepted': False}}})
+                             if target == self.claude else refusal)
+                    latest = first + '\n'
+                    saves = [first, latest] if again else [first]
+
+                    def save_at_commit(fd, src, dst, flags):
+                        if (target.name in (src, dst) and os.path.samestat(os.fstat(fd), target.parent.stat())
+                                and saves):
+                            other = target.with_name('owner-save')
+                            other.write_text(saves.pop(0))
+                            other.replace(target)
+                        rename(fd, src, dst, flags)
+
+                    with patch.object(ce_manage, '_renameat2', side_effect=save_at_commit), \
+                            self.assertRaises((OSError, ValueError)):
+                        orca.repos_apply()
+                    self.assertFalse(saves)
+                    self.assertEqual(target.read_text(), latest if again else first)
+                    for other in (self.codex, self.managed, self.claude):
+                        self.assertNotIn('"trusted"', other.read_text())
+                        self.assertNotIn(':true', other.read_text())
+
+    def test_missing_or_blank_source_never_supplants_runtime_settings(self):
+        self.managed.write_bytes(b'model = "runtime"\n')
+        self.claude.write_bytes(b'{"theme":"dark"}')
+        for raw in (None, b'', b'  \r\n'):
+            with self.subTest(raw=raw), contextlib.redirect_stderr(io.StringIO()) as err:
+                if raw is not None:
+                    self.codex.write_bytes(raw)
+                orca.repos_apply()
+                self.assertIn('Codex', err.getvalue())
+                self.assertEqual(self.codex.read_bytes() if self.codex.exists() else None, raw)
+                self.assertEqual(self.managed.read_bytes(), b'model = "runtime"\n')
+                self.assertEqual(self.claude.read_bytes(), b'{"theme":"dark"}')
+
+    def test_missing_or_blank_agent_files_are_never_seeded(self):
+        orca.repos_apply()
+        for path in (self.codex, self.managed, self.claude):
+            self.assertFalse(path.exists())
+            path.write_bytes(b' \n')
+        orca.repos_apply()
+        for path in (self.codex, self.managed, self.claude):
+            self.assertEqual(path.read_bytes(), b' \n')
+
+    def test_inline_projects_and_checkout_preserve_existing_toml_bytes(self):
+        import tomllib
+        key = str(self.checkout)
+        for original in ('projects = {}', 'projects = { other = { note = "a }" } }',
+                         f'projects = {{ "{key}" = {{ local = true }} }}',
+                         f"[projects]\n'{key}' = {{}}"):
+            with self.subTest(original=original):
+                before = ('# before\r\n' + original + '  # after\r\n').encode()
+                self.codex.write_bytes(before)
+                self.claude.write_text('{}')
+                orca.repos_apply()
+                expected = tomllib.loads(before.decode())
+                expected['projects'].setdefault(key, {})['trust_level'] = 'trusted'
+                updated = self.codex.read_bytes()
+                self.assertEqual(tomllib.loads(updated.decode()), expected)
+                offset = next(i for i, (a, b) in enumerate(zip(before, updated)) if a != b)
+                self.assertEqual(updated[:offset] + updated[offset + len(updated) - len(before):], before)
+                self.assertTrue(json.loads(self.claude.read_text())['projects'][key]['hasTrustDialogAccepted'])
+                orca.repos_apply()
+                self.assertEqual(self.codex.read_bytes(), updated)
+
+    def test_bad_runtime_toml_prevents_partial_trust(self):
+        self.codex.write_text('# source\n')
+        self.managed.write_text('invalid = [')
+        self.claude.write_text('{}')
+        with self.assertRaises(ValueError):
+            orca.repos_apply()
+        self.assertEqual(self.codex.read_text(), '# source\n')
+        self.assertEqual(self.claude.read_text(), '{}')
+
     def test_no_trust_on_base_repair_or_ambiguous_origin(self):
         with patch.object(orca, '_orca_json', return_value={
                 'repos': [{'path': str(self.checkout)}], 'setups': [{'path': str(self.checkout), 'id': 'S'}]}):
