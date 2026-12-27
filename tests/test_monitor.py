@@ -4047,6 +4047,67 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual([call.kwargs['retry_request'] for call in self.outcome.call_args_list],
                          [first.kwargs['retry_request']] * 2)
 
+    def test_five_idle_returns_and_rewritten_waits_do_not_restart_the_stall(self):
+        from ce_pod_reads import Wait
+        self.watch(0)
+        for turn in range(5):
+            self.coord['state'] = 'working'
+            self.watch(60)
+            self.orca.objectives = [dataclasses.replace(
+                self.job, waits=(Wait('task', 'parked', f'new reason {turn}', self.clock()),))]
+            self.coord.update(state='idle', stateStartedAt=self.clock() * 1000)
+            self.watch(1800)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.assertIn('new reason 1', self.notices()[1])
+        self.assertFalse(self.notices('run_coord'))
+
+    def test_new_commit_starts_a_new_count_without_a_new_idle_time(self):
+        tree = support.git_repo(self.tmp / 'job')
+        self.logs[0]['worktree'] = str(tree)
+        self.watch(0)
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 2)
+        support.git(tree, 'commit', '--allow-empty', '-m', 'progress')
+        self.watch(1800)
+        self.assertEqual(len(self.notices()), 3)
+        self.assertEqual(len(self.notices('run_director')), 1)
+
+    def test_new_wake_for_same_check_cannot_buy_another_hour(self):
+        self.admin.state = self.store.state
+        self.admin.registered = {'fixture': {}}
+        WatchWakeTests.ci(self, 'in_progress')
+        self.assertEqual(WatchWakeTests.wake(self, ci_run='123')['state'], 'recorded')
+        self.watch(3000)
+        self.assertFalse(self.notices())
+        self.coord['state'] = 'working'
+        WatchWakeTests.ci(self, 'completed', 'failure')
+        self.watch(1)
+        WatchWakeTests.ci(self, 'in_progress', attempt=2)
+        self.assertEqual(WatchWakeTests.wake(self, ci_run='123')['state'], 'recorded')
+        self.coord.update(state='idle', stateStartedAt=T0 * 1000)
+        self.watch(659)
+        self.assertIn('check 123 has not finished for 61 minutes', self.notices()[-1])
+
+    def test_only_actual_issue_closure_restarts_the_count(self):
+        from ce_pod_reads import Wait
+        self.watch(0)
+        self.watch(3600)
+        self.item(12)
+        waiting = dataclasses.replace(self.job, waits=(Wait('task', 'issue', '12', self.clock()),))
+        self.orca.objectives = [waiting]
+        self.watch(300)
+        self.orca.objectives = [self.job]  # The seat changed its mind. The issue is still open.
+        self.watch(1800)
+        self.assertEqual(len(self.notices()), 2)
+        self.orca.objectives = [waiting]
+        self.watch(300)
+        self.search.update(nodes=[], issueCount=0)
+        self.coord.update(state='idle', stateStartedAt=self.clock() * 1000)
+        self.watch(1800)
+        self.assertEqual(len(self.notices()), 3)
+        self.assertEqual(len(self.notices('run_director')), 1)
+
     def test_budget_cutoff_does_not_advance_last_complete(self):
         self.coord['state'] = 'working'
         self.watch(0)
