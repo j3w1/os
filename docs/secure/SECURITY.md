@@ -1855,6 +1855,17 @@ checked, not assumed. The update commands are in [MAINTAIN.md](../run/MAINTAIN.m
 
 ### Root installs only a protected copy of one commit
 
+`omctl host update apply --check-only` verifies a temporary download from `j3w1/os`.
+Before unpacking, it checks GitHub's archive digest and requires GitHub CLI to verify
+the Cut workflow, hosted runner, main branch and tag commit. It treats the archive as
+data, validates member types, paths and size limits, then checks the manifest and
+release identity. It removes the temporary files and grants no installation authority.
+
+For a manual Cut install, root must already have a protected, separately verified copy.
+The updater checks the manifest first and compares the protected record's commit, tree
+and path to the unpacked release. The version in `RELEASE.json` must match `VERSION`.
+The record's state alone cannot establish provenance.
+
 Coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
 A planted `core.fsmonitor` makes `git status` call a changed tree clean, and `SHA256SUMS` sits in
 the same writable tree, so it proves nothing about that tree. So on dev,

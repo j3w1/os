@@ -1201,6 +1201,15 @@ class PublicGuardTests(unittest.TestCase):
                 with self.subTest(command=command.split()[0]), self.assertRaises(Refused):
                     gh_args(self.gh, command.split())
 
+    def test_only_the_exact_attestation_verify_command_is_a_read(self):
+        from ce_privacy_gh import gh_args, Refused
+        for command in ('attestation verify archive.tar.gz --repo demo/trial', 'release download v0.6.630'):
+            self.assertEqual(gh_args(self.gh, command.split()), command.split())
+        for command in ('attestation', 'attestation download', 'attestation trusted-root',
+                        'attestation publish', 'attestation verify-other', 'attestation.verify'):
+            with self.subTest(command=command), self.assertRaises(Refused):
+                gh_args(self.gh, command.split())
+
     def test_public_routing_across_gh_reference(self):
         from ce_privacy_gh import classification, gh_args, Refused
         rows = json.loads((ROOT / 'tests/fixtures/gh-2.108.0-reference.json').read_text())
