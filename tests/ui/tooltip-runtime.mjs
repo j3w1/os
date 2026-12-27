@@ -1353,10 +1353,14 @@ async function run() {
       await page.waitForFunction(() => document.querySelector('#control-state-label')?.textContent.includes('Scout'));
       const cdp = await context.newCDPSession(page);
 
+      const treeLoaded = page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/pm/tree' && response.ok());
       const pwPen = await trustedPress(page, cdp, '#passwords-open', { pointerType: 'pen', holdMs: 575 });
       assert.equal(pwPen.held.hidden, true, 'wide #passwords-open must not open tooltip on 575 ms pen press');
       assert.equal(pwPen.clicks, 1, 'wide #passwords-open must activate on 575 ms pen press');
       await page.locator('#passwords-drawer').waitFor({ state: 'visible' });
+      await treeLoaded;
+      await page.locator('#pw-quick .panel-totp').first().waitFor({ state: 'visible' });
       await page.keyboard.press('Escape');
       await page.locator('#passwords-drawer').waitFor({ state: 'hidden' });
 

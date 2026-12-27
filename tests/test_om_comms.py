@@ -3494,11 +3494,13 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
             async def exercise_overflow():
                 stop = asyncio.Event()
+                now = [100.0]
                 with patch.object(comms, 'live_roster', side_effect=lr2):
                     task = asyncio.create_task(comms.run_comms_daemon(
                         comms_path=comms2, roster_path=roster2, orca_db_path=db2, admin_dir=store.root,
                         wake_path=wake2, debounce_s=0.015, safety_tick_s=30.0, roster_hold_s=0.45,
                         pending_event_cap=40, stop_event=stop, role_loader=lambda: [], log=logs2.append,
+                        clock=lambda: now[0],
                     ))
                     try:
                         self.assertTrue(await self._wait_for(
@@ -3513,6 +3515,16 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                                 (f'ov_{i}', f'o{i}'),
                             )
                         conn2.commit()
+                        # Wait until all LIMIT-50 poll batches (130 rows) are buffered under the hold before expiring it.
+                        self.assertTrue(await self._wait_for(
+                            lambda: any('overflow' in line and 'total dropped=90' in line and 'cap=40' in line for line in logs2),
+                            timeout=4.0,
+                        ))
+                        self.assertEqual(
+                            [e['id'] for e in comms.read_events(comms2, limit=-1) if e['id'].startswith('ov_')],
+                            [],
+                        )
+                        now[0] += 0.5
                         self.assertTrue(await self._wait_for(
                             lambda: any(e['id'] == 'ov_129' for e in comms.read_events(comms2, limit=-1)),
                             timeout=4.0,
