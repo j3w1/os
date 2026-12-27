@@ -15,7 +15,7 @@ import pathlib
 import re
 import subprocess
 
-from ce_core import GITHUB_USER
+from ce_core import GITHUB_USER, HOME as OWNER_HOME, OWNER
 from ce_roles_thin import browser_server_env
 
 USER = GROUP = 'ce-hermes'
@@ -1147,13 +1147,12 @@ def task_props(canonical, worktree, scratch, network=False) -> list[str]:
     """A ce-hermes-task unit, run as j3w1: the one worktree and its cache writable, the
     canonical Git metadata read-only, owner credentials absent by construction."""
     from ce_policy import owner_terminal_props
-    owner = pathlib.Path('/home/j3w1')
     props = hardening() + ['BindPaths=' + str(worktree) + ' ' + str(scratch),
                            'PrivatePIDs=yes', 'PrivateDevices=yes', 'CapabilityBoundingSet=', 'AmbientCapabilities=',
                            # Deeper mounts win: the worktree's .git pointer and the shared
                            # metadata stay read-only inside the writable worktree.
                            'BindReadOnlyPaths=' + str(worktree / '.git') + ' ' + str(canonical / '.git'),
-                           'BindReadOnlyPaths=-' + str(owner / '.npm-global') + ' -' + str(owner / '.local/share/pnpm'),
+                           f'BindReadOnlyPaths=-{OWNER_HOME / ".npm-global"} -{OWNER_HOME / ".local/share/pnpm"}',
                            'KillMode=control-group', 'TimeoutStopSec=15']
     if not network:
         props.append('PrivateNetwork=yes')
@@ -1163,15 +1162,14 @@ def task_props(canonical, worktree, scratch, network=False) -> list[str]:
 def task_env(scratch) -> dict[str, str]:
     """Every path a tool writes points into the task cache; the pnpm store is never shared."""
     s = str(scratch)
-    owner = '/home/j3w1'
-    return {'HOME': s + '/home', 'USER': 'j3w1', 'LOGNAME': 'j3w1', 'LANG': 'C.UTF-8',
+    return {'HOME': s + '/home', 'USER': OWNER, 'LOGNAME': OWNER, 'LANG': 'C.UTF-8',
             'XDG_CONFIG_HOME': s + '/config', 'XDG_CACHE_HOME': s + '/cache',
             'XDG_DATA_HOME': s + '/data', 'XDG_STATE_HOME': s + '/state',
             'npm_config_cache': s + '/cache/npm', 'npm_config_store_dir': s + '/cache/pnpm-store',
             'PIP_CACHE_DIR': s + '/cache/pip', 'UV_CACHE_DIR': s + '/cache/uv',
             'PLAYWRIGHT_BROWSERS_PATH': s + '/cache/ms-playwright', 'PNPM_HOME': s + '/data/pnpm',
             'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0',
-            'PATH': owner + '/.npm-global/bin:/usr/local/bin:/usr/bin'}
+            'PATH': f'{OWNER_HOME / ".npm-global/bin"}:/usr/local/bin:/usr/bin'}
 
 
 def build_props(release, cache) -> list[str]:
