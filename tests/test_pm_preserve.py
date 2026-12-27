@@ -761,6 +761,9 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(len(self.payloads()), 2, 'the waiting generation 1, then generation 2')
         self.assertEqual((self.m.backed()['generation'], self.m.backed()['commit']), (2, self.ref(X.BRANCH)))
         self.assertEqual([r.get('reconciled') for r in self.lane_rows() if r['result'] == 'published'], [True, None])
+        audit = [entry for entry in self.m.store().audit_entries() if entry.get('op') == 'pm.backup']
+        self.assertEqual(sorted(entry['partition'] for entry in audit), ['dev', 'dev', 'prod', 'prod'])
+        self.assertTrue(all(entry['action'] == 'backup' and entry['outcome'] == 'ok' for entry in audit))
 
     def test_the_cap_is_shared_and_ce_hermes_keeps_its_reserve(self):
         self.assertEqual(self.apply(), 0)
