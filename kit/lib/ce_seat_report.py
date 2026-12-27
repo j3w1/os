@@ -1020,7 +1020,7 @@ def _check_claude_launch(seat, record, launches):
     options = (restart.claude_launch_options(launch['argv']) if launch and session
                and launch.get('session') == session else None)
     if options is None:
-        return dict(seat, status='UNKNOWN', launch_settings='unknown', reason='claude_launch_unverified')
+        return dict(seat, launch_settings='unknown', reason='claude_launch_unverified')
     settings = restart.claude_inline_settings(options)
     problems = []
     if '--settings' not in options:
@@ -1057,8 +1057,7 @@ def _check_claude_launch(seat, record, launches):
         problems.append('role MCP fences differ')
     if analyst:
         if settings is None:
-            return dict(seat, status='UNKNOWN', launch_settings='unknown',
-                        reason='claude_settings_unverified')
+            return dict(seat, launch_settings='unknown', reason='claude_settings_unverified')
         if not settings_unverified and not problems:
             expected = coord.claude_seat_settings(role, route, seat['project'], projection, topic=record['topic'])
             # The callback already matched above, including the previous supported refresh interval.
@@ -1075,7 +1074,7 @@ def _check_claude_launch(seat, record, launches):
                 problems.append('stopped Analyst twin not ruled out')
     seat = dict(seat)
     if settings_unverified:
-        seat.update(status='UNKNOWN', launch_settings='unknown', reason='claude_settings_unverified')
+        seat.update(launch_settings='unknown', reason='claude_settings_unverified')
     else:
         seat['launch_settings'] = 'drifted' if problems else 'verified'
     if problems:
@@ -1579,6 +1578,9 @@ def old_worker_lines(rows) -> list[str]:
             'Its Run settles it; no seat waits for it.' for row in rows or ()]
 
 
+UNPROVEN_BACK_LABEL = 'back, launch settings not proven'
+
+
 def format_report(report: dict) -> str:
     """Concise human summary for Director, leads and operators; never prints close commands."""
     counts = report['counts']
@@ -1593,7 +1595,9 @@ def format_report(report: dict) -> str:
     if not report['seats']:
         lines.append('No recorded seats found.')
     for seat in report['seats']:
-        parts = [f"- {seat['status']:<9} {seat['label']}"]
+        unproven_back = seat['status'] == 'BACK' and seat.get('launch_settings') == 'unknown'
+        status_text = UNPROVEN_BACK_LABEL if unproven_back else f"{seat['status']:<9}"
+        parts = [f"- {status_text} {seat['label']}"]
         if seat['status'] == 'BACK' and seat.get('handle'):
             parts.append(f"handle={seat['handle']}")
         elif seat['status'] == 'TWIN':
@@ -1623,7 +1627,7 @@ def format_report(report: dict) -> str:
             parts.append(f"reason={seat['reason']}")
         if seat['status'] == 'DRIFTED':
             parts.append(seat['detail'])
-        if seat.get('launch_settings') == 'unknown':
+        if seat.get('launch_settings') == 'unknown' and not unproven_back:
             parts.append('launch settings unverified')
         if seat.get('detail') and (seat.get('reason') == 'rebind_native_unavailable'
                                    or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')):

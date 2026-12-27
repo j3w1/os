@@ -5225,7 +5225,8 @@ def recover_card_html(seat_report: dict, *, stopped: bool = False,
     visible_seats, extra_seats = [], []
     for idx, seat in enumerate(seats):
         label = esc(seat.get('label') or seat.get('seat') or 'seat', 80)
-        st_name = esc(seat.get('status') or 'UNKNOWN', 20)
+        unproven_back = seat.get('status') == 'BACK' and seat.get('launch_settings') == 'unknown'
+        st_name = 'back, launch settings not proven' if unproven_back else esc(seat.get('status') or 'UNKNOWN', 20)
         suffix = ''
         if seat.get('status') == 'BACK' and seat.get('handle'):
             suffix = ' · ' + esc(seat['handle'], 48)
