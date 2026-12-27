@@ -2741,30 +2741,31 @@ class RollbackKernelThreadRetentionTests(unittest.TestCase):
     def test_exiting_process_esrch_does_not_hold_rollback_cleanup(self):
         installed_copy = self.backup('kit', 2)
         original_read_bytes = pathlib.Path.read_bytes
-        for mode in ('gone', 'zombie'):
+        for pid, mode, age in ((456, 'gone', 60), (457, 'zombie', 61)):
             with self.subTest(mode=mode):
-                exiting = self._make_proc(456, 'short-lived', flags=self.NORMAL_FLAGS, start_ticks=500)
-                old_copy = self.backup('kit', 60 if mode == 'gone' else 61)
+                exiting = self._make_proc(pid, 'short-lived', flags=self.NORMAL_FLAGS, start_ticks=500)
+                old_copy = self.backup('kit', age)
+                try:
+                    def exit_mid_read(path, *args, **kwargs):
+                        if path == exiting / 'environ':
+                            if mode == 'gone':
+                                (exiting / 'stat').unlink(missing_ok=True)
+                            else:
+                                (exiting / 'stat').write_text(
+                                    self._stat_line(pid, 'short-lived', state='Z', flags=self.NORMAL_FLAGS, start_ticks=500)
+                                )
+                            raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+                        return original_read_bytes(path, *args, **kwargs)
 
-                def exit_mid_read(path, *args, **kwargs):
-                    if path == exiting / 'environ':
-                        if mode == 'gone':
-                            (exiting / 'stat').unlink(missing_ok=True)
-                        else:
-                            (exiting / 'stat').write_text(
-                                self._stat_line(456, 'short-lived', state='Z', flags=self.NORMAL_FLAGS, start_ticks=500)
-                            )
-                        raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
-                    return original_read_bytes(path, *args, **kwargs)
+                    with patch.object(pathlib.Path, 'read_bytes', exit_mid_read):
+                        result = self.prune()
 
-                with patch.object(pathlib.Path, 'read_bytes', exit_mid_read):
-                    result = self.prune()
-
-                self.assertEqual(result['blocked'], [])
-                self.assertIn(str(old_copy), {row['path'] for row in result['removed']})
-                self.assertFalse(old_copy.exists())
-                self.assertTrue(installed_copy.exists())
-                shutil.rmtree(exiting)
+                    self.assertEqual(result['blocked'], [])
+                    self.assertIn(str(old_copy), {row['path'] for row in result['removed']})
+                    self.assertFalse(old_copy.exists())
+                    self.assertTrue(installed_copy.exists())
+                finally:
+                    shutil.rmtree(exiting, ignore_errors=True)
 
     def test_unreadable_live_normal_process_holds_rollback_cleanup(self):
         live = self._make_proc(789, 'normal-live', flags=self.NORMAL_FLAGS, start_ticks=800)
