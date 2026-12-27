@@ -9906,6 +9906,43 @@ class WatchRecordTests(WatchCase):
         record[section][key] = value
         (self.store.root / 'watch.json').write_text(json.dumps(record))
 
+    def test_retired_watch_records_disappear_without_mail_or_loss_of_current_counters(self):
+        import ce_delivery_admission as admission
+        now = self.clock()
+        week = admission.china_iso_week(now)
+        old = admission.record_weekly_pass(None, now=now, never_started_reason='host_memory_low')
+        old['weeks'][week].update(empty_episodes={'count': 1, 'seconds': 300, 'by_reason': {}},
+                                  idle_episodes=2, unready_episodes=3)
+        report = dict(observed_at=now, epoch=self.epoch, items=[
+            dict(repository='j3w1/os', objective='task', reasons=['idle'], since=now - 3600),
+            dict(repository='j3w1/os', objective='unready-1', reasons=['unready'], detail='Unready'),
+            dict(repository='j3w1/os', objective='overlap-1', reasons=['overlap'], detail='Two jobs')])
+        old_mail = dict(state='sending', to='run:run_lead', epoch=self.epoch, ref='abc123',
+                        subject='Retired mail', body='Old episode')
+        watch = self.record()
+        watch.update(empty_queue={'episode_open': True, 'wake_key': 'empty-queue:one'},
+                     applied_empty_gaps={'eg-old': {week: 1}}, late_ci_wakes={'items': []},
+                     weekly_counters=old, stale_waits=dict(report, idle_episodes=[], unready_episodes=[]))
+        watch['rows'].update({'empty-queue:one': old_mail, 'late-ci-wake:old': old_mail})
+        watch['seen'].update({'empty-queue:old': now, 'empty-queue-dropped:old': now, 'wake:ok:1': now})
+        st.write_atomic(self.store.root / 'watch.json', st.canonical(watch))
+        self.monitor.save(dict(self.monitor.load(), empty_queue_pending_gaps={'eg-old': {}},
+                               watch={'empty_queue': {'episode_open': True}}))
+        self.monitor.save(self.monitor.load())
+        self.assertNotIn('empty_queue', self.monitor.state_path.read_text())
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertFalse(self.outcome.called)
+        current = self.record()
+        self.assertFalse((self.store.root / 'watch.json.unreadable').exists())
+        self.assertEqual(current['rows'], {})
+        self.assertEqual(current['seen'], {'wake:ok:1': now})
+        for key in ('empty_queue', 'applied_empty_gaps', 'late_ci_wakes'):
+            self.assertNotIn(key, current)
+        self.assertEqual(current['stale_waits'], dict(report, items=report['items'][2:]))
+        bucket = current['weekly_counters']['weeks'][week]
+        self.assertEqual(bucket['never_started'], {'total': 1, 'by_reason': {'host_memory_low': 1}})
+        self.assertFalse({'empty_episodes', 'idle_episodes', 'unready_episodes'} & bucket.keys())
+
     def test_malformed_row_is_dropped_and_the_rows_beside_it_are_kept_and_mailed(self):
         good = {'state': 'waiting', 'run': 'run_coord', 'epoch': self.epoch, 'due': self.clock() + 86400}
         mail = {'state': 'sending', 'to': 'run:run_lead', 'epoch': self.epoch, 'ref': 'a1b2c3d4e5f6',
