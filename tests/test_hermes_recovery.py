@@ -364,6 +364,7 @@ class PlainTests(RecoveryRepoCase):
         self.assertNotEqual(manifest['components']['sessions']['digest'], previous['components']['sessions']['digest'])
         self.assertEqual(manifest['components']['db-state.db']['digest'], previous['components']['db-state.db']['digest'])
         self.assertEqual(st.restore_check(after, other)['decrypted'], sorted(manifest['components']))
+        self.assertEqual(manifest['recipient_sha256'], hashlib.sha256(recipient.encode('ascii')).hexdigest())
         # These schema 2 reader paths also run in 80b0d030 and v0.6.630.
         self.assertIsNone(pr.manifest_problem(manifest))
         self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(previous['components']))
@@ -387,6 +388,18 @@ class PlainTests(RecoveryRepoCase):
         self.assertEqual(self.preserve(), 0)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), revision)
         self.assertEqual(self.records()[-1]['result'], 'no-change')
+
+    def test_publish_refuses_a_reuse_claim_without_published_recipient_proof(self):
+        self.assertEqual(self.preserve(), 0)
+        previous = pr.previous_manifest()
+        staging = pr.STAGING / 'reuse-claim'
+        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous())
+        self.assertTrue(any(entry.get('reused') for entry in result['components'].values()))
+        previous.pop('recipient_sha256')
+        with patch.object(pr, 'previous_manifest', return_value=previous):
+            with self.assertRaisesRegex(pr.Refused, 'without proof of its recovery recipient'):
+                pr.publish('j3w1/private-state', 'main', self.published(), staging, result, self.settings)
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
 
     def test_a_recipient_change_over_budget_keeps_the_previous_snapshot(self):
         _, recipient = keypair(self.base, 'other.key')
