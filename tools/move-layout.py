@@ -62,11 +62,17 @@ WRITABLE_MAP = {
     '.local/state/ce-dev/reports': '.local/state/om/reports',
     '.local/state/ce-gd': '.local/state/om-gd',
 }
+WRITABLE_KEEP = ('.local/state/ce-devbox/reports',)
+RELEASE_STATE = (
+    '/var/lib/ce-dev/release-update-status.json', '/var/lib/ce-dev/release-sweep-ready.json',
+    '/var/lib/ce-dev/release-lane.json', '/var/lib/ce-dev/machine-update-status.json',
+    '/var/lib/ce-dev/pending-toolchain-release.json',
+)
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
 
-def run(*args, read=False):
-    return subprocess.run(args, env=ENV, check=True, text=True, stdout=subprocess.PIPE if read else None).stdout
+def run(*args, read=False, check=True):
+    return subprocess.run(args, env=ENV, check=check, text=True, stdout=subprocess.PIPE if read else None).stdout
 
 
 def require(condition, message):
@@ -186,6 +192,20 @@ def account_move(kind, old, new, number):
         args = ['-d', '/home/' + new] if pwd.getpwnam(old).pw_dir == '/home/' + old else []
         run('usermod', '-l', new, *args, old)
     require(account(kind, new) == number and account(kind, old) is None, 'Numeric identity changed.')
+
+
+def move_aside(path, target_name, aside=None):
+    fd = om_manage._open_parent_nofollow(path)
+    try:
+        om_manage._renameat2(fd, path.name, target_name, om_manage._RENAME_NOREPLACE)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    dest = path.with_name(target_name)
+    if aside is not None:
+        aside.append([str(path), str(dest)])
+    print(f'Moved path aside: {path} -> {dest}', file=sys.stderr, flush=True)
+    return dest
 
 
 def rename(old, new, dev, ino, *, aside=None):
@@ -453,6 +473,7 @@ def backup(state):
     state['backup_excluded'] = sorted(p for p in excluded if exists(Path(p)))
     hermes_paths = ('/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes/config.yaml', '/etc/hermes/.env')
     state['hermes_backup'] = sorted(p for p in hermes_paths if exists(Path(p)))
+    state['release_state'] = [p for p in RELEASE_STATE if exists(Path(p))]
     names = {'/etc/passwd', '/etc/shadow', '/etc/group', '/etc/gshadow', '/var/lib/ce-dev/install-files.json',
              *state['originals'], *state['edits'], *state['hermes_backup']}
     names.update(old for old, new, *_ in state['moves'] if not old.startswith('/run/') and old not in excluded)
@@ -823,7 +844,7 @@ def role_plan(state, check=require):
             if profiles is not None and need(isinstance(profiles, list) and all(isinstance(p, str) for p in profiles),
                                              'Invalid writable_profiles in /etc/ce-dev/config.json.'):
                 for entry in profiles:
-                    if entry not in WRITABLE_MAP and re.search(r'(?:^|/)ce[-_]', entry):
+                    if entry not in WRITABLE_MAP and entry not in WRITABLE_KEEP and re.search(r'(?:^|/)ce[-_]', entry):
                         check(False, f'Unrecognized legacy writable_profiles entry in /etc/ce-dev/config.json: {entry}')
                 state['edits'].append(str(cfg_path))
     for path in (OLD / 'browser.json', OLD / 'browser-download-cap.json',
@@ -892,10 +913,17 @@ def restore(state):
     attempted = set(state.get('reversing', ()))
     hermes_backup = state.get('hermes_backup', ())
     if hermes_backup and ('install' in attempted or 'hermes-config' in attempted):
+        aside = state.setdefault('aside', [])
         for folder in ('/home/ce-hermes', '/var/lib/ce-dev/hermes'):
             if folder in hermes_backup and exists(Path(folder)):
-                Path(folder).rename(Path(folder).with_name('.os-return-hermes-state-' + str(time.time_ns())))
+                move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside)
         files.update(hermes_backup)
+    if 'install' in attempted:
+        present = set(state.get('release_state', ()))
+        files.update(present)
+        for p in RELEASE_STATE:
+            if p not in present and exists(Path(p)) and not Path(p).is_symlink():
+                Path(p).unlink()
     extract = [name.lstrip('/') for name in sorted(files) if not any(str(p) in files for p in Path(name).parents)]
     run('tar', '--acls', '--xattrs', '--numeric-owner', '-xpf', BASE / 'before.tar', '-C', '/', '--', *extract)
     for link, key in ((BIN, 'entry'), (LINK, 'alias')):
@@ -923,9 +951,13 @@ def back_preflight(state, attempted):
         for link, key in ((BIN, 'entry'), (LINK, 'alias')):
             if key in state and exists(link) and not link.is_symlink():
                 errors.append(f'Command path occupied: {link}')
+    mounted_download = (state['download_mount'][1]
+                        if 'download_mount' in state and os.path.ismount(state['download_mount'][1]) else None)
     for a, b, *ident in reversed(state['moves']):
         if 'move:' + a not in attempted or 'back-move:' + a in done or len(ident) != 2:
             continue
+        if b == mounted_download:
+            continue  # stat() sees the mounted filesystem root while mounted; verified after unmount in back()
         old_p, new_p = Path(b), Path(a)
         if old_p.parent != new_p.parent:
             errors.append(f'Move parent mismatch: {b} -> {a}')
@@ -971,8 +1003,10 @@ def back_preflight(state, attempted):
                 except (OSError, ValueError) as exc:
                     errors.append(str(exc))
     if 'files' in attempted or 'install' in attempted or 'access' in attempted:
-        targets = (list(state['targets']) + ['/etc/om/browser-policies/om-browser.json',
-                                             '/etc/om/browser-policies/om-cert-window.json']
+        extra_units = ([str(UNITS / new) for _, new in (*state['units'], *unit_pairs(state['home']))
+                        if '@.' not in new and not new.endswith('.mount')] if 'install' in attempted else [])
+        targets = (list(state['targets']) + extra_units + ['/etc/om/browser-policies/om-browser.json',
+                                                           '/etc/om/browser-policies/om-cert-window.json']
                    if 'files' in attempted or 'install' in attempted else [b for _, b in state['access']])
         for dest in dict.fromkeys(targets):
             path = Path(dest)
@@ -988,36 +1022,38 @@ def back(state):
         state['reversing'] = list(state.get('attempted', ()))
         save(state, 'back', 'pending')
     attempted = set(state['reversing'])
+    aside = state.setdefault('aside', [])
     installed_units = []
     if 'install' in attempted:
-        units = dict(state['units'])
         installed_units = sorted({
             new for _, new in (*state['units'], *unit_pairs(state['home']))
             if '@.' not in new and not new.endswith('.mount') and exists(UNITS / new)
         })
-        stop_units = sorted(set(installed_units) | {
-            units[u] for u in state['active'] if u in units and not units[u].endswith('.mount')
-        })
-        disable_units = sorted((set(installed_units) | {
-            units[u] for u in state['enabled'] if u in units and not units[u].endswith('.mount')
-        }) - {u for u in (*installed_units, *units.values()) if u.endswith('.slice')})
-        once(state, 'back-stop', lambda: control('stop', stop_units))
+        if installed_units and 'back-stop' not in state['done']:
+            run('systemctl', 'daemon-reload')
+        disable_units = [u for u in installed_units if not u.endswith('.slice')]
+        once(state, 'back-stop', lambda: control('stop', installed_units))
         once(state, 'back-disable', lambda: control('disable', disable_units))
         for active, prefix in ((Path('/usr/local/lib/om'), '.os-return-'),
                                (Path('/opt/om-hermes'), '.os-return-hermes-')):
             if exists(active):
                 checked_dir(active)
-                active.rename(active.with_name(prefix + str(time.time_ns())))
+                move_aside(active, prefix + str(time.time_ns()), aside)
     if 'mount' in attempted:
-        control('stop', [u for u in dict(state['units']).values() if u.endswith('.mount')])
-        require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
+        def stop_new_mount():
+            mount_units = [u for u in dict(state['units']).values()
+                           if u.endswith('.mount') and (exists(UNITS / u) or os.path.ismount(state['download_mount'][1]))]
+            control('stop', mount_units)
+            require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
+        once(state, 'back-mount', stop_new_mount)
     if 'compatibility' in attempted:
         for link, target in ((OLD / 'neighbour.json', NEW / 'neighbour.json'),
                              (Path('/run/ce-secrets'), Path('/run/om-secrets'))):
             if link.is_symlink() and os.readlink(link) == str(target):
                 link.unlink()
         if exists(OLD) and exists(NEW):
-            OLD.rmdir()
+            with contextlib.suppress(OSError):
+                OLD.rmdir()
         Path('/etc/tmpfiles.d/om-neighbour.conf').unlink(missing_ok=True)
     moved_dirs = tuple(b for _, b, *_ in state['moves'])
     if 'files' in attempted or 'install' in attempted:
@@ -1031,7 +1067,6 @@ def back(state):
     for folder, old, new in reversed(state['branches']):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
-    aside = state.setdefault('aside', [])
     for a, b, *ident in reversed(state['moves']):
         if 'move:' + a in attempted:
             once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside))
@@ -1066,6 +1101,10 @@ def back(state):
                 path.unlink()
         check_access()
         run('systemctl', 'daemon-reload')
+        if 'install' in attempted or 'files' in attempted:
+            reset_units = sorted({new for _, new in (*state['units'], *unit_pairs(state['home'])) if '@.' not in new})
+            if reset_units:
+                run('systemctl', 'reset-failed', *reset_units, check=False)
         run(BIN, 'host', 'update', 'integrity')
     if 'stop' in attempted:
         control('enable', state['enabled'])

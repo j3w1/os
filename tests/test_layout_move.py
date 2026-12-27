@@ -682,7 +682,10 @@ class MoveTests(unittest.TestCase):
         cfg = etc_old / 'config.json'
         cfg.write_text(json.dumps({
             'version': 2,
-            'writable_profiles': ['.local/state/pod', '.local/state/ce-gd', '.local/state/ce-dev/reports', 'custom'],
+            'writable_profiles': [
+                '.local/state/pod', '.local/state/ce-devbox/reports',
+                '.local/state/ce-gd', '.local/state/ce-dev/reports', 'custom',
+            ],
         }))
         roles = self.root / 'roles'
         roles.mkdir()
@@ -691,20 +694,27 @@ class MoveTests(unittest.TestCase):
                 patch.object(m.om_kit, '_owned', return_value=True):
             m.role_plan(state)
         self.assertIn(str(cfg), state['edits'])
+        before_raw = cfg.read_bytes()
         etc_old.rename(etc_new)
         with patch.object(m, 'managed_name', side_effect=lambda s: s.replace('/etc/ce-dev', '/etc/om')), \
                 patch.object(m.os, 'chown'):
             m.edit(state, str(cfg))
         updated = json.loads((etc_new / 'config.json').read_bytes())
-        self.assertEqual(updated['writable_profiles'],
-                         ['.local/state/pod', '.local/state/om-gd', '.local/state/om/reports', 'custom'])
-        # Unknown legacy entry must stop preflight with a named error.
+        self.assertEqual(updated['writable_profiles'], [
+            '.local/state/pod', '.local/state/ce-devbox/reports',
+            '.local/state/om-gd', '.local/state/om/reports', 'custom',
+        ])
+        # Restored original keeps .local/state/ce-devbox/reports intact too.
         etc_new.rename(etc_old)
-        cfg.write_text(json.dumps({'writable_profiles': ['.local/state/ce-custom/data']}))
-        with patch.object(m, 'OLD', etc_old), patch.object(m, 'ROLES', roles), \
-                patch.object(m.om_kit, '_owned', return_value=True), \
-                self.assertRaisesRegex(ValueError, r'ce-custom/data'):
-            m.role_plan(dict(home=str(self.root), edits=[]))
+        cfg.write_bytes(before_raw)
+        self.assertIn('.local/state/ce-devbox/reports', json.loads(cfg.read_bytes())['writable_profiles'])
+        # Any other unknown legacy entry (including other ce-devbox paths) must still stop preflight.
+        for bad_entry in ('.local/state/ce-custom/data', '.local/state/ce-devbox/other'):
+            cfg.write_text(json.dumps({'writable_profiles': ['.local/state/ce-devbox/reports', bad_entry]}))
+            with patch.object(m, 'OLD', etc_old), patch.object(m, 'ROLES', roles), \
+                    patch.object(m.om_kit, '_owned', return_value=True), \
+                    self.assertRaisesRegex(ValueError, bad_entry):
+                m.role_plan(dict(home=str(self.root), edits=[]))
 
     def test_backup_runs_after_quiesce_and_records_timing_and_named_exclusions(self):
         import os
@@ -1043,6 +1053,399 @@ class MoveTests(unittest.TestCase):
         body = log_path.read_text()
         self.assertIn('out-line', body)
         self.assertIn('err-line', body)
+
+    def test_back_preflight_allows_mounted_download_folder_and_verifies_inode_after_unmount(self):
+        import hashlib
+        m = self.move
+        dl = self.root / 'Downloads'
+        dl.mkdir()
+        old_dl = dl / 'ce-browser'
+        new_dl = dl / 'om-browser'
+        underlying = dl / '.underlying-real-inode'
+        underlying.mkdir()
+        orig_id = underlying.stat().st_dev, underlying.stat().st_ino
+        # While mounted, stat(new_dl) sees a different inode (mounted fs root); unmounting reveals underlying orig_id.
+        new_dl.mkdir()
+        self.assertNotEqual((new_dl.stat().st_dev, new_dl.stat().st_ino), orig_id)
+        units_dir = self.root / 'systemd'
+        units_dir.mkdir()
+        mount_unit = 'home-demo-Downloads-om\\x2dbrowser.mount'
+        (units_dir / mount_unit).write_text('[Mount]\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        mounts = {str(new_dl)}
+        def fake_control(action, units):
+            if action == 'stop' and mount_unit in units:
+                mounts.discard(str(new_dl))
+                new_dl.rmdir()
+                underlying.rename(new_dl)
+            if action == 'start' and 'home-demo-Downloads-ce\\x2dbrowser.mount' in units:
+                mounts.add(str(old_dl))
+        state = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(old_dl), 'files', 'mount', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_dl), 'files', 'mount', 'install'],
+            moves=[[str(old_dl), str(new_dl), *orig_id]],
+            accounts=[], branches=[], edits=[], access=[],
+            units=[['home-demo-Downloads-ce\\x2dbrowser.mount', mount_unit]],
+            targets=[str(units_dir / mount_unit)],
+            active=['home-demo-Downloads-ce\\x2dbrowser.mount'], enabled=[], records={},
+            download_mount=[str(old_dl), str(new_dl)],
+            backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=fake_control), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state)
+        self.assertTrue(old_dl.is_dir())
+        self.assertEqual((old_dl.stat().st_dev, old_dl.stat().st_ino), orig_id)
+        self.assertFalse(new_dl.exists())
+        self.assertEqual(mounts, {str(old_dl)})
+
+    def test_back_skips_missing_om_units_on_early_install_failure_and_retries_mount_cleanly(self):
+        import hashlib
+        import io
+        import json
+        import os
+        m = self.move
+        a = m.move_agents
+        # Part 1 (a3.1): early install() failure wrote om-monitor.timer but not om-browser.service.
+        units_dir = self.root / 'systemd'
+        units_dir.mkdir()
+        (units_dir / 'om-monitor.timer').write_text('[Timer]\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state1 = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'files'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['ce-browser.service', 'om-browser.service'], ['ce-monitor.timer', 'om-monitor.timer']],
+            targets=[str(units_dir / 'om-browser.service'), str(units_dir / 'om-monitor.timer')],
+            active=['ce-browser.service', 'ce-monitor.timer'], enabled=['ce-browser.service'],
+            records={}, backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        ctl1 = []
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=lambda act, u: ctl1.append((act, list(u)))), \
+                patch.object(m, 'restore'), patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state1)
+        stopped = [u for act, us in ctl1 if act == 'stop' for u in us]
+        disabled = [u for act, us in ctl1 if act == 'disable' for u in us]
+        self.assertIn('om-monitor.timer', stopped)
+        self.assertIn('om-monitor.timer', disabled)
+        self.assertNotIn('om-browser.service', stopped)
+        self.assertNotIn('om-browser.service', disabled)
+        # Part 2 (a3.2): --back retry after unrestored_agents with download_mount must not re-stop unlinked .mount unit.
+        mount_unit = 'home-demo-Downloads-om\\x2dbrowser.mount'
+        (units_dir / mount_unit).write_text('[Mount]\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        claude = self.root / a.CLAUDE
+        claude.parent.mkdir(parents=True, exist_ok=True)
+        claude.write_text(json.dumps({'env': {'CLAUDE_CODE_TMPDIR': '/owner-edit'}}))
+        claude.chmod(0o600)
+        mounts = {str(self.root / 'Downloads/om-browser')}
+        ctl2 = []
+        def ctl_retry(action, units):
+            ctl2.append((action, list(units)))
+            if action == 'stop' and mount_unit in units:
+                mounts.discard(str(self.root / 'Downloads/om-browser'))
+            if action == 'start' and 'home-demo-Downloads-ce\\x2dbrowser.mount' in units:
+                mounts.add(str(self.root / 'Downloads/ce-browser'))
+        state2 = dict(
+            commit='a' * 40, home=str(self.root), uid=os.getuid(),
+            done=['access', 'login', 'stop', 'backup', 'agents', 'files', 'mount'],
+            attempted=['access', 'login', 'stop', 'backup', 'agents', 'files', 'mount'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['home-demo-Downloads-ce\\x2dbrowser.mount', mount_unit]],
+            targets=[str(units_dir / mount_unit)],
+            active=['home-demo-Downloads-ce\\x2dbrowser.mount'], enabled=[], records={},
+            download_mount=[str(self.root / 'Downloads/ce-browser'), str(self.root / 'Downloads/om-browser')],
+            agent_fields={a.CLAUDE: {'temp': True}},
+            backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=ctl_retry), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, r'CLAUDE_CODE_TMPDIR'):
+                m.back(state2)
+        self.assertFalse((units_dir / mount_unit).exists())
+        # Resolve agent file and retry --back from persisted move.json.
+        claude.write_text(json.dumps({'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/om/claude')}}))
+        ctl2.clear()
+        saved = json.loads(m.JOURNAL.read_bytes())
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=ctl_retry), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(saved)
+        self.assertFalse(any(act == 'stop' and mount_unit in us for act, us in ctl2))
+        self.assertEqual(json.loads(claude.read_bytes())['env']['CLAUDE_CODE_TMPDIR'],
+                         str(self.root / '.cache/ce-dev/claude'))
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_back_is_safe_from_every_forward_step_and_when_back_runs_twice(self):
+        import hashlib
+        import json
+        import os
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        m = self.move
+        pid = os.getpid()
+        started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        forward_steps = [
+            'access', 'login', 'stop', 'backup', 'agents', 'group:old', 'user:old',
+            'move:DIR', 'branch:folder', 'edit:settings', 'files', 'mount', 'install',
+            'hermes-config', 'agent-readback', 'compatibility', 'enable', 'start',
+        ]
+        # 1) Stop just before/during/after every forward step and verify REAL back_preflight + back() complete.
+        for step_tpl in forward_steps:
+            for phase in ('pending', 'done'):
+                with self.subTest(forward_step=step_tpl, phase=phase), ExitStack() as stack:
+                    sub = self.root / f'fwd-{step_tpl.replace(":", "_")}-{phase}'
+                    sub.mkdir()
+                    original = sub / 'original'
+                    target = sub / 'target'
+                    original.mkdir()
+                    (original / 'proof').write_bytes(b'keep')
+                    info = original.stat()
+                    step = step_tpl.replace('DIR', str(original))
+                    units_dir = sub / 'systemd'
+                    units_dir.mkdir()
+                    bak = self.root / 'before.tar'
+                    bak.write_bytes(b'archive')
+                    bak_sha = hashlib.sha256(b'archive').hexdigest()
+                    mounts = {'old'}
+                    accounts = {('group', 'old'): 2, ('user', 'old'): 3}
+                    cur_branch = ['old']
+                    state = dict(
+                        commit='a' * 40, original_login=[pid, started], approved=m.today(),
+                        done=[], moves=[[str(original), str(target), info.st_dev, info.st_ino]],
+                        accounts=[['group', 'old', 'new', 2], ['user', 'old', 'new', 3]],
+                        branches=[['folder', 'old', 'new']], edits=['settings'], records={},
+                        active=['old.mount', 'ce-browser.service'], enabled=['ce-browser.service'],
+                        targets=[str(units_dir / 'new.mount'), str(units_dir / 'om-browser.service')],
+                        units=[['old.mount', 'new.mount'], ['ce-browser.service', 'om-browser.service']],
+                        access=[], home=str(sub), uid=os.getuid(), owner='owner',
+                        download_mount=['old', 'new'], agent_fields={'x': {'k': 1}}, backup=bak_sha,
+                    )
+                    def fake_account(kind, name):
+                        return 99 if (kind, name) == ('user', 'om-hermes') else accounts.get((kind, name))
+                    def fake_account_move(kind, old_n, new_n, num):
+                        if (kind, old_n) in accounts:
+                            del accounts[(kind, old_n)]
+                        accounts[(kind, new_n)] = num
+                    def fake_branch(_st, _folder, old_b, new_b):
+                        cur_branch[0] = new_b
+                    def fake_control(action, unit_list):
+                        for u in unit_list:
+                            if u.endswith('.mount'):
+                                name = u.removesuffix('.mount')
+                                if action == 'stop':
+                                    mounts.discard(name)
+                                elif action == 'start':
+                                    mounts.add(name)
+                    def fake_install(_proof):
+                        (units_dir / 'om-browser.service').write_text('[Service]\n')
+                    def fake_prepare(_st):
+                        (units_dir / 'new.mount').write_text('[Mount]\n')
+                    stack.enter_context(patch.object(m, 'UNITS', units_dir))
+                    stack.enter_context(patch.object(m, 'OLD', sub / 'unused-old'))
+                    stack.enter_context(patch.object(m, 'NEW', sub / 'unused-new'))
+                    stack.enter_context(patch.object(m.om_kit, '_owned', return_value=True))
+                    stack.enter_context(patch.object(m, 'backup'))
+                    stack.enter_context(patch.object(m, 'access'))
+                    stack.enter_context(patch.object(m, 'quiesce', side_effect=lambda _: mounts.discard('old')))
+                    stack.enter_context(patch.object(m, 'account', side_effect=fake_account))
+                    stack.enter_context(patch.object(m, 'account_move', side_effect=fake_account_move))
+                    stack.enter_context(patch.object(m, 'branch', side_effect=fake_branch))
+                    stack.enter_context(patch.object(m, 'git', side_effect=lambda *a: cur_branch[0]))
+                    stack.enter_context(patch.object(m, 'edit'))
+                    stack.enter_context(patch.object(m, 'prepare_files', side_effect=fake_prepare))
+                    stack.enter_context(patch.object(m, 'install', side_effect=fake_install))
+                    stack.enter_context(patch.object(m, 'reconcile_hermes'))
+                    stack.enter_context(patch.object(m, 'compatibility'))
+                    stack.enter_context(patch.object(m, 'control', side_effect=fake_control))
+                    stack.enter_context(patch.object(m, 'check_access'))
+                    stack.enter_context(patch.object(m, 'run', return_value=''))
+                    stack.enter_context(patch.object(m, 'restore'))
+                    stack.enter_context(patch.object(m, 'records', return_value={}))
+                    stack.enter_context(patch.object(m.om_settings, 'load'))
+                    stack.enter_context(patch.object(m.move_agents, 'main', return_value=[]))
+                    stack.enter_context(patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__))
+                    stack.enter_context(patch.object(m, 'exists', side_effect=lambda p: (
+                        True if str(p) == '/etc/hermes/config.yaml' else (p.is_relative_to(self.root) and p.exists())
+                    )))
+                    orig_save = m.save
+                    def stop_at(cur, stp, outcome):
+                        orig_save(cur, stp, outcome)
+                        if (stp, outcome) == (step, phase):
+                            raise InterruptedError
+                    with patch.object(m, 'save', stop_at), self.assertRaises(InterruptedError):
+                        m.forward(state, {})
+                        if 'login' not in state['done']:
+                            m.once(state, 'login', lambda: None)
+                        m.forward(state, {})
+                    saved = json.loads(m.JOURNAL.read_bytes())
+                    m.back(saved)
+                    self.assertFalse(m.JOURNAL.exists())
+                    self.assertTrue(original.is_dir())
+                    self.assertFalse(target.exists())
+                    self.assertEqual(cur_branch[0], 'old')
+                    self.assertEqual(mounts, {'old'})
+        # 2) Interrupt back() itself at every back-* step and verify running back() a second time completes cleanly.
+        back_steps = ['back-stop', 'back-disable', 'back-mount', 'back-branch:folder',
+                      'back-move:DIR', 'back-user:old', 'back-group:old', 'back-restore', 'back-agents']
+        for bstep_tpl in back_steps:
+            with self.subTest(back_interrupted_at=bstep_tpl), ExitStack() as stack:
+                sub = self.root / f'dbl-{bstep_tpl.replace(":", "_")}'
+                sub.mkdir()
+                original = sub / 'original'
+                target = sub / 'target'
+                target.mkdir()
+                (target / 'proof').write_bytes(b'keep')
+                info = target.stat()
+                bstep = bstep_tpl.replace('DIR', str(original))
+                units_dir = sub / 'systemd'
+                units_dir.mkdir()
+                (units_dir / 'new.mount').write_text('[Mount]\n')
+                (units_dir / 'om-browser.service').write_text('[Service]\n')
+                bak = self.root / 'before.tar'
+                bak.write_bytes(b'archive')
+                bak_sha = hashlib.sha256(b'archive').hexdigest()
+                mounts = {'new'}
+                accounts = {('group', 'new'): 2, ('user', 'new'): 3}
+                cur_branch = ['new']
+                attempted = ['access', 'login', 'stop', 'backup', 'agents', 'group:old', 'user:old',
+                             'move:' + str(original), 'branch:folder', 'edit:settings', 'files', 'mount',
+                             'install', 'compatibility', 'enable', 'start']
+                state = dict(
+                    commit='a' * 40, done=list(attempted), attempted=list(attempted),
+                    moves=[[str(original), str(target), info.st_dev, info.st_ino]],
+                    accounts=[['group', 'old', 'new', 2], ['user', 'old', 'new', 3]],
+                    branches=[['folder', 'old', 'new']], edits=['settings'], records={},
+                    active=['old.mount', 'ce-browser.service'], enabled=['ce-browser.service'],
+                    targets=[str(units_dir / 'new.mount'), str(units_dir / 'om-browser.service')],
+                    units=[['old.mount', 'new.mount'], ['ce-browser.service', 'om-browser.service']],
+                    access=[], home=str(sub), uid=os.getuid(), owner='owner',
+                    download_mount=['old', 'new'], agent_fields={'x': {'k': 1}}, backup=bak_sha,
+                )
+                def fake_account2(kind, name):
+                    return accounts.get((kind, name))
+                def fake_account_move2(kind, old_n, new_n, num):
+                    if (kind, old_n) in accounts:
+                        del accounts[(kind, old_n)]
+                    accounts[(kind, new_n)] = num
+                def fake_branch2(_st, _folder, old_b, new_b):
+                    cur_branch[0] = new_b
+                def fake_control2(action, unit_list):
+                    for u in unit_list:
+                        if u.endswith('.mount'):
+                            name = u.removesuffix('.mount')
+                            if action == 'stop':
+                                mounts.discard(name)
+                            elif action == 'start':
+                                mounts.add(name)
+                stack.enter_context(patch.object(m, 'UNITS', units_dir))
+                stack.enter_context(patch.object(m, 'OLD', sub / 'unused-old'))
+                stack.enter_context(patch.object(m, 'NEW', sub / 'unused-new'))
+                stack.enter_context(patch.object(m.om_kit, '_owned', return_value=True))
+                stack.enter_context(patch.object(m, 'account', side_effect=fake_account2))
+                stack.enter_context(patch.object(m, 'account_move', side_effect=fake_account_move2))
+                stack.enter_context(patch.object(m, 'branch', side_effect=fake_branch2))
+                stack.enter_context(patch.object(m, 'git', side_effect=lambda *a: cur_branch[0]))
+                stack.enter_context(patch.object(m, 'control', side_effect=fake_control2))
+                stack.enter_context(patch.object(m, 'check_access'))
+                stack.enter_context(patch.object(m, 'run', return_value=''))
+                stack.enter_context(patch.object(m, 'restore'))
+                stack.enter_context(patch.object(m.move_agents, 'main', return_value=[]))
+                stack.enter_context(patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__))
+                stack.enter_context(patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()))
+                orig_save = m.save
+                def stop_back(cur, stp, outcome):
+                    orig_save(cur, stp, outcome)
+                    if (stp, outcome) == (bstep, 'done'):
+                        raise InterruptedError
+                with patch.object(m, 'save', stop_back), self.assertRaises(InterruptedError):
+                    m.back(state)
+                # Run back() a second time from persisted move.json and verify clean completion.
+                reloaded = json.loads(m.JOURNAL.read_bytes())
+                m.back(reloaded)
+                self.assertFalse(m.JOURNAL.exists())
+                self.assertTrue(original.is_dir())
+                self.assertFalse(target.exists())
+                self.assertEqual(cur_branch[0], 'old')
+                self.assertEqual(mounts, {'old'})
+
+    def test_back_resets_failed_new_units_and_restores_release_transaction_state(self):
+        import hashlib
+        import tarfile
+        from unittest.mock import Mock
+        m = self.move
+        # 1) Fault #3: back() runs systemctl reset-failed on exactly the new om-* unit names (never a blanket reset).
+        units_dir = self.root / 'systemd'
+        units_dir.mkdir()
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['ce-project-audit.service', 'om-project-audit.service']],
+            targets=[], active=[], enabled=[], records={},
+            backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        run_calls = []
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'run', side_effect=lambda *args, **kw: run_calls.append((list(args), kw)) or ''), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state)
+        reset_calls = [(argv, kw) for argv, kw in run_calls if argv[:2] == ['systemctl', 'reset-failed']]
+        self.assertEqual(len(reset_calls), 1)
+        self.assertEqual(reset_calls[0][1].get('check'), False)
+        self.assertIn('om-project-audit.service', reset_calls[0][0])
+        self.assertFalse(any(u.startswith('ce-') for u in reset_calls[0][0][2:]))
+        # 2) Fault #4: restore() restores pre-move release-update-status.json and removes newly created release-lane.json.
+        fs = self.root / 'fs'
+        var = fs / 'var/lib/ce-dev'
+        var.mkdir(parents=True)
+        status_file = var / 'release-update-status.json'
+        lane_file = var / 'release-lane.json'
+        status_file.write_text('{"to_version": "0.6.634"}\n')
+        archive = self.root / 'before.tar'
+        with tarfile.open(archive, 'w') as tar:
+            tar.add(status_file, arcname='var/lib/ce-dev/release-update-status.json')
+        # Simulate forward install overwriting status_file and creating lane_file.
+        status_file.write_text('{"to_version": "0.6.635"}\n')
+        lane_file.write_text('{"status": "FORWARD"}\n')
+        rstate = dict(
+            home=str(self.root), backup=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            originals=[], edits=[], records={}, reversing=['install'],
+            release_state=['/var/lib/ce-dev/release-update-status.json'],
+        )
+        def fake_tar(*args, **kw):
+            names = list(args[args.index('--') + 1:])
+            with tarfile.open(archive, 'r') as tar:
+                members = [mem for mem in tar.getmembers()
+                           if any(mem.name == n or mem.name.startswith(n + '/') for n in names)]
+                tar.extractall(fs, members=members, filter='data')
+        real_path = pathlib.Path
+        def remap(p):
+            s = str(p)
+            if s == '/var/lib/ce-dev' or s.startswith('/var/lib/ce-dev/'):
+                return fs / s.lstrip('/')
+            return real_path(p)
+        with patch.object(m, 'Path', side_effect=remap), patch.object(m, 'run', side_effect=fake_tar), \
+                patch.object(m, 'records', return_value={}):
+            m.restore(rstate)
+        self.assertEqual(status_file.read_text(), '{"to_version": "0.6.634"}\n')
+        self.assertFalse(lane_file.exists())
 
 
 if __name__ == '__main__':
