@@ -34,6 +34,136 @@ def timings(modules, tests=None, tree=TREE, shard='1/1', ok=True, ran=None, jobs
                        'tests': tests or {}}).encode()
 
 
+class HostedGroupsTests(unittest.TestCase):
+    def setUp(self):
+        self.ci = tool('ci-groups')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.reports = pathlib.Path(directory.name)
+
+    def save_attempt(self, part, attempt, module, ok=True, run=42, sha=TREE):
+        row = json.loads(timings({module: 1}, ok=ok))
+        row.update(planned_units=[module], planned_tests=[module + '.T.test_ok'],
+                   started_tests=[module + '.T.test_ok'], skipped_tests=[])
+        folder = self.reports / f'timings-{run}-{sha}-{part}-{attempt}'
+        folder.mkdir()
+        (folder / f'tests-{part}.json').write_text(json.dumps(row))
+
+    def read_attempts(self, attempts):
+        groups = {'First': ['test_a'], 'Second': ['test_b']}
+        return list(self.ci.reports(self.reports, 42, TREE, groups, attempts))
+
+    def test_rerun_replaces_only_the_part_that_ran_again(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b', ok=False)
+        self.save_attempt(2, 2, 'test_b')
+        self.assertEqual([row['ok'] for row in self.read_attempts({'part2': '2'})], [True, True])
+
+    def test_missing_newest_upload_cannot_reuse_an_older_success(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b')
+        with self.assertRaisesRegex(SystemExit, 'Missing report for Second'):
+            self.read_attempts({'part1': '1', 'part2': '2'})
+
+    def test_failed_rerun_cannot_reuse_an_older_success(self):
+        self.save_attempt(1, 1, 'test_a')
+        self.save_attempt(2, 1, 'test_b')
+        self.save_attempt(2, 2, 'test_b', ok=False)
+        with self.assertRaisesRegex(SystemExit, 'Incomplete or incorrect test group: Second'):
+            self.read_attempts({'part1': '1', 'part2': '2'})
+
+    def test_summary_names_failures_first_and_limits_timings(self):
+        row = dict(failed_units=['test_bad', 'test_crash'], failed_tests={'test_bad': ['test_bad.T.test_x']},
+                   skipped_tests=[dict(id='test_skip.T.test_y', reason='needs <hardware>')],
+                   tests={f'test_time.T.test_{n}': n for n in range(11)})
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.ci.summary(row)
+        text = out.getvalue()
+        self.assertLess(text.index('test_bad.T.test_x'), text.index('test_skip.T.test_y'))
+        self.assertIn('test_crash', text)
+        self.assertIn('&lt;hardware&gt;', text)
+        self.assertLess(text.index('test_skip.T.test_y'), text.index('test_time.T.test_10'))
+        self.assertEqual(text.count('test_time.T.'), 10)
+        self.assertNotIn('test_time.T.test_0', text)
+        names = ['test_bad.T.test_%\r\n::notice::'] + [f'test_bad.T.test_{i}' for i in range(12)]
+        row.update(failed_units=['test_bad'], failed_tests={'test_bad': names},
+                   failure_sites={names[0]: 'AssertionError at test_bad.py line 7'})
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            self.ci.summary(row, io.StringIO())
+        lines = annotations.getvalue().splitlines()
+        self.assertEqual(len(lines), 10)
+        self.assertIn('%25%0D%0A::notice:: — AssertionError at test_bad.py line 7', lines[0])
+        self.assertIn('and 3 more', lines[-1])
+
+    def test_every_module_has_exactly_one_home(self):
+        self.ci.check_groups(self.ci.GROUPS, RT.modules())
+        with self.assertRaisesRegex(SystemExit, 'test_new.*tools/ci-groups.py'):
+            self.ci.check_groups(self.ci.GROUPS, [*RT.modules(), 'test_new'])
+        for homes in (['test_a', 'test_a'], ['test_a', 'test_extra']):
+            with self.assertRaises(SystemExit):
+                self.ci.check_groups({'first': homes}, ['test_a'])
+        with self.assertRaises(SystemExit):
+            self.ci.check_groups({'first': ['test_a'], 'second': ['test_a']}, ['test_a'])
+
+    def test_inventory_uses_latest_attempt_per_group_only_in_this_run_and_commit(self):
+        groups = {'First': ['test_a'], 'Second': ['test_b']}
+        with patch.object(self.ci, 'GROUPS', groups):
+            root = self.reports
+            upload = self.save_attempt
+
+            def read():
+                return list(self.ci.reports(root, 42, TREE, groups))
+
+            upload(1, 1, 'test_a')
+            with self.assertRaisesRegex(SystemExit, 'Missing report for Second'):
+                read()
+            upload(2, 1, 'test_b', ok=False)
+            upload(2, 2, 'test_b', run=43)
+            upload(2, 3, 'test_b', sha='b' * 40)
+            with self.assertRaises(SystemExit):
+                read()
+            upload(2, 9, 'test_b')
+            self.assertEqual(len(read()), 2)
+            out = root / 'inventory'
+            with patch.dict(os.environ, GITHUB_RUN_ID='42', GITHUB_SHA=TREE):
+                self.ci.inventory(root, out, {'test_a', 'test_b'})
+                self.assertEqual((out / 'tests-ran.txt').read_text(), 'test_a.T.test_ok\ntest_b.T.test_ok\n')
+                self.assertEqual((out / 'tests-ran.txt').read_bytes(), (out / 'tests-planned.txt').read_bytes())
+                latest = root / f'timings-42-{TREE}-2-9/tests-2.json'
+                row = json.loads(latest.read_text())
+                for bad in (dict(started_tests=[]), dict(planned_units=[]),
+                            dict(started_tests=row['started_tests'] * 2),
+                            dict(skipped_tests=[dict(id='test_b.T.missing@123', reason='skip')])):
+                    with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                        latest.write_text(json.dumps(dict(row, **bad)))
+                        self.ci.inventory(root, out, {'test_a', 'test_b'})
+            upload(2, 10, 'test_b', ok=False)
+            with self.assertRaises(SystemExit):
+                read()
+            upload(2, 11, 'test_a')
+            with self.assertRaises(SystemExit):
+                read()
+            upload(2, 12, 'test_b')
+            path = root / f'timings-42-{TREE}-2-12/tests-2.json'
+            row = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(row, planned_tests=[])))
+            with self.assertRaises(SystemExit):
+                read()
+
+    def test_upload_retry_keeps_the_report_required(self):
+        import yaml
+        jobs = yaml.safe_load((ROOT / '.github/workflows/main.yml').read_text())['jobs']
+        for job in ('tests', 'coverage'):
+            upload, retry = [step for step in jobs[job]['steps']
+                             if step.get('uses', '').startswith('actions/upload-artifact@')]
+            self.assertTrue(upload['continue-on-error'])
+            self.assertEqual(upload['with']['if-no-files-found'], 'error')
+            self.assertEqual(retry['with'], upload['with'])
+            self.assertIn(f"steps.{upload['id']}.outcome == 'failure'", retry['if'])
+            self.assertIn('!cancelled()', retry['if'])
+            self.assertFalse(retry.get('continue-on-error'))
+
+
 class GuidesOnlyTests(unittest.TestCase):
     """Candidate path data cannot lower a route without the current installed classifier/base."""
 
@@ -564,6 +694,7 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertGreater(len([u for u in measured['units'] if u.startswith('test_set[')]), 1)
         self.assertEqual(measured['ran'], 8 + 3, 'every test ran exactly once across the parts')
         self.assertEqual((code, len(measured['failed_units'])), (1, 1), 'the failing test ran and failed its part')
+        self.assertEqual(measured['failure_sites'], {'test_set.T.test_fails': 'AssertionError at test_set.py line 10'})
 
     def test_the_shards_run_every_test_once_and_measure_it(self):
         for name in ('test_b', 'test_c'):
@@ -596,6 +727,24 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertIn('===== FAIL test_bad', out)
         self.assertIn('FAILED: test_bad', out)
 
+        self.module('test_memory', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_oom(self):
+                    raise MemoryError('fixture only')
+            ''')
+        report = RT.ROOT / 'memory.json'
+        code, log = self.main('--only', 'test_memory', '--jobs', '1', '--timings-out', str(report))
+        self.assertNotEqual(code, 0)
+        self.assertIn('memory cap exceeded: test_memory', log)
+        row = json.loads(report.read_text())
+        self.assertFalse(row['ok'])
+        self.assertEqual(row['failed_tests']['test_memory'], [])
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            tool('ci-groups').summary(row, io.StringIO())
+        self.assertIn('test_memory.T.test_oom — MemoryError at test_memory.py line 5', annotations.getvalue())
+        self.assertNotIn('fixture only', annotations.getvalue())
+
     def test_a_failed_unit_names_every_failing_and_erroring_subtest_even_past_the_cut(self):
         """#391: the log keeps only the tail of a long unit's output; every FAIL/ERROR header is still named."""
         self.module('test_many', '''
@@ -610,13 +759,28 @@ class SuiteRunnerTests(unittest.TestCase):
                         with self.subTest(case=i):
                             raise OSError('gone ' + 'z' * 300)
             ''')
-        code, out = self.main('--jobs', '1')
+        report = RT.ROOT / 'subtests.json'
+        code, out = self.main('--jobs', '1', '--timings-out', str(report))
         self.assertEqual(code, 1)
         for i in range(24):
             self.assertIn(f"FAIL: test_fail (test_many.T.test_fail) (case={i}, pad=", out)
         for i in range(5):
             self.assertIn(f"ERROR: test_error (test_many.T.test_error) (case={i})", out)
         self.assertRegex(out, r'first \d+ of \d+ characters cut')
+        row = json.loads(report.read_text())
+        ids = row['failed_tests']['test_many']
+        self.assertEqual(len(ids), 29)
+        self.assertEqual(set(ids), set(row['failure_sites']))
+        for test in ids:
+            self.assertRegex(test, r'^test_many\.T\.test_(fail|error)@[0-9a-f]{64}$')
+            site = 'AssertionError at test_many.py line 7' if '.test_fail@' in test else 'OSError at test_many.py line 11'
+            self.assertEqual(row['failure_sites'][test], site)
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            tool('ci-groups').summary(row, io.StringIO())
+        text = annotations.getvalue()
+        self.assertIn('AssertionError at test_many.py line 7', text)
+        self.assertIn('and 19 more', text)
+        self.assertNotRegex(text, r'case=|pad=|broken |gone ')
 
     def test_record_with_only_updates_just_those_modules(self):
         self.passing('test_a')

@@ -1065,7 +1065,7 @@ def _held_work(rows, info, cards, now, repo, aliases):
     def follow(row, path):
         for target in sorted(edges[row.objective], key=str):
             other = owners.get(target)
-            if not other:
+            if not other or other is row:
                 continue
             chain = path + [other]
             text = ' is held by '.join(f'PR {r.pr}' if r.pr else r.objective for r in chain)
@@ -6088,8 +6088,10 @@ class Monitor:
 
         live = {t['handle']: t['worktreePath'] for t in panes[1] if t.get('executionHostId') == 'local'}
         active = {row.run for row in jobs}
+        standing_seats = {str(c.HOME / 'worktrees' / project / role) for role in ('lead', 'director')}
         holders = {run: live[h] for run, h in conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0')
-                   if h in live and run not in active and self._valid_project_worktree(live[h], project)}
+                   if h in live and run not in active and self._valid_project_worktree(live[h], project)
+                   and live[h] not in standing_seats}
         closed = {(run, holders[run]): name for (name, run), (ended, *_, last) in records.items()
                   if ended and run in holders and now - last >= 600}
         for seat in bound_run_panes(closed, *panes, conn):

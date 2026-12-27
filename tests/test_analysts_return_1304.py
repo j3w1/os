@@ -168,7 +168,7 @@ class OldAttemptTests(AnalystDesk):
                 self.desk.panes.clear()
                 self.save(stage, **changes)
                 if process:
-                    self.alive(*process)
+                    (self.alive(*process) / 'fd').mkdir()
                 before = self.attempt.read_bytes()
                 item = self.recover()
                 if back:
@@ -241,6 +241,46 @@ class MissedReadTests(AnalystDesk):
 
 
 class OwnTabTests(AnalystDesk):
+    def shell_evidence(self, pane):
+        self.desk.before['orchestration', 'run-list'] = lambda _: self.desk.reply(
+            runs=list(self.desk.runs.values()), nextCursor=None, truncated=False)
+        self.desk.before['diagnostics', 'memory'] = lambda _: self.desk.reply(worktrees=[dict(
+            worktreeId=pane['worktreeId'], sessions=[dict(sessionId=pane['ptyId'], pid=55,
+                                                         paneKey=pane['tabId'] + ':' + pane['leafId'])])])
+        self.desk.before['terminal', 'read'] = lambda _: self.desk.reply(terminal=dict(
+            handle=pane['handle'], source='screen', limited=False, truncated=False,
+            tail=[roles._home_path(ANALYST_ROOT) + ' \ue0b0']))
+        return self.enterContext(patch.object(coord, '_startup_shell_process', return_value=(55,)))
+
+    def test_spare_shell_requires_positive_proof_and_survives_the_child_check(self):
+        for kind in ('idle', 'agent', 'Run', 'child', 'draft', 'unknown'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                asleep(self.desk.panes['term_lab'])
+                spare = self.beside('spare', title='Analyst', agentIdentity=None)
+                shell = self.shell_evidence(spare)
+                if kind == 'agent':
+                    self.desk.before['agent', 'list'] = lambda _: self.desk.reply(
+                        agents=[dict(paneKey='tab-spare:leaf-spare', state='working')], truncated=False,
+                        hostScope=dict(hostIds=['local'], omittedHostIds=[]))
+                elif kind == 'Run':
+                    self.desk.run('run_spare', spare['handle'])
+                elif kind == 'child':
+                    shell.return_value = None
+                elif kind == 'draft':
+                    spare['draft'] = 'keep me'
+                elif kind == 'unknown':
+                    self.desk.before['orchestration', 'run-list'] = lambda _: self.desk.reply(runs=[], truncated=True)
+                item = self.recover()
+                if kind == 'idle':
+                    self.assertBack(item)
+                    self.assertGreaterEqual(shell.call_count, 2)
+                else:
+                    self.assertEqual(item['status'], 'held', item)
+                    self.assertIn(spare['handle'], item['message'])
+                    self.assertFalse(self.words('terminal', 'close') + self.words('terminal', 'create'))
+                self.assertIs(self.desk.panes[spare['handle']], spare)
+
     def beside(self, name, **changes):
         pane = self.desk.pane('term_' + name, ANALYST_ROOT, **dict(dict(
             worktreeId=self.rec['workspace_id'], tabId='tab-' + name, leafId='leaf-' + name, incarnationId='inc-' + name,
@@ -262,6 +302,8 @@ class OwnTabTests(AnalystDesk):
                 else:
                     pane = self.beside(name, title='zsh' if 'shell' in kind else kind,
                                        agentIdentity=None if 'shell' in kind else 'claude')
+                    if kind == 'plain shell':
+                        self.shell_evidence(pane)
                     if kind in ('sleeping shell', 'Background task'):
                         asleep(pane)
                 self.assertBack(self.recover())
