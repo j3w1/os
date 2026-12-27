@@ -3020,6 +3020,28 @@ class DrainCardTests(CardCase):
         worker['projection']['liveness']['verdict'] = 'live'
         refuses('active Orca worker has no observed live terminal')
 
+    def test_drain_census_with_sleeping_tab_accepts_null_diagnostic_pane_keys(self):
+        import ce_orca_maintenance as om
+
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+                'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
+                'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
+                'orphaned': False}
+        self.orca.terminals.append(desk)
+        real_orca = self.orca
+
+        def null_pane_orca(*words):
+            reply = real_orca(*words)
+            if words[:2] == ('diagnostics', 'memory') and reply.get('ok'):
+                for tree in reply['result']['worktrees']:
+                    for session in tree['sessions']:
+                        session['paneKey'] = None
+            return reply
+
+        census = om.drain_census(null_pane_orca, store=self.store, include_snapshot=True)
+        self.assertEqual(census['count'], 3)
+        self.assertEqual(len(census['live_handles']), 2)
+
     def test_pod_applied_hold_can_be_reconciled_after_failed_readback(self):
         import ce_orca_maintenance as om
 
@@ -3588,6 +3610,103 @@ class DrainCardTests(CardCase):
         write_proc(proc_plain, 4260, 'bash', parent=4242, pgrp=4260, session=4260, tty=34841, tpgid=4260, start=31)
         census_plain = run_census(proc_plain, {4242, 4243, 4250, 4260})
         self.assertEqual(census_plain['tty_sessions'], 3)
+
+    def test_drain_census_names_unattributed_tty_sessions_safely(self):
+        import ce_orca_maintenance as om
+        import ce_orca_window as ow
+
+        def write_proc(proc, pid, comm, *, parent, pgrp, session, tty, tpgid, start=100, state='S',
+                       cwd=None, cmdline=None):
+            zeros = ' '.join(['0'] * 13)
+            pdir = proc / str(pid)
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / 'stat').write_text(
+                f'{pid} ({comm}) {state} {parent} {pgrp} {session} {tty} {tpgid} {zeros} {start} 0 0\n'
+            )
+            if cwd is not None:
+                (pdir / 'cwd').symlink_to(cwd)
+            if cmdline is not None:
+                (pdir / 'cmdline').write_bytes(b'\0'.join(w.encode() for w in cmdline) + b'\0')
+
+        def run_real_census(proc, pids):
+            with (patch.object(pathlib.Path, 'is_file', return_value=True),
+                  patch.object(ow, 'cgroup_tree', return_value=set(pids)),
+                  patch.object(om, '_claude_binary', return_value=False),
+                  patch.object(om, '_coordinator_launcher', return_value=False)):
+                return self.real_cgroup_census(self.service_state['ControlGroup'], proc=proc)
+
+        # 1. One unattributed session (and one attributed agy child PTY): only the unattributed session is named,
+        #    with pid, command name and folder, never its cmdline arguments; attributed tabs and child PTYs stay out.
+        proc_one = self.tmp / 'proc_unattr_one'
+        write_proc(proc_one, 4242, 'orca', parent=1, pgrp=4242, session=4242, tty=0, tpgid=-1, start=10)
+        write_proc(proc_one, 4243, 'zsh', parent=4242, pgrp=4243, session=4243, tty=34820, tpgid=4245, start=20, cwd='/work/tab-a')
+        write_proc(proc_one, 4245, 'claude', parent=4243, pgrp=4245, session=4243, tty=34820, tpgid=4245, start=25, cwd='/work/tab-a')
+        write_proc(proc_one, 4244, 'zsh', parent=4242, pgrp=4244, session=4244, tty=34821, tpgid=4246, start=21, cwd='/work/tab-b')
+        write_proc(proc_one, 4246, 'agy', parent=4244, pgrp=4246, session=4244, tty=34821, tpgid=4246, start=26, cwd='/work/tab-b')
+        write_proc(proc_one, 4250, 'bash', parent=4246, pgrp=4250, session=4250, tty=34840, tpgid=4250, start=30, cwd='/work/tool')
+        write_proc(proc_one, 5001, 'python3', parent=4242, pgrp=5001, session=5001, tty=34841, tpgid=5001, start=40,
+                   cwd='/work/trial', cmdline=['python3', '--secret', 'do-not-leak-arg'])
+        cg_one = run_real_census(proc_one, {4242, 4243, 4244, 4245, 4246, 4250, 5001})
+        with patch.object(om, '_cgroup_session_census', return_value=cg_one):
+            with self.assertRaises(om.DrainCensusError) as ctx:
+                om.drain_census(self.orca, store=self.store)
+        msg = str(ctx.exception)
+        self.assertIn('more active terminal sessions (3) than Orca listed (2)', msg)
+        self.assertIn('5001 python3 (/work/trial)', msg)
+        self.assertNotIn('do-not-leak-arg', msg)
+        for attributed in ('4243', '4244', '4250', '/work/tab-a', '/work/tab-b', '/work/tool'):
+            self.assertNotIn(attributed, msg)
+
+        # 2. Leader gone: names the oldest live member of the session (lowest start ticks), not a newer child.
+        proc_gone_leader = self.tmp / 'proc_unattr_gone_leader'
+        write_proc(proc_gone_leader, 4242, 'orca', parent=1, pgrp=4242, session=4242, tty=0, tpgid=-1, start=10)
+        write_proc(proc_gone_leader, 4243, 'zsh', parent=4242, pgrp=4243, session=4243, tty=34820, tpgid=4243, start=20, cwd='/work/tab-a')
+        write_proc(proc_gone_leader, 4244, 'zsh', parent=4242, pgrp=4244, session=4244, tty=34821, tpgid=4244, start=21, cwd='/work/tab-b')
+        write_proc(proc_gone_leader, 5102, 'older-job', parent=4242, pgrp=5100, session=5100, tty=34842, tpgid=5100, start=45, cwd='/work/older')
+        write_proc(proc_gone_leader, 5103, 'newer-job', parent=5102, pgrp=5100, session=5100, tty=34842, tpgid=5100, start=55, cwd='/work/newer')
+        cg_gone_leader = run_real_census(proc_gone_leader, {4242, 4243, 4244, 5102, 5103})
+        with patch.object(om, '_cgroup_session_census', return_value=cg_gone_leader):
+            with self.assertRaises(om.DrainCensusError) as ctx:
+                om.drain_census(self.orca, store=self.store)
+        msg = str(ctx.exception)
+        self.assertIn('5102 older-job (/work/older)', msg)
+        self.assertNotIn('5103', msg)
+
+        # 3. Vanished process while reading cwd (no cwd link): still refuses without crashing.
+        proc_vanished = self.tmp / 'proc_unattr_vanished'
+        write_proc(proc_vanished, 4242, 'orca', parent=1, pgrp=4242, session=4242, tty=0, tpgid=-1, start=10)
+        write_proc(proc_vanished, 4243, 'zsh', parent=4242, pgrp=4243, session=4243, tty=34820, tpgid=4243, start=20, cwd='/work/tab-a')
+        write_proc(proc_vanished, 4244, 'zsh', parent=4242, pgrp=4244, session=4244, tty=34821, tpgid=4244, start=21, cwd='/work/tab-b')
+        write_proc(proc_vanished, 5201, 'shortlived', parent=4242, pgrp=5201, session=5201, tty=34843, tpgid=5201, start=40)
+        cg_vanished = run_real_census(proc_vanished, {4242, 4243, 4244, 5201})
+        with patch.object(om, '_cgroup_session_census', return_value=cg_vanished):
+            with self.assertRaises(om.DrainCensusError) as ctx:
+                om.drain_census(self.orca, store=self.store)
+        self.assertIn('5201 shortlived (folder unknown)', str(ctx.exception))
+
+        # 4. More than five unattributed sessions: names five and ends with "and N more".
+        proc_many = self.tmp / 'proc_unattr_many'
+        write_proc(proc_many, 4242, 'orca', parent=1, pgrp=4242, session=4242, tty=0, tpgid=-1, start=10)
+        write_proc(proc_many, 4243, 'zsh', parent=4242, pgrp=4243, session=4243, tty=34820, tpgid=4243, start=20, cwd='/work/tab-a')
+        write_proc(proc_many, 4244, 'zsh', parent=4242, pgrp=4244, session=4244, tty=34821, tpgid=4244, start=21, cwd='/work/tab-b')
+        many_pids = {4242, 4243, 4244}
+        for idx in range(7):
+            pid = 5300 + idx
+            many_pids.add(pid)
+            write_proc(proc_many, pid, f'extra{idx}', parent=4242, pgrp=pid, session=pid, tty=34850 + idx, tpgid=pid,
+                       start=50 + idx, cwd=f'/work/extra-{idx}')
+        cg_many = run_real_census(proc_many, many_pids)
+        with patch.object(om, '_cgroup_session_census', return_value=cg_many):
+            with self.assertRaises(om.DrainCensusError) as ctx:
+                om.drain_census(self.orca, store=self.store)
+        msg = str(ctx.exception)
+        for idx in range(5):
+            self.assertIn(f'{5300 + idx} extra{idx} (/work/extra-{idx})', msg)
+        self.assertNotIn('5305', msg)
+        self.assertNotIn('5306', msg)
+        self.assertIn('and 2 more', msg)
+        self.assertNotIn('4243', msg)
+        self.assertNotIn('4244', msg)
 
     def test_drain_census_settles_transient_helpers_and_refuses_persistent_detached_agents(self):
         import ce_orca_maintenance as om
@@ -4946,6 +5065,7 @@ class RecoverCardTests(CardCase):
         super().setUp()
         self.uid = 9000
         self.rec_mid = 500
+        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         # Real planners for recovery actions (replacing CardCase's stub planner).
         self.enterContext(patch.object(adm.families, 'planner', side_effect=real_planner))
         self.seat_report = {

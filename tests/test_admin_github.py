@@ -626,8 +626,8 @@ class PullRequestTests(Case):
 
     def test_protected_create_refuses_standing_heads(self):
         cap = caps.get('github.pr.create')
-        for head in ('main', 'os/task', 'os/director', 'os/ce-china-lead', 'orca/ce-lead',
-                     'orca/ce-director', 'china/task'):
+        for head in ('main', 'os/task', 'os/director', 'os/demo-lead', 'orca/ce-lead',
+                     'orca/ce-director', 'other/task'):
             with self.subTest(head=head):
                 args = dict(positive('github.pr.create'), head=head)
                 with self.assertRaises(caps.Invalid):
