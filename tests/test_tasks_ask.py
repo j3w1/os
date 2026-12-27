@@ -2643,6 +2643,19 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
         self.assertTrue(ordinary['ok'])
         self.assertEqual(ordinary['request']['source']['answer_run'], 'run_lead')
 
+        # Ordinary typed-owner card of the Director for a job (no pod_card) also passes untouched.
+        self.native.current_run = 'run_director'
+        director_ordinary = self.service.internal({
+            'v': 1, 'op': 'owner.ask', 'reference': 'director-ordinary-job',
+            'question': '<b>Job decision</b>\n\n<b>TL;DR</b> Pick one for the job.\n\nApprove or defer?',
+            'html': True,
+            'options': ['Approve', 'Defer'], 'recommend': 0, 'sender': dict(ATTRIBUTION),
+            'afk': {'types': ['owner', 'owner'], 'excluded': []},
+        }, WHO, Peer())
+        self.assertTrue(director_ordinary['ok'])
+        self.assertEqual(director_ordinary['request']['source']['answer_run'], 'run_director')
+        self.assertNotIn('pod_card', director_ordinary['request'])
+
     def test_cli_review_cap_check_refuses_mismatched_run_or_unreadable_run_before_send(self):
         from subprocess import CompletedProcess
 
