@@ -574,7 +574,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=traced_relay)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False,
                     sleep=lambda _: None,
                     clock=lambda: 100.0,
@@ -614,7 +614,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok_first = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200120.0,
                 )
@@ -631,7 +631,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                 api.delete_fails = False
                 ok_second = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 200.0, wall_clock=lambda: 1798200180.0,
                 )
@@ -665,7 +665,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=advance, clock=lambda: now[0],
                 )
                 # Progress message was NEVER deleted while result failed to send.
@@ -676,7 +676,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                 api.send_fails = False
                 restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=advance, clock=lambda: now[0],
                 )
             self.assertEqual(len([p for m, p in api.calls if m == 'deleteMessage']), 1)
@@ -810,7 +810,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200120.0,
                 )
@@ -1986,7 +1986,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
                   patch.object(adm, '_relay_control', side_effect=relay.control_request)):
                 ok = restart.return_seats(
                     self.store, START,
-                    attempt=lambda s, *, start, retry: out,
+                    attempt=lambda s, *, start, retry, **_kw: out,
                     setting=lambda: False, sleep=lambda _: None,
                     clock=lambda: 100.0, wall_clock=lambda: 1798200240.0,  # 4 measured minutes
                 )

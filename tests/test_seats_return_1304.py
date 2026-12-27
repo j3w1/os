@@ -146,7 +146,7 @@ class ServiceCase(unittest.TestCase):
         """Run the service over these pass outcomes; the last one repeats."""
         script = list(outcomes)
 
-        def attempt(store, *, start, retry):
+        def attempt(store, *, start, retry, **_kw):
             self.calls.append((start, retry))
             self.now += cost
             out = script.pop(0) if len(script) > 1 else script[0]

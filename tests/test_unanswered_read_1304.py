@@ -182,7 +182,7 @@ class Sweeps:
         def confined(argv, **options):
             return (None, b'', b'TimeoutExpired') if read(tuple(argv[-3:])) and not starting else command(argv, **options)
 
-        def attempt(store, *, start, retry):
+        def attempt(store, *, start, retry, **_kw):
             return resume.resume_boot_owed(store, native=orca, manifest_root=manifests, use_management_lock=False,
                                            start=start, retry=retry)
 

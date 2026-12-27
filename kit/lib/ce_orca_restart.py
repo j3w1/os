@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import contextlib
-import inspect
 import json
 import os
 import pathlib
@@ -29,9 +28,9 @@ WAIT_S = 60 * 60    # One Orca start: no try begins later than this after the fi
 STARTING = ('terminal_list_incomplete', 'terminal_inventory_unavailable', 'rebind_inventory_unavailable')
 #: Held reasons that waiting cannot change. Every other reason keeps its tries.
 PERMANENT_HOLDS = frozenset({
-    'coordinator_session_unproved',  # ce_coordinator_launch.py:15280 (no saved provider_session in receipt)
-    'reserved_role_worktree',        # ce_coordinator_launch.py:15230 (objective lives in a standing-role worktree)
-    'analyst_session_unproved',      # ce_coordinator_launch.py:2922 (Claude Analyst lacks saved session / valid lineage)
+    'coordinator_session_unproved',  # ce_coordinator_launch._recover_coordinator (no saved provider_session in receipt)
+    'reserved_role_worktree',        # ce_coordinator_launch._recover_coordinator (objective lives in a standing-role worktree)
+    'analyst_session_unproved',      # ce_coordinator_launch._analyst_lineage (Claude Analyst lacks saved session / valid lineage)
 })
 MAX_ARGV = 65536
 MAX_ENV = 1024 * 1024
@@ -537,8 +536,6 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
     def save():
         store.update_state(lambda state: state.__setitem__('orca_start', row))
 
-    attempt_params = inspect.signature(attempt).parameters
-    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in attempt_params.values())
     try_num = 0
     permanent_labels: set[str] = set()
     if itself is not True and prior is None:  # Killed in its first try, this start is still known as owed.
@@ -546,15 +543,12 @@ def return_seats(store, start, *, attempt=_attempt, setting=None, notify=_notify
             'orca_start', dict(row, status='running', running=True, **{'pass': 1}, again=True)))
     while itself is not True:
         try_num += 1
-        call_kw = {'start': start, 'retry': bool(prior) or not first}
-        if one_tap is not None and (accepts_kw or 'before_coordinators' in attempt_params):
-            call_kw['before_coordinators'] = _release_one_tap
-        if accepts_kw or 'deadline' in attempt_params:
-            call_kw['deadline'] = until
-        if accepts_kw or 'skip_labels' in attempt_params:
-            call_kw['skip_labels'] = frozenset(permanent_labels)
         try:
-            out = attempt(store, **call_kw)
+            out = attempt(
+                store, start=start, retry=bool(prior) or not first,
+                **({'before_coordinators': _release_one_tap} if one_tap is not None else {}),
+                deadline=until, skip_labels=frozenset(permanent_labels),
+            )
         except Exception as error:  # One failed try never costs the next one, or the message.
             out = {'status': 'error', 'reason': f'{type(error).__name__}: {error}'[:200]}
         row, summary, items = _pass_result(start, out, row)

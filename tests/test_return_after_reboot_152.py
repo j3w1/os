@@ -23,7 +23,7 @@ import ce_seat_report  # noqa: E402
 from test_codex_gemini_analysts_1305 import FreshAnalystDesk, GEMINI_ROUTE  # noqa: E402
 from test_coordinator_recovery_1166 import _fake_proc  # noqa: E402
 from test_restart_replays_1304 import sleep_as_orca_said  # noqa: E402
-from test_seat_report import OrcaRuns, RT1  # noqa: E402
+from test_seat_report import ANALYST_ROOT, OrcaRuns, RT1  # noqa: E402
 from test_seats_return_1304 import LATER_START, START, ServiceCase, outcome, seat  # noqa: E402
 
 
@@ -53,7 +53,10 @@ class DirectorMailAndWakeTests(ServiceCase):
 
     def test_mail_director_change_sends_handoff_to_wake_director(self):
         sent = []
-        roles.RoleRecords(self.store).save('director', 'os', {'role': 'director', 'project': 'os', 'run': 'run_dir'})
+        roles.RoleRecords(self.store).change(
+            'director', 'os', lambda _r: None,
+            create={'role': 'director', 'project': 'os', 'state': 'running', 'run': 'run_dir'},
+        )
 
         class _FakeNative:
             def __init__(self, *_a, **_kw):
@@ -77,6 +80,7 @@ class WakeMailTests(unittest.TestCase):
         self.desk = OrcaRuns(RT1)
         self.mail = []
         self.desk.before['orchestration', 'check'] = lambda _w: self.desk.reply(messages=list(self.mail))
+        self.desk.before['orchestration', 'send'] = lambda _w: self.desk.reply(message={'id': 'msg_1'})
 
     def _sends(self):
         return [words for words in self.desk.calls if words[:2] == ('orchestration', 'send')]
@@ -171,7 +175,9 @@ class GeminiAnalystWithEmptyShellTests(FreshAnalystDesk):
     def test_gemini_analyst_starts_fresh_beside_empty_folder_named_shell(self):
         self.set_seat(GEMINI_ROUTE)
         sleep_as_orca_said(self.desk, 'term_lab')
-        shell = self.base.beside('spare', title='ce-dev-analysts', agentIdentity=None)
+        shell = self.desk.pane('term_spare', ANALYST_ROOT, worktreeId=self.rec['workspace_id'], tabId='tab-spare',
+                               leafId='leaf-spare', incarnationId='inc-spare', ptyId='pty-spare',
+                               title='ce-dev-analysts', agentIdentity=None)
         sleep_as_orca_said(self.desk, shell['handle'])
         out = self.base.recover()
         self.assertTrue(out['ok'], out)
@@ -231,7 +237,7 @@ class LateMailboxTests(unittest.TestCase):
                 places[(role, proj)] = {'role': role, 'project': proj, 'worktree': wt, 'branch': f'orca/{proj}'}
                 orca.runs[rid] = {'id': rid, 'status': 'active', 'coordinator_handle': f'term_old_{rid}',
                                   'consumer_generation': 1, 'legacy': 0}
-                records.save(role, proj, {
+                records.change(role, proj, lambda _r: None, create={
                     'role': role, 'project': proj, 'state': 'running', 'host': 'local', 'worktree': wt,
                     'branch': f'orca/{proj}', 'terminal': f'term_old_{rid}', 'incarnation': f'inc_old_{rid}',
                     'pane_key': f'tab-old-{rid}:leaf-old-{rid}', 'orca_runtime': 'rt-prev',
@@ -313,8 +319,10 @@ class PermanentHoldAndDeadlineTests(ServiceCase):
         mailed = []
         records = roles.RoleRecords(self.store)
         for role, proj in (('director', 'os'), ('lead', 'os'), ('lead', 'pod')):
-            records.save(role, proj, {'role': role, 'project': proj, 'state': 'running', 'host': 'local',
-                                      'worktree': f'/w/{proj}', 'terminal': f'term_{proj}', 'run': f'run_{proj}'})
+            records.change(role, proj, lambda _r: None, create={
+                'role': role, 'project': proj, 'state': 'running', 'host': 'local',
+                'worktree': f'/w/{proj}', 'terminal': f'term_{proj}', 'run': f'run_{proj}',
+            })
 
         def slow_recover(store, adapter, *, only=None, **_kw):
             now[0] += 1000.0  # First seat consumes the entire budget!
