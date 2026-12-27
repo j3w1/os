@@ -2771,7 +2771,7 @@ class RotatedReadinessTests(unittest.TestCase):
 
 
 
-class StagingRecheckTests(unittest.TestCase):
+class StagingCase(unittest.TestCase):
     """#322/#323 A12-10: every real staging or retirement mutation re-checks the current authority first."""
 
     def setUp(self):
@@ -2806,6 +2806,8 @@ class StagingRecheckTests(unittest.TestCase):
 
         stack.enter_context(patch.object(u, '_preparation_check', side_effect=check_preparation))
 
+
+class StagingRecheckTests(StagingCase):
     def test_a_withdrawn_authority_never_retires_a_rolled_back_release(self):
         previous = {'phase': 'rolled-back', 'selected': {'version': 'v1.4.221'}, 'id': 'tx1'}
         self.revoked['on'] = True
@@ -2845,7 +2847,7 @@ class StagingRecheckTests(unittest.TestCase):
         self.assertEqual(input_chmods, [], 'neither the input file nor its directory gains permissions after withdrawal')
 
 
-class StagingWaitRecheckTests(StagingRecheckTests):
+class StagingWaitRecheckTests(StagingCase):
     """Withdrawals during bounded private work are checked before the next staging phase."""
 
     def test_withdrawals_during_the_transfer_refuse_before_extraction(self):
@@ -2908,7 +2910,7 @@ class StagingWaitRecheckTests(StagingRecheckTests):
         self.assertEqual(validate.call_args.args[0].name, 'squashfs-root')
 
 
-class StagingMutationLedgerTests(StagingRecheckTests):
+class StagingMutationLedgerTests(StagingCase):
     """Withdraw authority at each staging boundary and verify the next phase cannot start."""
 
     def mutations(self, stop_at=None):
