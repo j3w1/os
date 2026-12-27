@@ -188,7 +188,7 @@ def account_move(kind, old, new, number):
     require(account(kind, new) == number and account(kind, old) is None, 'Numeric identity changed.')
 
 
-def rename(old, new, dev, ino):
+def rename(old, new, dev, ino, *, aside=None):
     """An interrupted rename is complete only if the original inode reached the target."""
     require(old.parent == new.parent, 'Move must stay in the same directory.')
     fd = om_manage._open_parent_nofollow(old)
@@ -202,7 +202,14 @@ def rename(old, new, dev, ino):
         a, b = entry(old.name), entry(new.name)
         if a is None and b == (dev, ino):
             return
-        require(a == (dev, ino) and b is None, f'Unexpected source or occupied target: {old} -> {new}')
+        require(a == (dev, ino), f'Unexpected source (missing or inode changed): {old} -> {new}')
+        if b is not None:
+            require(aside is not None, f'Occupied target: {new} (moving {old})')
+            stamp = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d-%H%M%S') + '-' + str(time.time_ns())
+            displaced = f'.os-back-aside-{new.name}-{stamp}'
+            om_manage._renameat2(fd, new.name, displaced, om_manage._RENAME_NOREPLACE)
+            aside.append([str(new), str(new.with_name(displaced))])
+            print(f'Moved recreated path aside: {new} -> {new.with_name(displaced)}', file=sys.stderr, flush=True)
         om_manage._renameat2(fd, old.name, new.name, om_manage._RENAME_NOREPLACE)
         os.fsync(fd)
     finally:
@@ -548,6 +555,18 @@ def quiesce(state):
         pair.extend([info.st_dev, info.st_ino])
 
 
+def run_logged(log_path, *args):
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, 'ab') as log:
+        log.write(f'\n=== {args!r} ===\n'.encode())
+        log.flush()
+        res = subprocess.run(args, env=ENV, stdout=log, stderr=subprocess.STDOUT)
+        os.fsync(log.fileno())
+    if res.returncode != 0:
+        raise ValueError(f'{Path(args[0]).name} failed (exit {res.returncode}); full log: {log_path}')
+
+
 def install(proof):
     """Hand the verified bytes to the existing protected manual installer."""
     parent = DATA / 'release-src' / (proof['commit'][:12] + '-' + str(time.time_ns()))
@@ -561,8 +580,9 @@ def install(proof):
     checked_dir(source)
     require(protected.verify_manifest_tree(source)[1] == proof['manifest_digest'], 'Staged copy changed.')
     om_kit._save(parent, dict(proof, path=str(source), origin='manual'))
-    run('/usr/bin/python3', '-IB', source / 'kit/bin/omctl', 'host', 'update', 'apply', '--no-pull', '--yes')
-    run(BIN, 'host', 'update', 'integrity')
+    log_path = BASE / f'install-{time.time_ns()}.log'
+    run_logged(log_path, '/usr/bin/python3', '-IB', source / 'kit/bin/omctl', 'host', 'update', 'apply', '--no-pull', '--yes')
+    run_logged(log_path, BIN, 'host', 'update', 'integrity')
     require(om_kit.installed_release().get('source_commit') == proof['commit'], 'Wrong installed release.')
 
 
@@ -887,7 +907,83 @@ def restore(state):
     require(records(state['home'], Path('/var/lib/ce-dev')) == state['records'], 'Saved records changed.')
 
 
+def back_preflight(state, attempted):
+    errors = []
+    done = set(state.get('done', ()))
+    need_restore = ('files' in attempted or 'install' in attempted
+                    or any(step.startswith('edit:') for step in attempted))
+    if need_restore and 'back-restore' not in done:
+        archive = BASE / 'before.tar'
+        if not exists(archive):
+            errors.append(f'Backup archive missing: {archive}')
+        else:
+            with archive.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != state.get('backup'):
+                    errors.append(f'Backup archive digest mismatch: {archive}')
+        for link, key in ((BIN, 'entry'), (LINK, 'alias')):
+            if key in state and exists(link) and not link.is_symlink():
+                errors.append(f'Command path occupied: {link}')
+    for a, b, *ident in reversed(state['moves']):
+        if 'move:' + a not in attempted or 'back-move:' + a in done or len(ident) != 2:
+            continue
+        old_p, new_p = Path(b), Path(a)
+        if old_p.parent != new_p.parent:
+            errors.append(f'Move parent mismatch: {b} -> {a}')
+            continue
+        try:
+            fd = om_manage._open_parent_nofollow(old_p)
+        except OSError as exc:
+            errors.append(f'Cannot inspect move parent for {b} -> {a}: {exc}')
+            continue
+        try:
+            def stat_pair(name):
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return None
+                return info.st_dev, info.st_ino
+            src_id, dst_id = stat_pair(old_p.name), stat_pair(new_p.name)
+            if not (src_id is None and dst_id == tuple(ident)) and src_id != tuple(ident):
+                errors.append(f'Unexpected source (missing or inode changed): {b} -> {a}')
+        finally:
+            os.close(fd)
+    for kind, old, new, number in reversed(state['accounts']):
+        if kind + ':' + old not in attempted or 'back-' + kind + ':' + old in done:
+            continue
+        cur, tgt = account(kind, new), account(kind, old)
+        if not ((cur is None and tgt == number) or (cur == number and tgt is None)):
+            errors.append(f'Unexpected {kind} identity for rollback: {new} -> {old}')
+    for folder, old, new in reversed(state['branches']):
+        if 'branch:' + folder not in attempted or 'back-branch:' + folder in done:
+            continue
+        try:
+            cur_branch = git(state, folder, 'branch', '--show-current')
+        except (OSError, subprocess.CalledProcessError) as exc:
+            errors.append(f'Cannot inspect lead branch for rollback ({folder}): {exc}')
+            continue
+        if cur_branch not in (old, new):
+            errors.append(f'Unexpected lead branch for rollback ({folder}): {cur_branch}')
+    if 'install' in attempted:
+        for active in (Path('/usr/local/lib/om'), Path('/opt/om-hermes')):
+            if exists(active):
+                try:
+                    checked_dir(active)
+                except (OSError, ValueError) as exc:
+                    errors.append(str(exc))
+    if 'files' in attempted or 'install' in attempted or 'access' in attempted:
+        targets = (list(state['targets']) + ['/etc/om/browser-policies/om-browser.json',
+                                             '/etc/om/browser-policies/om-cert-window.json']
+                   if 'files' in attempted or 'install' in attempted else [b for _, b in state['access']])
+        for dest in dict.fromkeys(targets):
+            path = Path(dest)
+            if exists(path) and not om_kit._owned(path, False):
+                errors.append(f'Unsafe new configuration during reversal: {dest}')
+    require(not errors, 'Rollback preflight refused (nothing changed):\n' + '\n'.join(dict.fromkeys(errors)))
+
+
 def back(state):
+    attempted = set(state.get('reversing', state.get('attempted', ())))
+    back_preflight(state, attempted)
     if 'reversing' not in state:
         state['reversing'] = list(state.get('attempted', ()))
         save(state, 'back', 'pending')
@@ -935,9 +1031,10 @@ def back(state):
     for folder, old, new in reversed(state['branches']):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
+    aside = state.setdefault('aside', [])
     for a, b, *ident in reversed(state['moves']):
         if 'move:' + a in attempted:
-            once(state, 'back-move:' + a, lambda: rename(Path(b), Path(a), *ident))
+            once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside))
     for kind, old, new, number in reversed(state['accounts']):
         if kind + ':' + old in attempted:
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))

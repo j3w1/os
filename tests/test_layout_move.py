@@ -248,7 +248,7 @@ class MoveTests(unittest.TestCase):
                                      access=[], home=str(self.root), download_mount=['old', 'new'])
                         actions = {key: Mock() for key in (
                             'backup', 'access', 'quiesce', 'account_move', 'branch', 'edit', 'prepare_files',
-                            'install', 'compatibility', 'control', 'check_access', 'run', 'restore')}
+                            'install', 'compatibility', 'control', 'check_access', 'run', 'restore', 'back_preflight')}
                         stack.enter_context(patch.multiple(m, **actions))
                         mounts = {'old'}
                         def control(action, units):
@@ -665,6 +665,8 @@ class MoveTests(unittest.TestCase):
         # Simulate install writing om-browser.json and om-cert-window.json; --back must unlink them before moving /etc/om back.
         (etc_new / 'browser-policies/om-browser.json').write_text('{}')
         (etc_new / 'browser-policies/om-cert-window.json').write_text('{}')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state['backup'] = __import__('hashlib').sha256(b'bak').hexdigest()
         with patch.object(m.om_kit, '_owned', return_value=True), patch.object(m, 'restore'), \
                 patch.object(m, 'check_access'), patch.object(m, 'run'):
             m.back(state)
@@ -826,6 +828,7 @@ class MoveTests(unittest.TestCase):
         units_dir.mkdir()
         for unit in ('om-phone.socket', 'om-disk-hygiene.timer', 'om-orca-restart-report.service'):
             (units_dir / unit).write_text('[Unit]\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
         state = dict(
             commit='a' * 40, home=str(self.root), done=['access', 'login', 'stop', 'backup', 'files', 'install'],
             attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
@@ -833,6 +836,7 @@ class MoveTests(unittest.TestCase):
             units=[['ce-disk-hygiene.timer', 'om-disk-hygiene.timer']],
             targets=[str(units_dir / 'om-disk-hygiene.timer')],
             active=[], enabled=[], records={},
+            backup=__import__('hashlib').sha256(b'bak').hexdigest(),
         )
         ctl = []
         with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
@@ -922,6 +926,101 @@ class MoveTests(unittest.TestCase):
         self.assertIn(('enable', ['ce-browser.service']), ctl)
         self.assertIn(('start', ['ce-browser.service']), ctl)
         self.assertEqual(json.loads(m.JOURNAL.read_bytes())['last'], ['back', 'incomplete'])
+
+    def test_back_preflight_refusal_leaves_new_installation_untouched_and_distinguishes_sides(self):
+        import hashlib
+        from unittest.mock import Mock
+        m = self.move
+        # rename() distinguishes missing/changed source from occupied target.
+        src, dst = self.root / 'src', self.root / 'dst'
+        src.mkdir()
+        ident = src.stat().st_dev, src.stat().st_ino
+        dst.mkdir()
+        with self.assertRaisesRegex(ValueError, 'Occupied target'):
+            m.rename(src, dst, *ident)
+        dst.rmdir()
+        with self.assertRaisesRegex(ValueError, 'Unexpected source'):
+            m.rename(src, dst, ident[0], ident[1] + 999)
+        # back() preflight refuses BEFORE stopping units, moving /usr/local/lib/om aside, or undoing branches.
+        om_state = self.root / '.local/state/om'
+        old_state = self.root / '.local/state/ce-dev'
+        om_state.mkdir(parents=True)
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state = dict(
+            commit='a' * 40, home=str(self.root), owner='owner',
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(old_state), 'branch:lead', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_state), 'branch:lead', 'files', 'install'],
+            moves=[[str(old_state), str(om_state), om_state.stat().st_dev, om_state.stat().st_ino + 12345]],
+            accounts=[], branches=[['lead', 'orca/ce-lead', 'os/lead']], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records={}, backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        ctl = Mock()
+        br = Mock()
+        with patch.object(m, 'control', ctl), patch.object(m, 'branch', br), \
+                patch.object(m, 'git', return_value='os/lead'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'(?s)Rollback preflight refused.*Unexpected source'):
+                m.back(state)
+        ctl.assert_not_called()
+        br.assert_not_called()
+        self.assertNotIn('reversing', state)
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertTrue(om_state.is_dir())
+
+    def test_back_moves_recreated_empty_and_non_empty_old_state_folder_aside(self):
+        import hashlib
+        import io
+        m = self.move
+        for non_empty in (False, True):
+            with self.subTest(non_empty=non_empty):
+                sub = self.root / ('non-empty' if non_empty else 'empty')
+                old_state = sub / '.local/state/ce-dev'
+                om_state = sub / '.local/state/om'
+                om_state.mkdir(parents=True)
+                (om_state / 'original.txt').write_text('moved-state')
+                orig_id = om_state.stat().st_dev, om_state.stat().st_ino
+                # Recreate ~/.local/state/ce-dev (empty or non-empty) after installation finished.
+                old_state.mkdir(parents=True)
+                if non_empty:
+                    (old_state / 'reports').mkdir()
+                    (old_state / 'reports/late.txt').write_text('keep-me')
+                bak = self.root / 'before.tar'
+                bak.write_bytes(b'archive')
+                state = dict(
+                    commit='a' * 40, home=str(sub),
+                    done=['access', 'login', 'stop', 'backup', 'move:' + str(old_state), 'files', 'install'],
+                    attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_state), 'files', 'install'],
+                    moves=[[str(old_state), str(om_state), *orig_id]],
+                    accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+                    active=[], enabled=[], records={}, backup=hashlib.sha256(b'archive').hexdigest(),
+                )
+                with patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                        patch.object(m, 'run'), \
+                        patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                        patch('sys.stderr', new_callable=io.StringIO) as err:
+                    m.back(state)
+                self.assertFalse(om_state.exists())
+                self.assertEqual((old_state.stat().st_dev, old_state.stat().st_ino), orig_id)
+                self.assertEqual((old_state / 'original.txt').read_text(), 'moved-state')
+                self.assertEqual(len(state['aside']), 1)
+                aside_path = pathlib.Path(state['aside'][0][1])
+                self.assertTrue(aside_path.is_dir())
+                self.assertIn(str(aside_path), err.getvalue())
+                if non_empty:
+                    self.assertEqual((aside_path / 'reports/late.txt').read_text(), 'keep-me')
+
+    def test_install_run_logged_captures_full_output_to_root_only_file(self):
+        import re
+        import sys
+        m = self.move
+        log_path = self.root / 'install-test.log'
+        with self.assertRaisesRegex(ValueError, re.escape(str(log_path))):
+            m.run_logged(log_path, sys.executable, '-c',
+                         'import sys; print("out-line"); print("err-line", file=sys.stderr); sys.exit(3)')
+        self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+        body = log_path.read_text()
+        self.assertIn('out-line', body)
+        self.assertIn('err-line', body)
 
 
 if __name__ == '__main__':
