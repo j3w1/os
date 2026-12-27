@@ -1,4 +1,4 @@
-name: Main Verification
+name: Main
 
 on:
   push:
@@ -27,17 +27,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: python3 -m pip install -r .github/requirements-ci.txt
+      - &dependencies
+        run: python3 -m pip install -r .github/requirements-ci.txt
       - run: bash tests/run.sh static
 
   tests:
@@ -49,16 +53,9 @@ jobs:
       matrix:
         part: ${{ fromJSON(inputs.modules && '[1]' || '[1,2,3,4,5,6,7,8]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
+      - *checkout
+      - *python
+      - *node
       - name: Prepare shell and browser fixtures
         run: |
           sudo apt-get update
@@ -71,7 +68,7 @@ jobs:
           mkdir "$RUNNER_TEMP/engine"
           cp kit/browser/engine/{package.json,package-lock.json} "$RUNNER_TEMP/engine/"
           npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
-          python3 -m pip install -r .github/requirements-ci.txt
+      - *dependencies
       - name: Run the selected tests, including the engine suite in its assigned shard
         timeout-minutes: 18
         env:
@@ -100,12 +97,18 @@ jobs:
         run: python3 tools/ci-groups.py "$RUNNER_TEMP/tests-${{ matrix.part }}.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
+        id: timings
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: timings-${{ matrix.part }}
+        with: &timings
+          name: timings-${{ github.run_id }}-${{ github.sha }}-${{ matrix.part }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/tests-${{ matrix.part }}.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
+      - name: Retry timings upload once
+        if: ${{ !cancelled() && steps.timings.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *timings
 
   coverage:
     name: Check the full test inventory
@@ -114,12 +117,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: timings-*
+          pattern: timings-${{ github.run_id }}-${{ github.sha }}-*-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reports
           merge-multiple: true
       - run: |
@@ -165,9 +166,15 @@ jobs:
           print(f'{len(modules)} modules, {len(units)} units, {len(planned_all)} planned, {len(ran_ids)} ran, {len(skipped_ids)} skipped')
           PY
       - name: Save combined test list and timings
+        id: inventory
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
+        with: &inventory
           name: test-inventory
           path: ${{ runner.temp }}/inventory/
           if-no-files-found: error
           retention-days: 90
+      - name: Retry inventory upload once
+        if: ${{ !cancelled() && steps.inventory.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *inventory

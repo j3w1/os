@@ -79,6 +79,8 @@ class HostedGroupsTests(unittest.TestCase):
                 return list(self.ci.reports(root, 42, TREE, groups))
 
             upload(1, 1, 'test_a')
+            with self.assertRaisesRegex(SystemExit, 'Missing report for Second'):
+                read()
             upload(2, 1, 'test_b', ok=False)
             upload(2, 2, 'test_b', run=43)
             upload(2, 3, 'test_b', sha='b' * 40)
@@ -92,6 +94,25 @@ class HostedGroupsTests(unittest.TestCase):
             upload(2, 11, 'test_a')
             with self.assertRaises(SystemExit):
                 read()
+            upload(2, 12, 'test_b')
+            path = root / f'timings-42-{TREE}-2-12/tests-2.json'
+            row = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(row, planned_tests=[])))
+            with self.assertRaises(SystemExit):
+                read()
+
+    def test_upload_retry_keeps_the_report_required(self):
+        import yaml
+        jobs = yaml.safe_load((ROOT / '.github/workflows/main.yml').read_text())['jobs']
+        for job in ('tests', 'coverage'):
+            upload, retry = [step for step in jobs[job]['steps']
+                             if step.get('uses', '').startswith('actions/upload-artifact@')]
+            self.assertTrue(upload['continue-on-error'])
+            self.assertEqual(upload['with']['if-no-files-found'], 'error')
+            self.assertEqual(retry['with'], upload['with'])
+            self.assertIn(f"steps.{upload['id']}.outcome == 'failure'", retry['if'])
+            self.assertIn('!cancelled()', retry['if'])
+            self.assertFalse(retry.get('continue-on-error'))
 
 
 class GuidesOnlyTests(unittest.TestCase):

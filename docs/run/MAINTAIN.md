@@ -1001,6 +1001,15 @@ the owner's UI, read passwords for display, change Defaults or open certificate 
 
 ## Release verification
 
+**Main** and **PR** share `main.yml`. A full run has static checks, eight test groups and
+an inventory check. Add each new `tests/test_*.py` module to exactly one list in
+[`tools/ci-groups.py`](../../tools/ci-groups.py). A focused PR runs **Affected modules**.
+The required result stays **PR checks passed**.
+
+Each test job summarizes failures, skips and its ten slowest tests. The full inventory
+uses the newest report for each group in that run and commit, including when only failed
+jobs rerun. Cut requires all ten jobs to finish successfully on the same Main run.
+
 For changes matching `INSTALLER_FILE_PATTERNS` in `tools/build-release.py`, PR checks build
 the proposed merge as a disposable archive and require a recovery install in an Arch Linux
 container. An unreadable diff also triggers the trial. The job has read-only access and

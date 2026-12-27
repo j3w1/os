@@ -31,7 +31,7 @@ TREE_B = '2' * 40
 def _full_jobs():
     return [
         {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-        *[{'name': f'Tests {i} of 8', 'status': 'completed', 'conclusion': 'success'} for i in range(1, 9)],
+        *[{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in tool('ci-groups').GROUPS],
         {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
     ]
 
@@ -139,7 +139,7 @@ class SelectGreenCommitTests(unittest.TestCase):
         # Run 203 is missing 'Check the full test inventory' (partial run).
         partial_jobs = [
             {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 1 of 1', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Affected modules', 'status': 'completed', 'conclusion': 'success'},
         ]
         with self.assertRaisesRegex(build_release.ReleaseError, 'No main commit'):
             build_release.select_green_commit(
@@ -197,8 +197,8 @@ class SelectGreenCommitTests(unittest.TestCase):
         # Incomplete shard set (only 2 of 8 shards) must not qualify as a full green run.
         incomplete_jobs = [
             {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 1 of 8', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 2 of 8', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Layout & theme', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Pages & panels', 'status': 'completed', 'conclusion': 'success'},
             {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
         ]
         self.assertFalse(build_release.is_full_green_run(incomplete_jobs))

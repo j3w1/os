@@ -2,7 +2,7 @@
 """Release build, verification, container trial, and release-notes tool for OS.
 
 Subcommands:
-  select-commit   Pick the newest main commit with a passing full Main Verification run
+  select-commit   Pick the newest main commit with a passing full Main run
                   and compute the next 0.6.N version (starting at 0.6.630).
   build-archive   Build deterministic os-0.6.N.tar.gz from a commit via `git archive`,
                   embedding VERSION, RELEASE.json and a fresh SHA256SUMS.
@@ -24,6 +24,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import secrets
 import shutil
 import subprocess
@@ -46,7 +47,6 @@ SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
 
 # Only full runs on main count; pull_request and workflow_call short runs never qualify.
 MAIN_WORKFLOW_EVENTS = frozenset({'push', 'workflow_dispatch'})
-REQUIRED_JOB_NAMES = frozenset({'static', 'Check the full test inventory'})
 
 # Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
 ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
@@ -249,33 +249,18 @@ def parse_tag_number(tag: str) -> int | None:
     return int(match.group(2)) if match else None
 
 
-TEST_SHARD_RE = re.compile(r'^Tests ([0-9]+) of ([0-9]+)$')
-
-
 def is_full_green_run(jobs: list[dict]) -> bool:
-    """Return True only when every job in the run succeeded and proves a complete full main run."""
-    if not jobs:
+    """Cut requires exactly one successful job per subject, static checks and the inventory."""
+    groups = runpy.run_path(str(pathlib.Path(__file__).with_name('ci-groups.py')))['GROUPS']
+    expected = {'static', 'Check the full test inventory', *groups}
+    if len(jobs) != 10 or len(expected) != 10:
         return False
-    names: set[str] = set()
-    shard_totals: set[int] = set()
-    shard_parts: set[int] = set()
     for job in jobs:
-        if not isinstance(job, dict):
+        if (not isinstance(job, dict) or job.get('status') != 'completed'
+                or job.get('conclusion') != 'success' or job.get('name') not in expected):
             return False
-        if job.get('status') != 'completed' or job.get('conclusion') != 'success':
-            return False
-        name = str(job.get('name') or '')
-        names.add(name)
-        m = TEST_SHARD_RE.fullmatch(name)
-        if m:
-            shard_parts.add(int(m.group(1)))
-            shard_totals.add(int(m.group(2)))
-    if not REQUIRED_JOB_NAMES.issubset(names):
-        return False
-    if len(shard_totals) != 1:
-        return False
-    total = next(iter(shard_totals))
-    return total >= 1 and shard_parts == set(range(1, total + 1))
+        expected.remove(job['name'])
+    return not expected
 
 
 def select_green_commit(
@@ -290,7 +275,7 @@ def select_green_commit(
     branch: str = 'main',
     first_number: int = FIRST_NUMBER,
 ) -> dict[str, Any]:
-    """Select the newest main commit with a passing full Main Verification run and next 0.6.N."""
+    """Select the newest main commit with a passing full Main run and next 0.6.N."""
     if not main_commits:
         raise ReleaseError('No commits found on main.')
     for sha in main_commits:
@@ -327,7 +312,7 @@ def select_green_commit(
 
     if selected_sha is None or selected_run is None:
         raise ReleaseError(
-            f'No {branch} commit has a passing full Main Verification run; no release cut.'
+            f'No {branch} commit has a passing full Main run; no release cut.'
         )
 
     existing_numbers: list[int] = []
