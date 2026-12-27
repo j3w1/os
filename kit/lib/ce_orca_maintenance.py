@@ -321,8 +321,11 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
                                 drain_binding: dict | None = None, read=None, acquire_hold=None, release_holds_fn=None,
                                 check_never_cut=None, check_seat_idle=None,
                                 seats: list[dict] | None = None, clock=None, wait_clock=None, sleep=time.sleep,
-                                save_timeout_s: float = SAVE_WAIT_MAX_S) -> dict:
-    """Save, finish the relay edit and check local and neighbour work. Release holds on refusal."""
+                                save_timeout_s: float = SAVE_WAIT_MAX_S, save=None) -> dict:
+    """Save, finish the relay edit and check local and neighbour work. Release holds on refusal.
+
+    `save` saves the coordinators' conversations and returns its line for the message. It may take a while, so every
+    check that decides about the reboot comes after it."""
     clock, wait_clock, reader = (clock or time.time), (wait_clock or time.monotonic), (read or owner_reader())
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return {'ok': False, 'code': 'r4_expired', 'reason': err}
     acquire_hold() if callable(acquire_hold) else _acquire_maint_pod_hold(store, op_id, ONE_TAP_MAX_S, clock=clock)
@@ -346,10 +349,11 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
     save_res = wait_for_seats_to_save(store, op_id=op_id, seats=seat_list, check_never_cut=nc_fn, check_seat_idle=check_seat_idle or _default_idle, clock=wait_clock, sleep=sleep, timeout_s=save_timeout_s)
     win.update(saved_runs=save_res['saved_runs'], unanswered_save_seats=save_res['unanswered'], saved_by_label={str(s['label']): str(s['run']) for s in seat_list if isinstance(s, dict) and s.get('label') and s.get('run')}); save_win()
     if not save_res['ok']: return abort('never_cut', f"Waiting for {save_res['blocker']}; nothing was rebooted.")
+    saved = save() if callable(save) else '✅ Everything saved'
     # The relay may block. Finish the edit before the census and the neighbour question.
     # The actual restart marker and alert suppression still begin only at dispatch.
     _emit_restart_progress(store, op_id, title='Preparing to restart dev',
-                           steps=['✅ Packages updated', '✅ Everything saved'], kind='reboot')
+                           steps=['✅ Packages updated', saved], kind='reboot')
     if err := check_one_tap_continuation(store, op_id, started_at=started_at, boot_id=boot_id, now=clock()): return abort('r4_expired', err)
     try: live = drain_census(reader, store=store, sleep=sleep, clock=wait_clock)
     except DrainCensusError as e: return abort('drain_census_unreliable', _clean(str(e), 180))
@@ -862,7 +866,7 @@ def _emit_restart_progress(store, op_id: str | None, *, title: str, steps: list[
                 return False
             admin = adm_mod.Admin(store=store)
         restart_at = rp.get('restarting_at')
-        if kind == 'reboot' and rp.get('action') == 'system' and back_by_ts is None:
+        if kind == 'reboot' and back_by_ts is None:
             # Estimate the return time without recording a dispatch before the last checks.
             restart_at = time.time()
             back_by_ts = restart_at + RESTART_SUPPRESS_MAX_S
@@ -975,6 +979,75 @@ def _agent_child_pty_sessions(alive, sudo_links, fg_agents, fg_agent_sids) -> se
     return child_sids
 
 
+def _tty_session_details(alive, tty_sessions, proc) -> dict[int, dict]:
+    """Representative pid, command name (never argv), and folder for each live TTY session."""
+    members_by_sid: dict[int, list[tuple[int, _Row]]] = collections.defaultdict(list)
+    for pid, row in alive.items():
+        if row.tty and row.session in tty_sessions:
+            members_by_sid[row.session].append((pid, row))
+    details = {}
+    for sid in sorted(tty_sessions):
+        if sid in alive and alive[sid].session == sid and alive[sid].tty:
+            rep_pid, rep_row = sid, alive[sid]
+        else:
+            members = members_by_sid.get(sid)
+            if not members:
+                continue
+            rep_pid, rep_row = min(members, key=lambda item: (item[1].start, item[0]))
+        try:
+            folder = _clean(os.readlink(pathlib.Path(proc) / str(rep_pid) / 'cwd'), 120) or None
+        except OSError:
+            folder = None
+        details[sid] = {
+            'pid': rep_pid,
+            'comm': _clean(rep_row.comm, 32) or 'unknown',
+            'cwd': folder,
+        }
+    return details
+
+
+def _unattributed_tty_summary(cg, awake, pty_roots, read, runtime, *, limit=5) -> str:
+    """Name up to `limit` unattributed TTY sessions (pid, comm, folder) without weakening the refusal."""
+    from ce_orca_restart import _diagnostic_pty_roots
+
+    leaders = cg.get('tty_leaders')
+    if not isinstance(leaders, (set, list, tuple)) or not leaders:
+        return ''
+    known_pids: set[int] = set()
+    if pty_roots is not None:
+        known_pids = set(pty_roots.values())
+    elif awake:
+        targets = {row['handle']: row for row in awake
+                   if all(isinstance(row.get(k), str) and row[k] for k in ('tabId', 'leafId', 'worktreeId', 'ptyId'))}
+        if targets:
+            try:
+                named = read('diagnostics', 'memory', '--environment', 'local')
+                if isinstance(named, dict) and named.get('ok'):
+                    known_pids = set(_diagnostic_pty_roots(targets, named, runtime).values())
+            except Exception:
+                known_pids = set()
+        if not known_pids:
+            return ''
+    unattributed = sorted(sid for sid in leaders if sid not in known_pids)
+    if not unattributed:
+        return ''
+    details = cg.get('tty_session_details') if isinstance(cg.get('tty_session_details'), dict) else {}
+    items = []
+    for sid in unattributed[:limit]:
+        info = details.get(sid)
+        if isinstance(info, dict):
+            pid = info.get('pid', sid)
+            comm = _clean(info.get('comm'), 32) or 'unknown'
+            cwd = _clean(info.get('cwd'), 120) if info.get('cwd') else None
+            items.append(f'{pid} {comm} ({cwd})' if cwd else f'{pid} {comm} (folder unknown)')
+        else:
+            items.append(f'pid {sid}')
+    extra = len(unattributed) - len(items)
+    if extra > 0:
+        items.append(f'and {extra} more')
+    return ' Unattributed: ' + '; '.join(items) + '.'
+
+
 def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | None:
     """Service-side cgroup process/session census for exact DRAINED reconciliation.
 
@@ -1046,6 +1119,7 @@ def _cgroup_session_census(control_group, proc=pathlib.Path('/proc')) -> dict | 
         'processes': processes,
         'tty_sessions': len(tty_sessions),
         'tty_leaders': tty_sessions,
+        'tty_session_details': _tty_session_details(alive, tty_sessions, proc),
         'fg_agents': fg_agents,
         'detached_agents': detached_agents,
     }
@@ -1226,8 +1300,9 @@ def drain_census(read=None, *, store=None, down=None, include_snapshot=False, in
         raise DrainCensusError('Unattributed background agent session(s) in Orca cgroup cannot be listed on the card: '
                                + ', '.join(cg['detached_agents'][:3]))
     if cg['tty_sessions'] > len(awake):
+        detail = _unattributed_tty_summary(cg, awake, pty_roots, read, runtime)
         raise DrainCensusError('Orca cgroup holds more active terminal sessions (' + str(cg['tty_sessions'])
-                               + ') than Orca listed (' + str(len(awake)) + ').')
+                               + ') than Orca listed (' + str(len(awake)) + ').' + detail)
     if cg['tty_sessions'] < len(awake):
         raise DrainCensusError('Orca listed terminals without a complete cgroup TTY census.')
     if pty_roots is not None and (len(pty_roots) != len(awake) or set(pty_roots.values()) != cg['tty_leaders']):
