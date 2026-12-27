@@ -729,6 +729,16 @@ class PolicyHomeTests(unittest.TestCase):
 
 
 class GuidanceScanTests(unittest.TestCase):
+    def test_a_retired_command_in_site_text_fails_the_scan(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = support.git_repo(pathlib.Path(directory), {
+                'site/pages/example.html': '<p>Run <code>ce-kit status</code>.</p>',
+            })
+            with patch.object(GUIDANCE, 'ROOT', root), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(GUIDANCE.main(), 1)
+            self.assertIn('site/pages/example.html:1: ce-kit is retired', output.getvalue())
+
     def test_each_forbidden_form_is_detected(self):
         cases = ['sudo omctl host update apply --apply',
                  'omctl tasks add PROJECT TASK --apply',
@@ -2199,6 +2209,270 @@ class LinkTests(unittest.TestCase):
 
     LINK = re.compile(r'\]\(([^)\s]+)\)')
     HISTORICAL = {'CHANGELOG.md', 'SHA256SUMS'}
+
+    def test_site_pages_and_links(self):
+        """Render the actual HTML without needing npm or a network in the docs job."""
+        import runpy
+        site = ROOT / 'site'
+        if not site.exists() and not (ROOT / '.git').exists():
+            self.skipTest('release archive without website sources')
+        build = runpy.run_path(str(site / 'build.py'))
+        commit = 'ab' * 20
+        html = build['render'](commit)
+        pages = ElementTree.fromstring(re.search(r'<main .*?</main>', html, re.S)[0])
+        # Round 7 §§2–4,7: the name change replaces the old story and its labels.
+        self.assertNotRegex(''.join(pages.itertext()), r'(?i)fix titles|\bexample\b')
+        # Round 6 content brief (Start): 170 words, excluding only the prompt to paste.
+        # Round 6b content brief (The parts): 550 words across the 17 entries and headings.
+        limits = dict(start=170, fix=300, turn=200, reach=230, server=230, parts=550)
+        self.assertEqual([page.get('data-page') for page in pages], list(limits))
+        by_name = {page.get('data-page'): page for page in pages}
+        for page, (name, limit) in zip(pages, limits.items()):
+            with self.subTest(page=name):
+                self.assertIn(commit, ''.join(page.find('footer').itertext()))
+                article = page.find('article')
+                road = page.find("header/ol[@class='road']")
+                if name == 'start':
+                    self.assertIsNone(road)
+                    prompt, = article.findall(".//pre/code[@class='paste']")
+                    # Round 7 §1: the slash and suffix are styled without breaking the URL.
+                    slash, word = prompt
+                    self.assertEqual((slash.tag, slash.attrib, slash.text, len(slash)),
+                                     ('span', {'class': 'os-slash'}, '/', 0))
+                    self.assertEqual((word.tag, word.attrib, word.text, len(word)),
+                                     ('span', {'class': 'os-name'}, 'os', 0))
+                    plain = ''.join(prompt.itertext())
+                    self.assertEqual(len(plain.splitlines()), 1)
+                    self.assertIn('https://github.com/j3w1/os.', plain)
+                    prompt.clear()
+                else:
+                    self.assertEqual([li.findtext('span') for li in road.findall('li')],
+                                     ['Ask', 'Build', 'Check', 'Go live'])
+                    self.assertEqual(''.join(page.find('header').itertext()).count('you are here'), 1)
+                # Round 7 §2: exclude only the five drawings in the seven-step relay.
+                drawings = article.findall(".//span[@class='sample-name']")
+                self.assertEqual(len(drawings), 5 if name == 'fix' else 0)
+                for drawing in drawings:
+                    self.assertEqual(drawing.get('aria-hidden'), 'true')
+                    self.assertEqual(''.join(drawing.itertext()), 'j3w1/os')
+                    self.assertEqual(drawing.findtext("span[@class='os-slash']"), '/')
+                    drawing.clear()
+                if name == 'fix':
+                    self.assertEqual(len(article.findall(".//div[@class='draw relay']/ol/li")), 7)
+                if name == 'turn':
+                    self.assertEqual(article.findtext(".//span[@class='task-title']/span"), 'Make our name red and bold')
+                if name == 'server':
+                    self.assertEqual(article.findtext("p[@class='intro']"), 'It answers with two versions:')
+                leads = page.findall("header/p[@class='docs-lead']")
+                self.assertEqual(len(leads), 0 if name == 'parts' else 1)
+                parts = [page.find('header/h1'), *leads, article]
+                # The final digit of a version is highlighted inside the number.
+                for version in article.findall(".//dl[@class='draw diff']/div/dd"):
+                    if version.find('strong') is not None:
+                        version.text = ''.join(version.itertext())
+                        version.remove(version.find('strong'))
+                words = ' '.join(text for part in parts for text in part.itertext())
+                count = len(re.findall(r"[A-Za-z0-9][\w'.…:-]*", words))
+                self.assertLessEqual(count, limit, name)
+
+        targets = set(ReadmeHTML(html).links)
+        self.assertTrue({'#' + name for name in limits} <= targets)
+        guides = set()
+        for target in targets:
+            if target.startswith('#'):
+                self.assertIn(target[1:], limits)
+                continue
+            prefix = 'https://github.com/j3w1/os/blob/main/'
+            self.assertTrue(target.startswith(prefix), target)
+            path, _, anchor = target[len(prefix):].partition('#')
+            self.assertTrue((ROOT / path).is_file(), target)
+            if anchor:
+                headings = re.findall(r'^#+ (.+)$', (ROOT / path).read_text(), re.M)
+                self.assertIn(anchor, [h.lower().replace(' ', '-') for h in headings])
+            guides.add(target[len(prefix):])
+        self.assertEqual(guides, {'docs/build/REBUILD.md', 'docs/run/MAINTAIN.md#install-a-release-on-dev',
+                                  'docs/run/MAINTAIN.md#roll-back', 'docs/reference/COMMANDS.md',
+                                  'settings.example.toml'})
+        terms = {el.get('data-name') for el in pages.iter('dt') if 'data-name' in el.attrib}
+        sources = json.loads((site / 'sources.json').read_text())
+        self.assertLessEqual(set(sources.pop('owner_reasons')), terms)
+        self.assertEqual(set(sources), set(limits))
+        self.assertLessEqual(terms, sources['parts'].keys())
+        for name, facts in sources.items():
+            self.assertTrue(facts, name)
+            for fact, paths in facts.items():
+                self.assertTrue(paths, fact)
+                for path in paths:
+                    self.assertTrue((ROOT / path).is_file(), path)
+        stations = by_name['start'].findall(".//ol[@class='draw stations']/li/a")
+        self.assertEqual([(''.join(a.find('b').itertext()), a.get('href'), a.get('data-term')) for a in stations],
+                         [('Ask', '#fix', None), ('Build', '#fix', 'Coordinator'),
+                          ('Check', '#fix', 'Reviewer'), ('Go live', '#server', None)])
+        decision = by_name['start'].find('header/p/a')
+        self.assertEqual((decision.text, decision.get('href'), decision.get('data-term')),
+                         ('the big decisions', '#turn', 'When they stop and ask you'))
+        for link in pages.findall('.//a[@data-term]'):
+            term = link.get('data-term')
+            if link in stations:
+                destination, tag = 'fix', 'li'
+            elif link is decision:
+                destination, tag = 'turn', 'h2'
+            else:
+                destination, tag = 'parts', 'dt'
+            self.assertEqual(link.get('href'), '#' + destination)
+            matches = [el for el in by_name[destination].iter(tag) if el.get('data-name') == term]
+            self.assertEqual(len(matches), 1, term)
+            self.assertEqual(matches[0].get('tabindex'), '-1')
+            if destination == 'parts':
+                self.assertEqual(link.text, term)
+
+    def run_site_driver(self, driver):
+        import runpy
+        import tempfile
+        site = ROOT / 'site'
+        if not site.exists() and not (ROOT / '.git').exists():
+            self.skipTest('release archive without website sources')
+        build = runpy.run_path(str(site / 'build.py'))
+        html = build['render']('ab' * 20)
+        css = '\n'.join([*build['font_faces'](), (site / 'draw.css').read_text(), (site / 'phone.css').read_text()])
+        with tempfile.TemporaryDirectory() as directory:
+            index = pathlib.Path(directory) / 'index.html'
+            index.write_text(html.replace('__css__', css))
+            support.run_node_driver(driver, self.id(), index.as_uri())
+
+    def test_site_font_coverage(self):
+        """Chromium must draw every page character and printable ASCII with each embedded face."""
+        self.run_site_driver(r"""
+            import assert from 'node:assert/strict';
+            import { chromiumExecutable, loadPlaywright } from './tests/ui/harness.mjs';
+            const browser = await loadPlaywright().chromium.launch({executablePath: chromiumExecutable()});
+            try {
+                const page = await browser.newPage({offline: true});
+                await page.goto(process.argv[2]);
+                // The kit adds a forced-colors arrow only to links opening a new tab.
+                assert.equal(await page.locator('a[target="_blank"]').count(), 0);
+                await page.evaluate(async () => {
+                    const content = document.body.cloneNode(true);
+                    content.querySelectorAll('script, style, svg').forEach(el => el.remove());
+                    const ascii = Array.from({length: 95}, (_, i) => String.fromCharCode(i + 32)).join('');
+                    const chars = [...new Set(ascii + content.textContent.replace(/\s/g, ''))].join('');
+                    for (const weight of [400, 700]) {
+                        const probe = document.createElement('pre');
+                        probe.id = 'weight-' + weight;
+                        probe.textContent = chars;
+                        probe.style.font = weight + ' 16px "Hack Nerd Font"';
+                        document.body.append(probe);
+                        await document.fonts.load(probe.style.font, chars);
+                    }
+                    await document.fonts.ready;
+                });
+                const client = await page.context().newCDPSession(page);
+                await client.send('DOM.enable');
+                await client.send('CSS.enable');
+                const {root} = await client.send('DOM.getDocument');
+                const faces = new Set();
+                for (const weight of [400, 700]) {
+                    const {nodeId} = await client.send('DOM.querySelector', {
+                        nodeId: root.nodeId, selector: '#weight-' + weight
+                    });
+                    const {fonts} = await client.send('CSS.getPlatformFontsForNode', {nodeId});
+                    assert.equal(fonts.length, 1, JSON.stringify({weight, fonts}));
+                    assert.ok(fonts[0].isCustomFont, JSON.stringify({weight, fonts}));
+                    faces.add(fonts[0].postScriptName);
+                }
+                assert.equal(faces.size, 2);
+            } finally {
+                await browser.close();
+            }
+        """)
+
+    def test_site_search_without_a_lead_and_keyboard_navigation(self):
+        """Exercise the rendered search and navigation with the hosted Chromium fixture."""
+        self.run_site_driver(r"""
+                import assert from 'node:assert/strict';
+                import { chromiumExecutable, loadPlaywright } from './tests/ui/harness.mjs';
+                const browser = await loadPlaywright().chromium.launch({executablePath: chromiumExecutable()});
+                try {
+                    const page = await browser.newPage({offline: true});
+                    const errors = [];
+                    page.on('pageerror', error => errors.push(error.message));
+                    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+                        value: {writeText(text) { window.copied = text; }}
+                    }));
+                    await page.goto(process.argv[2]);
+                    // Round 7 §§1–2: only the five drawings may show earlier styles.
+                    const checkNames = async (selector, expected = true) => {
+                        const root = page.locator(selector);
+                        const text = await root.evaluate(el => {
+                            const copy = el.cloneNode(true);
+                            copy.querySelectorAll('.sample-name').forEach(mark => mark.remove());
+                            return copy.textContent;
+                        });
+                        const names = text.match(/\bos\b/g) ?? [];
+                        assert.equal(names.length > 0, expected, selector);
+                        const suffixes = root.locator('.os-name:not(.sample-name *)');
+                        assert.deepEqual(await suffixes.allTextContents(), names);
+                        assert.ok(await suffixes.evaluateAll(marks => marks.every(mark =>
+                            getComputedStyle(mark).fontWeight === '700' &&
+                            getComputedStyle(mark).textDecorationLine === 'none')));
+                        const slashes = root.locator('.os-slash:not(.sample-name *)');
+                        assert.equal(await slashes.count(), (text.match(/j3w1\/os\b/g) ?? []).length);
+                        assert.ok(await slashes.evaluateAll(marks => marks.every(mark =>
+                            mark.textContent === '/' && getComputedStyle(mark).fontWeight === '400' &&
+                            mark.nextElementSibling?.matches('.os-name'))));
+                        assert.equal(await root.evaluate(el => {
+                            const copy = el.cloneNode(true);
+                            copy.querySelectorAll('.sample-name,.os-name').forEach(mark => mark.remove());
+                            return /\bos\b/.test(copy.textContent);
+                        }), false);
+                    };
+                    const color = selector => page.evaluate(selector =>
+                        Array.from(document.styleSheets[0].cssRules)
+                            .find(rule => rule.selectorText === selector).style.color, selector);
+                    assert.equal(await color('.os-name'), 'var(--color-v5-accent)');
+                    assert.equal(await color('.os-slash'), 'var(--color-v5-heading)');
+                    await checkNames('.docs-brand');
+                    for (const key of ['start', 'fix', 'turn', 'reach', 'server', 'parts']) {
+                        await checkNames('[data-page="' + key + '"]', !['server', 'parts'].includes(key));
+                    }
+                    assert.ok((await page.title()).endsWith('j3w1/os'));
+                    await page.locator('[data-page="start"] .copy').press('Enter');
+                    assert.equal(await page.evaluate(() => window.copied), await page.locator('.paste').textContent());
+                    await page.keyboard.press('Control+k');
+                    const field = page.locator('dialog input');
+                    await field.fill('j3w1/os');
+                    await checkNames('.results');
+                    assert.ok((await page.locator('.results').textContent()).includes('j3w1/os'));
+                    // Both ends of each excerpt must fall on word boundaries in the original.
+                    for (const result of await page.locator('.results a').all()) {
+                        const key = (await result.getAttribute('href')).slice(1);
+                        const source = await page.locator('[data-page="' + key + '"] article').evaluate(el =>
+                            el.textContent.replace(/\s+/g, ' ').trim());
+                        const excerpt = (await result.locator(':scope > span').textContent()).trim();
+                        assert.ok(excerpt.includes('j3w1/os'));
+                        assert.ok((' ' + source + ' ').includes(' ' + excerpt + ' '), excerpt);
+                    }
+                    // Round 7 §7 and round 6c §9: scan all pages, including the one without a lead.
+                    for (const term of ['Fix titles', 'Example', 'absent-search-phrase']) {
+                        await field.fill(term);
+                        assert.equal(await page.locator('.results').textContent(), 'No results');
+                    }
+                    await field.fill('The parts');
+                    assert.deepEqual(await page.locator('.results a').evaluateAll(links => links.map(a => a.hash)), ['#parts']);
+                    await page.keyboard.press('Enter');
+                    await page.locator('[data-page="parts"] h1:focus').waitFor();
+                    await page.locator('[data-page="parts"] .j3-pager-prev').press('Enter');
+                    await page.locator('[data-page="server"] h1:focus').waitFor();
+                    await page.locator('[data-page="server"] .j3-pager-next').press('Enter');
+                    await page.locator('[data-page="parts"] h1:focus').waitFor();
+                    await page.locator('.docs-nav-toggle').press('Enter');
+                    await page.keyboard.press('Enter');
+                    await page.locator('[data-page="start"] h1:focus').waitFor();
+                    assert.deepEqual(errors, []);
+                } finally {
+                    await browser.close();
+                }
+            """)
 
     @staticmethod
     def resolves(path, target, installed_sources):

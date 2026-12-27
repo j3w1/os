@@ -1,0 +1,49 @@
+<header class="docs-page-head">
+<h1 tabindex="-1">You ask. Your agents deliver.</h1>
+<p class="docs-lead">j3w1<span class="os-slash">/</span><span class="os-name">os</span> is an operating model for software delivery. It runs on your own server and asks you before <a href="#turn" data-term="When they stop and ask you">the big decisions</a>.</p>
+<div class="docs-contents-menu"><button class="contents" aria-haspopup="dialog">{{contents}} Contents</button></div>
+</header>
+
+<article class="docs-prose j3-prose">
+<ol class="draw stations" aria-label="Road" role="list">
+  <li><a href="#fix"><b>{{ask-22}}Ask</b><span>you write what you want</span></a></li>
+  <li><a href="#fix" data-term="Coordinator"><b>{{build-22}}Build</b><span>an agent makes the change</span></a></li>
+  <li><a href="#fix" data-term="Reviewer"><b>{{check-22}}Check</b><span>another agent reviews it, GitHub runs the tests</span></a></li>
+  <li><a href="#server"><b>{{live-22}}Go live</b><span>it is installed on your server</span></a></li>
+</ol>
+<h2 tabindex="-1">What you get back</h2>
+<ul>
+  <li>the change, reviewed by an agent that did not write it</li>
+  <li>the tests, green</li>
+  <li>a record of what you asked and who decided</li>
+</ul>
+<h2 tabindex="-1">Is it for you?</h2>
+<div class="choices">
+  <section>
+    <h3>Yes, if</h3>
+    <ul>
+      <li>the server is yours alone and runs Arch Linux</li>
+      <li>agents may have your rights on it</li>
+    </ul>
+  </section>
+  <section>
+    <h3>No, if</h3>
+    <ul>
+      <li>you want an operating system: this is not one</li>
+      <li>people who do not trust each other share the machine</li>
+    </ul>
+  </section>
+</div>
+<aside class="j3-prose j3-callout j3-callout--warning" data-j3-cmp="J3Callout" data-kind="warning">
+  <strong class="j3-callout-title" tabindex="-1" data-section="">{{alert}} Not ready yet · Dec 27</strong>
+  <p>Installing on a fresh machine. Setup changes packages, services, remote login and the firewall. Read the <a href="https://github.com/j3w1/os/blob/main/docs/build/REBUILD.md">guide</a> first.</p>
+</aside>
+<h2 tabindex="-1">Look first, install nothing</h2>
+<div class="j3-code j3-code--wrapped" data-j3-cmp="J3Code">
+  <div class="j3-code-bar">
+    <span class="j3-code-label">Paste this into your own agent:</span>
+    <div class="j3-code-actions"><button class="copy" aria-label="Copy prompt">{{copy}}</button></div>
+  </div>
+  <pre><code class="paste">Look at https://github.com/j3w1<span class="os-slash">/</span><span class="os-name">os</span>. Tell me in plain words what it would do on my server, what it could reach there, and which decisions stay with me. Do not install or change anything.</code></pre>
+</div>
+</article>
