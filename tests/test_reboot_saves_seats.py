@@ -19,7 +19,7 @@ import ce_orca_resume as resume
 import ce_orca_window as window
 import ce_peer
 import ce_pod_reads as pod_reads
-from test_coordinator_recovery_1166 import CLAUDE, OLD, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv
+from test_coordinator_recovery_1166 import CLAUDE, OLD, OTHER_RUN, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv
 
 REAL_MANIFESTS, REAL_TIME, REAL_WRITE = resume._manifests, time.time, st.write_atomic
 BEFORE, AFTER = 'boot-before', 'boot-after'
@@ -267,9 +267,24 @@ class RebootSavesSeatsTests(CoordinatorDesk):
 
     def test_a_second_live_tab_started_for_the_job_is_named(self):
         self.desk.pane('term_twin-1', str(self.worktree), tabId='tab2', leafId='leaf2')
-        self.live_receipt('term_twin-1', objective='issue-1166')       # Its start never got the Run.
-        self.assertRebootedNaming('os/issue-1166')
-        self.assertEqual(self.files(), [])
+        for connected in (True, None):      # None: Orca does not say whether the tab lives.
+            for job in ('issue-1166', 'earlier-job', None):
+                with self.subTest(job, connected=connected):
+                    self.desk.panes['term_twin-1'].update(connected=connected)
+                    self.live_receipt('term_twin-1', **({'objective': job} if job else {}))     # It never got the Run.
+                    self.run_command.reset_mock()
+                    self.dispatched.clear()
+                    self.assertRebootedNaming('os/issue-1166')
+                    self.assertEqual(self.files(), [])
+
+    def test_a_second_tab_that_is_gone_or_names_another_run_changes_nothing(self):
+        self.desk.pane('term_twin-1', str(self.worktree), tabId='tab2', leafId='leaf2')
+        for connected, bound in ((False, {'objective': 'earlier-job'}), (True, {'run': OTHER_RUN})):
+            with self.subTest(connected=connected):
+                self.desk.panes['term_twin-1'].update(connected=connected)
+                self.live_receipt('term_twin-1', **bound)
+                self.reboot()
+                self.assertEqual(self.saved(), [(OLD, SESSION)])
 
     def test_a_live_tab_that_does_not_match_is_named(self):
         self.desk.panes[OLD].update(worktreePath='/elsewhere')

@@ -14587,14 +14587,14 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run,
                                                 run_holder=pane['handle'])
             # A tab counts as live unless Orca says that it is not. The records of tabs that are gone stay behind after
-            # every return, so they decide nothing. A single job's old record may name no job at all.
+            # every return, so they decide nothing. A live one that names no Run may be this Run's, whatever job it was
+            # started for. A single job's old record may name no job at all.
             if strict or len(jobs) > 1:
                 names = {job.objective for job in jobs}
                 others = {coordinator_status_path(folder, handle) for folder in folders for handle, tab in tabs.items()
                           if handle != pane['handle'] and tab.get('connected') is not False}
                 if receipt.get('objective') not in (names if len(jobs) > 1 else names | {None}) or any(
-                        path in others and (not _valid_coordinator_record(record) or record.get('run') == row.run
-                                            or record.get('run') is None and record.get('objective') in names | {None})
+                        path in others and (not _valid_coordinator_record(record) or record.get('run') in (None, row.run))
                         for folder in folders for path, record in _coordinator_receipts(folder, '.coordinator')):
                     record_skip(row, 'launch_record_unproved')
                     continue
