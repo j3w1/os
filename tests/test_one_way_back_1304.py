@@ -681,6 +681,57 @@ class HandCallerTests(analysts.AnalystDesk):
         self.assertIn('repeat', refused.exception.detail)
         self.assertFalse(self.effects())
 
+    def test_hand_resume_explains_busy_then_pending_and_rechecks_a_failed_child(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        self.desk.panes['term_lab']['agentWait'] = {'state': 'working'}
+        with (patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
+              self.assertRaises(coord.Refused) as busy):
+            self.resume()
+        self.assertEqual(busy.exception.code, 'seat_mid_turn')
+        self.assertIn('when the turn ends', busy.exception.detail)
+        self.assertFalse(self.effects())
+
+        def created(words):
+            if blocked:
+                path = self.alive(305, 'sshd-session')
+                (path / 'comm').write_text('sshd-session')
+                (path / 'fd').touch()
+            return self.desk.reply(terminal=dict(handle='term_new'))
+
+        for blocked in (False, True):
+            with self.subTest(blocked=blocked):
+                self.setUp()
+                (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+                asleep(self.desk.panes['term_lab'])
+                self.desk.before['terminal', 'create'] = created
+                with self.assertRaises(coord.Refused) as held:
+                    self.resume()
+                self.assertEqual(held.exception.code, 'analyst_session_live' if blocked else 'analyst_attempt_pending')
+                self.assertIn('sshd-session' if blocked else 'start or exit', held.exception.detail)
+                self.assertIn('repeat the command', held.exception.detail)
+                self.assertEqual(self.effects(), ['close', 'create'])
+
+    def test_close_identifies_a_sleeping_spare_before_any_effect(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        asleep(self.desk.pane('term_sleeping', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                              tabId='extra', leafId='shell', title='zsh'))
+        self.desk.before['worktree', 'list'] = lambda _: self.desk.reply(
+            worktrees=[dict(id=self.rec['workspace_id'])], totalCount=1, truncated=False,
+            hostScope=dict(hostIds=['local'], omittedHostIds=[]))
+        drop = Mock()
+        with (patch.object(coord, '_verified_director_caller'),
+              patch.object(coord, '_validate_analysts_root_dir', return_value=pathlib.Path(ANALYST_ROOT)),
+              patch.object(coord, 'verify_analysts_project', return_value=dict(repo_id=self.rec['analysts_project_id'])),
+              patch.object(coord, 'analyst_folder_placement', return_value=self.base.fp),
+              self.assertRaises(coord.Refused) as held):
+            coord.close_analyst(self.rec['workspace_selector'], 'Close this finished plan.',
+                                native=lambda *args: self.desk.orca(*args)['result'], pod_runner=drop)
+        self.assertEqual(held.exception.code, 'analyst_terminal_unknown')
+        self.assertIn('term_sleeping', held.exception.detail)
+        self.assertIn('close it first', held.exception.detail)
+        self.assertFalse(self.effects() or self.words('worktree', 'rm'))
+        drop.assert_not_called()
+
     def test_root_recovery_checks_as_the_owner_and_holds_on_an_unreadable_reply(self):
         with (patch('os.geteuid', return_value=0), patch('ce_core.uidgid', return_value=(1234, 2345)),
               patch('subprocess.run') as run):

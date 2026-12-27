@@ -3818,8 +3818,13 @@ def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path
             return dict(ok=False, items=items, errors=scan['errors'], fenced=refused.code)
         except (RoleProblem, Refused) as exc:
             closed, outcome = exc.code == 'analyst_seat_closed', getattr(exc, 'outcome', None)
+            message = getattr(exc, 'detail', None) or str(exc)
+            if message == 'seat_mid_turn':
+                message = 'The Analyst is still working. Wait and repeat the command when the turn ends.'
+            elif message == 'analyst_attempt_pending':
+                message = 'An Analyst start or exit is still unconfirmed. Check the tab and repeat the command once it settles.'
             item.update(status='skipped' if closed else 'held', code=exc.code,
-                        message=getattr(exc, 'detail', None) or str(exc),
+                        message=message,
                         waiting=outcome == 'waiting' or exc.code in _ANALYST_WAITS and not (
                             exc.code == 'analyst_attempt_pending' and outcome == 'held'))
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
@@ -16879,8 +16884,17 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 return _rows(_local_call(native, 'terminal', 'list', '--worktree', selector,
                                          '--limit', '1000', timeout=10), 'terminals')
 
+            def close_binding(row):
+                try:
+                    return analyst_terminal_binding(row)
+                except Refused as exc:
+                    if (row.get('executionHostId') == 'local' and row.get('worktreeId') == workspace_id
+                            and row.get('worktreePath') == root and row.get('handle') != record['terminal']['handle']):
+                        raise _extra_analyst_tab(row, exc.code) from None
+                    raise
+
             rows = terminals()
-            bindings = [analyst_terminal_binding(row) for row in rows]
+            bindings = [close_binding(row) for row in rows]
             handles = {binding['handle'] for binding in bindings}
             if len(handles) != len(bindings) or any(
                 not HANDLE.fullmatch(binding['handle']) or binding['worktreeId'] != workspace_id
@@ -16898,7 +16912,7 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 handle = binding['handle']
                 _prove_close_analyst_run(native, record)
                 current = _local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5)['terminal']
-                if analyst_terminal_binding(current) != binding:
+                if close_binding(current) != binding:
                     raise Refused('analyst_terminal_unknown')
                 analyst = current
                 if binding != record['terminal']:
@@ -16914,7 +16928,7 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 if assignment is not None and not _close_worker_matches(native, binding, record, assignment):
                     raise Refused('analyst_close_helper_unproved')
                 if binding == record['terminal']:
-                    remaining = [analyst_terminal_binding(row) for row in terminals()]
+                    remaining = [close_binding(row) for row in terminals()]
                     for other in remaining:
                         if other['handle'] != handle:
                             raise _extra_analyst_tab(other, 'analyst_close_terminals_remain')
