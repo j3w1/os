@@ -5299,6 +5299,14 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assert_kept(native, self.record, result)
         self.assertEqual(result['code'], 'run_holder_unverified')
 
+    def test_bring_back_requires_an_exact_exit_even_when_the_run_is_free(self):
+        for change in (dict(exitCause=None), dict(incarnationId='inc-other'), dict(orphaned=True)):
+            with self.subTest(change):
+                native = self.ended_tab()
+                native.old.update(change)
+                native.run.update(coordinator_handle=None)
+                self.assert_kept(native, self.record, self.run_action('bring-back', native))
+
     def test_bring_back_rechecks_exit_before_taking_the_run(self):
         native = self.ended_tab()
 

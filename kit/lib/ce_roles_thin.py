@@ -4191,6 +4191,10 @@ def _terminal_exit_kind(pane):
     return None
 
 
+def _exact_role_exit(pane, record):
+    return _exact_role_pane(pane, record) and _terminal_exit_kind(pane)
+
+
 def _role_tabs(adapter, runtime, worktree):
     from ce_admin_fam_pod import terminal_topology
 
@@ -6224,7 +6228,7 @@ def _absent_role_exit(adapter, record, runtime, *, proc=pathlib.Path('/proc')):
     reason = None
     if _reply_runtime(shown) != runtime:
         kind = None
-    elif _exact_role_pane(pane, record) and _terminal_exit_kind(pane):
+    elif _exact_role_exit(pane, record):
         kind = 'terminal_exited'
     elif (_exact_role_pane(pane, record) and pane.get('connected') is False and pane.get('writable') is not True
           and isinstance(cause, dict) and cause.get('kind') == 'operator_close'):
@@ -6462,7 +6466,7 @@ def _bring_back_exit(adapter, *, runtime, record, pane, exit_proof=None, vanishe
     if pane is not None and runtime == record.get('orca_runtime'):
         shown, _ = _rebind_read(adapter, 'terminal', 'show', '--terminal', record['terminal'], runtime=runtime)
         old = shown.get('terminal')
-        if _exact_role_pane(old, record) and old.get('orphaned') is False and _terminal_exit_kind(old):
+        if _exact_role_exit(old, record) and old.get('orphaned') is False:
             return
     raise reason
 
@@ -6953,6 +6957,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             _present_live_role(writes_checked(adapter, card_check or effect_check), existing, live, route)
             return _result(action, role, project, existing, code='already_running', native_state='live')
     cross_runtime_bring_back = None
+    listed_tab = False
     vanished_running = False
     vanished_proved = False
     allow_forward_generation = False
@@ -7015,7 +7020,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                     and (existing['state'] == 'running'
                          or (card_check is None and existing['state'] in ('parked', 'retired')))):
                 rows, _ = _rebind_inventory(adapter, runtime)
-                if existing['terminal'] not in rows:
+                listed_tab = existing['terminal'] in rows
+                if not listed_tab:
                     panes, tabs = _role_tabs(adapter, runtime, place['worktree'])
                     if any(pane['connected'] for pane in panes):
                         raise RoleProblem('held', 'role_pane_conflict',
@@ -7024,15 +7030,16 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                         raise _rebind_hold('ambiguous',
                                            'An unproved tab remains in the reserved role workspace.')
                     shown = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
-                    # Orca still shows a closed tab with its exit cause; the exit proof saved for it counts too (#1370).
-                    if not _saved_role_exit(existing):
+                    # As for switch, Orca can report the program's exit without an operator close.
+                    pane = _native_field(shown, 'terminal')
+                    if not (_saved_role_exit(existing)
+                            or (_reply_runtime(shown) == runtime and _exact_role_exit(pane, existing))):
                         closed_reason = tab_closed_reason(
                             shown, runtime, existing['terminal'], incarnation=existing.get('incarnation'),
                             pane_key=existing.get('pane_key'), session=existing.get('provider_session'),
                             worktree=existing.get('worktree'),
                         )
                         if closed_reason is not None:
-                            pane = _native_field(shown, 'terminal')
                             message = (closed_reason if _reply_runtime(shown) == runtime
                                        and _is_operator_close_pane(pane, existing['terminal'])
                                        else 'Orca did not prove the previous role handle absent.')
@@ -7052,7 +7059,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
         try:
             retained_session = _bring_back_session(
                 existing, place, route,
-                allow_running_shell=outgoing_shell is not None or vanished_running,
+                allow_running_shell=outgoing_shell is not None or vanished_running or listed_tab,
             )
         except RoleProblem as problem:
             return _result(action, role, project, existing, outcome=problem.outcome,
@@ -7089,7 +7096,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                                      card_check=card_check, retained_session=retained_session,
                                      outgoing_shell=outgoing_shell, cross_runtime=cross_runtime_bring_back,
                                      effect_check=effect_check, vanished_running=vanished_running, vanished_proved=vanished_proved,
-                                     fresh_session=fresh_session,
+                                     fresh_session=fresh_session, listed_tab=listed_tab,
                                      allow_forward_generation=allow_forward_generation)
         except RoleProblem as problem:
             latest = None
@@ -7640,7 +7647,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  retained_session=None, outgoing_shell=None, cross_runtime=None,
                  effect_check=None, before_create=None,
                  vanished_running: bool = False, vanished_proved: bool = False, fresh_session: bool = False,
-                 allow_forward_generation: bool = False, recovery: bool = False):
+                 allow_forward_generation: bool = False, recovery: bool = False, listed_tab: bool = False):
     from ce_admin_fam_pod import _reply_runtime
 
     if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
@@ -7668,8 +7675,10 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             absent_exit = {'kind': _absent_role_exit(adapter, existing, target_runtime), 'runtime': target_runtime,
                            'handle': existing['terminal'], 'absent': True}
             vanished_proved = released = True
+    # A listed old tab needs the same exact exit readback as a bring-back card, through Run use.
+    check_exit = bring_back or listed_tab
     snapshot = _retained_run(adapter, existing, runtime=target_runtime, outgoing=outgoing,
-                             bring_back=bring_back and not outgoing, vanished_exit=vanished_running,
+                             bring_back=check_exit and not outgoing, vanished_exit=vanished_running,
                              allow_forward_generation=allow_forward_generation or bring_back, released=released)
     runtime, binding = snapshot
     replace_run = binding is None
@@ -7681,7 +7690,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
-        if (vanished_running or vanished_proved) and existing.get('boot_id') == boot:
+        if (vanished_running or vanished_proved or listed_tab) and existing.get('boot_id') == boot:
             if not _prove_session_absent(existing):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
@@ -7739,7 +7748,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         nonlocal binding
         if before_create is not None:
             before_create()
-        current = _retained_run(adapter, existing, runtime=runtime, bring_back=bring_back,
+        current = _retained_run(adapter, existing, runtime=runtime, bring_back=check_exit,
                                 exit_proof=exit_proof, vanished_exit=vanished_running,
                                 expected_generation=None if replace_run else (
                                     (binding[1], binding[1] + 1) if closed_here else binding[1]))
@@ -7817,6 +7826,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
                                         vanished_exit=vanished_running)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
+                                            pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
     history_reason = (
         ('vanished_pane_reestablished' if fresh_session else 'vanished_pane_resumed')
