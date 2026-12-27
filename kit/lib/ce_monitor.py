@@ -105,6 +105,7 @@ OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
 READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
+REPLACED_MAIL_BUDGET_S = 10.0  # Watch: total wall-clock seconds spent checking replaced mailboxes in one pass (#176)
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
 _DEFAULT_HOME_AT_IMPORT = c.HOME
@@ -6979,7 +6980,7 @@ class Monitor:
             )
             if not isinstance(recipient, str) or not RUN.fullmatch(recipient) or recipient in quiet:
                 continue
-            for entry in row.get('runtime_history') or ():
+            for entry in reversed(row.get('runtime_history') or ()):
                 if not isinstance(entry, dict):
                     continue
                 for sub in (entry.get('prior'), entry.get('previous'), entry):
@@ -6995,11 +6996,26 @@ class Monitor:
                         if old_term not in living_mailboxes and old_term not in candidates:
                             candidates[old_term] = recipient
 
-        for mailbox, recipient in list(candidates.items())[:READY_WAKE_LIST]:
+        ordered = list(candidates.items())
+        if not ordered:
+            return
+        cursor = watch.get('replaced_mail_cursor')
+        mailboxes = [mb for mb, _ in ordered]
+        start_idx = (mailboxes.index(cursor) + 1) % len(ordered) if cursor in mailboxes else 0
+        rotated = ordered[start_idx:] + ordered[:start_idx]
+        deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
+        last_checked = None
+
+        for mailbox, recipient in rotated[:READY_WAKE_LIST]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            call_timeout = min(5, max(1, int(remaining) or 1))
             reply = native.orca(
-                'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200',
-                timeout=5, bounded_read=True,
+                'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
+                timeout=call_timeout, bounded_read=True,
             )
+            last_checked = mailbox
             parsed = _parse_replaced_inbox(reply)
             if parsed is None:
                 unrd_key = 'replaced-mail:unreadable:' + mailbox
@@ -7045,6 +7061,10 @@ class Monitor:
                        ref=st.digest([batch_key, recipient])[7:39]),
                 mark=msg_marks,
             )
+
+        if last_checked is not None and last_checked != watch.get('replaced_mail_cursor'):
+            watch_change(self.store, lambda w: w.__setitem__('replaced_mail_cursor', last_checked), now)
+            watch['replaced_mail_cursor'] = last_checked
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""

@@ -268,6 +268,78 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         self.assertIn('replaced-mail:unreadable:run:run_old002', seen)
         self.assertIn('replaced-mail-dropped:run:run_old003:abc', seen)
 
+    def test_rotation_reaches_last_mailbox_beyond_per_pass_limit(self):
+        # 18 replaced mailboxes (> READY_WAKE_LIST=15); newest-first order puts run_rot_0000 last.
+        history = [{'prior': {'run': f'run_rot_{i:04d}'}} for i in range(18)]
+        role_rows = [
+            {
+                'role': 'lead',
+                'project': 'os',
+                'state': 'running',
+                'run': 'run_lead_cur018',
+                'terminal': 'term_lead_cur018',
+                'runtime_history': history,
+            },
+        ]
+        # Realistic `--full --json` shape with integer `read: 0` and ISO `created_at`.
+        native = FakeNative({
+            'run:run_rot_0000': {
+                'ok': True,
+                'result': {
+                    'messages': [
+                        {
+                            'id': 'msg_last_01',
+                            'read': 0,
+                            'created_at': '2026-12-27T19:00:00Z',
+                            'subject': 'HIDDEN SUBJECT',
+                            'body': 'HIDDEN BODY',
+                        },
+                    ],
+                },
+            },
+        })
+        watch = {'rows': {}, 'seen': {}}
+
+        first = self._run_round(native, role_rows, watch)
+        self.assertEqual(first, [])
+        self.assertEqual(len(native.calls), mon.READY_WAKE_LIST)
+        self.assertTrue(all('--full' in call for call in native.calls))
+
+        second = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0][1]['to'], 'run:run_lead_cur018')
+        self.assertIn('run:run_rot_0000', second[0][1]['body'])
+        self.assertNotIn('HIDDEN SUBJECT', second[0][1]['body'])
+        self.assertNotIn('HIDDEN BODY', second[0][1]['body'])
+
+    def test_total_budget_caps_pass_and_continues_on_next_round(self):
+        history = [{'prior': {'run': f'run_bud_{i:04d}'}} for i in range(4)]
+        role_rows = [
+            {
+                'role': 'lead',
+                'project': 'os',
+                'state': 'running',
+                'run': 'run_lead_bud001',
+                'terminal': 'term_lead_bud001',
+                'runtime_history': history,
+            },
+        ]
+        native = FakeNative({
+            'run:run_bud_0000': {'ok': True, 'result': {'messages': [_msg('msg_bud_last', created_at=NOW - 600)]}},
+        })
+        watch = {'rows': {}, 'seen': {}}
+
+        # Fake monotonic clock: budget is 10s, each check costs 6s -> only 2 checks fit in pass 1.
+        ticks = iter([0.0, 0.0, 6.0, 12.0, 12.0, 12.0, 18.0, 24.0])
+        with patch.object(mon.time, 'monotonic', side_effect=lambda: next(ticks, 24.0)):
+            first = self._run_round(native, role_rows, watch)
+            self.assertEqual(first, [])
+            self.assertEqual(len(native.calls), 2)
+
+            second = self._run_round(native, role_rows, watch)
+            self.assertEqual(len(second), 1)
+            self.assertIn('run:run_bud_0000', second[0][1]['body'])
+
 
 if __name__ == '__main__':
     unittest.main()
