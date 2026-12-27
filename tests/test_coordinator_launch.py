@@ -57,6 +57,117 @@ def verified_coordinator_parent(test):
     return patch.object(launch, '_ensure_coordinator_lead_parent', new=lambda *args, **kwargs: None)(test)
 
 
+class CodexFolderTrustTests(unittest.TestCase):
+    def setUp(self):
+        import ce_core as c
+        import ce_project_create as projects
+        import ce_roles_thin as roles
+
+        self.roles = roles
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = support.git_repo(self.home / 'dev/os', home=self.home)
+        self.remote = projects.remote_name('os')
+        support.git(self.root, 'remote', 'add', 'origin', 'git@github.com:' + self.remote + '.git')
+        self.task = self.home / 'worktrees/os/task-1304'
+        self.lead = self.task.parent / 'lead'
+        for folder in (self.task, self.lead):
+            support.git(self.root, 'worktree', 'add', '--detach', str(folder))
+        self.source = self.home / '.local/state/codex/config.toml'
+        self.runtime = self.home / '.config/orca/codex-runtime-home/home/config.toml'
+        for file in (self.source, self.runtime):
+            file.parent.mkdir(parents=True)
+            file.write_text('# owner settings\n')
+        self.enterContext(patch.object(c, 'HOME', self.home))
+        self.enterContext(patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())))
+        self.enterContext(patch.object(c, 'config', return_value={'repos': ['os']}))
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.runtime.parent)))
+        self.github = self.enterContext(patch.object(c, 'capture', return_value=(
+            0, json.dumps({'nameWithOwner': self.remote}))))
+        self.route = dict(agent='codex', model='gpt-6.2-sol', effort='medium')
+        self.exe = '/usr/bin/codex'
+
+    def coordinator(self):
+        with patch('pathlib.Path.cwd', return_value=self.task), opened_coordinator_tab(), \
+                patch.object(self.roles, 'agent_executable', return_value=self.exe), patch('os.execve') as execute:
+            self.assertIsNone(launch.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'medium']))
+        return execute.call_args.args[1]
+
+    def standing(self, folder, role='lead', resume=False):
+        row = dict(self.roles.placement(role, 'os'), worktree=str(folder), requested_route=self.route,
+                   effective_route=self.route)
+        if resume:
+            row['session_reuse'] = dict(mode='resumed', session='11111111-2222-3333-4444-555555555555')
+        with patch.object(self.roles, 'agent_executable', return_value=self.exe):
+            command = shlex.split(self.roles._role_launch_command(row))
+        return command[command.index(self.exe):]
+
+    @staticmethod
+    def grants(argv):
+        import tomllib
+        return [tomllib.loads(value)['projects'] for index, value in enumerate(argv)
+                if index and argv[index - 1] == '--config' and value.startswith('projects=')]
+
+    def test_launch_commands_grant_only_the_verified_folder_without_writing(self):
+        before = {file: (file.stat().st_ino, file.read_bytes()) for file in (self.source, self.runtime)}
+        for folder, argv in ((self.task, self.coordinator()), (self.lead, self.standing(self.lead)),
+                             (self.root, self.standing(self.root)), (self.lead, self.standing(self.lead, resume=True))):
+            with self.subTest(folder=folder, argv=argv):
+                self.assertEqual(self.grants(argv), [{str(folder): {'trust_level': 'trusted'}}])
+                self.assertIn('mcp_servers.ce-browser.enabled=false', argv)
+                self.assertIn('model_reasoning_effort="medium"', argv)
+        self.assertEqual(before, {file: (file.stat().st_ino, file.read_bytes()) for file in before})
+        self.assertFalse(self.grants(self.standing(self.root, 'director')))
+
+    def test_existing_refusals_in_either_home_or_checkout_block_the_override(self):
+        for file in (self.source, self.runtime):
+            for folder in (self.root, self.task):
+                raw = f"[projects.'{folder}']\ntrust_level='untrusted'\n"
+                file.write_text(raw)
+                self.assertFalse(self.grants(self.coordinator()))
+                self.assertEqual(file.read_text(), raw)
+            file.write_text('projects = [')
+            self.assertFalse(self.grants(self.coordinator()))
+            file.write_text('# restored\n')
+        self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+        self.assertFalse(self.grants(self.standing(self.lead)))
+        self.assertTrue(self.grants(self.coordinator()))
+
+    def test_foreign_or_unknown_owner_and_unregistered_repo_get_no_grant(self):
+        for answer in ((1, ''), (0, '{}'), (0, '{"nameWithOwner":"someone-else/os"}')):
+            self.github.return_value = answer
+            self.assertFalse(self.grants(self.coordinator()))
+        self.github.return_value = 0, json.dumps({'nameWithOwner': self.remote})
+        with patch('ce_core.config', return_value={'repos': []}):
+            self.assertFalse(self.grants(self.standing(self.lead)))
+        support.git(self.root, 'remote', 'set-url', 'origin', 'https://github.com/other/os.git')
+        self.assertFalse(self.grants(self.coordinator()))
+        self.assertFalse(self.grants(self.standing(self.lead)))
+
+    def test_outside_or_unlinked_folders_cannot_borrow_an_own_checkout(self):
+        for path in (self.home / 'Downloads/os', self.home / 'reference/os', self.task.parent,
+                     self.home / 'dev', self.home / '.local/share/ce-dev-analysts'):
+            path.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(self.grants(self.standing(path)))
+        link = self.task.parent / 'alias'
+        link.symlink_to(self.task)
+        self.assertFalse(self.grants(self.standing(link)))
+        (self.task / '.git').write_bytes((self.lead / '.git').read_bytes())
+        self.assertFalse(self.grants(self.coordinator()))
+
+    def test_readback_accepts_old_argv_and_only_the_exact_new_grant(self):
+        argv = self.coordinator()
+        self.assertTrue(launch.allowed_argv(argv, worktree=self.task))
+        self.assertFalse(launch.allowed_argv(argv, worktree=self.lead))
+        self.assertTrue(launch.allowed_argv(argv[:-2]))
+        lead = self.standing(self.lead, resume=True)
+        for args in (lead, lead[:-2]):
+            session, _ = self.roles._rebind_invocation('lead', 'codex', args, worktree=str(self.lead))
+            self.assertEqual(session, lead[2])
+        for extra in (argv[-2:], lead[-2:] * 2, ['--config', 'projects={}']):
+            with self.assertRaises(self.roles.RoleProblem):
+                self.roles._rebind_invocation('lead', 'codex', lead[:-2] + extra, worktree=str(self.lead))
+
+
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):
         worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')
