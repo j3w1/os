@@ -1320,7 +1320,7 @@ def _save_coordinators(store, op_id, boot) -> str:
     """Save which conversation each coordinator is in, as before an Orca stop. Returns the line for the progress message.
 
     It runs before the last checks of a reboot, because it may take a while. It never raises: the reboot goes on without
-    it, and the line names the seats that were not saved. A coordinator with no live tab had nothing to save."""
+    it, and the line names the seats that were not saved. One with no live tab, or on Antigravity, had nothing to save."""
     found, saved, why = {}, set(), {}
     try:
         with _save_deadline(REBOOT_SAVE_S):
@@ -1342,7 +1342,7 @@ def _save_coordinators(store, op_id, boot) -> str:
         print('Saving the coordinators ended early: ' + type(error).__name__)
     read = why.get('coordinators') or {}
     left = [name.rpartition('/')[2].replace(':', '/') for name, reason in (read.get('skipped') or {}).items()
-            if reason != 'pane_unavailable']
+            if reason not in ('pane_unavailable', 'starts_fresh')]
     left += [row['project'] + '/' + row['binding']['objective']['objective'] for handle, row in found.items()
              if handle not in saved]
     if not left and read.get('status', 'error') == 'error':

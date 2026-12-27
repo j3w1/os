@@ -14486,7 +14486,10 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             binding, route = coordinator_terminal_binding(pane), receipt['route']
             if (receipt['terminal'] != binding or pane.get('agentIdentity') != route['agent']
                     or route['agent'] not in ('claude', 'codex')):
-                record_skip(row, 'receipt_or_route_unverified')
+                # Antigravity always returns in a new conversation, so its proved seat has none to save.
+                fresh = (receipt['terminal'] == binding and route['agent'] == 'antigravity'
+                         and pane.get('agentIdentity') in ('antigravity', 'agy'))
+                record_skip(row, 'starts_fresh' if fresh else 'receipt_or_route_unverified')
                 continue
             process, _ = _reopened_provider(dict(binding, agentIdentity=route['agent'], executionHostId='local'),
                                             role='coordinator', allow_unfenced=True, proc=proc)

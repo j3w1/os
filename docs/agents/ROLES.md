@@ -679,8 +679,8 @@ a read, or a process check runs out of time, that seat waits and is asked for ag
 
 Before an Orca stop and before the last checks of a reboot (`dev.reboot` and the one-tap window) OS saves which conversation
 each live coordinator is in, once per Run. At a reboot this takes a minute at most and never stops it: the progress message
-names each seat that was not saved and may need a hand. What a reboot saved is not read until the machine has really
-started again.
+names each seat that was not saved and may need a hand. An Antigravity coordinator returns in a new conversation, so it
+is not named. What a reboot saved is not read until the machine has really started again.
 
 For each seat it does the same:
 

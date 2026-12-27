@@ -290,6 +290,19 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.desk.panes[OLD].update(worktreePath='/elsewhere')
         self.assertRebootedNaming('os/issue-1166')
 
+    def test_an_antigravity_coordinator_has_nothing_to_save_but_is_named_when_its_record_is_not_its_own(self):
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        self.desk.panes[OLD].update(agentIdentity='antigravity')
+        cl.coordinator_status_path(self.worktree, OLD).unlink()
+        self.live_receipt(OLD, route, objective='issue-1166', run=RUN)
+        self.reboot()
+        self.assertEqual(self.emit.call_args.kwargs['steps'], ['✅ Everything saved'])
+        self.assertEqual(self.files(), [])
+        self.desk.panes[OLD].update(incarnationId='inc-other')
+        self.run_command.reset_mock()
+        self.dispatched.clear()
+        self.assertRebootedNaming('os/issue-1166')
+
     def test_a_live_agent_beside_a_missing_holder_is_named(self):
         self.desk.end(OLD, 'gone')
         self.desk.pane(PANE, str(self.worktree), tabId='tab2', leafId='leaf2')
