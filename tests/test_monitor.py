@@ -13257,6 +13257,26 @@ class WatchSweepTests(WatchCase):
         self.assertEqual(self.record()['weekly_counters']['weeks'][week]['gaps'], 1)
         self.assertNotIn('pending_watch_gaps', self.state())
 
+    def test_committed_pass_does_not_hide_a_second_interruption_in_the_same_week(self):
+        import ce_delivery_admission as admission
+
+        self.clock.t = 1_797_177_300.0 - 600
+        now = self.clock()
+        week = admission.china_iso_week(now)
+        state = self.monitor.load()
+        pending = self.monitor._begin_watch_pass(state, now)
+        self.monitor._finish_watch_pass(state, now, pending, False)
+        # Crash after the weekly replace but before saving the cleared monitor state.
+        self.monitor = self.make()
+        self.clock.advance(300)
+        with patch.object(self.monitor, '_watch_upkeep', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.monitor.sweep()
+        self.assertEqual(self.state()['pending_watch_gaps'], {week: now + 300})
+        self.monitor = self.make()
+        self.sweep()
+        bucket = self.record()['weekly_counters']['weeks'][week]
+        self.assertEqual((bucket['passes'], bucket['gaps']), (2, 1))
+
     def test_weekly_gap_survives_failed_watch_writes_and_restart_without_replaying_a_committed_pass(self):
         import ce_delivery_admission as admission
 
