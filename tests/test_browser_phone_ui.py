@@ -5454,7 +5454,7 @@ async function rejectedNestedCas(browser) {
 }
 
 async function reconnectWithOldReplies(browser) {
-  const { context, page, errors } = await owned(browser, false);
+  const { context, page, errors } = await owned(browser, true);
   try {
     const reconnect = page.locator('#phone-control-menu .phone-reconnect');
     const openReconnectMenu = async () => {
@@ -5467,6 +5467,7 @@ async function reconnectWithOldReplies(browser) {
     const disabledDuringSave = await page.evaluate(() => document.querySelector('#phone-control-menu .phone-reconnect').disabled);
     await mock(page, () => window.__mock.releaseHeldQuality({ reject: 'unreachable', status: 500 }));
     await page.waitForFunction(() => !document.querySelector('#phone-control-menu .phone-reconnect').disabled);
+    const paintFrom = await mark(page);
     await mock(page, () => { window.__mock.holdPaintOnce = true; });
     full(conns[0], SID, 5);
     const oldPaintHeld = await until(page, () => typeof window.__mock.releasePaint === 'function');
@@ -5512,7 +5513,7 @@ async function reconnectWithOldReplies(browser) {
     if (newSocketOpened) { full(conns[1], SID2, 6); }
     const replacementLive = await isLive(page);
     const newAttempt = conns[1];
-    const paints = (await calls(page, 'paint')).map(c => [c.epoch, c.lifetime]);
+    const paints = (await calls(page, 'paint', paintFrom)).map(c => [c.epoch, c.lifetime]);
     // Stop and leaving Phone remain available while a later restart's first frame is held.
     await reconnect.evaluate(button => {
       window.__mock.releaseFrameSnapshot = null;

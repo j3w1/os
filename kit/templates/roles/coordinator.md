@@ -135,7 +135,7 @@ takeover path. Check on these events only.
 - For a correction review, include the two blocking conditions in the review brief, with the
   corrected paths, the earlier open required findings and the instruction to report all other
   findings as advisory. Apply those conditions when triaging the result.
-- At the cap, tell the lead and follow the [review-cap rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#owner-defaults). Run the [risk-path check](/usr/local/lib/ce-dev/docs/agents/ROLES.md#automatic-review-risk-paths). When the Delegated round is available and the fix qualifies, record it with `pod record --auto-round --why TEXT` before dispatch. A matched path requires a card. When the rule calls for a card, send it and mail the lead its `oq-` id and options.
+- At the cap, tell the lead and follow the [review-cap rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#owner-defaults). Run the [risk-path check](/usr/local/lib/ce-dev/docs/agents/ROLES.md#automatic-review-risk-paths). When the Delegated round is available and the fix, of any size, carries none of the listed risks, record it with `pod record --auto-round --why TEXT` before dispatch. A matched path requires a card. So does a refusal by Pod. When the rule calls for a card, send it and mail the lead its `oq-` id and options.
 
 ### Pre-review self-check
 
