@@ -333,6 +333,21 @@ class RebootSavesSeatsTests(CoordinatorDesk):
             self.reboot()
         self.assertEqual(len(self.files()), 1)      # The machine may be going down.
 
+    def test_a_failing_cleanup_after_the_command_keeps_or_removes_the_record_by_the_commands_own_outcome(self):
+        def command(outcome):
+            self.enterContext(patch.object(self.store, 'update_state', side_effect=OSError('disk full')))
+            if isinstance(outcome, Exception):
+                raise outcome
+            return subprocess.CompletedProcess([], outcome, b'', b'')
+
+        for name, outcome, left in (('timeout', ex.StepError('timeout', 'No answer.'), 1), ('refused', 1, 0)):
+            with self.subTest(name):
+                self.setUp()
+                self.run_command.side_effect = lambda *_a, **_k: command(outcome)
+                with self.assertRaises(OSError):
+                    self.one_tap()
+                self.assertEqual(len(self.files()), left)
+
     def test_a_later_attempt_replaces_what_an_earlier_one_left(self):
         works, self.run_command.side_effect = self.run_command.side_effect, ex.StepError('timeout', 'No answer.')
         with self.assertRaises(ex.StepError):

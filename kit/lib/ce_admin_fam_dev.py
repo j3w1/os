@@ -967,7 +967,7 @@ def _system_maintain(step, copies):
         raise StepError('store', 'Administrator store unavailable before reboot; nothing was rebooted.', definite=True)
     drain_binding = (store.read(step['op']).get('drain_card') or {}).get('binding') or {}
     sealed_rows = drain_binding.get('rows') if isinstance(drain_binding.get('rows'), list) else []
-    with _saved_for_reboot(step['op']):
+    with _saved_for_reboot(step['op']) as asked:
         gate = om.begin_one_tap_reboot_window(
             store, op_id=step['op'], boot_id=facts.get('boot_id') or c.boot_id(), started_at=started_at,
             sealed_rows=sealed_rows, drain_binding=drain_binding,
@@ -978,7 +978,7 @@ def _system_maintain(step, copies):
         step_seconds['save_s'] = gate.get('save_s', 0)
         data.update(step_seconds=step_seconds, unanswered_save_seats=gate.get('unanswered_save_seats') or [])
         try:
-            _dispatch_reboot(store, step.get('op'), mark_one_tap=True)
+            _dispatch_reboot(store, step.get('op'), asked, mark_one_tap=True)
         except StepError:
             store.update_state(lambda s: (s['one_tap_window'].__setitem__('reboot_dispatched', False) if isinstance(s.get('one_tap_window'), dict) else None,
                                           s.pop('last_one_tap_reboot', None) if (s.get('last_one_tap_reboot') or {}).get('op_id') == step.get('op') else None))
@@ -1358,18 +1358,20 @@ def _save_coordinators(store, op_id) -> str:
 def _saved_for_reboot(op_id):
     """Take back what was saved when the reboot is refused or fails: its seats run on.
 
-    After a timeout systemd may have accepted the reboot, so the record stays. It says nothing until the boot has changed."""
+    `asked` turns true once systemd may have accepted the reboot. Then the record stays, whatever fails afterwards; it
+    says nothing until the boot has changed."""
+    asked = {'maybe': False}
     try:
-        yield
-    except BaseException as error:
-        if not (isinstance(error, StepError) and error.code == 'timeout'):
+        yield asked
+    except BaseException:
+        if not asked['maybe']:
             import ce_orca_resume
             with contextlib.suppress(OSError, ValueError):
                 ce_orca_resume.withdraw(op_id)
         raise
 
 
-def _dispatch_reboot(store, op_id, *, mark_one_tap: bool = False) -> None:
+def _dispatch_reboot(store, op_id, asked, *, mark_one_tap: bool = False) -> None:
     """Record the reboot and ask for it at once. Whatever may block, such as the message, came before the last checks."""
     from ce_admin_exec import dispatch
     try:
@@ -1384,7 +1386,14 @@ def _dispatch_reboot(store, op_id, *, mark_one_tap: bool = False) -> None:
         import ce_orca_maintenance as om
         if store is not None:
             om._refresh_restart_progress(store, op_id, now=time.time())
-    if (p := _run(['systemctl', 'reboot'], timeout=60)).returncode != 0:
+    asked['maybe'] = True
+    try:
+        p = _run(['systemctl', 'reboot'], timeout=60)
+    except OSError:
+        asked['maybe'] = False      # It never started.
+        raise
+    if p.returncode != 0:
+        asked['maybe'] = False
         raise StepError('reboot', 'systemctl reboot exited ' + str(p.returncode) + ': ' + _tail(_text(p))[-200:])
 
 
@@ -1396,14 +1405,14 @@ def reboot(step, *, open_=None, store=None, read=None) -> dict:
     op_id = step.get('op')
     if store is None and isinstance(op_id, str) and op_id:
         store = _reboot_store()
-    with _saved_for_reboot(op_id):
+    with _saved_for_reboot(op_id) as asked:
         if store is not None:
             saved = _save_coordinators(store, op_id)
             with contextlib.suppress(Exception):
                 import ce_orca_maintenance as om
                 om._emit_restart_progress(store, op_id, title='Restarting dev', steps=[saved], kind='reboot')
         _refuse_busy_reboot(step, store=store, read=read)
-        _dispatch_reboot(store, op_id)
+        _dispatch_reboot(store, op_id, asked)
     return {'verdict': 'reboot requested', 'native': {'requested': True}, 'data': {}}
 
 
