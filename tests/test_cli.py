@@ -2722,6 +2722,9 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertIn('omctl net status', p.summary)
         self.assertIn('without sudo', p.summary)
 
+        def no_edge(*a, **kw):
+            raise AssertionError('must not probe gateway as root')
+
         mocked_doctor = dict(
             capture=lambda *a, **kw: (1, ''),
             privileged=list,
@@ -2732,7 +2735,7 @@ class RestrictedNetworkTests(unittest.TestCase):
             records=lambda *a: [],
             oom_row=lambda *a, **kw: ('INFO', 'oom', 'mocked'),
             node_row=lambda *a, **kw: ('INFO', 'node', 'mocked'),
-            edge_call=Mock(side_effect=AssertionError('must not probe gateway as root')),
+            edge_call=no_edge,
         )
         with patch('ce_core.os.geteuid', return_value=0), \
                 patch.multiple(doctor, **mocked_doctor), \
