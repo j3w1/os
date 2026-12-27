@@ -7746,7 +7746,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except (OSError, ValueError, st.StoreError):
             return {'ok': False, 'code': 'watch_control_unavailable'}
 
-    def _watch_start_ready(self, epoch, *, quota_state=None):
+    def _watch_start_ready(self, epoch, *, quota_state=None, on_accounting_gap=None):
         """Start at most one ready coordinator under the monitor service and its existing owner unit."""
         from ce_admin_fam_pod import Native
         import ce_coordinator_launch as launch
@@ -7762,6 +7762,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return self._watch_control_active(epoch)[0]
 
         def mark_accounting_gap():
+            if on_accounting_gap is not None:
+                on_accounting_gap()
+                return
             with contextlib.suppress(Exception):
                 self._record_watch_pass(self.clock(), gap=True, count_pass=False)
 
@@ -7870,7 +7873,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         return {'ok': False, 'code': fail_code, 'issue': issue}
 
     def _begin_watch_pass(self, state, now):
-        """Persist the earliest unsettled observation per retained week before Watch can fail."""
+        """Persist the latest observation while retaining the loaded marks for the locked write."""
         import ce_delivery_admission as admission
 
         raw = state.get('pending_watch_gaps')
@@ -7880,15 +7883,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 at = raw.get(week)
                 if type(at) in (int, float) and 0 < at <= now and admission.china_iso_week(at) == week:
                     pending[week] = at
-        week = admission.china_iso_week(now)
-        # A prior pass may have committed just before the monitor crashed. Settle it
-        # before it can mask a second interruption in the same week.
-        state['pending_watch_gaps'] = {week: now, **pending}
+        # An older mark may already be committed. It must not hide this sweep if writes fail.
+        state['pending_watch_gaps'] = {**pending, admission.china_iso_week(now): now}
         self.save(state)
-        if week in pending and self._record_watch_pass(now, gap=None, pending=pending):
-            pending = {}
-            state['pending_watch_gaps'] = {week: now}
-            self.save(state)
         return pending
 
     def _record_watch_pass(self, now, *, gap=False, count_pass=True, pending=None):
@@ -10247,10 +10244,16 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     state['watch']['coordinator_restart'] = {'ok': False, 'code': type(error).__name__}
                     gap = True
                 if in_monitor_service:
+                    def note_accounting_gap():
+                        # Settle the owner's failed accounting with the pass in one weekly write.
+                        nonlocal gap
+                        gap = True
+
                     try:
                         with admission_budget(seconds=180):
                             state['watch']['coordinator_start'] = self._watch_start_ready(
                                 admin_state.get('epoch'), quota_state=state.get('quota_handoff'),
+                                on_accounting_gap=note_accounting_gap,
                             )
                     except Exception as error:
                         state['watch']['coordinator_start'] = {'ok': False, 'code': type(error).__name__}
@@ -10267,7 +10270,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     step_done('restart')
                     from ce_start_ready import _classify_refusal_non_start
                     start = state['watch']['coordinator_start']
-                    gap = (start.get('queue_state') == 'unavailable' or
+                    gap = (gap is True or start.get('queue_state') == 'unavailable' or
                            (not start.get('ok') and _classify_refusal_non_start(start.get('code')) == 'unavailable'))
                     try:
                         state['watch']['delivery_pressure'] = self._watch_delivery_pressure(admin_state.get('epoch'))
