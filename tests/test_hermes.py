@@ -2232,7 +2232,7 @@ class SeedTests(unittest.TestCase):
         self.assertIn("'/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/bin/ce-om-digest'", st.DIGEST_SHIM_TEXT)
         self.assertEqual(len(st.DIGEST_SHIM_TEXT.splitlines()), 2)
         compile(st.DIGEST_SHIM_TEXT, 'ce-om-digest.py', 'exec')
-        self.assertIn('kit/bin/ce-om-digest', __import__('ce_inventory').INSTALLED_RUNTIME_PATHS)
+        self.assertIn('bin/ce-om-digest', __import__('ce_install').source_files(ROOT / 'kit'))
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], [], 'an identical shim is left alone')
         shim.write_text('print("an old copy of the helper")\n')
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], ['scripts/ce-om-digest.py'])
