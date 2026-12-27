@@ -1672,11 +1672,6 @@ def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=
     if bring_back:
         _bring_back_exit(adapter, runtime=observed, record=record, pane=pane, exit_proof=exit_proof,
                          vanished_exit=vanished_exit)
-        # Check the actual inventory on both pre-create reads, including parked and retired cards.
-        # Once created, the replacement itself may hold this session.
-        if pane is not None and replacement is None and not _prove_session_absent(record):
-            raise _rebind_hold('process_unverified',
-                               'The previous standing-role session or handle is not positively absent.')
     if replacement is not None:
         new = rows.get(replacement['terminal'])
         if not _exact_role_pane(new, replacement) or new.get('connected') is not True:
@@ -7695,17 +7690,19 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     if replace_run and action != 'reestablish':
         raise RoleProblem('held', 'run_not_found', 'The retained Run is absent. Only reestablish can request a replacement.')
 
-    def check_cold_boot_workspace():
+    def check_launch_workspace():
         if confirmed_reboot or cross_runtime is not None or vanished_running or vanished_proved:
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
-        if (vanished_running or vanished_proved) and existing.get('boot_id') == boot:
-            if not _prove_session_absent(existing):
+        # A saved exit says nothing about a later resume elsewhere. Check even if Orca dropped
+        # the old tab, both now and just before creation, never after the replacement starts.
+        if prior_boot == boot and (action == 'bring-back' or vanished_running or vanished_proved):
+            if not _prove_session_absent(existing, shell=outgoing_shell):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
 
-    check_cold_boot_workspace()
+    check_launch_workspace()
     guard_check = card_check or effect_check
     attempt = _RoleLaunch(records, role, project, existing, guard_check)
     guard = attempt.guard if guard_check else None
@@ -7771,7 +7768,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                 raise RoleProblem('held', 'run_binding_changed',
                                   'The Run holder or generation changed before pane creation.')
             binding = current[1]
-        check_cold_boot_workspace()
+        check_launch_workspace()
         return current
 
     def create_sent(locked):
