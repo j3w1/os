@@ -161,8 +161,8 @@ def render_card(data):
               '- [Normal review][r]: profile chain order (fresh session; Claude last in chain).',
               '- Browser/phone: scout/scout-deep --exclude-agent codex. '
               f'[Browser]({guides}browser/BROWSER.md#browser-scout-routing).',
-              '- Cap: 1 Delegated round if narrow, no send/money/data/security risk. '
-              f'Repeat/growth/risk → card. [Review]({guides}agents/ROLES.md#owner-defaults)',
+              '- Cap: 1 Delegated round, any size, no send/money/data/security risk. '
+              f'Repeat/risk/Pod refusal → card. [Review]({guides}agents/ROLES.md#owner-defaults)',
               '- dark-only j3w1 Theme '
               'for OS unless j3w1 overrides.',
               '', f'[r]: {routing}']

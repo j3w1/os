@@ -28,7 +28,7 @@ Rules
 - Coordinator fallback: auto, no cards [r].
 - [Normal review][r]: profile chain order (fresh session; Claude last in chain).
 - Browser/phone: scout/scout-deep --exclude-agent codex. [Browser](/usr/local/lib/om/docs/browser/BROWSER.md#browser-scout-routing).
-- Cap: 1 Delegated round if narrow, no send/money/data/security risk. Repeat/growth/risk → card. [Review](/usr/local/lib/om/docs/agents/ROLES.md#owner-defaults)
+- Cap: 1 Delegated round, any size, no send/money/data/security risk. Repeat/risk/Pod refusal → card. [Review](/usr/local/lib/om/docs/agents/ROLES.md#owner-defaults)
 - dark-only j3w1 Theme for OS unless j3w1 overrides.
 
 [r]: /usr/local/lib/om/docs/agents/MODEL-STRATEGY.md

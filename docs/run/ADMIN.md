@@ -1629,7 +1629,7 @@ a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and
-starts the same conversation with its settings. Finished rows with `places: []` and no connected pane remain in the diagnostic
+starts the same conversation with its settings; an Antigravity coordinator starts a new conversation. Finished rows with `places: []` and no connected pane remain in the diagnostic
 output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca command that can remove a
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
@@ -1699,7 +1699,10 @@ never displaced, and per-pane deduplication and the per-objective handoff cap pr
   verified receipt without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`). The launcher sets
   `OM_BROWSER_SCOPE=none`, cleans up the seat's folder on launch failure without following the link, and proves zero
   configured MCP servers (`agy mcp list`) and seat-agent discovery (`agy agent`) before `os.execve` (refusing fail-closed
-  with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved). `--gemini_dir` is missing from `agy --help`;
+  with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved). `agy mcp list` covers only the seat's own
+  folder and does not list a repository's servers. That those do not start rests on the seat's agent and deny rules,
+  measured with `agy` 1.6.4 and a dummy server. Repeat that measurement when `agy` changes how agents inherit MCP
+  servers. `--gemini_dir` is missing from `agy --help`;
   if a later `agy` drops it, the start is refused and the reason names the option. A second `agy` that a seat starts by
   hand in its shell uses the normal settings, not the seat's.
 - **Claude (`claude-opus-5-6/medium`)**: launches directly with no owner card (`exception_card: null`, no `⚑` badge),
@@ -2745,7 +2748,7 @@ day ago gets no summary, and neither does one that a new AFK start replaced befo
 type the options as above; the applied option's text becomes the recorded scope. **Fix this one point and
 ship** is recorded in Pod as one more round. **Ship with a known limit** needs a waiver, so it always waits.
 A review-cap card binds when Pod reports the pending decision with its exact failed reviews.
-When `auto_round_left` is `1` and the risk-path check forbids the automatic round, the job's own
+When `auto_round_left` is `1` and a risk or the risk-path check forbids the automatic round, the job's own
 coordinator runs `pod record --auto-round-not-allowed "WHY"` first (and then
 `pod record --nothing-to-cut "WHY"` if `rescope_left` is also `1` and nothing can honestly be cut),
 then sends the card (or the same card with the next `--revision`) so it binds to Pod.
