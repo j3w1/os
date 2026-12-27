@@ -700,6 +700,24 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertIn('===== FAIL test_bad', out)
         self.assertIn('FAILED: test_bad', out)
 
+        self.module('test_memory', '''
+            import unittest
+            class T(unittest.TestCase):
+                def test_oom(self):
+                    raise MemoryError('fixture only')
+            ''')
+        report = RT.ROOT / 'memory.json'
+        code, log = self.main('--only', 'test_memory', '--jobs', '1', '--timings-out', str(report))
+        self.assertNotEqual(code, 0)
+        self.assertIn('memory cap exceeded: test_memory', log)
+        row = json.loads(report.read_text())
+        self.assertFalse(row['ok'])
+        self.assertEqual(row['failed_tests']['test_memory'], [])
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            tool('ci-groups').summary(row, io.StringIO())
+        self.assertIn('test_memory.T.test_oom — MemoryError at test_memory.py line 5', annotations.getvalue())
+        self.assertNotIn('fixture only', annotations.getvalue())
+
     def test_a_failed_unit_names_every_failing_and_erroring_subtest_even_past_the_cut(self):
         """#391: the log keeps only the tail of a long unit's output; every FAIL/ERROR header is still named."""
         self.module('test_many', '''
@@ -714,13 +732,28 @@ class SuiteRunnerTests(unittest.TestCase):
                         with self.subTest(case=i):
                             raise OSError('gone ' + 'z' * 300)
             ''')
-        code, out = self.main('--jobs', '1')
+        report = RT.ROOT / 'subtests.json'
+        code, out = self.main('--jobs', '1', '--timings-out', str(report))
         self.assertEqual(code, 1)
         for i in range(24):
             self.assertIn(f"FAIL: test_fail (test_many.T.test_fail) (case={i}, pad=", out)
         for i in range(5):
             self.assertIn(f"ERROR: test_error (test_many.T.test_error) (case={i})", out)
         self.assertRegex(out, r'first \d+ of \d+ characters cut')
+        row = json.loads(report.read_text())
+        ids = row['failed_tests']['test_many']
+        self.assertEqual(len(ids), 29)
+        self.assertEqual(set(ids), set(row['failure_sites']))
+        for test in ids:
+            self.assertRegex(test, r'^test_many\.T\.test_(fail|error)@[0-9a-f]{64}$')
+            site = 'AssertionError at test_many.py line 7' if '.test_fail@' in test else 'OSError at test_many.py line 11'
+            self.assertEqual(row['failure_sites'][test], site)
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            tool('ci-groups').summary(row, io.StringIO())
+        text = annotations.getvalue()
+        self.assertIn('AssertionError at test_many.py line 7', text)
+        self.assertIn('and 19 more', text)
+        self.assertNotRegex(text, r'case=|pad=|broken |gone ')
 
     def test_record_with_only_updates_just_those_modules(self):
         self.passing('test_a')
