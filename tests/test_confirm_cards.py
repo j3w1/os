@@ -18,6 +18,7 @@ import re
 import shlex
 import time
 import unittest
+from functools import partial
 from unittest.mock import patch
 
 import support
@@ -1270,6 +1271,8 @@ class AdmissionRaceTests(CardCase):
         with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(roles, '_reopened_provider', side_effect=provider),
               patch.object(roles, 'standing_role_process', return_value=None),
+              patch.object(roles, '_prove_session_absent',
+                           partial(roles._prove_session_absent, proc=self.store.root / 'empty-proc')),
               patch.object(roles, 'read_status_file', side_effect=provider_status),
               patch.object(roles, '_local_role_call', side_effect=native_call),
               patch.object(roles, 'orca_service_group_before', return_value=(111, '/ce.slice/ce-workloads.slice/orca-serve.service')), patch.object(roles, 'process_stat', return_value={}),
@@ -1612,6 +1615,7 @@ class AdmissionRaceTests(CardCase):
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
+                      patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
                       patch('ce_orca_proc.session_file', return_value=True)):
@@ -1709,6 +1713,8 @@ class AdmissionRaceTests(CardCase):
         good_op = self.deliver(good_card['id'])['confirm_operation']
         with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle),
+              patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+              patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=empty_proc)),
               patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
               patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
               patch('ce_orca_proc.session_file', return_value=True)):
@@ -5006,6 +5012,7 @@ class RecoverCardTests(CardCase):
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
+                      patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
                       patch('ce_orca_proc.session_file', return_value=True)):

@@ -30,6 +30,9 @@ PINNED_BINARIES = {
     # #590 Agent Map vendored font: adobe-fonts/source-code-pro 2.042R-u/1.062R-i/1.026R-vf (803b7e23), no metadata/private blocks.
     'kit/browser/ui/static/fonts/SourceCodeVF-Upright.ttf.woff2':
         'd95dc751b4d82141259f5c00c9838addaadd3b4eac30dd7db4a0da4921d77792',
+    # Site subsets of Hack Nerd Font Regular and Bold from j3w1/theme at ae45cfef366ec1c2ff27a3d0eb077a4ca09bed06.
+    'site/hack-400.woff2': '973bcbb9bf032938bceeb4376136430c514842bca547bcf172b514d54aba338a',
+    'site/hack-700.woff2': '4b4664ca4e6441dba28b0279119871d38e9a2d8c89e39474cccb119de6473793',
     # #870 dev-renovation v3.2.10 reference frames (411x793, 750x665 and 1440x900).
 }
 

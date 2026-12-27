@@ -1,0 +1,7 @@
+{
+  "name": "os-docs",
+  "private": true,
+  "devDependencies": {
+    "@j3w1/ui": "5.3.0"
+  }
+}

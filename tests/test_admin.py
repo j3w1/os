@@ -7888,5 +7888,135 @@ class StopControlFailClosedTests(AdminCase):
         self.assertNotIn('waiting_on', ended4)
 
 
+class SettleMountNamespaceTests(unittest.TestCase):
+    MOUNT_RESTRICTING_PREFIXES = (
+        'TemporaryFileSystem=',
+        'InaccessiblePaths=',
+        'ProtectSystem=',
+        'ProtectHome=',
+        'RootDirectory=',
+        'RootImage=',
+    )
+
+    def _load_settle_module(self):
+        import importlib.machinery
+        import importlib.util
+        path = support.ROOT / 'kit/bin/ce-admin-settle'
+        loader = importlib.machinery.SourceFileLoader('ce_admin_settle_bin', str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        # Like the installer, loading the script runs its entry point. Use the
+        # no-argument usage path so no operation is started during setup.
+        with patch.object(sys, 'argv', [str(path)]), patch.object(sys, 'path', list(sys.path)), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit:
+            loader.exec_module(mod)
+        self.assertEqual(exit.exception.code, 2)
+        return mod
+
+    def test_govx_settle_leaves_worker_mount_view_while_keeping_worker_protection(self):
+        for cap_id in ('dev.journal', 'edge.health', 'git.push'):
+            with self.subTest(cap_id=cap_id):
+                props = adm.govx_props('op-0123456789ab', 1, caps.get(cap_id))
+                self.assertIn('TemporaryFileSystem=/etc/ce-dev:ro', props)
+                self.assertIn('BindReadOnlyPaths=-/etc/ce-dev/settings.toml', props)
+                self.assertIn(
+                    'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+                    props,
+                )
+                self.assertIn('ProtectSystem=strict', props)
+                self.assertIn('ProtectHome=yes', props)
+                self.assertIn('DynamicUser=yes', props)
+                self.assertIn('NoNewPrivileges=yes', props)
+                stop_posts = [p for p in props if p.startswith('ExecStopPost=')]
+                self.assertEqual(
+                    stop_posts,
+                    [
+                        'ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt -- '
+                        + adm.PYTHON + ' -I ' + str(adm.SETTLE_BIN) + ' op-0123456789ab 1'
+                    ],
+                )
+
+    def test_root_props_and_front_argv_have_no_mount_restrictions_hiding_settle_paths(self):
+        cases = [
+            ('root_props', adm.root_props('op-0123456789ab', 1, caps.get('dev.release.plan'))),
+            ('front_argv(--front)', [
+                arg.removeprefix('--property=')
+                for arg in adm.front_argv('op-0123456789ab', caps.get('work.handover'))
+                if arg.startswith('--property=')
+            ]),
+            ('front_argv(--launch)', [
+                arg.removeprefix('--property=')
+                for arg in adm.front_argv('op-0123456789ab', caps.get('git.push'), mode='--launch')
+                if arg.startswith('--property=')
+            ]),
+        ]
+        for label, props in cases:
+            with self.subTest(label=label):
+                restrictive = [p for p in props if p.startswith(self.MOUNT_RESTRICTING_PREFIXES)]
+                stop_posts = [p for p in props if p.startswith('ExecStopPost=+')]
+                self.assertEqual(len(stop_posts), 1)
+                self.assertIn(str(adm.SETTLE_BIN), stop_posts[0])
+                self.assertTrue(stop_posts[0].startswith('ExecStopPost=+' + adm.PYTHON + ' -I '))
+                if restrictive:
+                    self.assertTrue(
+                        stop_posts[0].startswith('ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt -- '),
+                        f'{label} sets {restrictive!r} without entering PID 1 mount namespace in ExecStopPost',
+                    )
+                else:
+                    self.assertEqual(restrictive, [])
+
+    def test_ce_admin_settle_prints_readable_redacted_error_line(self):
+        import io
+        mod = self._load_settle_module()
+        missing = FileNotFoundError(2, 'No such file or directory', '/etc/ce-dev/config.json')
+        for argv, expected_prefix in (
+            (['op-0123456789ab', '1'], 'ce-admin-settle'),
+            (['--init'], 'ce-admin-settle --init'),
+            (['--front', 'op-0123456789ab'], 'ce-admin-settle --front'),
+            (['--launch', 'op-0123456789ab'], 'ce-admin-settle --launch'),
+            (['--ended', 'op-0123456789ab'], 'ce-admin-settle --ended'),
+            (['--reconcile'], 'ce-admin-settle --reconcile'),
+        ):
+            with self.subTest(argv=argv):
+                buf = io.StringIO()
+                with patch.object(mod.ce_admin, 'Admin', side_effect=missing), \
+                        patch.object(mod.sys, 'stderr', buf):
+                    rc = mod.main(argv)
+                self.assertEqual(rc, 1)
+                lines = buf.getvalue().splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith(expected_prefix + ': FileNotFoundError: '), lines[0])
+                self.assertIn('[Errno 2]', lines[0])
+                self.assertIn('/etc/ce-dev/config.json', lines[0])
+
+        # Secrets and newlines are scrubbed into one readable line.
+        token = 'ghp_' + 'A' * 36
+        secret_err = RuntimeError(f'failed talking to host\nAuthorization: Bearer {token}\npassword=supersecretvalue')
+        buf = io.StringIO()
+        with patch.object(mod.ce_admin, 'Admin', side_effect=secret_err), \
+                patch.object(mod.sys, 'stderr', buf):
+            rc = mod.main(['op-0123456789ab', '1'])
+        self.assertEqual(rc, 1)
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('ce-admin-settle: RuntimeError: '), lines[0])
+        self.assertNotIn(token, lines[0])
+        self.assertNotIn('supersecretvalue', lines[0])
+        self.assertIn('[REDACTED]', lines[0])
+
+        # An unlabelled secret must stay out even when redaction is unavailable.
+        import ce_redact
+        buf = io.StringIO()
+        with patch.object(mod.ce_admin, 'Admin', side_effect=RuntimeError('unlabelled-value ' + token)), \
+                patch.object(ce_redact, 'sanitize', side_effect=RuntimeError('boom')), \
+                patch.object(mod.sys, 'stderr', buf):
+            rc = mod.main(['op-0123456789ab', '1'])
+        self.assertEqual(rc, 1)
+        self.assertNotIn('unlabelled-value', buf.getvalue())
+        self.assertEqual(buf.getvalue().strip(), 'ce-admin-settle: RuntimeError: operation failed [REDACTED]')
+        err = OSError(13, 'unlabelled-value', '/private/unlabelled-value')
+        self.assertNotIn('unlabelled-value', mod._format_error('ce-admin-settle', err))
+
+
 if __name__ == '__main__':
     unittest.main()

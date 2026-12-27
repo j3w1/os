@@ -1,0 +1,38 @@
+<header class="docs-page-head">
+<ol class="road" role="list" aria-label="Road">
+<li>{{ask}}<span>Ask</span></li>
+<li>{{build}}<span>Build</span></li>
+<li>{{check}}<span>Check</span></li>
+<li class="on" aria-current="step">{{live}}<span>Go live</span></li></ol>
+<p class="road-here">you are here · <b>Go live</b></p>
+<h1 tabindex="-1">Is it on my server?</h1>
+<p class="docs-lead">Your change is merged, but you do not see it yet. Both can be true.</p>
+<div class="docs-contents-menu"><button class="contents" aria-haspopup="dialog">{{contents}} Contents</button></div>
+</header>
+
+<article class="docs-prose j3-prose">
+<ol class="draw places" data-j3-cmp="Drawing">
+<li><svg aria-hidden="true" class="ink place" width="80" height="78" viewBox="0 0 80 78" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M20 60L5 52V15L39 4L51 10V16M5 15L17 22L51 10M17 22V54M24 64V29L59 17L71 23V59L36 71ZM24 29L36 35L71 23M36 35V71M49 42L43 50L49 54M59 39L65 43L59 51M56 37L52 57"/></svg>
+<div><b>Merged</b> your change is in the code on GitHub</div><span class="ok" role="img" aria-label="There">{{ok}}</span></li>
+<li><svg aria-hidden="true" class="ink place" width="80" height="78" viewBox="0 0 80 78" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 24L39 7L72 24L39 41ZM6 24V52L39 70L72 52V24M39 41V70M21 16L54 33V46L60 43V30L27 13M12 43L23 49M12 48L18 51"/></svg>
+<div><b>Published on GitHub</b> Cut builds and tries a version, Ship names it the latest</div><span class="ok" role="img" aria-label="There">{{ok}}</span></li>
+<li><svg aria-hidden="true" class="ink place" width="80" height="78" viewBox="0 0 80 78" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 20L35 5L67 20L36 35ZM4 20V52L36 69L47 63M36 35V69M4 36L36 52L46 47M10 29L21 35M10 45L21 51M67 20V28M50 38L69 29L75 32V64L56 73L50 70ZM50 38L56 41L75 32M56 41V73M62 66L68 63"/></svg>
+<div><b>Installed</b> it runs on your server; only then you see it</div><span class="fail" role="img" aria-label="Not yet there">{{fail}}</span></li></ol>
+<p>Each arrow is a decision. None of them happens because the one before did. On the <a href="#parts" data-term="Workboard">Workboard</a>, "released" means more: the change runs on your server.</p>
+<h2 tabindex="-1">Look</h2>
+<div class="j3-code j3-code--wrapped" data-j3-cmp="J3Code">
+<div class="j3-code-bar"><span class="j3-code-label">On the server:</span>
+<div class="j3-code-actions"><button class="copy" aria-label="Copy omctl host update status">{{copy}}</button></div></div><pre><code><span class="j3-code-line">omctl host update status</span></code></pre></div>
+<p class="intro">It answers with two versions:</p>
+<dl class="draw diff" data-j3-cmp="Drawing">
+<div>
+<dt>GitHub release</dt><dd>0.6.64<strong>1</strong></dd></div>
+<div>
+<dt>Installed</dt><dd>0.6.64<strong>0</strong></dd><dd>{{alert}} (newer release available)</dd></div></dl>
+<p>Here the change came with 0.6.641, and you have the version before.</p>
+<h2 tabindex="-1">Install</h2>
+<p>Follow the <a href="https://github.com/j3w1/os/blob/main/docs/run/MAINTAIN.md#install-a-release-on-dev">guide for updates</a>. It says how to check the version and what stops for a moment.</p>
+<h2 tabindex="-1">Try it</h2>
+<p>Open the same page on the same device. Does it look right? Then it is finished. If not, reply with a picture: the installed version tells the agents where to look.</p>
+<h2 tabindex="-1">Going back</h2>
+<p>You can return to the version before. Tools that were updated with it may stay newer. Read the <a href="https://github.com/j3w1/os/blob/main/docs/run/MAINTAIN.md#roll-back">guide</a> first.</p></article>
