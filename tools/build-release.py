@@ -33,6 +33,8 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.request
 from typing import Any, Callable
 
 # Use the checked-out settings table, never Python from an archive being inspected.
@@ -86,6 +88,12 @@ FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|p
 RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
 NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+SITE_PAGES = ('start', 'fix', 'turn', 'reach', 'server', 'parts')
+SITE_FOOTER_COMMIT_RE = re.compile(
+    r'<div\s+class="docs-footer-meta">\s*<span>Commit\s+([0-9a-f]{40})</span>'
+)
+SITE_FETCH_MAX_BYTES = 2 * 1024 * 1024
+REPO_PART_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
 
 class ReleaseError(RuntimeError):
@@ -2018,6 +2026,133 @@ def render_notes(
     return '\n'.join(lines) + '\n'
 
 
+def _default_site_url(repo: str) -> str:
+    owner, sep, name = (repo or '').strip().partition('/')
+    if not sep or not REPO_PART_RE.fullmatch(owner) or not REPO_PART_RE.fullmatch(name):
+        return ''
+    if name.lower() == f'{owner.lower()}.github.io':
+        return f'https://{owner}.github.io/'
+    return f'https://{owner}.github.io/{name}/'
+
+
+def _fetch_published_site(url: str) -> str:
+    if not url.startswith('https://'):
+        raise ValueError('site URL must use https')
+    req = urllib.request.Request(
+        url,
+        headers={'User-Agent': 'os-build-release', 'Accept': 'text/html'},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = resp.read(SITE_FETCH_MAX_BYTES + 1)
+    if len(data) > SITE_FETCH_MAX_BYTES:
+        raise ValueError('published site response too large')
+    return data.decode('utf-8', 'replace')
+
+
+def extract_published_site_commit(html: str) -> tuple[str | None, str]:
+    commits = set(SITE_FOOTER_COMMIT_RE.findall(html or ''))
+    if not commits:
+        return None, 'published commit footer not found'
+    if len(commits) > 1:
+        return None, 'published commit footers disagree'
+    return next(iter(commits)), ''
+
+
+def _site_pages_from_sources(raw: str) -> dict[str, set[str]] | None:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    pages: dict[str, set[str]] = {}
+    for page in SITE_PAGES:
+        facts = data.get(page)
+        if not isinstance(facts, dict) or not facts:
+            return None
+        paths: set[str] = set()
+        for fact_paths in facts.values():
+            if not isinstance(fact_paths, list) or not fact_paths:
+                return None
+            for item in fact_paths:
+                if not isinstance(item, str) or not item.strip():
+                    return None
+                paths.add(item.strip().removeprefix('./'))
+        pages[page] = paths
+    return pages
+
+
+def site_pages_reminder(
+    *,
+    repo: str,
+    commit: str,
+    git_dir: pathlib.Path | None = None,
+    site_url: str = '',
+    fetch_site: Callable[[str], str] | None = None,
+    read_sources: Callable[[str], str | None] | None = None,
+    changed_files_fn: Callable[[str, str], list[str] | None] | None = None,
+) -> str:
+    """Return one nonblocking line naming docs pages affected since the published commit."""
+    def _all_six(reason: str) -> str:
+        clean = ' '.join(str(reason).split())[:160] or 'unavailable'
+        return f"site: check {', '.join(SITE_PAGES)} ({clean})"
+
+    try:
+        if not SHA40_RE.fullmatch(commit or ''):
+            return _all_six('invalid release commit')
+
+        url = site_url.strip() or _default_site_url(repo)
+        if not url:
+            return _all_six('could not derive site URL')
+
+        fetch = fetch_site or _fetch_published_site
+        try:
+            html = fetch(url)
+        except urllib.error.HTTPError as exc:
+            return _all_six(f'published site unavailable: HTTP {exc.code}')
+        except Exception as exc:
+            return _all_six(f'published site unavailable: {exc}')
+
+        published_commit, footer_err = extract_published_site_commit(html)
+        if not published_commit:
+            return _all_six(footer_err)
+
+        repo_dir = git_dir if git_dir is not None else pathlib.Path('.')
+        if read_sources is None:
+            src_proc = _git(repo_dir, 'show', f'{commit}:site/sources.json')
+            raw_sources = src_proc.stdout if src_proc.returncode == 0 else None
+        else:
+            raw_sources = read_sources(commit)
+        if not isinstance(raw_sources, str):
+            return _all_six('site/sources.json unavailable')
+
+        page_paths = _site_pages_from_sources(raw_sources)
+        if page_paths is None:
+            return _all_six('site/sources.json invalid')
+
+        if published_commit == commit:
+            return 'site: nothing to check'
+
+        if changed_files_fn is None:
+            exists = _git(repo_dir, 'cat-file', '-e', f'{published_commit}^{{commit}}')
+            if exists.returncode != 0:
+                return _all_six('published commit not in repository')
+            diff_proc = _git(repo_dir, 'diff', '--no-renames', '--name-only', '-z', published_commit, commit)
+            changed = [p for p in diff_proc.stdout.split('\0') if p] if diff_proc.returncode == 0 else None
+        else:
+            changed = changed_files_fn(published_commit, commit)
+        if not isinstance(changed, list):
+            return _all_six('could not diff published commit')
+
+        changed_set = {p.strip().removeprefix('./') for p in changed if isinstance(p, str) and p.strip()}
+        affected = [page for page in SITE_PAGES if page_paths[page] & changed_set]
+        if not affected:
+            return 'site: nothing to check'
+        return f"site: check {', '.join(affected)}"
+    except Exception as exc:
+        return _all_six(f'{type(exc).__name__}: {exc}')
+
+
 def _write_github_output(path: pathlib.Path, values: dict[str, str]) -> None:
     with path.open('a', encoding='utf-8') as handle:
         for key, value in values.items():
@@ -2303,6 +2438,12 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
             _write_github_output(pathlib.Path(args.github_output), {
                 'notes_sha256': _sha256_file(out_path),
             })
+        print(site_pages_reminder(
+            repo=args.repo,
+            commit=commit,
+            git_dir=git_dir,
+            site_url=args.site_url,
+        ))
     else:
         sys.stdout.write(notes)
     return 0
@@ -2405,6 +2546,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--prs-json', default='')
     p_notes.add_argument('--out', default='')
     p_notes.add_argument('--github-output', default='')
+    p_notes.add_argument('--site-url', default='')
     p_notes.set_defaults(func=_cmd_render_notes)
 
     return ap
