@@ -13244,7 +13244,8 @@ class WatchSweepTests(WatchCase):
         write = st.write_atomic
 
         def fail_marker(path, data, *args, **kwargs):
-            if path == self.monitor.state_path and week in json.loads(data).get('pending_watch_gaps', {}):
+            # Fail the owner observation only. The restarted sweep saves its own later time.
+            if path == self.monitor.state_path and json.loads(data).get('pending_watch_gaps', {}).get(week) == monday:
                 raise OSError(errno.EIO, 'monitor state')
             return write(path, data, *args, **kwargs)
 
