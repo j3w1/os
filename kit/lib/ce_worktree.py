@@ -17,7 +17,7 @@ import stat
 import subprocess
 import unicodedata
 
-from ce_core import HOME, REPO, INSTALLED, capture, config, name, pod_bin, require_host, require_owner, run, take_apply
+from ce_core import DEV_HOST, HOME, REPO, INSTALLED, capture, config, name, pod_bin, require_host, require_owner, run, take_apply
 from ce_dev.model import Refused
 from ce_dev.style import echo
 
@@ -928,21 +928,12 @@ def require_parent_override(project):
 CREATED_METADATA_PENDING = 4
 
 
-def _check_issue_overlap(project, task, after, base):
+def _check_issue_overlap(project, task):
     import ce_priority
     import ce_work_overlap as overlap
     from ce_core import OWNER
 
     issue = overlap.task_issue(task) if project == overlap.PROJECT else None
-    if after is not None:
-        if issue is None:
-            raise ValueError('--after requires an os issue task.')
-        from ce_start_ready import StartReadyEnv, StartReadyRefused, _verify_dev_os_lead
-
-        try:
-            _verify_dev_os_lead(StartReadyEnv())
-        except StartReadyRefused as exc:
-            raise ValueError(exc.message) from None
     if issue is None:
         return
     repo = f'{OWNER}/{project}'
@@ -952,16 +943,8 @@ def _check_issue_overlap(project, task, after, base):
     if ((project == 'os' and ce_priority.hold_or_wait_labels(row.get('labels', ())))
             or (set(ce_priority.label_names(row)) & {'on-hold:j3w1', 'parked'})):
         raise ValueError(f'Issue #{issue} is on hold.')
-    if blocker := overlap.install_blocker(row, lambda: overlap.shipped_issues(roots(project)[0], repo)):
+    if blocker := overlap.dependency_blocker(row):
         raise ValueError(f'Issue #{issue} is {blocker}.')
-    pin = None
-    if after is not None:
-        predecessor = ce_priority.read_issue(repo, after)
-        if after == issue or not predecessor or predecessor.get('state') != 'OPEN':
-            raise ValueError(f'A distinct open issue is required for the code dependency #{after}.')
-        pin = overlap.reviewed_dependency(after)
-        if base not in ('main', pin['head']):
-            raise ValueError(f'The exact reviewed head for #{after} changed or does not match BASE.')
     paths = overlap.declared_paths(row.get('body'))
     if paths:
         from ce_start_ready import StartReadyEnv, StartReadyRefused, _list_open_github_issues
@@ -972,10 +955,9 @@ def _check_issue_overlap(project, task, after, base):
             raise ValueError(exc.message) from None
         tasks = overlap.open_task_paths(*roots(project),
                                         issue_bodies={item['number']: item.get('body') for item in issues})
-        conflict = overlap.start_conflict(paths, tasks, sequenced_after=after)
+        conflict = overlap.start_conflict(paths, tasks)
         if conflict:
             raise ValueError(f'Issue #{issue} {conflict}.')
-    return pin['head'] if pin else None
 
 
 def main(argv=None) -> int:
@@ -992,18 +974,15 @@ def main(argv=None) -> int:
     parents.add_argument('--no-parent', action='store_true',
                          help="Explicit top-level work for the target project's verified lead (add only)")
     ap.add_argument('--display-name', help='OS display name for the new Orca worktree (add only)')
-    ap.add_argument('--after', type=int, help=argparse.SUPPRESS)
     argv, applied = take_apply(argv)
     a = ap.parse_args(argv)
     a.apply = applied
-    require_host('forge', root=False)
+    require_host(DEV_HOST, root=False)
     require_owner()
     if a.action != 'add' and (a.branch is not None or a.branch_prefix is not None):
         ap.error('--branch and --branch-prefix are valid only with add')
     if a.action != 'add' and (a.parent is not None or a.no_parent or a.display_name is not None):
         ap.error('--parent, --no-parent and --display-name are valid only with add')
-    if a.after is not None and (a.action != 'add' or not 1 <= a.after <= 9_999_999):
-        ap.error('--after needs a positive issue number and is valid only with add')
     if a.action == 'list':
         return list_(a.repo)
     parent, origin = None, 'owner shell'
@@ -1020,9 +999,7 @@ def main(argv=None) -> int:
                 _check_text(a.display_name, 160)
         cmd = plan(a.action, a.repo, a.task, a.base, a.branch, a.branch_prefix)
         if a.action == 'add':
-            reviewed = _check_issue_overlap(project, a.task, a.after, a.base)
-            if reviewed:
-                cmd[-1] = reviewed
+            _check_issue_overlap(project, a.task)
         standing_lead = a.action == 'add' and a.task == 'lead' and cmd[6] == 'orca/ce-lead'
         if standing_lead:
             if a.parent is not None or a.no_parent:

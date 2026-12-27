@@ -89,6 +89,7 @@ import urllib.parse
 import urllib.request
 
 import ce_browser_instances as instances
+from ce_core import DEV_HOST, VIEWER_NAME
 from ce_phone_cards import (FOLD_CONNECTION_PORT_TEXT, FOLD_PORT_HEADSUP_TEXT, FOLD_PORT_TIMEOUT_TEXT,
                             FOLD_REPLY_NUMBERS, FOLD_SETUP_CODE_TEXT, FOLD_START_OPTIONS,
                             LEGACY_FOLD_CONNECTION_PORT_TEXTS, LEGACY_FOLD_SETUP_CODE_TEXTS,
@@ -124,7 +125,7 @@ OWNER_QUESTION_WORDS = re.compile(
     r'(?:i|you|we|they|it|he|she|this|that|there)\b)', re.IGNORECASE)
 OWNER_DECISION_HEAD = re.compile(r'(?:🟡|ℹ️|⌛) (?:Answer|Consent|Default|Standing) decision · ')
 CONFIRM_SUBJECTS = {
-    'dev.reboot': 'forge', 'dev.orca.maintain': 'Orca maintenance',
+    'dev.reboot': DEV_HOST, 'dev.orca.maintain': 'Orca maintenance',
     'dev.system.maintain': 'System update', 'dev.release.install': 'Ship release',
     'dev.config.replace': 'Replace config',
     'dev.roles.start': 'Start role',
@@ -141,8 +142,8 @@ NEEDS_YOU_HEADINGS = ('Needs you · Tasks', 'Needs you · More tasks')
 #: A settled question card is edited down to `✅ Resolved: <answer>`, with only the label in bold.
 RESOLVED_LABEL = 'Resolved:'
 #: The bottom line of a card since #635: `Asks <project> <task> · <Workboard link>`.
-OWNER_FOOTER = re.compile(r'\nAsks [^\n]+ · [^\n]*Workboard$', re.MULTILINE)
-WORKBOARD = 'https://dev.example.com/'
+OWNER_FOOTER = re.compile(r'\nAsks [^\n]+ · [^\n]*Workboard(?: unavailable)?$', re.MULTILINE)
+WORKBOARD = f'https://{VIEWER_NAME}/' if VIEWER_NAME else ''
 TELEGRAM_STATUS = {
     'needs': ('🟡', 'Needs you'), 'working': ('🔵', 'Working'), 'review': ('👀', 'In review'),
     'blocked': ('⛔', 'Blocked'), 'done': ('✅', 'Delivered'), 'failed': ('❌', 'Failed'),
@@ -4322,8 +4323,18 @@ class Relay:
         with self._lock:
             if uid in self._handled:
                 return 'already handled'
-        self._mark_handled(uid)
         msg = update['message']
+        if command != 'ce_stop':
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self.log('handled.json was not saved before ' + command + ': ' + type(e).__name__)
+                try:
+                    self._send_ce('OS could not save the command, so it did not run. Send it again later.',
+                                  reply_to=msg.get('message_id'))
+                except (ApiError, Unreachable, OSError) as send_error:
+                    self.log('a command refusal was not sent: ' + type(send_error).__name__)
+                return 'refused'
         if command == 'ce_needs_you':
             self._show_needs_you(msg.get('message_id'))
             return 'reported'
@@ -4333,8 +4344,10 @@ class Relay:
                                      **({'details': True} if details else {})})
             text = reply.get('reply_html') if isinstance(reply, dict) else None
             if isinstance(text, str) and text:
-                text = telegram_card('info', heading='OS status', lines=(
-                    text, telegram_link(WORKBOARD, 'Open the Workboard')))
+                lines = [text]
+                if WORKBOARD:
+                    lines.append(telegram_link(WORKBOARD, 'Open the Workboard'))
+                text = telegram_card('info', heading='OS status', lines=lines)
             parts = self._command_parts(text)
             try:
                 if parts is None:
@@ -4354,6 +4367,11 @@ class Relay:
         if operation_id is not None:
             request['operation_id'] = operation_id
         reply = self._admission(request)
+        if command == 'ce_stop':
+            try:
+                self._mark_handled(uid)
+            except OSError as e:
+                self.log('handled.json was not saved after ce_stop: ' + type(e).__name__)
         text = reply.get('reply_html') if reply else None
         if command == 'ce_status' and isinstance(text, str):
             with self._lock:
@@ -4369,6 +4387,10 @@ class Relay:
             else:
                 self._send_ce(html.escape(COMMAND_DOWN if reply is None else COMMAND_REFUSED, quote=False))
         except (ApiError, Unreachable, PartialSend) as e:
+            self.log('a command reply was not sent: ' + type(e).__name__)
+        except OSError as e:
+            if command != 'ce_stop':
+                raise
             self.log('a command reply was not sent: ' + type(e).__name__)
         return 'reported' if reply else 'admission unreachable'
 
@@ -4515,6 +4537,8 @@ class Relay:
 
     @staticmethod
     def _owner_row_link(row, *, label=None, legacy_link=False):
+        if not WORKBOARD:
+            return 'Workboard unavailable'
         from ce_owner_requests import IDENT, workboard_card_slug
 
         thread = row['thread']
@@ -4929,7 +4953,7 @@ class Relay:
                         else:
                             url = WORKBOARD + 'steps'
                         lines.extend(['', f'<blockquote expandable>{gap_note}</blockquote>',
-                                      telegram_link(url, 'All names: Workboard')])
+                                      telegram_link(url, 'All names: Workboard') if WORKBOARD else 'Workboard unavailable'])
                 else:
                     lines.extend(['', f'<blockquote expandable>{gap_note}</blockquote>'])
         else:

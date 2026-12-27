@@ -9,8 +9,8 @@ The owner-selected policy is **public, no HTTP Basic Auth**. Mandatory `.ce/depl
 | Field | Allowed values |
 |---|---|
 | Deployment type | `ephemeral` or `canary` |
-| Target | `forge` |
-| Hostname | One single-label name under `.dev.example.com`. The label `browser` is reserved. |
+| Target | The development host in `machine_name` |
+| Hostname | One single-label name under the configured `preview.address`. The label `browser` is reserved. |
 | Port | 20000–20999 |
 | Lifetime (`ttl_minutes`) | 60–10080 minutes in whole hours |
 
@@ -18,7 +18,7 @@ There is no production host. Dev runs only temporary previews.
 
 A complete sample manifest is in [kit/templates/deploy.yaml](../../kit/templates/deploy.yaml).
 
-`dev.example.com` is the private viewer name. Its DNS points only to dev's tailnet address. The old browser label stays reserved. [Private viewer setup](../site/BROWSER-UI.md#the-private-name).
+The configured `web_address` is the private viewer name. Its DNS points only to dev's tailnet address. The old browser label stays reserved. [Private viewer setup](../site/BROWSER-UI.md#the-private-name).
 
 `command` is an argument array, not a shell string. `working_directory` is a relative project path. Optional `writable_paths` explicitly grants existing project subdirectories; no absolute paths, symlink escapes, `.git`, root, arbitrary environment or inherited cloud credentials.
 
@@ -30,7 +30,7 @@ Deployments REQUIRE a reviewed `.ce/deploy.yaml` in the canonical checkout or it
 `omctl preview plan PATH`, then `omctl preview apply PATH` from an administration session: the owner's
 own, or an admitted native caller's owner executor under the recorded request. Development preview routes are
 intentionally public; do not add authentication unless the owner explicitly changes that policy. Only
-ephemeral/canary deployments run on forge. Preview expiry
+ephemeral/canary deployments run on the development host. Preview expiry
 stops the service and removes its edge route; it must never remove Git worktrees or evidence.
 
 ## Smoke test
@@ -47,7 +47,7 @@ printf 'forge preview OK\n' > public/index.html
 vim .ce/deploy.yaml
 ```
 
-Paste the following YAML, not the Markdown fence:
+Use this example YAML. Substitute your `machine_name`, `preview.address` and `dev_lan` before applying it:
 
 ```yaml
 schema_version: 1
@@ -101,7 +101,7 @@ To test expiry, set `ttl_minutes: 60`, apply again and do not remove it by hand.
 
 ## Conflict/rollback rules
 
-A duplicate deployment ID does not silently redeploy or reset TTL; review then `down` followed by `apply`. A claimed port or hostname stops before publication. The gateway checks a route plan before local startup. This can create the empty runtime lock file. On apply, its observer must confirm the existing binding or explicit absence before writing. An unresolved name stops the write. The lifetime is never rounded. Local health and gateway checks are required for publication.
+A duplicate deployment ID does not silently redeploy or reset TTL; review then `down` followed by `apply`. A claimed port or hostname stops before publication. The gateway checks a route plan before local startup. This can create the empty runtime lock file. On apply, the gateway confirms the existing public binding or explicit absence locally before writing, tests the public change on its own HTTPS listener (`nginx, gateway`), and returns the saved entry in `after`. After a confirmed set, `omctl preview apply` opens the real HTTPS address at `after.health_path` and checks for a trusted certificate, a 2xx response and a matching `X-Gateway-Route` header. If that check fails, it reads `route.list` and sends one `route.undo` only when the entry still matches `after` exactly. Dev serializes gateway preview mutations across `omctl preview apply`, `omctl preview down` and `edge.preview.remove` under `/run/ce-preview-edge.lock` so a concurrent close cannot be reversed by a pending undo. The lifetime is never rounded. Local health, gateway checks and the caller's real-address check are required for publication.
 
 If edge publication fails, local cleanup is attempted and its failure is reported separately. An uncertain edge outcome is not called successful; independent expiry is the fallback. Do not remove a registry record simply to make a broken cleanup invisible.
 
@@ -114,8 +114,8 @@ type, repository and time left. The preview drawer opens with Technical details 
 `ce-monitor` observes preview health during its existing sweep and publishes bounded, allowlisted read-only fields inside `monitor-storage.json` (`/run/ce-admin/om/monitor-storage.json`). No probes run per page request.
 
 - **Local unit state**: one bounded `systemctl show` read for validated `ce-preview-<id>.service` units.
-- **Local HTTP health probe**: fixed-address `GET` probe via `curl` (`--disable`, no proxy, no redirects, body discarded to `/dev/null`) to `192.0.2.66:<port><health_path>` with validated `Host: <hostname>`, hard wall-clock per-probe and total sweep deadlines, and no response body stored or shown.
-- **Gateway state** comes from the ce-edge/v1 summary and route list. A matching preview also needs a fresh outside probe for its hostname. A missing observation stays unknown. The gateway computes its own expiry in whole hours. The local service stops at its own deadline. The expiry observation covers only `gateway-expire.timer`. Until older previews move, their expiry timer remains unknown without a separate observation.
+- **Local HTTP health probe**: fixed-address `GET` probe via `curl` (`--disable`, no proxy, no redirects, body discarded to `/dev/null`) to `<dev_lan>:<port><health_path>` with validated `Host: <hostname>`, hard wall-clock per-probe and total sweep deadlines, and no response body stored or shown.
+- **Gateway state** comes from the ce-edge/v1 summary and route list. A matching preview also needs a fresh gateway probe (`edge.health`) for its hostname. A missing observation stays unknown. The gateway computes its own expiry in whole hours. The local service stops at its own deadline. The expiry observation covers only `gateway-expire.timer`. Until older previews move, their expiry timer remains unknown without a separate observation.
 - **Identity matching and freshness**: `/api/previews` matches published observations against the current local preview record (`id`, `project`, `type`, `hostname`, `port`, `access`, `ttl_minutes`, `expires_at`) and expires stale local, probe, and edge observations independently so a reused ID or stale sweep never inherits `healthy`.
 
 ## Cleanup the smoke repository

@@ -29,7 +29,8 @@ import urllib.request
 import uuid
 
 import ce_hermes_paths as hp
-from ce_core import INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport, preserve_read_transport, run
+from ce_core import (DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport,
+                     preserve_read_transport, preserve_state_settings, run)
 from ce_dev.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
@@ -40,9 +41,9 @@ STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
-RESTORE_TEXT = """# Restoring OM Hermes
+RESTORE_TEXT = f"""# Restoring OM Hermes
 
-This repository holds manually preserved OM Hermes state from forge, written only by
+This repository holds manually preserved OM Hermes state from {DEV_HOST}, written only by
 `omctl host hermes preserve apply`.
 
 - `readable/`: persona (SOUL.md), memories, personal and edited skills, personal scripts and a
@@ -53,11 +54,12 @@ This repository holds manually preserved OM Hermes state from forge, written onl
 - `manifest.json`: what each component holds, its logical digest, what was excluded, and the
   symlinks a restore recreates.
 
-Restore: the private identity never goes to forge. Decrypt on the owner's machine and
+Restore: the private identity never goes to {DEV_HOST}. Decrypt on the owner's machine and
 import (docs/agents/HERMES.md, "Preservation and restore"):
 
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
-    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Apply
+    pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Repository "<your state repository>" -Apply
+    Use state_repo in /etc/ce-dev/hermes.json for the repository.
     sudo omctl host hermes restore --import <dir> --target scratch apply   # or --target live
 
 Credentials and the Telegram bot token are never preserved: sign in and store the token again
@@ -85,7 +87,7 @@ def lfs_config(repo: str) -> list[str]:
     return ['-c', 'core.hooksPath=/dev/null', '-c', 'filter.lfs.clean=git-lfs clean -- %f',
             '-c', 'filter.lfs.smudge=git-lfs smudge -- %f', '-c', 'filter.lfs.process=git-lfs filter-process',
             '-c', 'filter.lfs.required=true', '-c', 'lfs.url=ssh://git@github.com/' + repo + '.git',
-            '-c', 'user.name=OM Hermes preservation', '-c', 'user.email=ce-hermes@forge.invalid']
+            '-c', 'user.name=OM Hermes preservation', '-c', f'user.email=ce-hermes@{DEV_HOST}.invalid']
 
 
 #: The git commands that reach the state repository over ssh, and so need the pinned host key.
@@ -170,27 +172,53 @@ def deploy_key_plan(settings) -> list[str]:
 def create_deploy_key(settings, rerun='sudo omctl host hermes preserve apply'):
     hp.KEYS.mkdir(mode=0o700, exist_ok=True)
     os.chmod(hp.KEYS, 0o700)
-    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ce-hermes-preserve@forge', '-f', str(hp.DEPLOY_KEY)],
+    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', f'ce-hermes-preserve@{DEV_HOST}', '-f', str(hp.DEPLOY_KEY)],
         stdout=subprocess.DEVNULL)
     os.chmod(hp.DEPLOY_KEY, 0o600)
     public = hp.DEPLOY_KEY.with_suffix('.pub')
     echo('Created the preservation deploy key. Add its public half, once, from an owner shell:\n\n'
          '  sudo cat ' + str(public) + ' | gh repo deploy-key add - --repo ' + settings['state_repo']
-         + ' --allow-write --title ce-hermes@forge-' + time.strftime('%Y%m%d') + '\n\nthen rerun: ' + rerun)
+         + f' --allow-write --title ce-hermes@{DEV_HOST}-' + time.strftime('%Y%m%d') + '\n\nthen rerun: ' + rerun)
 
 
 # ---------- the preservation checkout ----------
+
+def verify_origin(repo, folder):
+    """Check every effective URL, including separate or additional push destinations."""
+    expected = [remote_url(repo)]
+    # Older checkouts have only origin. Keep the original destination even if someone edits origin later.
+    binding = git(repo, folder, 'config', '--local', '--get-all', 'preserve.destination', check=False)
+    if binding.returncode != 1 and (binding.returncode or binding.stdout.splitlines() != expected):
+        raise Refused('The checkout belongs to another destination. Please inspect ' + str(folder) + '.')
+    for options in ((), ('--push',)):
+        urls = git(repo, folder, 'remote', 'get-url', *options, '--all', 'origin', check=False)
+        if urls.returncode or urls.stdout.splitlines() != expected:
+            raise Refused('Cached origin does not match ' + repo + '. Please inspect ' + str(folder)
+                          + ' and keep it aside before retrying. Do not retarget the checkout.')
+    return binding.returncode == 0
+
 
 def checkout(repo, branch, folder=None) -> pathlib.Path:
     """The root-only working copy, at the remote's main; created on first use. `folder` is another
     root-only working copy of the same repository (OM Browser's, for its own branch)."""
     folder = folder or REPO_DIR
     ensure_known_hosts()
-    if not (folder / '.git').is_dir():
+    existing = (folder / '.git').is_dir()
+    if not existing:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
         git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', remote_url(repo), str(folder), timeout=300)
-    git(repo, folder, 'fetch', '-q', 'origin', timeout=300)
+    if not verify_origin(repo, folder):
+        if existing:
+            # An old checkout has no binding. Editing origin must not make local history
+            # eligible for reconciliation at a new destination, including on a later branch switch.
+            local = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/heads').stdout
+            remote = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
+            if not local or not set(local.splitlines()).issubset(remote.splitlines()):
+                raise Refused('Cannot match legacy checkout history to ' + repo + '. Please inspect '
+                              + str(folder) + ' and keep it aside before retrying.')
+        git(repo, folder, 'config', '--local', 'preserve.destination', remote_url(repo))
+    git(repo, folder, 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*', timeout=300)
     return folder
 
 
@@ -319,14 +347,19 @@ def pending_path() -> pathlib.Path:
     return hp.PRESERVE / 'publishing.json'
 
 
-def read_pending() -> str | None:
+def read_pending(path, repo, branch):
+    """An interrupted publish must never be consumed by a different destination."""
     try:
-        commit = json.loads(pending_path().read_text()).get('commit')
+        marker = json.loads(path.read_text())
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, AttributeError):
-        commit = None
-    return commit if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) else 'unreadable'
+    except (OSError, ValueError):
+        marker = None
+    if (not isinstance(marker, dict) or marker.get('repo') != repo or marker.get('branch') != branch
+            or not isinstance(marker.get('commit'), str) or not re.fullmatch(r'[0-9a-f]{40}', marker['commit'])):
+        raise Refused('Pending backup cannot be matched to ' + repo + ' ' + branch + '. Please inspect '
+                      + str(path) + ' and its checkout before retrying.')
+    return marker
 
 
 def clear_pending():
@@ -355,6 +388,9 @@ def preflight(settings, *, network=True) -> dict:
     problems += deploy_key_plan(settings)
     result = {'repo': settings['state_repo'], 'branch': settings['branch'], 'problems': problems,
               'remote_head': None, 'private': None}
+    if not settings['state_repo']:
+        problems.append('Set state_repo in ' + str(hp.SETTINGS) + ' before preservation.')
+        return result
     if network and not deploy_key_plan(settings):
         try:
             result['private'] = private(settings['state_repo'])
@@ -392,7 +428,7 @@ def render_inventory(inv) -> list[str]:
 
 def preserve_main(do_apply) -> int:
     import ce_hermes_update as upd
-    settings = hp.read_settings()
+    settings = preserve_state_settings(refused_cls=Refused)
     if upd.account() is None:
         raise Refused('OM Hermes is not installed; nothing to preserve.')
     pre = preflight(settings)
@@ -400,11 +436,12 @@ def preserve_main(do_apply) -> int:
     echo('OM Hermes PRESERVATION ' + ('' if do_apply else 'PLAN'))
     echo('  Destination          ' + settings['state_repo'] + ' ' + settings['branch']
          + ' (' + ('private' if pre['private'] else 'privacy NOT_TESTED' if pre['private'] is None else 'PUBLIC') + ')')
-    echo('  Remote main          ' + str(pre['remote_head'] or 'unknown'))
+    echo('  Remote branch        ' + str(pre['remote_head'] or 'unknown'))
     echo('  Recovery recipient   ' + (settings['age_recipient'][:12] + '…' if settings['age_recipient'] else 'not set'))
     used = None
     if (REPO_DIR / '.git').is_dir():
         try:
+            verify_origin(settings['state_repo'], REPO_DIR)
             used = lfs_usage(settings['state_repo'])
         except (Refused, OSError):
             used = None
@@ -441,17 +478,24 @@ def apply(settings, pre) -> int:
     with upd.management():
         if upd.chats():
             raise Refused('A Hermes chat is open; end it before preserving.')
+        pending = read_pending(pending_path(), repo, branch)
         with phase('checkout', 'unchanged'):
             checkout(repo, branch)
         head = pre['remote_head']
-        resume(repo, head)
-        local = git(repo, REPO_DIR, 'rev-parse', '--verify', '-q', 'HEAD', check=False).stdout.strip() or None
+        ref = 'refs/heads/' + branch
+        local = git(repo, REPO_DIR, 'rev-parse', '--verify', '-q', ref, check=False).stdout.strip() or None
+        if pending:
+            resume(repo, head, pending['commit'], local)
         if local and local != head:
             reconcile(repo, branch, local, head)
             head = remote_head(repo, branch)
         if head:
             git(repo, REPO_DIR, 'checkout', '-q', '-B', branch, head)
             git(repo, REPO_DIR, 'reset', '-q', '--hard', head)
+        elif git(repo, REPO_DIR, 'symbolic-ref', 'HEAD').stdout.strip() != ref:
+            if git(repo, REPO_DIR, 'ls-files').stdout:
+                raise Refused('Please inspect ' + str(REPO_DIR) + ' before starting a different branch.')
+            git(repo, REPO_DIR, 'symbolic-ref', 'HEAD', ref)
         ident = uuid.uuid4().hex[:12]
         staging = STAGING / ident
         try:
@@ -462,15 +506,10 @@ def apply(settings, pre) -> int:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def resume(repo, head):
+def resume(repo, head, commit, local):
     """Finish what an earlier preserve apply left between its push and its record: a commit main
     already holds is read back and recorded now; one main does not hold never landed, and the
-    reconcile that follows publishes it if it is still local. An unreadable marker reads back main."""
-    commit = read_pending()
-    if commit is None:
-        return
-    if commit == 'unreadable':
-        commit = head
+    reconcile that follows publishes it if it is still local."""
     landed = bool(head) and bool(commit) and (commit == head or git(
         repo, REPO_DIR, 'merge-base', '--is-ancestor', commit, head, check=False).returncode == 0)
     if landed:
@@ -479,7 +518,9 @@ def resume(repo, head):
             readback(repo, commit)
         with phase('record', 'unverified', every=True):
             record({'result': 'published', 'commit': commit, 'repo': repo, 'resumed': 'readback'})
-    clear_pending()
+        clear_pending()
+    elif commit != local:
+        raise Refused('Pending preservation is absent from the branch. Please inspect ' + str(pending_path()) + '.')
 
 
 def capture(staging, recipient, previous) -> dict:
@@ -767,7 +808,7 @@ def deliver(repo, branch, commit, expected, row):
     removed only once the read-back is recorded, so the next preserve apply finishes a failure in
     between instead of leaving main unverified."""
     with phase('push', 'committed'):
-        atomic(pending_path(), json.dumps({'commit': commit}) + '\n', 0o600)
+        atomic(pending_path(), json.dumps({'repo': repo, 'branch': branch, 'commit': commit}) + '\n', 0o600)
         push(repo, branch, commit, expected)
     with phase('readback', 'unverified', every=True):
         readback(repo, commit)
@@ -789,7 +830,7 @@ def push(repo, branch, commit, expected):
                      + text[-200:] + '). Objects that arrived before the refusal count as uploads no commit names; '
                      'nothing is bought or cleaned up automatically')
             raise Refused('git lfs failed: ' + text[-300:])
-    p = git(repo, REPO_DIR, 'push', 'origin', 'HEAD:refs/heads/' + branch, check=False, timeout=600)
+    p = git(repo, REPO_DIR, 'push', 'origin', commit + ':refs/heads/' + branch, check=False, timeout=600)
     if p.returncode == 0:
         return
     if re.search(r'non-fast-forward|fetch first|\[rejected\]', p.stderr):
@@ -1016,12 +1057,13 @@ def describe(repo, clone, revision, title) -> str:
     return when
 
 
-def import_steps(revision='COMMIT') -> str:
+def import_steps(revision='COMMIT', *, repo=None) -> str:
     return ('The recovery identity never comes to this machine (#62 §0.7). Decrypt on your workstation and import here:\n'
             '  1. sudo omctl host hermes restore --import-prepare     (a transport key; prints its recipient)\n'
             '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision ' + revision
-            + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder> -Apply\n'
-            '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
+            + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder>'
+            + hp.restore_repository_option(repo)
+            + '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
             '  4. To replace the live state: steps 1 and 2 again, then the same import with --target live apply '
             '(RESTORE-HERMES).')
 
@@ -1032,7 +1074,7 @@ def restore_main(revision, do_apply) -> int:
     decrypts on your workstation and `restore --import` brings the result in."""
     if not re.fullmatch(r'[0-9a-f]{40}', revision or ''):
         raise Refused('REVISION must be a full 40-character commit id of the state repository.')
-    settings = hp.read_settings()
+    settings = preserve_state_settings(refused_cls=Refused)
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine; see docs/agents/HERMES.md, "Preservation".')
 
@@ -1046,8 +1088,8 @@ def restore_main(revision, do_apply) -> int:
     finally:
         shutil.rmtree(clone.parent, ignore_errors=True)
     if do_apply:
-        raise Refused('restore apply needs the owner-side export; nothing was changed.\n' + import_steps(revision))
-    echo('\n' + import_steps(revision) + '\n\nNo changes made.')
+        raise Refused('restore apply needs the owner-side export; nothing was changed.\n' + import_steps(revision, repo=settings['state_repo']))
+    echo('\n' + import_steps(revision, repo=settings['state_repo']) + '\n\nNo changes made.')
     return 0
 
 
@@ -1069,11 +1111,13 @@ def destroy_transport() -> bool:
     return preserve_destroy_transport(transport_dir())
 
 
-def import_prepare(revision=None) -> int:
+def import_prepare(revision=None, *, repo=None) -> int:
     """`restore --import-prepare`: an ephemeral age key for one owner-side export. Root-only on this
     machine, never printed, replacing any earlier one; only its public recipient is shown. It decrypts
     nothing but what the owner re-encrypts to it, and is destroyed by the import that uses it or
     when it expires."""
+    if not repo:
+        repo = preserve_state_settings(refused_cls=Refused)['state_repo']
     folder = transport_dir()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     st_ = os.lstat(folder)
@@ -1098,7 +1142,7 @@ def import_prepare(revision=None) -> int:
          + str(TRANSPORT_TTL // 3600) + ' h). Its recipient:\n\n  ' + recipient + '\n\n'
          'On your workstation, with your recovery identity:\n  pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision '
          + (revision or 'COMMIT') + ' -Recipient ' + recipient + ' -Identity <your recovery identity file> -Out <folder>'
-         ' -Apply\nIt prints a SHA-256; copy <folder> here, then:\n'
+         + hp.restore_repository_option(repo) + 'It prints a SHA-256; copy <folder> here, then:\n'
          '  sudo omctl host hermes restore --import <folder> --target scratch apply')
     return 0
 
@@ -1248,7 +1292,7 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
     import ce_hermes_update as upd
     if target not in ('scratch', 'live'):
         raise Refused('--target is scratch (an isolated scratch home) or live (replaces the live state).')
-    settings = hp.read_settings()
+    settings = preserve_state_settings(refused_cls=Refused)
     repo = settings['state_repo']
     if upd.account() is None:
         raise Refused('OM Hermes is not installed; nothing to import into.')
@@ -1386,10 +1430,10 @@ def recover_main(do_apply) -> int:
     the import that follows is the ordinary `restore --import`. Credentials and pairing are never
     preserved and are redone afterwards."""
     import ce_hermes_update as upd
-    settings = hp.read_settings()
+    settings = preserve_state_settings(refused_cls=Refused)
     repo = settings['state_repo']
     if upd.account() is None:
-        raise Refused('The ce-hermes account does not exist yet: run the dev foundation (or sudo omctl host update '
+        raise Refused('The ce-hermes account does not exist yet: run the foundation on ' + DEV_HOST + ' (or sudo omctl host update '
                       'apply), then sudo omctl host hermes start apply, then recover.')
     old_keys = ('The old machine\'s key can still write to ' + repo + '. List the keys (this machine\'s is titled with '
                 'today\'s date) and remove the old one from an owner shell:\n'
@@ -1418,9 +1462,9 @@ def recover_main(do_apply) -> int:
     echo('Latest preserved revision of ' + repo + ': ' + commit + ' (preserved ' + local_time(when) + ')')
     if not do_apply:
         echo('No changes made. sudo omctl host hermes recover apply prepares the transport key (step 1) and prints '
-             'the workstation export for this revision.\n' + import_steps(commit))
+             'the workstation export for this revision.\n' + import_steps(commit, repo=repo))
         return 0
-    return import_prepare(commit)
+    return import_prepare(commit, repo=repo)
 
 
 RUNNING = ('active', 'activating', 'reloading')

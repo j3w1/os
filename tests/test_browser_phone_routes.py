@@ -90,7 +90,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
                                 route_version=lookup['route_version'])
 
     async def test_exact_defaults_on_both_surfaces_and_status_does_not_connect(self):
-        for package, expected in ((META, (DEV, 'adb')), (WHATSAPP, (FOLD, 'adb')),
+        for package, expected in ((META, (FOLD, 'vnc')), (WHATSAPP, (FOLD, 'adb')),
                                   (OTHER, (FOLD, 'vnc')), (WHATSAPP + '.extra', (FOLD, 'vnc'))):
             with self.subTest(package=package):
                 for result in (await self.tool('status', package=package), await self.owner('route', package=package)):
@@ -100,6 +100,12 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
         self.fold.vnc.connect.assert_not_awaited()
         for value in ('WhatsApp', 'com..example', [], None):
             self.assertEqual((await self.tool('connect', package=value))['refused'], 'invalid')
+
+    async def test_saved_meta_route_on_both_surfaces(self):
+        await self.save(META, DEV, 'adb')
+        self.start_controller()
+        for result in (await self.tool('status', package=META), await self.owner('route', package=META)):
+            self.assertEqual((result['phone'], result['route']), (DEV, 'adb'))
 
     def test_vnc_quality_is_saved_per_device_without_replacing_app_routes(self):
         routes = self.ctl.phone_routes
@@ -193,6 +199,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reloaded.resolve(META), (FOLD, 'adb'))
 
     async def test_agent_uses_the_existing_launcher_or_the_vnc_screen(self):
+        await self.save(META, DEV, 'adb')
         for package, phone in ((META, self.dev), (WHATSAPP, self.fold)):
             result = await self.tool('connect', package=package)
             self.assertEqual((result.get('phone'), result.get('route')), (phone.name, 'adb'))
@@ -257,6 +264,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fold.adb.shell.await_count, before)
 
     async def test_owner_override_persists_across_reopen_and_controller_restart(self):
+        await self.save(META, DEV, 'adb')
         await self.save(META, FOLD, 'vnc')
         self.view = PhoneView(self.ctl)
         result = await self.owner('route', package=META)
@@ -326,6 +334,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.tool('tap', phone=FOLD, x=1, y=1)).get('refused'), 'phone_disconnected')
 
     async def test_an_explicit_fold_phone_loses_its_lease_when_its_resolved_transport_changes(self):
+        await self.save(META, DEV, 'adb')
         result = await self.tool('connect', package=META, phone=FOLD)
         self.assertEqual((result.get('phone'), result.get('route')), (FOLD, 'adb'))
         await self.tool('screenshot', phone=FOLD)
@@ -504,6 +513,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.exception.code, 'stale_view')
 
     async def test_routed_keyboard_is_fenced_by_both_view_lifetime_and_saved_route(self):
+        await self.save(META, DEV, 'adb')
         await self.owner('takeover', phone=DEV)
         route = await self.owner('route', package=META)
         first = {'phone': DEV, 'package': META, 'route_version': route['route_version'],
@@ -583,6 +593,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(result['content'][0]['text'])['refused'], 'stopped')
 
     async def test_persistence_failure_leaves_the_old_route(self):
+        await self.save(META, DEV, 'adb')
         with patch('ce_browser_ctl.phone.files.atomic_json', side_effect=OSError('mock write failure')):
             with self.assertRaises(Refused):
                 await self.save(META, FOLD, 'vnc')

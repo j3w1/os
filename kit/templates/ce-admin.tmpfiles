@@ -14,3 +14,4 @@ d /etc/ce-dev/admin 0755 root root -
 d /run/ce-admin/om 0750 root j3w1 -
 d /run/ce-admin/om-refresh 0770 root j3w1 -
 d /var/lib/ce-dev-stage-d 0755 root root -
+f /run/ce-preview-edge.lock 0644 root root -

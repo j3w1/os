@@ -27,7 +27,7 @@ import time
 import uuid
 
 import ce_context
-from ce_core import (CONFIG, HOME, INSTALLED, OWNER, REPO, REPORTS, VAR, boot_id,
+from ce_core import (DEV_HOST, CONFIG, HOME, INSTALLED, OWNER, REPO, REPORTS, VAR, boot_id,
                      capture, config, env_values, iso_now, name, require_host, run, sandbox_props)
 from ce_policy import admin_props
 
@@ -117,6 +117,7 @@ def source_hashes(base: pathlib.Path = INSTALLED) -> dict:
         'ce_owner_pts.py': base / 'lib/ce_owner_pts.py',
         'ce-owner-pts': base / 'bin/ce-owner-pts',
         'ce_core.py': base / 'lib/ce_core.py',
+        'ce_settings.py': base / 'lib/ce_settings.py',
         'ce_context.py': base / 'lib/ce_context.py',
         'config.json': CONFIG,
     }
@@ -200,7 +201,7 @@ def launch(repo,tool,arguments,test_mode=False,admin=False):
     if test_mode and not pathlib.Path(__file__).resolve().is_relative_to(INSTALLED):
         raise ValueError('Run the boundary test from the installed tree, not a checkout: the '
                          'record would carry installed hashes for code that did not run.')
-    require_host('forge',root=False)
+    require_host(DEV_HOST,root=False)
     if os.geteuid()==0: raise ValueError('Run omctl agents run as j3w1 from an owner SSH session, not as root.')
     if pwd.getpwuid(os.getuid()).pw_name!=OWNER: raise ValueError('Expected '+OWNER+'.')
     own=ce_context.inspect(os.getpid())

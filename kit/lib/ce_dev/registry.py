@@ -106,7 +106,8 @@ class CommandSpec:
         """Human lines about what running this costs. Used by help and the palette."""
         out = []
         if self.root is True:
-            out.append('Needs an owner shell (sudo).')
+            out.append('Needs an owner shell (sudo).' if self.path != ('host', 'update', 'apply')
+                       else 'Installation needs sudo. The --check-only option needs neither sudo nor a terminal.')
         if self.root is False:
             out.append('Runs as j3w1, never as root.')
         if self.apply:
@@ -130,7 +131,8 @@ class CommandSpec:
         if self.drains_orca:
             out.append('ENDS live Orca terminals and agents.')
         if self.interactive:
-            out.append('Needs a real terminal.')
+            out.append('Installation needs a terminal for any unanswered prompts.' if self.path == ('host', 'update', 'apply')
+                       else 'Needs a real terminal.')
         if self.json:
             out.append('Supports --json.')
         return tuple(out)
@@ -644,6 +646,8 @@ OPTION_HELP = {
     '--activate': 'With --orca or --all, pre-answer the DRAINED the Orca part asks.',
     '--pull': 'Approve a fast-forward of the source checkout.',
     '--no-pull': 'Do not pull the source checkout.',
+    '--tag <v0.6.N>': 'With --check-only, verify a specific published release, including an older version.',
+    '--check-only': 'Download and verify the release in temporary storage without installing or asking for confirmation.',
     '--commit <sha>': 'On dev, as root: the full commit you reviewed; root installs only that commit, or asks you to type it.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',
     '--resume-job <job>': 'With a detached dev install, resume pending checks or service activation for the exact job and installed commit.',
@@ -676,8 +680,6 @@ OPTION_HELP = {
     '--freeze-window <name>': 'As lead, freeze Watch starts and restarts, save a snapshot and notify coordinator Runs.',
     '--cleanup-window <name>': 'As lead, record disconnected or orphaned panes and missing worker terminals. Leave all panes and dispatches untouched.',
     '--release-window <name>': 'As lead, release only the named Watch freeze.',
-    '--waits': 'With start-ready --dry-run, show every open coordinator and the recorded wait or idle finding.',
-    '--after <number>': 'Name the predecessor issue as the verified os lead.',
     '--issue <number>': 'Start one explicit eligible GitHub issue as the verified os lead.',
     '--record': 'Record one annotation-only exceptional seat route bound to an exact GitHub issue in protected OS state.',
     '--seat <id>': 'Exact seat identity for a recorded exception (director, coordinator seat ID, or Analyst seat ID).',
@@ -695,7 +697,8 @@ OPTION_HELP = {
                                 'j3w1: money, secrets, replace, drained, default-password, waiver, data-integrity.',
     '--plain-summary <text>': 'Required for review-cap: 2–4 short plain lines on what is wrong, with no file paths.',
     '--known-limit <text>': 'For review-cap, describe the limit j3w1 would have to waive to ship.',
-    '--second-cap': 'For review-cap, mark a repeated cap decision for the same issue.',
+    '--second-cap': 'For review-cap, mark a repeated cap decision for the same issue. With several findings, '
+                    'use QUESTION and --recommend N together to recommend an offered Split and retry or One more round.',
     '--no-split': 'For review-cap, omit Split and retry when the work cannot be split.',
     '--decision-option <label> <text>': 'Decision choice. Give each of two to four choices a label and use --recommend. '
                                        'Displayed decision buttons have a 30-character limit.',
@@ -838,7 +841,7 @@ HELP_OPTIONS = {
     ('host', 'update', 'plan'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--json',
                                  '--no-pull', '--commit <sha>'),
     ('host', 'update', 'apply'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--yes', '--activate',
-                                  '--pull', '--no-pull', '--commit <sha>', '--detach', '--resume-job <job>'),
+                                  '--pull', '--no-pull', '--commit <sha>', '--tag <v0.6.N>', '--check-only', '--detach', '--resume-job <job>'),
     ('host', 'update', 'accept', 'plan'): ('--json',),
     ('host', 'update', 'accept'): ('--json',),
     ('host', 'update', 'status'): ('--json',),
@@ -890,7 +893,7 @@ HELP_OPTIONS = {
     ('tasks', 'add'): ('--branch <branch>', '--branch-prefix <prefix>', '--parent <selector>', '--no-parent',
                        '--display-name <name>'),
     ('tasks', 'remove'): (),
-    ('tasks', 'start-ready'): ('--dry-run', '--waits', '--issue <number>', '--after <number>',
+    ('tasks', 'start-ready'): ('--dry-run', '--issue <number>',
                                '--freeze-window <name>', '--cleanup-window <name>', '--release-window <name>'),
     ('tasks', 'resume-stopped'): ('--dry-run', '--objective <id>'),
     ('tasks', 'coordinators', 'resume-all'): ('--dry-run', '--json'),
@@ -1352,7 +1355,8 @@ HELP_NOTES = {
                          'lookup of the newest versions, for the selected part only.',
                          'When Orca GitHub metadata is unavailable, the plan downloads and reads the vendor AppImage without '
                          'running it. Updates from that source require its version, byte count and SHA-256 to match the reviewed pin.'),
-    ('host', 'update', 'apply'): ('Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, '
+    ('host', 'update', 'apply'): ('With --check-only, verify a GitHub release in temporary storage. No copy is kept and nothing is installed.',
+                          'Without maintenance flags, installs and reconciles the release: fetches origin and fast-forwards only on PULL, '
                           'verifies the checkout, promotes source atomically, reconciles generated '
                           'configuration and stages changed Orca policy. It does '
                           'not update Arch or developer tools, and it never restarts Orca; a staged policy '
@@ -1373,9 +1377,9 @@ HELP_NOTES = {
         'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
         '`ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live '
         '`os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards '
-        'on the first eligible step of the issue tier (label `complex` selects high effort, otherwise medium; '
+        'on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; '
         '`Deliver #N` bound to `pod open --issue N --target main`). '
-        'Add `--waits` to `--dry-run` for coordinator waits. Wait for code dependencies to merge before starting work. '
+        'Wait for code dependencies to merge before starting work. '
         'The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify '
         'coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. '
         'It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. '
@@ -1489,7 +1493,7 @@ EXAMPLES = {
                             'sudo omctl secrets backup restore --import /root/password-manager-import.age --target scratch apply',
                             'sudo omctl secrets backup restore --import /root/password-manager-import.age --target live apply'),
     ('secrets', 'account'): ('omctl secrets account add password-manager /personal/example/demo/ --label Demo '
-                             '--username demo --origin https://example.com apply',
+                             '--username demo --origin https://{domain} apply',
                              'omctl secrets account move password-manager /personal/example/demo/ '
                              '--to /work/example/demo/ apply'),
     ('secrets', 'password-manager'): ('sudo omctl secrets password-manager PROJECT_ID',
@@ -1517,6 +1521,7 @@ EXAMPLES = {
                          'omctl host update plan --orca --json', 'omctl host update plan --all'),
     ('host', 'update', 'status'): ('omctl host update status', 'omctl host update status --json'),
     ('host', 'update', 'apply'): ('sudo omctl host update apply',
+                          'omctl host update apply --check-only',
                           'sudo omctl host update apply --system',
                           'sudo omctl host update apply --orca',
                           'sudo omctl host update apply --all',
@@ -1577,13 +1582,12 @@ EXAMPLES = {
     ('tasks', 'acknowledge-request'): ('omctl tasks acknowledge-request oq-0123456789abcdef01234567 '
                                       '12345678-1234-4234-8234-123456789abc --json',),
     ('tasks', 'reply'): ("omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json",),
-    ('tasks', 'add'): ('omctl tasks add example.com CE-0102',
+    ('tasks', 'add'): ('omctl tasks add {domain} CE-0102',
                      'omctl tasks add os example-task main --branch-prefix orca apply',
-                     'omctl tasks add example.com CE-0102 main --branch feature/CE-0102 apply'),
+                     'omctl tasks add {domain} CE-0102 main --branch feature/CE-0102 apply'),
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
-        'omctl tasks start-ready --dry-run --waits',
         'omctl tasks start-ready --issue 896',
         'omctl tasks start-ready --freeze-window window-a',
         'omctl tasks start-ready --cleanup-window window-a',
@@ -1602,8 +1606,8 @@ EXAMPLES = {
     ('agents', 'sessions'): ('omctl agents sessions',),
     ('agents', 'test'): ('omctl agents test os',
                          'omctl agents test os apply'),
-    ('agents', 'run'): ('omctl agents run example.com codex',
-                        'omctl agents run apply example.com codex'),
+    ('agents', 'run'): ('omctl agents run {domain} codex',
+                        'omctl agents run apply {domain} codex'),
 
     ('preview', 'list'): ('omctl preview list',),
     ('preview', 'apply'): ('omctl preview apply /home/j3w1/dev/ce-preview-smoke/.ce/deploy.yaml',),
@@ -1623,7 +1627,7 @@ EXAMPLES = {
                           'sudo omctl host browser restore --import /root/browser-import.age --target scratch apply'),
     ('host', 'hermes'): ('omctl host hermes status',
                          'omctl host hermes chat',
-                         'omctl host hermes chat --project example.com --task fix-footer',
+                         'omctl host hermes chat --project {domain} --task fix-footer',
                          'sudo omctl host hermes restart apply',
                          'sudo omctl host hermes preserve apply',
                          'sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply'),
@@ -1724,7 +1728,8 @@ OPTION_CONTEXT = {
         '--role <role>': 'With --record: exceptional seat role (director, coordinator, or analyst).',
     },
     ('tasks', 'resolve-request'): {
-        '--reason <text>': 'As the current verified Director, retire an orphaned answered ordinary question with fresh Orca census exit proof and this audit reason (exclusive with --takeover).',
+        '--reason <text>': 'As the current verified Director, retire an orphaned ordinary answer or recorded AFK review '
+                           'with fresh Orca census exit proof and this audit reason (exclusive with --takeover).',
     },
 }
 
@@ -1851,23 +1856,28 @@ WORKFLOWS = {
 }
 
 
-def workflows_for(group, role):
+def workflows_for(group, role, *, example_domain=None):
     if group in WORKFLOWS:
         return [{'task': task, 'command': command} for task, command, roles in WORKFLOWS[group] if role in roles]
     # Every other group gets its first canonical example per public command.
-    return [{'task': spec.summary, 'command': examples_for(spec)[0]}
+    return [{'task': spec.summary, 'command': examples[0]}
             for spec in REGISTRY if spec.path[0] == group and role in spec.roles and not spec.internal
-            and examples_for(spec)]
+            and (examples := examples_for(spec, example_domain=example_domain))]
 
 
-def examples_for(spec: CommandSpec, role=None) -> tuple:
+def examples_for(spec: CommandSpec, role=None, *, example_domain=None) -> tuple:
     examples = EXAMPLES.get(spec.path, ())
+    if any('{domain}' in example for example in examples):
+        if example_domain is None:
+            from ce_core import DOMAIN
+            example_domain = DOMAIN
+        return tuple(example.replace('{domain}', example_domain) for example in examples)
     return examples
 
 
 VALUE_OPTIONS = frozenset({'--instance', '--pid', '--profile', '--from', '--resolver', '--role', '--client-ref',
                            '--expect',
-                           '--device', '--nonce', '--after', '--org-id', '--branch',
+                           '--device', '--nonce', '--org-id', '--branch',
                            '--branch-prefix', '--parent', '--display-name', '--limit', '--project', '--task', '--evidence',
                            '--import', '--target', '--commit', '--only',
                            '--label', '--service', '--username', '--origin', '--login-url', '--auth-method',
@@ -1971,6 +1981,9 @@ ROLES_TEMPORARY_RECORD_EFFECT = 'Record one annotation-only exceptional seat rou
 def operation(spec: CommandSpec, rest: list[str]) -> dict:
     """Public behavior for one invocation; no live host lookup or mutation."""
     action = selected_action(spec, rest)
+    if spec.path == ('host', 'update', 'apply') and '--check-only' in rest:
+        return {'action': '', 'mutates': False, 'gated': False, 'json': False,
+                'options': ('--check-only', '--tag <v0.6.N>'), 'effect': OPTION_HELP['--check-only']}
     if spec.path == ('tasks', 'afk'):
         action = next(iter(positional_words(rest)), 'status')
         options = {'on': ('--words <text>', '--json'),
@@ -1989,10 +2002,10 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
         has_dry_run = '--dry-run' in rest
         if has_dry_run and not has_issue:
             return {'action': '', 'mutates': False, 'gated': False, 'json': False,
-                    'options': ('--dry-run', '--waits'), 'effect': START_READY_DRY_RUN_EFFECT}
+                    'options': ('--dry-run',), 'effect': START_READY_DRY_RUN_EFFECT}
         if has_issue and not has_dry_run:
             return {'action': '', 'mutates': True, 'gated': False, 'json': False,
-                    'options': ('--issue <number>', '--after <number>'), 'effect': START_READY_ISSUE_EFFECT}
+                    'options': ('--issue <number>',), 'effect': START_READY_ISSUE_EFFECT}
         return {'action': '', 'mutates': True, 'gated': False, 'json': False,
                 'options': HELP_OPTIONS[spec.path], 'effect': spec.summary}
     if spec.path == ('tasks', 'resume-stopped'):

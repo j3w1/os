@@ -445,7 +445,7 @@ EXECUTOR_FILES = ('lib/ce_admin.py', 'lib/ce_admin_store.py', 'lib/ce_admin_capa
                   'lib/ce_admin_fam_pod.py', 'lib/ce_admin_fam_owner.py', 'lib/ce_protected_tree.py', 'lib/ce_agent.py',
                   'lib/ce_policy.py', 'lib/ce_kit.py', 'lib/ce_machine_update.py', 'lib/ce_maintenance_inputs.py',
                   'lib/ce_pins.py', 'lib/ce_dev/registry.py', 'lib/ce_cleanup_state.py', 'lib/ce_monitor.py', 'lib/ce_core.py',
-                  'lib/ce_shared_fmt.py', 'lib/ce_telegram_results.py')
+                  'lib/ce_settings.py', 'lib/ce_shared_fmt.py', 'lib/ce_telegram_results.py')
 
 
 def executor_digest(root=INSTALLED) -> str:
@@ -2671,7 +2671,9 @@ class Admin:
         stopped, at most every 15 minutes per operation unless forced, and settles the operation only
         on a definite native answer."""
         op = self.store.read(op_id)
-        cap = caps.recorded(op['capability'])
+        cap = caps.BY_ID.get(op['capability'])
+        if cap is None:
+            return {'op': self.view(op), 'readback': 'not applicable'}
         state = self._control_state()
         if (op['state'] != 'unknown' or cap.profile != 'govx'
                 or families.readback(cap.id) is None):
@@ -2918,6 +2920,9 @@ class Admin:
                 continue
             if op['state'] in st.TERMINAL:
                 continue
+            if op['state'] == 'unknown' and op['capability'] not in caps.BY_ID:
+                # Keep unknown capability records for the owner without interrupting this pass.
+                continue
             if foreign:
                 if op['state'] in ('starting', 'running', 'cancel-requested'):
                     def mark_foreign(o):
@@ -3065,6 +3070,9 @@ class Admin:
                     else:
                         continue
             if op['state'] == 'unknown':
+                cap = caps.BY_ID.get(op['capability'])
+                if cap is None:
+                    continue
                 steps = op.get('steps') or []
                 if op.get('needs_check') and steps and _same_open_step(op, steps[-1]):
                     rc, out_text, _ = runner(['systemctl', 'show', steps[-1]['unit'], '-p', 'ActiveState',
@@ -3093,7 +3101,7 @@ class Admin:
                     settled = settle_reconcile_verified(self.store, op, verified_reconciles)
                 if status == 'settled' or settled is not op:
                     out.append(settled)
-                elif caps.recorded(op['capability']).profile == 'govx':
+                elif cap.profile == 'govx':
                     reply = self.readback_remote(op['id'])
                     if reply.get('readback') == 'ran':
                         out.append(self.store.read(op['id']))
@@ -3196,7 +3204,8 @@ class Admin:
         if is_readonly_probe(op):
             changed, current = self._settle_readonly_unknown_locked(op)
             return ('settled' if changed else 'stale'), current
-        if not isinstance(op, dict) or op.get('state') != 'unknown':
+        if (not isinstance(op, dict) or op.get('state') != 'unknown'
+                or op.get('capability') not in caps.BY_ID):
             return 'unchanged', op
         if op.get('capability') == 'dev.release.install' and op.get('ship_card') is not None:
             # Release transaction files do not bind a ship-card operation id; an uncertain ship install
@@ -5228,8 +5237,9 @@ def recover_card_html(seat_report: dict, *, stopped: bool = False,
     else:
         report_lines.append('No recorded seats found.')
 
-    post_boot = (telegram_link(WORKBOARD + 'agents', 'Post-boot seat report (Agent Map)')
-                 + ' · CLI: <code>sudo omctl tasks roles report</code>')
+    post_boot = 'CLI: <code>sudo omctl tasks roles report</code>'
+    if WORKBOARD:
+        post_boot = telegram_link(WORKBOARD + 'agents', 'Post-boot seat report (Agent Map)') + ' · ' + post_boot
     sections = [
         '\n'.join(report_lines),
         'Seats come back by themselves after an Orca start. The Director brings back only a seat this report still names, '
@@ -5536,7 +5546,9 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6', 'LimitCORE=0', 'UMask=0077', 'MemoryMax=256M',
              'TasksMax=32', 'RuntimeMaxSec=' + str(cap_timeout(cap, args)), 'StateDirectory=ce-govx/' + name,
              'Environment=PATH=/usr/local/bin:/usr/bin', 'Environment=LANG=C.UTF-8',
-             'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev -/etc/ce-dev',
+             'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+             'TemporaryFileSystem=/etc/ce-dev:ro',
+             'BindReadOnlyPaths=-/etc/ce-dev/settings.toml',
              'IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
              'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS),
              'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]

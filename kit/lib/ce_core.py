@@ -3,37 +3,42 @@ from __future__ import annotations
 import contextlib, datetime as dt, errno, fcntl, json, os, pathlib, pwd, re, socket, stat, subprocess, tempfile, time
 from contextvars import ContextVar
 from typing import Any
-import ce_browser_instances as browser_instances
+import ce_settings as _settings
 
-# ---------- the fixed deployment ----------
-OWNER = 'j3w1'
+# ---------- the deployment settings ----------
+_DEPLOY = _settings.core_snapshot()
+TIME_ZONE = _DEPLOY['time_zone']
+GITHUB_USER = _DEPLOY['github_user']
+OWNER = _DEPLOY['linux_user']
 # Registered owner workstations. Names are inventory, not SSH authorization: each
 # workstation still enrolls its own destination keys and independently pins hosts.
-WORKSTATIONS = ('laptop-1', 'laptop-2')
-DEV_HOST, EDGE_HOST = 'forge', 'ce-edge'
+WORKSTATIONS = tuple(_DEPLOY['workstations'])
+DEV_HOST, EDGE_HOST = _DEPLOY['machine_name'], _DEPLOY['gateway']['host']
 #: Every machine this kit builds, by role.
 HOSTS = {'dev': DEV_HOST, 'edge': EDGE_HOST}
 ROLES = tuple(HOSTS)
-DOMAIN = 'example.com'
+DOMAIN = _DEPLOY['domain']
+PREVIEW_DOMAIN = _DEPLOY['preview']['address']
+TAILSCALE_LOGIN = _DEPLOY['tailscale']['login']
 #: The private OM Browser viewer's own name (PES #147): it resolves only to dev's tailnet addresses, ce-edge never
 #: routes or serves it, and no preview may claim it. ce_browser_ui.settings.PRIVATE_NAMES holds the same name.
-VIEWER_NAME = browser_instances.UNIFIED_VIEWER_NAME
-VIEWER_NAMES = (VIEWER_NAME,)
+VIEWER_NAME = _settings.viewer_name()
+VIEWER_NAMES = (VIEWER_NAME,) if VIEWER_NAME else ()
 RETIRED_VIEWER_LABELS = ('browser',)
-DEV_LAN, EDGE_LAN, ESXI_LAN = '192.0.2.66', '192.0.2.63', '192.0.2.65'
-PUBLIC_IPV4 = '198.51.100.53'
+DEV_LAN, EDGE_LAN, ESXI_LAN = _DEPLOY['dev_lan'], _DEPLOY['gateway']['lan'], _DEPLOY['esxi_lan']
+PUBLIC_IPV4 = _DEPLOY['public_ipv4']
 TAILSCALE_UDP = 41641
 ORCA_PORT = 6768
 #: The CE Telegram relay's Bot API facade for the Hermes gateway: loopback only (#62).
 RELAY_PORT = 6790
 PREVIEW_PORTS = (20000, 20999)
 PREVIEW_MAX_TTL = 10080        # minutes: seven days
-DEV_VCPU = 24
+DEV_VCPU = _DEPLOY['dev_vcpu']
 #: The VM each role is built as (docs/build/ESXI-ARCH.md): vCPUs and memory in GiB.
 ROLE_SPEC = {'dev': {'vcpu': DEV_VCPU, 'ram_gib': 64}, 'edge': {'vcpu': 2, 'ram_gib': 4}}
 
 # ---------- where things live ----------
-HOME = pathlib.Path('/home') / OWNER
+HOME = pathlib.Path(_DEPLOY['home'])
 # Paths under HOME are derived where they are used (HOME / 'dev', ...), so a test that points
 # HOME at a temporary directory moves them all. These names are for the fixed, real layout.
 
@@ -69,6 +74,11 @@ VIEWER_TLS_DIR = pathlib.Path('/var/lib/ce-browser-tls')
 LOCKS = {'projects': '/run/ce-workspace.lock', 'preview-local': '/run/ce-preview-local.lock',
          'edge-nginx': '/run/ce-preview-edge.lock', 'tls': '/run/ce-dev-tls.lock',
          'orca': '/run/ce-orca-management.lock', 'release': '/run/ce-dev-update.lock'}
+#: Dev-side shared writer lock for gateway preview mutations (`publish`, `omctl preview down`,
+#: and `edge.preview.remove`). Root creates it 0644; callers open O_RDONLY and flock(LOCK_EX)
+#: so DynamicUser=yes govx units and the owner share one lock with no extra write paths or groups.
+EDGE_PREVIEW_LOCK = pathlib.Path(LOCKS['edge-nginx'])
+_EDGE_PREVIEW_LOCK_UIDS: tuple[int, ...] = (0,)
 
 #: Deployment defaults.
 PROFILE = {'owner': OWNER, 'workstations': list(WORKSTATIONS),
@@ -84,7 +94,15 @@ GLYPHS_BY_LEVEL = {'PASS': '✓', 'INFO': 'i', 'WARN': '!', 'DRIFT': '≠', 'FAI
 
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
-HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.dev\.example\.com\Z')
+HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.' + re.escape(PREVIEW_DOMAIN) + r'\Z')
+
+
+def os_version_key(version: str | None) -> tuple[int, ...]:
+    """Only the legacy 5.0.x series predates every release in the new numbering."""
+    if not isinstance(version, str) or not re.fullmatch(r'v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}', version):
+        return ()
+    major, minor, patch = map(int, version.removeprefix('v').split('.'))
+    return (0 if (major, minor) == (5, 0) else 1, major, minor, patch)
 
 def run(args: list[str], *, check=True, timeout=60, whole_tree=False, **kw):
     if whole_tree:  # At the time limit end everything the command started. Output goes to a file, never captured.
@@ -460,43 +478,142 @@ def edge_route(row):
                                       'visibility', 'expires_at', 'certificate')}
 
 
-def edge_routes(call):
+def edge_route_bytes(row) -> bytes:
+    """Canonical compact JSON encoding of a gateway route object (matches ce-edge digest input)."""
+    return json.dumps(row, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8') + b'\n'
+
+
+def edge_route_digest(row) -> str:
+    """Lowercase SHA-256 hex digest matching the gateway's X-Gateway-Route header."""
+    import hashlib
+    return hashlib.sha256(edge_route_bytes(row)).hexdigest()
+
+
+def _edge_routes_validated(call):
     listing = call('route.list', {})
+    if not isinstance(listing, dict):
+        raise ValueError('Incomplete route listing.')
     routes, verified = listing.get('routes'), listing.get('last_verified')
     if not isinstance(routes, list) or not isinstance(verified, dict):
         raise ValueError('Incomplete route listing.')
-    entries = [edge_route(row) for row in routes]
-    hosts = {row['hostname'] for row in entries}
-    if (len(hosts) != len(entries) or hosts != verified.keys()
+    by_host = {}
+    for raw in routes:
+        checked = edge_route(raw)
+        host = checked['hostname']
+        if host in by_host:
+            raise ValueError('Inconsistent route listing.')
+        by_host[host] = (checked, raw)
+    if (by_host.keys() != verified.keys()
             or any(v is not None and (type(v) is not int or v <= 0) for v in verified.values())):
         raise ValueError('Inconsistent route listing.')
-    return {row['hostname']: row for row in entries}
+    return by_host
 
 
-def changed_route(result, host):
-    if (result.get('changed') != host or result.get('tested') != ['nginx', 'outside']
-            or result.get('undo') != 'route.undo'):
+def edge_raw_routes(call):
+    return {host: raw for host, (_, raw) in _edge_routes_validated(call).items()}
+
+
+def edge_routes(call):
+    return {host: checked for host, (checked, _) in _edge_routes_validated(call).items()}
+
+
+_PREVIEW_PLAN_KEYS = ('id', 'hostname', 'owner', 'kind', 'visibility', 'target', 'health_path', 'certificate')
+
+
+def changed_route(result, host, planned=None):
+    if (not isinstance(result, dict) or not isinstance(host, str) or not host
+            or result.get('changed') != host or result.get('tested') != ['nginx', 'gateway']
+            or result.get('undo') != 'route.undo' or 'after' not in result):
         raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    raw_after = result['after']
+    if planned is None:
+        if raw_after is not None:
+            raise ValueError('Route change unconfirmed. Check routes before retrying.')
+        return None
+    if not isinstance(planned, dict):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    try:
+        after = edge_route(raw_after)
+        edge_route_bytes(raw_after)
+    except (ValueError, TypeError):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.') from None
+    if (after['kind'] != 'preview' or after['hostname'] != host
+            or any(after[k] != planned.get(k) for k in _PREVIEW_PLAN_KEYS)):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    import copy
+    return copy.deepcopy(raw_after)
+
+
+def ensure_edge_preview_lock(path: str | os.PathLike | None = None) -> pathlib.Path:
+    """Ensure the shared root-owned 0644 gateway preview writer lock exists."""
+    target = EDGE_PREVIEW_LOCK if path is None else pathlib.Path(path)
+    fd = os.open(target, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in _EDGE_PREVIEW_LOCK_UIDS:
+            raise ValueError(f'Gateway route lock {target} has unsafe type or owner.')
+        if stat.S_IMODE(info.st_mode) != 0o644:
+            os.fchmod(fd, 0o644)
+    finally:
+        os.close(fd)
+    return target
+
+
+@contextlib.contextmanager
+def edge_preview_lock(timeout: float = 30, *, path: str | os.PathLike | None = None):
+    """Serialize gateway preview mutations across publish and close_preview (owner and govx)."""
+    target = EDGE_PREVIEW_LOCK if path is None else pathlib.Path(path)
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        raise ValueError(
+            f'Gateway route lock {target} is unavailable ({error}); refusing concurrent route change.'
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid not in _EDGE_PREVIEW_LOCK_UIDS:
+            raise ValueError(f'Gateway route lock {target} has unsafe type, permissions or owner.')
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(
+                        f'Another gateway preview operation holds {target}; wait for it, do not run concurrently.'
+                    ) from None
+                time.sleep(.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def close_preview(call, host, *, dispatch=None):
-    preview_hostname(host)
-    current = edge_routes(call).get(host)
-    if current is None:
-        return False
-    params = {'hostname': host}
-    # Only the grant owner can obtain a successful close plan for this exact preview.
-    plan = call('route.preview.close', params, check=True)
-    if (current['kind'] != 'preview' or plan.get('operation') != 'route.preview.close'
-            or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
-            or edge_route(plan.get('before')) != current):
-        raise ValueError('Gateway did not confirm the selected preview.')
-    if dispatch:
-        dispatch('edge:preview-remove')
-    changed_route(call('route.preview.close', params), host)
-    if host in edge_routes(call):
-        raise ValueError('Preview removal not confirmed.')
-    return True
+    if not isinstance(host, str) or not host or host in VIEWER_NAMES:
+        raise ValueError(f'Invalid name: {host!r}')
+    with edge_preview_lock():
+        current = edge_routes(call).get(host)
+        if current is None:
+            return False
+        if current['kind'] != 'preview':
+            raise ValueError('Gateway did not confirm the selected preview.')
+        params = {'hostname': host}
+        # Only the grant owner can obtain a successful close plan for this exact preview.
+        plan = call('route.preview.close', params, check=True)
+        if (plan.get('operation') != 'route.preview.close'
+                or plan.get('undo') != 'route.undo' or plan.get('after', False) is not None
+                or edge_route(plan.get('before')) != current):
+            raise ValueError('Gateway did not confirm the selected preview.')
+        if dispatch:
+            dispatch('edge:preview-remove')
+        changed_route(call('route.preview.close', params), host)
+        if host in edge_routes(call):
+            raise ValueError('Preview removal not confirmed.')
+        return True
 
 
 def list_agent_units() -> tuple[int, str, list[str]]:
@@ -696,10 +813,12 @@ def name(s: Any, regex=SLUG) -> str:
     return s
 
 def preview_hostname(h: Any) -> str:
-    """A preview's hostname: one label under .dev.example.com, never the private viewer's own name (PES #147)."""
+    """A preview's hostname: one label under the configured preview domain, never the private viewer's own name (PES #147)."""
     if h in VIEWER_NAMES or (isinstance(h, str) and HOST.fullmatch(h) and h.partition('.')[0] in RETIRED_VIEWER_LABELS):
         raise ValueError(h+' is reserved for the private OM Browser viewer, which only the owner\'s tailnet reaches; '
                          'no preview may claim it. Choose another hostname.')
+    if not isinstance(h, str) or len(h) > 253:
+        raise ValueError(f'Invalid name: {h!r}')
     return name(h,HOST)
 
 def iso_now(): return dt.datetime.now(dt.timezone.utc)
@@ -752,8 +871,8 @@ def validate_manifest(raw: dict, root: pathlib.Path, known: list[str]) -> dict:
         raise ValueError('Manifest must be in the canonical checkout or a direct per-project worktree.')
     d=raw['deployment']; checked_keys(d,{'id','type','target','hostname','port','ttl_minutes','health_path','command','working_directory','access'},{'writable_paths'})
     ident=name(d['id'])
-    if d['type'] not in ('ephemeral','canary'): raise ValueError('Only ephemeral/canary previews run on forge. There is no production host.')
-    if d['target']!=DEV_HOST: raise ValueError('Previews target forge only. There is no production host.')
+    if d['type'] not in ('ephemeral','canary'): raise ValueError(f'Only ephemeral/canary previews run on {DEV_HOST}. There is no production host.')
+    if d['target']!=DEV_HOST: raise ValueError(f'Previews target {DEV_HOST} only. There is no production host.')
     preview_hostname(d['hostname'])
     if type(d['port']) is not int or not PREVIEW_PORTS[0]<=d['port']<=PREVIEW_PORTS[1]: raise ValueError('port must be 20000..20999.')
     if type(d['ttl_minutes']) is not int or not 60<=d['ttl_minutes']<=PREVIEW_MAX_TTL or d['ttl_minutes']%60: raise ValueError('TTL must be a whole number of hours (60..10080 minutes).')
@@ -931,9 +1050,14 @@ def preserve_ce_version():
 def preserve_state_settings(*, refused_cls) -> dict:
     import ce_hermes_paths as hp
     try:
-        return hp.read_settings()
+        settings = hp.read_settings()
     except (OSError, ValueError) as e:
         raise refused_cls(str(hp.SETTINGS) + ' cannot be read (' + type(e).__name__ + '); nothing was changed.') from None
+
+    if not settings.get('state_repo'):
+        raise refused_cls('Set state_repo in ' + str(hp.SETTINGS) + ' to your private GitHub repository '
+                          '(' + GITHUB_USER + '/REPO) before backup or restore. Nothing was changed.')
+    return settings
 
 
 def preserve_room_line(room, format_size, *, label: str = 'backups') -> str:

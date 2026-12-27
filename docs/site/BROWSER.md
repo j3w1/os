@@ -1,6 +1,6 @@
 # OM Browser
 
-OM Browser is the owner's browser workstation on `forge`: Chromium on one persistent `j3w1`
+OM Browser is the owner's browser workstation on this server: Chromium on one persistent `j3w1`
 profile, on its own display, with its own key store, driven by agents only through the OM Browser
 controller and watched or taken over by the owner through a private viewer. It runs as `j3w1`,
 because it is the owner's browser.
@@ -16,10 +16,10 @@ Browser and phone work (any browser, including Orca's) uses `scout`/`scout-deep`
 1. The page needs a sign-in, a saved password, a code or the phone: OM Browser.
 2. Everything else you look at or click through (previews, local pages, docs, public sites): Orca's browser, in your own tab. If it says `browser_unavailable`, use your own Playwright.
 3. Measuring or comparing the same thing on many pages: your own Playwright.
-4. Owner-only pages on dev.example.com: none. Report the 403 and stop.
+4. Owner-only pages on the configured viewer: none. Report the 403 and stop.
 
 Use `pod dispatch --profile scout --exclude-agent codex` or `pod dispatch --profile scout-deep --exclude-agent codex` (never on the Codex fallback until the eager scope fix ships; routes follow [MODEL-STRATEGY.md](../agents/MODEL-STRATEGY.md)).
-Owner-only pages on dev.example.com refuse agents with 403. That is a stop: report it, and do not look for another way in. This covers the Workboard and `/browser`, in every browser.
+Owner-only pages on the configured viewer refuse agents with 403. That is a stop: report it, and do not look for another way in. This covers the Workboard and `/browser`, in every browser.
 If the standard browser or phone route needs j3w1's permission, ask by card first and never detour to another device or tool ([Standard way first](../agents/ROLES.md#ask)).
 Scouts never open a viewer or mirror on the device or browser it mirrors. Capture from fixtures. Before release, close every tab you opened on the phone or any owner device. If j3w1 is using it, send a **Done / Not now** card under #738 (Owner-fixable waits).
 Give a browser scout the whole job and its stop points in one dispatch, such as signing in, deleting an item, verifying it is gone and stopping on any refusal.
@@ -1472,7 +1472,7 @@ Tailscale admin console):
 
 ```bash
 omctl host browser viewer status
-sudo omctl host browser viewer enable apply    # https://forge.<tailnet>.ts.net/browser
+sudo omctl host browser viewer enable apply    # https://<machine_name>.<tailnet>.ts.net/browser
 sudo omctl host browser viewer disable apply
 ```
 
@@ -1548,7 +1548,7 @@ commands document that requested operation; they are not a prerequisite for ordi
 
 ```bash
 sudo omctl host browser backup                # the plan; changes nothing
-sudo omctl host browser backup apply          # publish to j3w1/private-state, branch ce-browser
+sudo omctl host browser backup apply          # publish to the configured repository, branch ce-browser
 sudo omctl host browser backup DEST apply     # or one encrypted file DEST
 ```
 
@@ -1565,10 +1565,13 @@ the secret inside the backup, restored cookies and saved passwords would be unre
 `tar | zstd | age` to the classic X25519 `age_recipient` in `/etc/ce-dev/hermes.json`, straight into a
 `.part` file that is synced and renamed: nothing unencrypted
 reaches the disk, and the secret is in no command line, environment, log or manifest.
-Set up the shared recovery recipient on laptop-1 or laptop-2 before the first backup
+Set up the shared recovery recipient on a registered workstation before the first backup
 ([Hermes setup, step 6](../agents/HERMES.md#set-it-up)).
 
-**To the state repository (default).** Backups go to the private `j3w1/private-state`, on their own branch
+Set [`state_repo`](../agents/HERMES.md#preservation-and-restore) in `/etc/ce-dev/hermes.json`
+before backup or restore, including a file backup or a transport key request.
+
+**To the state repository (default).** Backups go to the configured private repository on their own branch
 `ce-browser`, never `main`: `ce-browser/payload/<UTC time>.tar.zst.age` (Git LFS) and a record of numbers
 beside it (sizes, versions, exclusions, the SHA-256 of the encrypted file). Publishing works the way OM Hermes
 preserve does: the same root-only deploy key, GitHub's pinned host key, hooks off, objects first, a push that
@@ -1589,14 +1592,15 @@ On the profile's own disk it protects against deletion and a bad update, not a l
 
 ### Restore: re-encrypt on your workstation, import here
 
-The recovery identity never comes to this machine. As for OM Hermes:
+The recovery identity never comes to this machine. In this example, supply your configured repository
+and replace `YOUR_MACHINE_NAME` with the development host name:
 
 ```bash
 sudo omctl host browser restore                       # the published backups; the steps (changes nothing)
 sudo omctl host browser restore --import-prepare      # 1. a one-use transport key; prints its recipient
-pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Recipient age1... `
+pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Repository OWNER/REPO -Recipient age1... `
      -Identity C:\path\recovery.txt -Out C:\browser-import.age -Apply              # 2. on your workstation
-scp C:\browser-import.age forge:Downloads/browser-import.age             # 3.
+scp C:\browser-import.age YOUR_MACHINE_NAME:Downloads/browser-import.age             # 3.
 sudo omctl host browser restore --import ~/Downloads/browser-import.age --target scratch  # 4. verify
 ```
 

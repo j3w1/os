@@ -445,6 +445,7 @@ function kitSpecimenHtml(
 <html lang="en" data-expect-ready="1">
 <head>
 <meta charset="utf-8">
+<meta name="ce-deployment" content='{"dev":"forge","edge":"ce-edge","workstations":["laptop-1","laptop-2"]}'>
 <title>OS UI ${FIXTURE_VERSION} Fixture Harness</title>
 <link rel="stylesheet" href="/static/ce-font.css">
 <link rel="stylesheet" href="/static/ce-ui.css">
@@ -811,6 +812,7 @@ export async function startHarnessServer({
   let upgradeCount = 0;
   const pathHits = {};
   const server = createServer((req, res) => {
+    res.setHeader('Connection', 'close');
     const parsed = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = parsed.pathname;
     requestCount++;
@@ -1037,6 +1039,7 @@ export async function startWorkHarnessServer({
 }) {
   const real = renderWorkRoutes(pageExprs);
   const server = createServer((req, res) => {
+    res.setHeader('Connection', 'close');
     const u = new URL(req.url, 'http://127.0.0.1');
     const html = u.pathname === '/' ? real.dashboardHtml : resolveHtml?.(u.pathname, real);
     if (html !== undefined && html !== null) {

@@ -90,6 +90,7 @@ OUTBOX_MAX_AGE_S = 24 * 3600
 OUTBOX_RECOVERED_AGE_S = 3600
 LEGACY_NOTICE_INCIDENT = re.compile(r' · (inc-[0-9a-f]{8}) · sw-[0-9a-f]{8}</i>\Z')
 WATCH_TRIES = 3      # Watch: sweeps an unproved wake/op mail is read back before it is dropped
+AFK_LATE_SECONDS = 10 * 60
 WATCH_READ_S = 6     # Watch: seconds one GitHub read may take in a sweep
 POD_LIST_S = 10      # Watch: one `pod status --all`. The confined runner leaves the command itself less than half (#1292)
 WATCH_READS = 3      # Watch: such reads a hanging service can cost a sweep; mail never waits for more
@@ -106,7 +107,7 @@ OM_RETRY_S = 120
 OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
-READY_WAKE_LIST = 15    # Watch: ready issue numbers named on a os lead wake (#895)
+READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
 EMPTY_QUEUE_WAKE_BODY_MAX_BYTES = 16 * 1024  # Bound --body well below Linux's 131,072-byte per-arg limit
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
@@ -204,20 +205,15 @@ def _format_empty_queue_wake_body(unfiled_view, unready_view, *, max_bytes=EMPTY
     if len(body.encode('utf-8')) > max_bytes:
         body = _truncate_utf8(body, max_bytes)
     return body
-WATCH_READY_OBSERVE_CODE = (
+WATCH_STANDSTILL_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
-    'import ce_start_ready; '
-    'print(json.dumps(ce_start_ready.observe_ready_issue_numbers(timeout=float(sys.argv[2]))))'
+    'from ce_monitor import standstill_logs; '
+    'print(json.dumps(standstill_logs(float(sys.argv[2]), json.loads(sys.stdin.buffer.read() or b"null"))))'
 )
 WATCH_UNREADY_OBSERVE_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
     'import ce_start_ready; '
     'print(json.dumps(ce_start_ready.observe_ready_issue_numbers(timeout=5.0, unready_only=True)))'
-)
-WATCH_RESTART_OBSERVE_CODE = (
-    'import json, sys; sys.path.insert(0, sys.argv[1]); '
-    'import ce_resume_stopped; '
-    'print(json.dumps(ce_resume_stopped.observe_restartable_objectives(timeout=float(sys.argv[2]))))'
 )
 WATCH_PRIORITY_CODE = (
     'import json, sys; sys.path.insert(0, sys.argv[1]); '
@@ -409,7 +405,7 @@ KEY = re.compile(r'[a-z][a-z0-9-]{0,31}/[a-z0-9][A-Za-z0-9._:@+/\\-]{0,150}\Z')
 INC = re.compile(r'inc-[0-9a-f]{8}\Z')
 
 #: Resources in the order people read them, with their names.
-RESOURCES = {'dev': 'forge', 'hermes': 'Hermes', 'relay': 'Telegram relay', 'orca': 'Orca',
+RESOURCES = {'dev': c.DEV_HOST, 'hermes': 'Hermes', 'relay': 'Telegram relay', 'orca': 'Orca',
              'edge': 'ce-edge', 'tailnet': 'Tailscale', 'secrets': 'Secrets',
              'admin': 'OS administrator', 'monitor': 'OS monitor'}
 #: Keep the original automatic escalation exclusions, including blind spots.
@@ -563,10 +559,8 @@ def _sweep_mail_marks(key, mark):
         return None, None
     if key.startswith('sweep-wake:'):
         return key, 'sweep-wake-dropped:' + key[len('sweep-wake:'):]
-    if key.startswith('idle-check:'):
-        return key, 'idle-check-dropped:' + key[len('idle-check:'):]
-    if key.startswith('idle-lead:'):
-        return key, 'idle-lead-dropped:' + key[len('idle-lead:'):]
+    if key.startswith('standstill:'):
+        return key, None
     if key.startswith('director-launch:'):
         return key, 'director-launch-dropped:' + key[len('director-launch:'):]
     if key.startswith('lead-mail-hook:'):
@@ -794,8 +788,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              'final-refused-answer': (int, float),
              FOLLOW_UP_PREFIX.rstrip(':'): (int, float),
              'sweep-wake': (int, float), 'sweep-wake-dropped': (int, float),
-             'idle-check': (int, float), 'idle-check-dropped': (int, float),
-             'idle-lead': (int, float), 'idle-lead-dropped': (int, float),
+             'standstill': (int, float),
              'director-launch': (int, float), 'director-launch-dropped': (int, float),
              'lead-mail-hook': (int, float), 'lead-mail-hook-dropped': (int, float),
              'lead-mail-hook-ratio': (int, float), 'lead-mail-hook-ratio-dropped': (int, float),
@@ -839,6 +832,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             watch.pop('sidebar_placement_scan', None)
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
+            watch.pop('idle_lead_cursor', None)
             for name in ('rows', 'seen'):
                 watch[name] = {key: value for key, value in watch[name].items()
                                if not key.startswith((
@@ -846,6 +840,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                                    'unread-worker-wake:', 'unread-worker-wake-failed:', 'unread-worker-wake-failed-dropped:',
                                    'worker-refusal:', 'worker-refusal-dropped:',
                                    'bad-address:', 'bad-address-dropped:',
+                                   'idle-lead:', 'idle-lead-dropped:', 'idle-check:', 'idle-check-dropped:',
                                ))}
             kept = {'rows': {key: row for key, row in watch['rows'].items() if whole(key, row)},
                     'seen': {key: mark for key, mark in watch['seen'].items()
@@ -1075,23 +1070,136 @@ def _ci_completion_text(ci_run, repository, conclusion, sha=None, failing_jobs=N
     return ' '.join(parts)
 
 
-def _watch_ready_list_line(native, *, deadline=None) -> str:
-    """Compute one bounded ready-issue summary line for a os lead wake (#895).
+def standstill_logs(timeout, live_runs=None):
+    """Fold Pod logs inside the confined owner observation. Return only ownership and closed seats."""
+    import ce_pod_reads as pod
+    from ce_admin_fam_git import GIT_SAFE
 
-    Runs the entire shared ready selection (GitHub, Pod, and Pod objective-log reads) inside one
-    fixed bounded `Native.call` owner observation, validates only strict result code / issue numbers
-    in root Watch (never opening user-owned Pod logs as root, with no root fallback), and formats the
-    bounded summary line distinguishing `none` from `unavailable`.
-    """
+    if timeout < .001:
+        return {'ok': False, 'code': 'watch_read_budget_exhausted'}
+
+    logs, problems = pod.read_all_objective_logs(pod.pod_objectives_home())
+    jobs = []
+    for log in logs:
+        source = log['source'] or {}
+        repo = log['repository']
+        if log['closed'] and (not log['run'] or live_runs is not None and log['run'] not in live_runs):
+            continue
+        issue = source.get('number') if source.get('repository') == repo else None
+        head = None
+        if not log['closed'] and log['worktree'] and log['branch']:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                head = subprocess.check_output(
+                    ['git', '--no-optional-locks', *GIT_SAFE, '-C', log['worktree'], 'rev-parse', '--verify', 'HEAD'],
+                    stderr=subprocess.DEVNULL, timeout=1, text=True).strip()
+        jobs.append([repo, log['objective'], log['run'], log['closed'], issue, head,
+                     len(log['accepted_dispatches']), c._parse_utc_timestamp(log['last_at'])])
+    return {'ok': True, 'jobs': sorted(jobs), 'problems': sorted({p['namespace'] for p in problems})}
+
+
+def _open_work(native, repo, heads):
+    """Read every page for one repository. Never infer absence from a partial search."""
+    owner, name = repo.split('/')
+    if len(heads) > 100:
+        raise ValueError('GitHub head budget')
+    objects = ' '.join(f'h{oid}:object(oid:"{oid}") {{ ...checks }}' for oid in sorted(heads))
+    query = """query($q:String!, $endCursor:String, $owner:String!, $name:String!) {
+      repository(owner:$owner,name:$name) { HEADS defaultBranchRef { name target { ... on Commit {
+        oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
+        checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
+          workflowRun { workflow { id } } app { id } checkRuns(first:1) { totalCount } } }
+      } } } }
+      search(query:$q,type:ISSUE,first:100,after:$endCursor) {
+        issueCount pageInfo { hasNextPage endCursor } nodes { __typename
+          ... on Issue { number labels(first:50) { totalCount nodes { name } } }
+          ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner }
+            commits(last:1) { nodes { commit { ...checks } } } }
+        }
+      }
+    }
+    fragment checks on Commit { oid statusCheckRollup { state
+      contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
+    } }""".replace('HEADS', objects)
+    rc, raw, _ = native.call(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query,
+                             '-f', 'q=is:open repo:' + repo, '-f', 'owner=' + owner, '-f', 'name=' + name],
+                             timeout=WATCH_READ_S, bounded_read=True)
+    pages = json.loads(raw) if rc == 0 and len(raw) <= WATCH_READY_MAX_BYTES else []
+    items = {}
+    for page in pages:
+        if page.get('errors'):
+            raise ValueError('GitHub search')
+        for item in page['data']['search']['nodes']:
+            n = item['number']
+            if type(n) is not int or n < 1 or n in items or item['__typename'] not in ('Issue', 'PullRequest'):
+                raise ValueError('GitHub item')
+            items[n] = item
+    if (not pages or pages[-1]['data']['search']['pageInfo']['hasNextPage'] is not False
+            or pages[0]['data']['search']['issueCount'] != len(items)):
+        raise ValueError('GitHub pages')
+    repository = pages[-1]['data']['repository']
+    return items, repository['defaultBranchRef'], {oid: repository['h' + oid] for oid in heads}
+
+
+def _held_work(rows, info, cards, now, repo, aliases):
+    """Follow exact objective and repository-local issue/PR references at most three edges."""
+    from ce_release_waits import release_target
+    from ce_telegram_relay import format_china_time
+
+    owners, people, edges, lines = {}, {}, {}, {}
+    for row in rows:
+        name = row.objective
+        _, issue, *_ = info[name, row.run]
+        for key in (name, issue, row.pr):
+            if key is not None:
+                owners[key] = row if key not in owners or owners[key] == row else None
+        targets = edges[name] = set()
+        for wait in row.waits:
+            if wait.type == 'release':
+                target = release_target(wait.value, repo)
+                if type(target) is int:
+                    targets.add(target)
+            elif wait.type in ('parked', 'issue'):
+                targets.add(wait.value)
+                if wait.type == 'issue' and wait.value.isdecimal():
+                    targets.add(int(wait.value))
+                for origin, number in re.findall(r'(?:(?:([\w.-]+/[\w.-]+))?#|(?<![\w/])(?:pr|issue)-?)(\d+)', wait.value, re.I):
+                    if not origin or origin in aliases:
+                        targets.add(int(number))
+        unique_run = row.run and sum(x.run == row.run for x in rows) == 1
+        for card in cards:
+            if (any(card['id'] in w.value for w in row.waits)
+                    or unique_run and card['source'].get('answer_run') == row.run):
+                kind = 'question' if card.get('kind') == 'question' else 'card'
+                people.setdefault(name, []).append((card['id'], kind, card['created_at']))
+
+    def follow(row, path):
+        for target in sorted(edges[row.objective], key=str):
+            other = owners.get(target)
+            if not other:
+                continue
+            chain = path + [other]
+            text = ' is held by '.join(f'PR {r.pr}' if r.pr else r.objective for r in chain)
+            if other in path:
+                lines['loop:' + st.digest(sorted(r.objective for r in path[path.index(other):]))] = text + ' (loop)'
+            elif other.objective in people:
+                for ident, kind, since in people[other.objective]:
+                    key = 'held:' + st.digest(ident)
+                    if len(path) > lines.get(key, '').count(' is held by '):
+                        lines[key] = f'{text}, which waits for a {kind} since {format_china_time(since, now)}. Does it have to be?'
+            elif len(chain) <= 3:
+                follow(other, chain)
+    for row in sorted(rows, key=lambda r: r.objective):
+        follow(row, [row])
+    return lines, people
+
+
+def _watch_standstill_logs(native, *, deadline=None, live_runs=None):
+    """Keep the Watch owner-unit boundary and timeout for Pod log reads."""
     import ce_admin_fam_pod as fam
     import ce_pod_reads as pod_reads
-    import ce_start_ready as start_ready
 
-    repo_slug = f'{c.OWNER}/{start_ready.DEFAULT_PROJECT}'
-
-    def unavailable(code: str) -> str:
-        safe = code if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code) else 'unavailable'
-        return f'Ready issues ({repo_slug}): unavailable ({safe}). Run omctl tasks start-ready --dry-run to inspect.'
+    def unavailable(code):
+        return {'ok': False, 'code': code}
 
     try:
         hb = getattr(native, 'hb', None)
@@ -1116,7 +1224,7 @@ def _watch_ready_list_line(native, *, deadline=None) -> str:
             effective_timeout = min(effective_timeout, remaining)
 
         argv = [
-            '/usr/bin/python3', '-I', '-B', '-c', WATCH_READY_OBSERVE_CODE,
+            '/usr/bin/python3', '-I', '-B', '-c', WATCH_STANDSTILL_CODE,
             str(c.INSTALLED / 'lib'),
             format(effective_timeout, '.3f'),
         ]
@@ -1125,8 +1233,8 @@ def _watch_ready_list_line(native, *, deadline=None) -> str:
                 argv,
                 write=False,
                 timeout=effective_timeout,
-                cwd=str(home / 'dev' / start_ready.DEFAULT_PROJECT),
-                bounded_read=True,
+                cwd=str(home / 'dev' / 'os'),
+                bounded_read=True, stdin=st.canonical(live_runs),
                 env_extra=pod_extra or None,
             )
         except Exception as exc:
@@ -1142,161 +1250,52 @@ def _watch_ready_list_line(native, *, deadline=None) -> str:
 
         if isinstance(raw_out, (bytes, bytearray)):
             if len(raw_out) > WATCH_READY_MAX_BYTES:
-                return unavailable('invalid_ready_response')
+                return unavailable('invalid_standstill_response')
             try:
                 out_text = bytes(raw_out).decode('utf-8', errors='strict')
             except UnicodeDecodeError:
-                return unavailable('invalid_ready_response')
+                return unavailable('invalid_standstill_response')
         elif isinstance(raw_out, str):
             if len(raw_out.encode('utf-8')) > WATCH_READY_MAX_BYTES:
-                return unavailable('invalid_ready_response')
+                return unavailable('invalid_standstill_response')
             out_text = raw_out
         else:
-            return unavailable('invalid_ready_response')
+            return unavailable('invalid_standstill_response')
 
         try:
             payload = pod_reads.loads(out_text, parse_int=pod_reads._bounded_int)
         except (ValueError, RecursionError):
-            return unavailable('invalid_ready_response')
+            return unavailable('invalid_standstill_response')
 
         if not isinstance(payload, dict):
-            return unavailable('invalid_ready_response')
+            return unavailable('invalid_standstill_response')
 
         if payload.get('ok') is False and set(payload) == {'ok', 'code'}:
             code = payload.get('code')
             if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code):
                 return unavailable(code)
-            return unavailable('invalid_ready_response')
+            return unavailable('invalid_standstill_response')
 
-        if payload.get('ok') is not True or set(payload) != {'ok', 'issues'}:
-            return unavailable('invalid_ready_response')
-
-        issues = payload.get('issues')
-        if not isinstance(issues, list) or len(issues) >= start_ready.GH_ISSUE_LIMIT:
-            return unavailable('invalid_ready_response')
-        prev = 0
-        for num in issues:
-            if type(num) is not int or not (1 <= num <= 9_999_999) or num <= prev:
-                return unavailable('invalid_ready_response')
-            prev = num
+        jobs, problems = payload.get('jobs'), payload.get('problems')
+        if (payload.get('ok') is not True or set(payload) != {'ok', 'jobs', 'problems'}
+                or not isinstance(jobs, list) or not isinstance(problems, list)
+                or any(not pod_reads.NAME.fullmatch(ns) for ns in problems)):
+            return unavailable('invalid_standstill_response')
+        previous = None
+        for repo, name, run, closed, issue, head, accepted, last in jobs:
+            if (not (pod_reads.SLUG.fullmatch(repo) or pod_reads.NAME.fullmatch(repo))
+                    or not pod_reads.NAME.fullmatch(name) or run is not None and not pod_reads.RUN.fullmatch(run)
+                    or type(closed) is not bool or issue is not None and (type(issue) is not int or issue <= 0)
+                    or head is not None and not re.fullmatch('[0-9a-f]{40}', head)
+                    or not pod_reads._bounded_epoch(last) or type(accepted) is not int or accepted < 0
+                    or previous and previous >= (repo, name)):
+                return unavailable('invalid_standstill_response')
+            previous = repo, name
+        return payload
+    except (TypeError, ValueError):
+        return unavailable('invalid_standstill_response')
     except Exception:
         return unavailable('read_failed')
-
-    if not issues:
-        return f'Ready issues ({repo_slug}): none.'
-    shown = ', '.join(f'#{num}' for num in issues[:READY_WAKE_LIST])
-    extra = f' (+{len(issues) - READY_WAKE_LIST} more)' if len(issues) > READY_WAKE_LIST else ''
-    return f'Ready issues ({repo_slug}): {shown}{extra}. Run omctl tasks start-ready --dry-run or --issue N.'
-
-
-def _watch_restart_list_line(native, *, deadline=None) -> str:
-    """Compute one bounded restartable-coordinator summary line for a os lead wake (#894)."""
-    import ce_admin_fam_pod as fam
-    import ce_pod_reads as pod_reads
-    import ce_start_ready as start_ready
-
-    repo_slug = f'{c.OWNER}/{start_ready.DEFAULT_PROJECT}'
-
-    def unavailable(code: str) -> str:
-        safe = code if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code) else 'unavailable'
-        return f'Restartable coordinators ({repo_slug}): unavailable ({safe}). Run omctl tasks resume-stopped --dry-run to inspect.'
-
-    try:
-        hb = getattr(native, 'hb', None)
-        home = hb.HOME if hb is not None and hasattr(hb, 'HOME') else c.HOME
-        try:
-            pod_extra = fam.pod_state_env(os.environ, home=home)
-            pod_objectives_dir = pod_reads.pod_objectives_home(env=os.environ, home=home) if pod_extra else None
-        except pod_reads.Problem as exc:
-            return unavailable(exc.code)
-        if (pod_extra and pod_objectives_dir is not None
-                and hb is not None and getattr(native, 'run', None) is hb.owner_unit
-                and 'PrivateTmp=yes' in hb.observe_props()):
-            norm = os.path.normpath(str(pod_objectives_dir))
-            if norm in ('/tmp', '/var/tmp') or norm.startswith(('/tmp/', '/var/tmp/')):
-                return unavailable('pod_state_home_inaccessible')
-
-        effective_timeout = float(WATCH_READ_S)
-        if deadline is not None:
-            remaining = deadline - time.monotonic() - 50
-            if remaining < 0.001:
-                return unavailable('watch_read_budget_exhausted')
-            effective_timeout = min(effective_timeout, remaining)
-
-        argv = [
-            '/usr/bin/python3', '-I', '-B', '-c', WATCH_RESTART_OBSERVE_CODE,
-            str(c.INSTALLED / 'lib'),
-            format(effective_timeout, '.3f'),
-        ]
-        try:
-            rc, raw_out, raw_err = native.call(
-                argv,
-                write=False,
-                timeout=effective_timeout,
-                cwd=str(home / 'dev' / start_ready.DEFAULT_PROJECT),
-                bounded_read=True,
-                env_extra=pod_extra or None,
-            )
-        except Exception as exc:
-            if getattr(exc, 'code', None) == 'admission_deadline':
-                return unavailable('watch_read_budget_exhausted')
-            return unavailable('read_failed')
-
-        if rc is None:
-            err_text = raw_err.decode('utf-8', errors='replace') if isinstance(raw_err, (bytes, bytearray)) else str(raw_err or '')
-            return unavailable('read_timeout' if 'Timeout' in err_text else 'read_failed')
-        if rc != 0:
-            return unavailable('read_timeout' if rc == 124 else 'read_failed')
-
-        if isinstance(raw_out, (bytes, bytearray)):
-            if len(raw_out) > WATCH_READY_MAX_BYTES:
-                return unavailable('invalid_restart_response')
-            try:
-                out_text = bytes(raw_out).decode('utf-8', errors='strict')
-            except UnicodeDecodeError:
-                return unavailable('invalid_restart_response')
-        elif isinstance(raw_out, str):
-            if len(raw_out.encode('utf-8')) > WATCH_READY_MAX_BYTES:
-                return unavailable('invalid_restart_response')
-            out_text = raw_out
-        else:
-            return unavailable('invalid_restart_response')
-
-        try:
-            payload = pod_reads.loads(out_text, parse_int=pod_reads._bounded_int)
-        except (ValueError, RecursionError):
-            return unavailable('invalid_restart_response')
-
-        if not isinstance(payload, dict):
-            return unavailable('invalid_restart_response')
-
-        if payload.get('ok') is False and set(payload) == {'ok', 'code'}:
-            code = payload.get('code')
-            if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code):
-                return unavailable(code)
-            return unavailable('invalid_restart_response')
-
-        if payload.get('ok') is not True or set(payload) != {'ok', 'objectives'}:
-            return unavailable('invalid_restart_response')
-
-        objs = payload.get('objectives')
-        if not isinstance(objs, list) or len(objs) > pod_reads.ROWS:
-            return unavailable('invalid_restart_response')
-        prev: str | None = None
-        for obj_id in objs:
-            if not isinstance(obj_id, str) or not pod_reads.NAME.fullmatch(obj_id):
-                return unavailable('invalid_restart_response')
-            if prev is not None and obj_id <= prev:
-                return unavailable('invalid_restart_response')
-            prev = obj_id
-    except Exception:
-        return unavailable('read_failed')
-
-    if not objs:
-        return f'Restartable coordinators ({repo_slug}): none.'
-    shown = ', '.join(objs[:READY_WAKE_LIST])
-    extra = f' (+{len(objs) - READY_WAKE_LIST} more)' if len(objs) > READY_WAKE_LIST else ''
-    return f'Restartable coordinators ({repo_slug}): {shown}{extra}. Run omctl tasks resume-stopped --dry-run or --objective ID.'
 
 
 def _wake_project(worktree_path, registered):
@@ -3460,8 +3459,9 @@ def update_status_findings(envelope) -> dict:
           str(r.get('installed_detail') or r.get('installed_state'))),
         f('dev', 'release', 'PASS' if src == 'CURRENT' else 'WARN' if src == 'CHECKOUT_NEWER' else
           'UNKNOWN' if src in ('UNKNOWN', 'CHECKOUT_UNVERIFIED') else 'INFO',
-          str(src) + ' (installed ' + str(r.get('installed')) + ', checkout '
-          + str(r.get('checkout')) + ')'),
+          str(src) + ' (installed ' + str(r.get('installed'))
+          + (', GitHub release ' if 'release_lookup' in r else ', checkout ')
+          + str(r.get('checkout') or r.get('release_lookup')) + ')'),
         f('dev', 'config', {True: 'PASS', False: 'WARN'}.get(cfg.get('reconciled'), 'UNKNOWN'),
           ', '.join(cfg.get('drifted') or []) or 'reconciled ' + str(cfg.get('reconciled'))),
         # A tool that differs from its reviewed pin is the owner's decision (a pin release records it), as the host
@@ -3486,6 +3486,7 @@ def update_status_findings(envelope) -> dict:
         'source_state': src, 'installed': r.get('installed'), 'checkout': r.get('checkout'),
         'checkout_sha': r.get('checkout_sha'), 'checkout_commit': r.get('checkout_commit'),
         'installed_commit': r.get('installed_commit'),
+        **({'release_lookup': r['release_lookup']} if 'release_lookup' in r else {}),
     }}}
 
 
@@ -4453,6 +4454,11 @@ def _active_release_job(release_info, release_queue, install_jobs=None, *,
     check_ancestor = is_ancestor or _git_is_ancestor
     for job in candidates:
         commit = job['commit']
+        if 'release_lookup' in release_info:
+            # A different commit, even a descendant, is not the advertised release.
+            if len(commit) == 40 and commit == checkout_ref:
+                return job, True
+            continue
         if commit == checkout_ref or commit.startswith(checkout_ref) or checkout_ref.startswith(commit):
             return job, True
         try:
@@ -5304,6 +5310,9 @@ class Monitor:
                 previous = w[section].pop(key, None)
                 if stored is not None:
                     w[section][key] = copy.deepcopy(stored)
+                if previous and mark == key and key.startswith('standstill:'):
+                    for item in previous.get('standstill_marks', ()):
+                        w['seen'][item] = now
                 for name in mark_names:
                     w['seen'][name] = now       # in the same write as the row it confirms (#649)
                 if stale_marks and previous and previous.get('epoch') == epoch:
@@ -5538,10 +5547,16 @@ class Monitor:
                     raise _PodAfkUnknown()
                 return not live
 
+            new_alert = (row.get('afk_meta') or {}).get('late') and not row.get('send')
             try:
                 sent = self.watch_mail(native, key, row, save, final or not valid, pod_afk_gone)
             except _PodAfkUnknown:
-                reconcile_pod_afk()
+                # The last validation can defer after saving intent but before calling Orca.
+                # Only this new intent is known unsent. Keep earlier attempts for reconciliation.
+                if new_alert and row.pop('send', None):
+                    save('rows', key, row)
+                else:
+                    reconcile_pod_afk()
                 return
             except (OSError, st.StoreError, Refusal) as error:
                 done['problem'] = 'mail ' + type(error).__name__
@@ -5554,7 +5569,7 @@ class Monitor:
 
         if not ci_only:
             # Due timed wakes go before every GitHub read, so a slow or failed read never holds them back (#1293). The
-            # standing os lead's wake waits for its lists, which are known only later in the round.
+            # standing os lead's wake can carry overlap and duplicate findings from later in the round.
             try:
                 timed = [k for k, r in sorted(rows.items(), key=lambda item: (item[1].get('due', 0), item[0]))
                          if k.startswith('wake:') and r.get('epoch') == epoch and r.get('wake') is not True
@@ -5580,9 +5595,11 @@ class Monitor:
                     native, watch, save, letter, now, epoch, owner_cards, quiet,
                     lambda: min(POD_LIST_S, early_deadline - time.monotonic() - 50) if early_deadline else POD_LIST_S,
                     active=pod_afk)
-                for key in sorted(k for k in rows if k.startswith(('pod-afk-select:', 'pod-afk-claim:'))):
+                # Commands precede Director escalations, which also need GitHub hold evidence.
+                afk_keys = (k for k in rows if k.startswith(('pod-afk-select:', 'pod-afk-claim:')))
+                for key in sorted(afk_keys, key=lambda k: (bool((rows[k].get('afk_meta') or {}).get('late')), k)):
                     deliver_pod_afk(key)
-                    if key in pod_afk['rows'] and key in rows:      # still queued, so its seat may not have the command
+                    if key in pod_afk['rows'] and key in rows and not rows[key]['afk_meta'].get('late'):
                         owner_cards.note_afk_wait(rows[key]['afk_meta']['card'], 'OS could not confirm the mail this answer needs.')
                 deliver_early_keys(sorted(k for k in rows if k.startswith('afk-reask:')))
                 if owner_cards._directory(create=False):
@@ -5848,7 +5865,6 @@ class Monitor:
             deferred_answers.update(key for key in rows if key.startswith((OVERDUE_ANSWER_PREFIX, ORPHANED_ANSWER_PREFIX, FINAL_REFUSED_ANSWER_PREFIX)))
         release_waits = {'rows': None}
         pending_stale = {}
-        idle_checks = None
         stale_waits_saved = False
         try:
             release_waits, report = self.release_wait_watch(native, watch, save, letter, now, quiet)
@@ -5857,27 +5873,6 @@ class Monitor:
                 done['release_waits'] = report
                 items = self._stale_waits(native, watch, release_waits, now, epoch)
                 repository = f'{c.OWNER}/os'
-                idle_checks = release_waits.get('idle_checks')
-                deferred_stale = set()
-                for key, (row, reason) in (idle_checks or {}).items():
-                    if reason == 'parked_overdue':
-                        items.append({'repository': row.repository, 'objective': row.objective,
-                                      'reasons': [reason]})
-                    _, dropped = _sweep_mail_marks(key, key)
-                    settled_at = watch['seen'].get(key, watch['seen'].get(dropped))
-                    if not isinstance(settled_at, (int, float)) or settled_at >= now:
-                        deferred_stale.add((row.repository, row.objective))
-                    ref = st.digest(key)[7:19]
-                    desired = letter(row.run, 'recheck coordinator wait',
-                                     f'Recheck {row.objective}: continue, re-type the wait, or close the work.', ref=ref)
-                    desired['mark'] = key
-                    self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
-                if idle_checks is not None:
-                    open_runs = {row.run for row in (release_waits['rows'] or {}).values()}
-                    for key, at in list(watch['seen'].items()):
-                        if (key.startswith(('idle-check:', 'idle-check-dropped:')) and at <= now - 8 * 86400
-                                and key.split(':', 2)[1] not in open_runs):
-                            save('seen', key)
                 items.extend(release_waits.get('unbound_duplicates', ()))
                 unready_complete = False
                 unready_observed_at = None
@@ -5899,7 +5894,7 @@ class Monitor:
                 pending_stale = {
                     mark: item for mark, item in by_mark.items()
                     if item['repository'] == repository and mark not in notified and mark not in in_flight
-                    and (item['repository'], item['objective']) not in deferred_stale
+                    and item.get('reasons') in (['overlap'], ['unbound_duplicate'])
                 }
         except Exception as error:
             done['problem'] = 'release waits ' + type(error).__name__
@@ -5959,8 +5954,6 @@ class Monitor:
 
         lead_run = None
         lead_checked = False
-        ready_line = None
-        restart_line = None
         stale_attached = False
         standing_lead_ci_keys = []
         pending_mail = sum(
@@ -6017,11 +6010,6 @@ class Monitor:
                             lead_run = self._dev_os_lead_run()
                             lead_checked = True
                         if lead_run is not None and row['run'] == lead_run:
-                            if ready_line is None:
-                                ready_line = _watch_ready_list_line(native, deadline=deadline)
-                            if restart_line is None:
-                                restart_line = _watch_restart_list_line(native, deadline=deadline)
-                            text = text + '\n' + ready_line + '\n' + restart_line
                             if pending_stale and not stale_attached:
                                 from ce_release_waits import stale_entry_detail
                                 stale_marks = tuple(pending_stale)[:READY_WAKE_LIST]
@@ -6117,8 +6105,6 @@ class Monitor:
             follow_ups = self.owed_follow_up_alerts(watch, save, letter, now)
         except Exception as error:
             done['problem'] = 'owed follow-ups ' + type(error).__name__
-        idle_leads = None
-        unknown_runs = {row.run for row in ((release_waits or {}).get('rows') or {}).values() if row.waits is None}
         skipped = set()
 
         def send_owed():
@@ -6134,9 +6120,8 @@ class Monitor:
                 owed_follow_up = key.startswith(FOLLOW_UP_PREFIX)
                 if owed_follow_up and follow_ups is None:
                     continue
-                if (key.startswith('idle-lead:') and not gone(row)
-                        and (idle_leads is None or idle_leads.get(key, False) is None)):
-                    continue
+                if key.startswith('standstill:'):
+                    continue  # Revalidate the entire group in standstill_watch before retry.
                 launch_alert = key.startswith(('director-launch:', 'lead-mail-hook:'))
                 launch = director_launch if key.startswith('director-launch:') else lead_launch
                 if launch_alert and launch is None and not gone(row):
@@ -6160,13 +6145,6 @@ class Monitor:
                 final = False
                 try:
                     release_valid = True
-                    if (key.startswith('idle-check:') and row['epoch'] == epoch
-                            and (idle_checks is None or key.split(':', 2)[1] in unknown_runs)):
-                        send = row.get('send') or {}
-                        if send.get('retry_request') and self.answer_alert_receipt(native, row, send) is True:
-                            save('rows', key, mark=key)
-                            done['mailed'] += 1
-                        continue
                     if key.startswith('sweep-wake:') and row['epoch'] == epoch:
                         release_valid = self._release_wait_still_valid(native, row, release_waits, now)
                         if release_valid is None:
@@ -6228,16 +6206,6 @@ class Monitor:
                             return not release_valid or gone(mail)
                         final = final or sweep_wake_gone(row)
                         sent = self.watch_mail(native, key, row, save, final, sweep_wake_gone)
-                    elif key.startswith('idle-check:'):
-                        def idle_check_gone(mail):
-                            observed = (idle_checks or {}).get(key)
-                            return (observed is None or mail['to'] != 'run:' + observed[0].run or gone(mail))
-                        sent = self.watch_mail(native, key, row, save, final or idle_check_gone(row), idle_check_gone)
-                    elif key.startswith('idle-lead:'):
-                        def idle_lead_gone(mail):
-                            return gone(mail) or (idle_leads or {}).get(key) != mail['to']
-                        sent = self.watch_mail(native, key, row, save, final or idle_lead_gone(row), idle_lead_gone,
-                                               deadline=deadline)
                     elif undelivered_card:
                         card_id = key.removeprefix(UNDELIVERED_CARD_PREFIX)
                         def card_gone(mail):
@@ -6298,9 +6266,9 @@ class Monitor:
         send_owed()      # what Watch owes goes before the slow tab checks; what they add goes after them (#1293)
         if self._watch_pane_checks is True or (self._watch_pane_checks is None and self._in_monitor_service()):
             try:
-                idle_leads = self.idle_lead_watch(native, watch, save, letter, now, quiet, deadline=deadline)
+                self.standstill_watch(native, watch, save, letter, now, gone, done, deadline=deadline)
             except Exception as error:
-                done['problem'] = 'idle lead watch ' + type(error).__name__
+                done['problem'] = 'standstill ' + type(error).__name__
             try:
                 self.waiting_issue_watch(native, watch, save, letter, now, quiet, deadline=deadline)
             except Exception as error:
@@ -6310,10 +6278,7 @@ class Monitor:
             except Exception as error:
                 done['problem'] = 'limit menu ' + type(error).__name__
             try:
-                pane_deadline = deadline
-                if deadline is not None and any((idle_leads or {}).values()):
-                    pane_deadline -= 15  # Leave the send reserve for the lead wake already proved this pass.
-                self.refusal_and_blocked_seat_watch(native, watch, save, letter, now, quiet, deadline=pane_deadline)
+                self.refusal_and_blocked_seat_watch(native, watch, save, letter, now, quiet, deadline=deadline)
             except Exception as error:
                 done['problem'] = 'refusal/seat watch ' + type(error).__name__
         send_owed()
@@ -6333,121 +6298,325 @@ class Monitor:
             return False
         return '0::/system.slice/ce-monitor.service' in cgroup
 
-    def idle_lead_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
-        """Queue one wake per idle period. A None result or entry leaves the relevant sends pending."""
-        from ce_hermes_broker import canonical_origin_repository
+    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen):
+        import ce_pod_reads as pod
+        from ce_release_waits import bound_run_panes
+        from ce_telegram_relay import format_china_time
+
+        aliases = {repo, f'{c.OWNER}/{project}'}
+        aliases.update(pod.key(r) for r in list(aliases))
+        rows = [row for row in jobs if row.repository in aliases]
+        records = {(name, run): info for r, name, run, *info in logs['jobs'] if r in aliases}
+        if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
+                or records.get((r.objective, r.run), (True,))[0] for r in rows)):
+            return {}, 'Pod logs or waits'
+        owned, errors, by_head, commits = set(), set(), {}, {}
+        items = {}
+        if github is None:
+            errors.add('GitHub search')
+        else:
+            github, branch, commits = github
+            if branch:
+                target, name = branch['target'], branch['name']
+                suites = target['checkSuites']
+                if len(suites['nodes']) != suites['totalCount']:
+                    errors.add('GitHub default branch')
+                else:
+                    runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name
+                            and r['checkRuns']['totalCount'] > 0]
+                    finished = [r for r in runs if r['status'] == 'COMPLETED']
+                    latest = {}
+                    for suite in sorted(finished, key=_ci_updated_at):
+                        workflow = (suite.get('workflowRun') or {}).get('workflow')
+                        latest[(workflow or suite.get('app') or suite)['id']] = suite
+                    failures = [s for s in latest.values() if s['conclusion'] in ('FAILURE', 'TIMED_OUT')]
+                    if failures:
+                        key, at = 'red:' + target['oid'], min(map(_ci_updated_at, failures))
+                        pr = next((p['number'] for p in target['associatedPullRequests']['nodes']
+                                   if (p['mergeCommit'] or {}).get('oid') == target['oid']), None)
+                        text = f'{name} is red since {format_china_time(at, now)}' + (f', after PR {pr} was merged' if pr else '')
+                        items[key] = text
+                        if now - at >= 3600 and len(runs) == len(finished):
+                            items['list:' + key] = text
+        for item in (github or {}).values():
+            if item['__typename'] == 'PullRequest':
+                commits[item['headRefOid']] = item['commits']['nodes'][0]['commit']
+        for oid, commit in commits.items():
+            if commit is None:  # An error-free lookup of an unpushed head has no hosted checks.
+                by_head[oid] = []
+                continue
+            if commit['oid'] != oid:
+                errors.add('GitHub head')
+                continue
+            rollup = commit['statusCheckRollup']
+            contexts = rollup['contexts'] if rollup else {'nodes': [], 'totalCount': 0}
+            checks = contexts['nodes']
+            if len(checks) != contexts['totalCount']:
+                errors.add('GitHub checks')
+                checks = None
+            elif (rollup and rollup['state'] in ('PENDING', 'EXPECTED')) or any(
+                    c.get('status') != 'COMPLETED' and c.get('state') not in ('SUCCESS', 'ERROR', 'FAILURE')
+                    for c in checks):
+                checks = None
+            by_head[oid] = None if checks is None else sorted(
+                (c['id'], c.get('completedAt') or c.get('createdAt')) for c in checks)
+        # A PR can precede its Pod number. Infer it only for one unique local branch in both directions.
+        branches = {}
+        for n, pr in (github or {}).items():
+            if (pr.get('headRepository') or {}).get('nameWithOwner') in aliases:
+                branches.setdefault(pr['headRefName'], []).append(n)
+        for i, row in enumerate(rows):
+            links = branches.get(row.branch, ())
+            if not row.pr and len(links) == 1 and sum(r.branch == row.branch for r in rows) == 1:
+                rows[i] = dataclasses.replace(row, pr=links[0])
+        held, people = _held_work(rows, records, cards, now, repo, aliases)
+        items.update(held)
+        for row in rows:
+            _, issue, head, accepted, last = records[row.objective, row.run]
+            owned.update((row.pr, issue))
+            if now - last < 3600 or row.objective in people:
+                continue
+            if row.run:
+                running = {r[0] for r in conn.execute("""SELECT d.id FROM dispatch_contexts d
+                    JOIN worker_dispatches w ON w.dispatch_id=d.id WHERE d.run_id=? AND w.state='running'""", (row.run,))}
+                # Unknown assignments conservatively cover the Run. Proven siblings cover only their own job.
+                siblings = {d for r in jobs if r.run == row.run and r.objective != row.objective
+                            for _, _, d in r.unaccepted}
+                if running - siblings or running.intersection(d for _, _, d in row.unaccepted):
+                    continue
+            if row.branch and not head:
+                errors.add('Git head')
+                continue
+            checks = by_head.get(head) if head else []
+            if checks is None:
+                continue
+            job = st.digest([row.objective, row.opened, accepted, row.events])[7:39]
+            base = f'list:quiet:{job}:'
+            key = base + st.digest([head, checks])[7:39]
+            # Sharing is not progress. Reuse this job's existing receipt while the head is ambiguous.
+            if sum(r.worktree == row.worktree for r in jobs) > 1:
+                prefix = f'standstill:{project}:item:'
+                key = next((k[len(prefix):] for k in seen if k.startswith(prefix + base)), key)
+            waits = ', '.join(f'{w.type}:{w.value}' for w in row.waits) or 'no recorded wait'
+            items[key] = f'{row.objective} · last Pod record {format_china_time(last, now)} · {waits}'
+
+        live = {t['handle']: t['worktreePath'] for t in panes[1] if t.get('executionHostId') == 'local'}
+        active = {row.run for row in jobs}
+        holders = {run: live[h] for run, h in conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0')
+                   if h in live and run not in active and self._valid_project_worktree(live[h], project)}
+        closed = {(run, holders[run]): name for (name, run), (ended, *_, last) in records.items()
+                  if ended and run in holders and now - last >= 600}
+        for seat in bound_run_panes(closed, *panes, conn):
+            items['list:' + st.digest([seat[0], closed[seat]])] = f'Finished, still open — {closed[seat]}'
+        for number, item in (github or {}).items():
+            if number in owned:
+                continue
+            if item['__typename'] == 'PullRequest':
+                checks = by_head.get(item['headRefOid'])
+                if checks is not None:
+                    key = 'pr:' if checks else 'list:pr:'
+                    items[key + str(number) + ':' + item['headRefOid']] = f"Nobody on it — PR #{number}"
+            else:
+                labels = item['labels']
+                names = {label['name'] for label in labels['nodes']}
+                if len(names) != labels['totalCount']:
+                    errors.add('GitHub labels')
+                    continue
+                if not any(n.startswith(('wait:', 'on-hold:')) for n in names) and not (rows and 'priority:later' in names):
+                    items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
+        return items, ', '.join(sorted(errors))
+
+    def _standstill_read(self, native, now, deadline, seen, only=None):
         from ce_core import _open_orca_db_ro
-        from ce_pod_reads import SLUG, _in
-        from ce_release_waits import STALE_WAIT_SECONDS, accepted_candidates, bound_run_panes, idle_since
+        from ce_hermes_broker import canonical_origin_repository
+        from ce_owner_requests import Requests, effective_state
+        from ce_pod_reads import SLUG
+        from ce_release_waits import bound_run_panes
         from ce_roles_thin import RUN, RoleRecords, _exact_role_pane, placement
 
-        def has_budget():
-            return deadline is None or deadline - time.monotonic() >= 65
-
-        if not has_budget():
-            return None
         inventory = RoleRecords(self.store).inspect_rows()
-        if inventory['ok'] is not True or inventory['errors']:
-            return None
         roles = inventory['rows']
-        timed_runs = {row['run'] for row in watch['rows'].values() if row['state'] == 'waiting'}
         leads = {}
         for role in roles:
             run, project = role.get('run'), role.get('project')
             if (role['role'] == 'lead' and role['state'] == 'running'
-                    and not role.get('pending') and not role.get('exit_proof')
-                    and isinstance(run, str) and RUN.fullmatch(run) and run not in quiet
-                    and run not in timed_runs and sum(other.get('run') == run for other in roles) == 1
+                    and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
+                    and isinstance(run, str) and RUN.fullmatch(run)
+                    and sum(other.get('run') == run for other in roles) == 1
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
-                leads[run, role['worktree']] = role
-        if not leads:
-            return {}
-        observed = self._watch_pane_inventory(native)
-        if observed is None:
-            return None
-        worktrees, terminals = observed
-        with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-            bound = bound_run_panes(leads, worktrees, terminals, conn)
-        idle = {}
-        for seat, (terminal, agent) in bound.items():
-            lead = leads[seat]
-            since = idle_since(agent, now)
-            if _exact_role_pane(terminal, lead) and since is not None and now - since >= STALE_WAIT_SECONDS:
-                idle[seat[0]] = (lead['project'], terminal['incarnationId'], since)
-        if not idle:
-            return {}
-        objectives = self._release_wait_rows(native)
-        if objectives is None:
-            return None
-        active = {}
-        queued = accepted_candidates(watch.get('release_queue'), now)
-        cursor = watch.get('idle_lead_cursor')
-        cursor = cursor if isinstance(cursor, str) else ''
-        last_read = cursor
-        for run in sorted(idle, key=lambda run: (run <= cursor, run)):
-            project, incarnation, since = idle[run]
-            registered = f'{c.OWNER}/{project}'
-            if any(row.run == run or _in(row, registered) for row in objectives.values()):
-                continue
-            ref = st.digest([run, incarnation, since])[7:19]
-            key = f'idle-lead:{run}:{ref}'
-            _, dropped = _sweep_mail_marks(key, key)
-            for mark, at in list(watch['seen'].items()):
-                if (at < since and mark.startswith((f'idle-lead:{run}:', f'idle-lead-dropped:{run}:'))):
-                    save('seen', mark)
-            if key in watch['seen'] or dropped in watch['seen']:
-                continue
-            repository = canonical_origin_repository(project)
-            if repository is None:
-                active[key] = None
-                continue
-            if any(_in(row, repository) for row in objectives.values()):
-                continue
-            if project == 'os' and queued:
-                ready = True
-            elif has_budget():
-                last_read = run
-                ready = self._idle_lead_has_ready_work(native, repository)
-            else:
-                ready = None
-            if ready is None:
-                active[key] = None
-                continue
-            if not ready:
-                continue
-            active[key] = 'run:' + run
-            desired = letter(run, 'lead idle with work queued',
-                             f'{project} has ready or queued work. Check the queue and continue the next item.', ref=ref)
-            desired.update(mark=key, wake=True)
-            self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
-        if last_read != cursor:
-            watch_change(self.store, lambda current: current.update(idle_lead_cursor=last_read), now)
-        return active
-
-    @staticmethod
-    def _idle_lead_has_ready_work(native, repository):
-        from ce_peer import Refusal
-        from ce_priority import hold_or_wait_labels
-
-        limit = 100
+                leads[project] = role
+        if only is not None:
+            leads = {p: lead for p, lead in leads.items() if p in only}
+        known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
+        known.update(e['project'] for e in inventory['errors'] if e.get('project'))
+        known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
+        result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
+        proved = set()
+        source = 'Orca'
         try:
-            rc, raw, _ = native.call(['gh', 'issue', 'list', '--repo', repository, '--state', 'open',
-                                      '--label', 'ready', '--limit', str(limit), '--json', 'number,labels'],
-                                     timeout=5, bounded_read=True)
-            issues = json.loads(raw) if rc == 0 and isinstance(raw, bytes) and len(raw) <= 128 * 1024 else None
-        except (OSError, ValueError, RecursionError, Refusal):
-            return None
-        if not isinstance(issues, list) or len(issues) > limit or any(
-                not isinstance(issue, dict) or type(issue.get('number')) is not int or issue['number'] <= 0
-                or not isinstance(issue.get('labels'), list)
-                or any(not isinstance(label, dict) or not isinstance(label.get('name'), str) for label in issue['labels'])
-                or not any(label['name'] == 'ready' for label in issue['labels'])
-                for issue in issues):
-            return None
-        if any(not hold_or_wait_labels(issue['labels']) for issue in issues):
-            return True
-        return False if len(issues) < limit else None
+            if leads:
+                panes = self._watch_pane_inventory(native)
+                with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                    seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
+                    proved = {p for p, r in leads.items() if _exact_role_pane(
+                        seats.get((r['run'], r['worktree']), (None,))[0], r)}
+                    handles = {t['handle'] for t in panes[1] if t.get('executionHostId') == 'local'}
+                    live_runs = [run for run, h in conn.execute(
+                        'SELECT id, coordinator_handle FROM runs WHERE legacy=0') if h in handles]
+            source = 'time budget'
+            if deadline is not None and deadline - time.monotonic() < 50:
+                raise TimeoutError
+            source = 'Pod'
+            jobs = native.pod_objectives(timeout=POD_LIST_S)
+            # A Pod repository name alone does not prove a local project (origins can be renamed).
+            if only is None:
+                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
+                    if (project := _resolve_wake_project(slug)) and project not in leads:
+                        result[project] = None, {}, 'missing lead'
+            if not leads:
+                return result
+            logs = _watch_standstill_logs(native, deadline=deadline, live_runs=live_runs)
+            if not logs['ok']:
+                source += ' ' + logs['code']
+                raise ValueError
+            source = 'owner cards'
+            epoch = self.store.state()['epoch']
+            cards = [card for card in Requests(self.store).rows() if card.get('epoch') == epoch
+                     and card.get('kind') in ('question', 'decision') and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
+            source = 'Orca'
+            with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                for project, lead in leads.items():
+                    run = lead['run']
+                    if project not in proved:
+                        result[project] = None, {}, 'lead binding'
+                        continue
+                    try:
+                        source = 'time budget'
+                        if deadline is not None and deadline - time.monotonic() < 10:
+                            raise TimeoutError
+                        source = 'repository origin'
+                        repo = canonical_origin_repository(project)
+                        if not repo or not SLUG.fullmatch(repo):
+                            raise ValueError
+                        try:
+                            from ce_pod_reads import key
+                            own = {repo, f'{c.OWNER}/{project}'}
+                            own.update(key(slug) for slug in list(own))
+                            heads = {head for slug, _, _, closed, _, head, _, last in logs['jobs']
+                                     if slug in own and not closed and head and now - last >= 3600}
+                            github = _open_work(native, repo, heads)
+                        except Exception:
+                            github = None
+                        source = 'Pod, Orca or GitHub'
+                        items, error = self._standstill_items(project, repo, jobs, logs, github, panes, conn, cards, now, seen)
+                        if deadline is not None and time.monotonic() >= deadline:
+                            items, error = {}, 'time budget'
+                        result[project] = run, items, error
+                    except Exception:
+                        result[project] = run, {}, source
+        except Exception:
+            for project, lead in leads.items():
+                result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
+        return result
+
+    def standstill_watch(self, native, watch, save, letter, now, gone, done, *, deadline):
+        """Only a confirmed receipt advances the hourly list or settles a health notice."""
+        from ce_telegram_relay import format_china_time
+
+        seen = watch['seen']
+        try:
+            director = self.answer_alert_target()
+        except (OSError, ValueError, st.StoreError):
+            director = None
+
+        def notices(project, reading):
+            lead, items, problem = reading
+            prefix = 'standstill:' + project + ':'
+            last = seen.get(prefix + 'complete')
+            failed = problem and now - (last or seen.get(prefix + 'since', now)) >= 3600
+            for role, target in (('lead', lead), ('director', director and director[4:])):
+                if not target:
+                    continue
+                key = prefix + role
+                lines, marks = [], []
+                failure, recovery = key + ':failure', key + ':recovery'
+                notified = seen.get(failure, 0) > seen.get(recovery, 0)
+                if failed and not notified:
+                    lines.append(f"Check failed — {problem} unknown. Last complete check "
+                                 + (format_china_time(last, now) if last else 'unavailable'))
+                    marks.append(failure)
+                elif not problem and notified:
+                    lines.append('Check recovered at ' + format_china_time(now, now))
+                    marks.append(recovery)
+                if role == 'lead':
+                    hourly = prefix + 'hourly'
+                    for identity, text in sorted(items.items(), key=lambda pair: pair[0].startswith('list:')):
+                        mark = prefix + 'item:' + identity
+                        if mark in seen:
+                            continue
+                        if identity.startswith('list:'):
+                            if identity.startswith('list:red:') and prefix + 'item:' + identity[5:] not in seen:
+                                continue
+                            if now - seen.get(hourly, 0) < 3600:
+                                continue
+                            if hourly not in marks:
+                                marks.append(hourly)
+                        lines.append(_truncate_utf8(text, 1024))
+                        marks.append(mark)
+                        if sum(len(line.encode()) for line in lines) >= 12000:
+                            break
+                    if lines and problem and (not failed or notified):
+                        lines.append('Unknown — ' + problem)
+                if lines:
+                    yield key, (target, marks, '\n'.join(lines))
+
+        readings = self._standstill_read(native, now, deadline, seen)
+        pending = [key for key in watch['rows'] if key.startswith('standstill:')]
+        affected = {p for p, r in readings.items() if dict(notices(p, r))}
+        affected.update(k.split(':')[1] for k in pending)
+        if affected:
+            fresh = self._standstill_read(native, now, deadline, seen, only=affected)
+            if director:
+                try:
+                    director = director if director == self.answer_alert_target() else None
+                except (ValueError, OSError, st.StoreError):
+                    director = None
+            for p in affected & readings.keys():
+                lead, items, _ = readings[p]
+                current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
+                # The reread determines health. Only a lead proved on both reads may receive mail.
+                target = lead if current_lead == lead else None
+                readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
+        for project, (_, _, problem) in readings.items():
+            prefix = 'standstill:' + project + ':'
+            if not problem:
+                save('seen', prefix + 'complete', now)
+            elif prefix + 'since' not in seen:
+                save('seen', prefix + 'since', now)
+        desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
+        for key in sorted(set(pending) | desired.keys(), reverse=True):
+            row = watch['rows'].get(key)
+            target, marks, body = desired.get(key, (None, [], ''))
+            if row and (row['to'] != 'run:' + str(target) or row.get('standstill_marks') != marks
+                        or row['body'] != body or gone(row)):
+                if row.get('send'):
+                    receipt = self.answer_alert_receipt(native, row, row['send'])
+                    if receipt is None or not receipt and row['send'].get('disposition') == 'operation_unknown':
+                        continue
+                    if receipt:
+                        save('rows', key, mark=key)
+                        continue
+                save('rows', key)
+                row = None
+            if target:
+                if not row:
+                    row = dict(letter(target, 'Standstill · ' + key.split(':')[1], body),
+                               mark=key, standstill_marks=marks, wake=True)
+                    save('rows', key, row)
+                sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone, deadline=deadline)
+                if sent is not None:
+                    done['mailed' if sent else 'dropped'] += 1
 
     def limit_menu_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """After a reset, close Claude's limit menu with one Escape and wake the seat (#1304).
@@ -7161,10 +7330,6 @@ class Monitor:
         return (installed, completed) if completed is not None else None
 
     @staticmethod
-    def _wait_requires_edge(row):
-        return any(wait.type == 'release' and wait.value == 'edge' for wait in row.waits or ())
-
-    @staticmethod
     def _release_wait_rows(native):
         """Every open objective. One whose own waits are unknown (`waits` None) wakes nobody and silences no other."""
         import ce_pod_reads as pod_reads
@@ -7181,11 +7346,6 @@ class Monitor:
         return native.call(['/usr/bin/git', '--no-optional-locks', '--no-replace-objects', *GIT_SAFE, *args],
                            cwd=str(c.HOME / 'dev/os'), timeout=4, bounded_read=True,
                            stdin=stdin, env_extra={'GIT_NO_LAZY_FETCH': '1'})
-
-    @classmethod
-    def _shipped_wait_issues(cls, native, installed):
-        # A checked-out commit alone cannot prove which issues shipped.
-        return None
 
     @staticmethod
     def _release_wait_issue_unheld(native, repository, issue):
@@ -7251,26 +7411,61 @@ class Monitor:
     @classmethod
     def _release_commit_live(cls, native, commit, context):
         """Is a named os commit part of the installed release? None when Git cannot tell."""
+        from ce_release_waits import commit_in_release
+
         read = context.setdefault('commits', {})
         if commit not in read:
-            rc, *_ = cls._release_wait_git(native, 'merge-base', '--is-ancestor', commit, context['installed']['source_commit'])
-            read[commit] = {0: True, 1: False}.get(rc)
+            met, reason = commit_in_release(
+                commit, context['installed'].get('source_commit'),
+                lambda *args: cls._release_wait_git(native, *args),
+            )
+            read[commit] = met
+            if reason is not None:
+                context.setdefault('commit_reasons', {})[commit] = reason
         return read[commit]
+
+    @classmethod
+    def _release_issue_live(cls, native, repository, number, context):
+        """Is the merge closing `repository#number` contained in the installed release? None when unproved."""
+        from ce_release_waits import issue_in_release
+
+        read = context.setdefault('issues', {})
+        key = (repository, number)
+        if key not in read:
+            met, reason = issue_in_release(
+                repository, number, context['installed'].get('source_commit'),
+                run_gh=lambda args: native.call(args, timeout=4, bounded_read=True),
+                run_git=lambda *args: cls._release_wait_git(native, *args),
+            )
+            read[key] = met
+            if reason is not None:
+                context.setdefault('issue_reasons', {})[key] = reason
+        return read[key]
 
     def _release_wait_ready(self, native, row, context, epoch, *, issue_trigger=False):
         import ce_pod_reads as pod_reads
         from ce_owner_requests import IDENT, Requests
         from ce_peer import Refusal
-        from ce_release_waits import issue_number, ready, release_target
+        from ce_release_waits import (
+            RETIRED_RELEASE_TARGETS, RETIRED_RELEASE_WAIT_REASON,
+            issue_number, ready, release_target,
+        )
         from ce_installed_release import _expected_owner_uid
 
         trigger_type = 'issue' if issue_trigger else 'release'
         if (not pod_reads.SLUG.fullmatch(row.repository) or not row.waits
                 or not any(wait.type == trigger_type for wait in row.waits)):
             return False
-        installed_at = context['edge_at'] if self._wait_requires_edge(row) else context['dev_at']
+        installed_at = context['dev_at']
         if installed_at is None:
             return None
+        retired = [wait for wait in row.waits if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS]
+        if retired:
+            for wait in retired:
+                context.setdefault('unproved', {})[
+                    (row.repository, row.objective, f'release:{wait.value}')
+                ] = RETIRED_RELEASE_WAIT_REASON
+            return False
 
         def owner_answer(wait):
             if not IDENT.fullmatch(wait.value):
@@ -7289,24 +7484,36 @@ class Monitor:
         def commit_live(commit):
             live = self._release_commit_live(native, commit, context)
             if live is None:
+                reason = context.get('commit_reasons', {}).get(commit, 'release_commit_unproved')
+                context.setdefault('unproved', {})[(row.repository, row.objective, f'release:{commit}')] = reason
                 raise ValueError('named commit is unreadable')
             return live
 
+        repo_slug = f'{c.OWNER}/os'
+        dev_repo = pod_reads._in(row, repo_slug)
+        release_issue_waits = {
+            target for wait in row.waits
+            if wait.type == 'release' and type(target := release_target(wait.value, row.repository)) is int
+        }
+
+        def issue_live(number):
+            if not dev_repo:
+                return False
+            live = self._release_issue_live(native, repo_slug, number, context)
+            if live is None:
+                if number in release_issue_waits:
+                    reason = context.get('issue_reasons', {}).get((repo_slug, number), 'release_issue_evidence_unavailable')
+                    context.setdefault('unproved', {})[(row.repository, row.objective, f'release:#{number}')] = reason
+                raise ValueError('named release issue is unreadable')
+            return live
+
         try:
-            dev_repo = pod_reads._in(row, f'{c.OWNER}/os')
-            shipped = context['shipped'] if dev_repo else frozenset()
-            if shipped is None:
-                if any((wait.type == 'issue' and not issue_trigger) or (wait.type == 'release'
-                       and not isinstance(release_target(wait.value, row.repository), tuple)) for wait in row.waits):
-                    return None
-                shipped = frozenset()
             _, issue = pod_reads.objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
-            own_delivery = issue in shipped and any(
-                (wait.type == 'release' and wait.value in ('train', 'edge'))
-                or (wait.type == 'issue' and issue_number(wait.value, row.repository) == issue)
+            own_issue_wait = dev_repo and issue is not None and any(
+                wait.type == 'issue' and issue_number(wait.value, row.repository) == issue
                 for wait in row.waits
             )
-            if own_delivery:
+            if not issue_trigger and own_issue_wait and self._release_issue_live(native, repo_slug, issue, context) is True:
                 landed = self._release_wait_branch_landed(native, row, context['installed'])
                 if landed is not True:
                     return landed
@@ -7318,7 +7525,7 @@ class Monitor:
             } if issue_trigger else {})
             version = context['installed']['version']
             return (ready(row, version, installed_at, own_issue=issue,
-                          shipped=shipped, owner_answer=owner_answer, commit_live=commit_live, **issue_options)
+                          owner_answer=owner_answer, commit_live=commit_live, issue_live=issue_live, **issue_options)
                     and self._release_wait_issue_unheld(native, row.repository, issue))
         except (OSError, ValueError, st.StoreError, pod_reads.Problem, Refusal):
             return None
@@ -7358,19 +7565,17 @@ class Monitor:
         return (observed[1], observed[2]) if observed is not None else None
 
     @staticmethod
-    def _idle_wait_observation(native, rows, now, blocked_runs, *, survey_rows=None, handovers=(), context=None):
+    def _idle_wait_observation(native, rows, now, blocked_runs, *, survey_rows=None, context=None):
         import contextlib
         import sqlite3
         from ce_core import _open_orca_db_ro
         from ce_peer import Refusal
-        from ce_release_waits import (bound_coordinators, coordinator_followups, idle_coordinators,
-                                      unbound_duplicates, waits_on_lead)
+        from ce_release_waits import bound_coordinators, idle_coordinators, unbound_duplicates
         from ce_installed_release import SweepRefused
 
         survey_rows = rows if survey_rows is None else survey_rows
         if not survey_rows:
             if context is not None:
-                context['idle_checks'] = {}
                 context['idle_complete'] = True
             return _ObservedIdleMap({}, complete=True)
         try:
@@ -7389,13 +7594,6 @@ class Monitor:
                                          bound=bound, lead_asks=lead_asks, lead_run=lead_run)
                 if context is not None:
                     context['unbound_duplicates'] = list(unbound_duplicates(survey_rows, bound, worktrees, terminals, conn))
-                    context['idle_checks'] = {
-                        f'idle-check:{row.run}:' + st.digest([row.repository, row.objective, reason,
-                            [[wait.type, wait.value, wait.at] for wait in row.waits]])[7:39]: (row, reason)
-                        for row, reason in coordinator_followups(survey_rows, bound, idle, now)
-                        if (row.repository, row.objective) not in handovers
-                        and not waits_on_lead(row.run, lead_asks or ())
-                    }
                     context['idle_complete'] = True
                 return _ObservedIdleMap(idle, complete=True)
         except (OSError, ValueError, sqlite3.Error, SweepRefused, Refusal):
@@ -7681,40 +7879,25 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return 'unverified'
             return None
 
-        def train_met_at(row, installed_at):
-            if installed_at is None or now - installed_at <= STALE_WAIT_SECONDS or not context['shipped']:
-                return None
-            if (row.repository, row.objective) in context.get('landed', ()):
-                return installed_at
-            try:
-                _, issue = pod_reads.objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
-                if issue in context['shipped'] and self._release_wait_branch_landed(native, row, context['installed']):
-                    return installed_at
-            except (OSError, ValueError, pod_reads.Problem, Refusal):
-                pass
-            return None
-
         def met_at(row, wait):
             if wait.type == 'designer':
                 return designer_met_at(row, wait, now)
             if wait.type == 'owner':
                 return self._owner_wait_answer_met_at(row, wait, cards.get(wait.value), epoch, now)
             if wait.type == 'release':
-                installed_at = context['edge_at'] if self._wait_requires_edge(row) else context['dev_at']
+                installed_at = context['dev_at']
                 target = release_target(wait.value, row.repository)
                 if isinstance(target, tuple):
                     version = tuple(map(int, context['installed']['version'].split('.')))
                     return installed_at if target <= version else None
-                if names_live_release(wait, row.repository):
+                if isinstance(target, str):
                     return installed_at if self._release_commit_live(native, target, context) else None
-                if row.repository == repository:
-                    if type(target) is int:
-                        return installed_at if target in (context['shipped'] or ()) else None
-                    if target in ('train', 'edge'):
-                        return train_met_at(row, installed_at)
+                if row.repository == repository and type(target) is int:
+                    return installed_at if self._release_issue_live(native, row.repository, target, context) else None
             if wait.type == 'issue' and row.repository == repository:
                 number = issue_number(wait.value, repository)
-                return (context['dev_at'] if number in (context['shipped'] or ())
+                return (context['dev_at'] if (number is not None
+                        and self._release_issue_live(native, repository, number, context) is True)
                         else accepted_issues.get(number))
             if wait.type == 'issue':        # what the wake check read this round; an unread issue is not met (#1293)
                 return context.get('closed_issues', {}).get((row.repository, issue_number(wait.value, row.repository)))
@@ -7728,7 +7911,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             observed_idle = self._idle_wait_observation(
                 native, [row for row in survey_rows if (row.repository, row.objective) not in candidates
                          and all(met_at(row, wait) is not None for wait in row.waits)],
-                now, open_cards, survey_rows=survey_rows, handovers=candidates, context=context,
+                now, open_cards, survey_rows=survey_rows, context=context,
             )
             if 'idle_complete' not in context:
                 context['idle_complete'] = bool(getattr(observed_idle, 'complete', True))
@@ -7736,8 +7919,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             context['idle_complete'] = False
         return stale_entries(rows, now, met_at=met_at, owner_warning=owner_warning,
                              candidates=candidates, idle=observed_idle,
-                             reviewed_issues={(repository, issue) for issue in accepted_issues},
-                             unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None})
+                             unknown_commits={commit for commit, live in context.get('commits', {}).items() if live is None},
+                             unknown_issues={key for key, live in context.get('issues', {}).items() if live is None})
 
     def release_wait_watch(self, native, watch, save, letter, now, quiet):
         import ce_pod_reads as pod_reads
@@ -7753,13 +7936,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return context, None
         version, commit = installed['version'], installed['source_commit']
         targets = [row for row in rows.values() if row.run and row.run not in quiet and row.waits]
-        edge_at = None  # The standalone gateway has an independent release history.
-        need_issues = any(pod_reads._in(row, f'{c.OWNER}/os')
-                          and any(wait.type == 'issue' or (wait.type == 'release'
-                                  and not isinstance(release_target(wait.value, row.repository), tuple))
-                                  for wait in row.waits or ()) for row in rows.values())
-        context.update(dev_at=dev_at, edge_at=edge_at, now=now, closed_issues={},
-                       shipped=self._shipped_wait_issues(native, installed) if need_issues else frozenset())
+        context.update(dev_at=dev_at, now=now, closed_issues={}, issues={}, commits={}, unproved={})
         epoch = self.store.state()['epoch']
         eligible = [row for row in targets if self._release_wait_ready(native, row, context, epoch)
                     and self._release_wait_recipient(native, row)]
@@ -7771,7 +7948,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         list_only = 'release-wait-active' not in watch['seen']
         context['active'] = not list_only
         for row in ([] if list_only else [*eligible, *issue_targets]):
-            requires_edge = self._wait_requires_edge(row)
             waits = [[wait.type, wait.value, wait.at] for wait in row.waits]
             if any(wait.type == 'issue' for wait in row.waits):
                 identity = ['issue', row.repository, row.objective, waits]
@@ -7779,13 +7955,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 identity = [version, commit, row.objective]
                 if not pod_reads._in(row, f'{c.OWNER}/os'):
                     identity.append(row.repository)
-                if requires_edge:
-                    identity.append('edge')
             key = 'sweep-wake:' + st.digest(identity)[7:39]
             late = False
             releases = [wait for wait in row.waits if wait.type == 'release']
             if row in eligible and all(names_live_release(wait, row.repository) for wait in releases):
-                # A named release or commit stays live: the same waits get one wake, not one per later install (#1293).
+                # A named release, issue or commit stays live: the same waits get one wake, not one per later install (#1293).
                 # The key of a row with an issue wait is made from its waits already.
                 named_key = (key if any(wait.type == 'issue' for wait in row.waits) else
                              'sweep-wake:' + st.digest(['named', row.repository, row.objective, waits])[7:39])
@@ -7798,10 +7972,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 elif mailed is not None and named_key not in watch['seen']:
                     save('seen', named_key, now)
             _, dropped = _sweep_mail_marks(key, key)
-            where = 'dev and edge' if requires_edge else 'dev'
-            ref = hashlib.sha256(f'{key}:{row.run}:release-wait:{where}'.encode()).hexdigest()[:12]
+            ref = hashlib.sha256(f'{key}:{row.run}:release-wait:dev'.encode()).hexdigest()[:12]
             subject = ('Recorded issue wait met' if row in issue_targets else
-                       f'{"Recorded release wait met: " if late else ""}OS {version} installed on {where}')
+                       f'{"Recorded release wait met: " if late else ""}OS {version} installed on dev')
             body = f'{subject}. Recheck the recorded waits for {row.objective} and continue the work that is ready.'
             desired = letter(row.run, subject, body, ref=ref)
             desired.update(mark=key, release_wait={
@@ -7810,9 +7983,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 **({'trigger': 'issue'} if row in issue_targets else {'trigger': 'named'} if late else {}),
             })
             self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
+        unproved = [
+            {'repository': repo, 'objective': obj, 'wait': wait_label, 'reason': reason}
+            for (repo, obj, wait_label), reason in sorted(context.get('unproved', {}).items())
+        ]
         report = {'version': version, 'source_commit': commit, 'mode': 'list-only' if list_only else 'wake',
                   'eligible': [{'repository': row.repository, 'objective': row.objective}
-                               for row in [*eligible, *issue_targets]]}
+                               for row in [*eligible, *issue_targets]],
+                  **({'unproved': unproved} if unproved else {})}
         return context, report
 
     def activate_release_wakes(self, version, now):
@@ -7868,9 +8046,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return False
             if mail['to'] != 'run:' + str(row.run):
                 return None  # A changed Run waits for reconciliation of the old send.
-            if self._wait_requires_edge(row):
-                return None
-            elif mail['body'].startswith(f'OS {installed["version"]} installed on dev and edge.'):
+            if mail['body'].startswith(f'OS {installed["version"]} installed on dev and edge.'):
                 return None  # Reconcile a pre-upgrade send without replaying the old wording.
             if issue_trigger:
                 context = {**context, 'now': now, 'closed_issues': {}}
@@ -9377,10 +9553,20 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None if self._pod_afk_quiet_runs() is None else False
         return self._project_lead_state(project)
 
+    def _afk_step_late(self, row, window, objective, phase, now):
+        from ce_owner_requests import POD_AFK_DELAY
+
+        wait = next(w for w in objective.waits if w.type == 'owner' and w.value == row['id'])
+        start = max(row['created_at'] + POD_AFK_DELAY, self._parse_iso_epoch(window['started_at']), wait.at)
+        if phase == 'claim':
+            # Old selections have no timestamp. Their claim or last update is a conservative bound.
+            start = max(start, row['afk_selection'].get('at') or row.get('afk_claimed_at') or row['updated_at'])
+        return now - start >= AFK_LATE_SECONDS
+
     def _pod_afk_mail_still_valid(self, native, mail, *, epoch, quiet, deadline=None):
         """Return True when valid, False when proved invalid, or None on unreadable/timed-out reads."""
         from ce_afk import delegated_window_locked
-        from ce_owner_requests import Requests, Unavailable, pod_afk_card, pod_afk_selection
+        from ce_owner_requests import Requests, Unavailable, afk_question_holds, pod_afk_card, pod_afk_selection
         from ce_peer import Refusal
         from ce_roles_thin import RecordError
         import ce_pod_reads as pod_reads
@@ -9388,6 +9574,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         meta = mail.get('afk_meta')
         if not isinstance(meta, dict):
             return False
+        late = meta.get('late') is True
         requests = Requests(self.store)
         try:
             if not requests._directory(create=False):
@@ -9411,14 +9598,15 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                         return False
                     except (OSError, ValueError, st.StoreError, Unavailable):
                         return None
-                    card = pod_afk_card(row, epoch=epoch, now=current)
+                    card = pod_afk_card(row, epoch=epoch, now=current, allow_claimed=late)
                     if (card is None or card['revision'] != meta.get('revision')
-                            or card['content'] != meta.get('content')):
+                            or card['content'] != meta.get('content') or row.get('afk_recorded_at')
+                            or late and afk_question_holds(row, requests._rows(), now=current - AFK_LATE_SECONDS)):
                         return False
                     phase = 'claim' if pod_afk_selection(row, card, window) is not None else 'select'
                     if phase != meta.get('phase'):
                         return False
-                    return row, card, phase, current
+                    return row, card, phase, current, window
             except (OSError, st.StoreError, ValueError, Unavailable):
                 return None
 
@@ -9427,12 +9615,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None
         if checked is False:
             return False
-        row, card, phase, current = checked
+        row, card, phase, current, window = checked
         target = self._pod_afk_lead_state(card['project']) if phase == 'select' else card['run']
         if target is None:
             return None
-        if (target is False or target in quiet or (phase == 'select' and target == card['run'])
-                or mail.get('to') != 'run:' + target):
+        if (not late and (target is False or target in quiet or (phase == 'select' and target == card['run']))
+                or mail.get('to') != (self.answer_alert_target() if late else 'run:' + target)):
             return False
         timeout = min(POD_LIST_S, deadline - time.monotonic() - 50) if deadline else POD_LIST_S
         if timeout < 0.001:
@@ -9450,13 +9638,36 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                                                           allow_different_worktree=True)]
         if len(matched) != 1:
             return False
+        if late:
+            if not self._afk_step_late(row, window, matched[0], phase, current):
+                return False
+            from ce_admin_fam_git import repo_of
+            from ce_installed_release import _expected_owner_uid
+            if deadline and deadline - time.monotonic() < 54:
+                return None
+            try:
+                _, issue = pod_reads.objective_title_context(matched[0], home=c.HOME, owner_uid=_expected_owner_uid())
+                unheld = self._release_wait_issue_unheld(native, repo_of(card['project']), issue)
+            except (OSError, ValueError, pod_reads.Problem, Refusal):
+                return None
+            if unheld is not True:
+                return unheld
+            if row.get('afk_claim'):
+                timeout = min(15, deadline - time.monotonic() - 50) if deadline else 15
+                if timeout < 0.001:
+                    return None
+                recorded = self._read_pod_afk_record(native, row['afk_claim'], timeout)
+                if recorded is None:
+                    return None
+                if recorded:
+                    return False
         # Recheck live administration epoch, quiet state, AFK state, card, phase and destination after the external Pod read.
         rechecked = local_check()
         if rechecked is None:
             return None
         if rechecked is False:
             return False
-        _, rechecked_card, rechecked_phase, _ = rechecked
+        _, rechecked_card, rechecked_phase, _, _ = rechecked
         fresh_quiet = self._pod_afk_quiet_runs()
         if fresh_quiet is None:
             return None
@@ -9465,42 +9676,57 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                             if rechecked_phase == 'select' else rechecked_card['run'])
         if rechecked_target is None:
             return None
-        if (rechecked_target is False or rechecked_target in live_quiet
-                or rechecked_card['run'] in live_quiet
-                or (rechecked_phase == 'select' and rechecked_target == rechecked_card['run'])
-                or mail.get('to') != 'run:' + rechecked_target):
+        if (rechecked_card['run'] in live_quiet
+                or not late and (rechecked_target is False or rechecked_target in live_quiet
+                                 or rechecked_phase == 'select' and rechecked_target == rechecked_card['run'])
+                or mail.get('to') != (self.answer_alert_target() if late else 'run:' + rechecked_target)):
             return False
         # Re-verify live administration authority after potentially blocking lead/quiet lookups.
         final_checked = local_check()
         if final_checked is None:
             return None
-        return final_checked is not False
+        return final_checked is not False and (not late or final_checked[0].get('afk_claim') == row.get('afk_claim'))
+
+    def _read_pod_afk_record(self, native, claim, timeout):
+        from ce_admin_fam_pod import Native
+        from ce_owner_requests import pod_afk_recorded
+
+        project = claim['card']['project']
+        return pod_afk_recorded(native if project == 'os' else Native(project, store=self.store), claim, timeout)
 
     def _confirm_pod_afk_records(self, native, requests, now, read_time):
-        """Mark each Pod card whose Delegated answer Pod itself shows. Only then does it leave the open list (#1292).
-
-        One read settles a card. A failed or empty read is tried again in later sweeps, WATCH_TRIES times in all.
-        """
-        from ce_admin_fam_pod import Native
-        from ce_peer import Refusal
+        """Confirm against Pod, backing off after the first few reads if its write was delayed."""
+        from ce_owner_requests import recorded_afk_review
 
         for row in requests.rows():
             claim = row.get('afk_claim')
-            if not claim or row.get('afk_recorded_at') or row['state'] != 'open' or row.get('afk_record_reads', 0) >= WATCH_TRIES:
+            if (not claim or row.get('afk_recorded_at') or row['state'] != 'open'
+                    or row.get('afk_record_reads', 0) >= WATCH_TRIES
+                    and now - row.get('afk_record_checked_at', 0) < AFK_LATE_SECONDS):
                 continue
             if (timeout := read_time()) < 0.001:
                 return
-            card = claim['card']
-            observer = native if card['project'] == 'os' else Native(card['project'], store=self.store)
-            try:
-                shown = observer.pod_objective(card['objective'], timeout=timeout, local=True) or {}
-            except (Refusal, OSError, ValueError, TimeoutError):
-                shown = {}
-            recorded = shown.get('run') == card['run'] and any(
-                item['by'] == 'delegated' and item['kind'] == card['kind'] and item['window']['id'] == claim['window']
-                for item in shown.get('decisions', []))
-            requests.update(row['id'], lambda item: item.update(
-                {'afk_recorded_at': now} if recorded else {'afk_record_reads': item.get('afk_record_reads', 0) + 1}))
+            recorded = self._read_pod_afk_record(native, claim, timeout)
+
+            def confirm(item):
+                if item['state'] != 'open' or item.get('afk_claim') != claim or item.get('afk_recorded_at'):
+                    return
+                if not recorded:
+                    item.update(afk_record_reads=item.get('afk_record_reads', 0) + 1, afk_record_checked_at=now)
+                    return
+                control = self.store.state()
+                if control.get('mode') != 'normal' or control.get('epoch') != item.get('epoch'):
+                    return
+                # A holder can claim in response to a wake sent earlier in this sweep.
+                confirmed = self.clock()
+                claimed = item.get('afk_claimed_at')
+                if claimed is not None and (type(claimed) not in (int, float) or not 0 < claimed <= confirmed):
+                    return
+                item['afk_recorded_at'] = confirmed
+                if recorded_afk_review(item, epoch=control['epoch'], now=confirmed, rows=requests._rows):
+                    requests._retire(item, 'closed')
+
+            requests.update(row['id'], confirm, strict=True)
 
     def _wake_pod_afk_cards(self, native, watch, save, letter, now, epoch, requests, quiet, read_time, active=None):
         from shlex import join
@@ -9548,7 +9774,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             for row, _ in cards:
                 waits(row, reason)
 
-        cards = [(row, card) for row in rows if (card := pod_afk_card(row, epoch=epoch, now=now))
+        cards = [(row, card) for row in rows if not row.get('afk_recorded_at')
+                 and row.get('afk_delegated_window') in (None, window['id'])
+                 and (card := pod_afk_card(row, epoch=epoch, now=now, allow_claimed=True))
                  and not afk_question_holds(row, rows, now=now)]
         for row in rows:
             if ordinary_afk_choice(row, epoch=epoch, now=now) is not None:
@@ -9613,16 +9841,34 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if card['kind'] == 'scope':
                     command.extend(['--scope', card['option']])
                 command.append('--json')
-            if not target or target in quiet or (phase == 'select' and target == card['run']):
-                waits(row, 'No other running lead could select this answer.' if phase == 'select'
-                      else 'The asking Run is stopped.')
-                continue
             # A tap or question from j3w1 makes the broker refuse an earlier command, so the seat needs a new letter after it.
             mode = row['card'].get('followup') or {}
             taps = [mode[key]['update_id'] for key in ('tap', 'answer_source') if key in mode]
             taps += sorted(item['id'] for item in rows if item.get('followup_of') == row['id'])
             ref = st.digest([card['id'], card['revision'], card['content'], window['id'], phase, target, *taps])[7:39]
-            key = 'pod-afk-' + phase + ':' + ref
+            prefix = 'pod-afk-' + phase + ':'
+            afk_meta = {'card': card['id'], 'revision': card['revision'], 'content': card['content'],
+                        'window': window['id'], 'phase': phase}
+            # A step must have been eligible for ten minutes, including after a question or tap.
+            if (self._afk_step_late(row, window, matched[0], phase, now)
+                    and not afk_question_holds(row, rows, now=now - AFK_LATE_SECONDS)
+                    and (director := self.answer_alert_target())):
+                alert_ref = st.digest(['late', afk_meta])[7:39]
+                alert = prefix + alert_ref
+                active_rows[alert] = director
+                if alert not in watch['rows'] and not any(k in watch['seen'] for k in _sweep_mail_marks(alert, alert)):
+                    step = 'selection by the lead' if phase == 'select' else 'recording by the asker'
+                    body = (f"{card['project']} {card['objective']} is waiting for {step} on {card['id']} "
+                            "after ten minutes. Check the responsible seat.")
+                    mail = letter(director[4:], 'Pod AFK late ' + phase, body, ref=alert_ref)
+                    planned.append((alert, dict(mail, mark=alert, wake=True, afk_meta=dict(afk_meta, late=True))))
+            if not target or target in quiet or (phase == 'select' and target == card['run']):
+                waits(row, 'No other running lead could select this answer.' if phase == 'select'
+                      else 'The asking Run is stopped.')
+                continue
+            if row.get('afk_delegated_window') is not None:
+                continue
+            key = prefix + ref
             active_rows[key] = 'run:' + target
             waits(row, 'The OS lead had not selected its answer yet.' if phase == 'select'
                   else 'The asking agent had not recorded its answer yet.')
@@ -9631,8 +9877,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 body = ('Select the recorded AFK recommendation as the verified lead. Run: ' if phase == 'select'
                         else 'Record the verified AFK selection as the current objective Run holder. Run: ')
                 mail = letter(target, 'Pod AFK ' + phase, body + join(command), ref=ref)
-                afk_meta = {'card': card['id'], 'revision': card['revision'], 'content': card['content'],
-                            'window': window['id'], 'phase': phase}
                 planned.append((key, dict(mail, mark=key, wake=True, afk_meta=afk_meta)))
         if active is not None:
             active['rows'] = active_rows
@@ -10054,7 +10298,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if (director_alert or receipt_wake) and (final or gone(row)):
                 save('rows', key)
                 return False
-            if (deadline is not None and key.startswith(('idle-lead:', 'wake:'))
+            if (deadline is not None and key.startswith(('standstill:', 'wake:'))
                     and deadline - time.monotonic() <= 2):
                 return None  # Known pre-send budget deferral must not leave an unattempted send intent (#1268 a6.2).
             if not expected_rid:
@@ -10136,7 +10380,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return True
             if receipt_ok is None:
                 return None
-        if pod_afk_wake and existing and send.get('disposition') == 'operation_unknown':
+        reconcile_unknown = pod_afk_wake or key.startswith('standstill:')
+        if reconcile_unknown and existing and send.get('disposition') == 'operation_unknown':
             receipt_ok = self.answer_alert_receipt(native, row, send, deadline=deadline)
             if receipt_ok is True:
                 save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
@@ -10188,7 +10433,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
 
             if gone(row):
                 return _handle_gone()
-            budgeted = deadline is not None and key.startswith(('idle-lead:', 'wake:'))
+            budgeted = deadline is not None and key.startswith(('standstill:', 'wake:'))
             if budgeted and deadline - time.monotonic() <= 2:
                 if ci_wake and existing and receipt_state is not None:
                     receipt_state[key] = 'pending_reconcile'
@@ -10289,7 +10534,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return None
             if post_abort == 'gone':
                 return _handle_gone(charged=True)
-        elif deadline is not None and key.startswith(('idle-lead:', 'wake:')):
+        elif deadline is not None and key.startswith(('standstill:', 'wake:')):
             remaining = deadline - time.monotonic()
             if remaining <= 2:
                 if not existing:
@@ -10306,7 +10551,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         wake_handoff = (
             row.get('wake') is True
             or 'release_wait' in row
-            or key.startswith((FOLLOW_UP_PREFIX, 'idle-check:', 'lead-ask:', 'empty-queue:'))
+            or key.startswith((FOLLOW_UP_PREFIX, 'lead-ask:', 'empty-queue:'))
         )
         outcome = send_to_run(native, row['to'], row['subject'], row['body'], retry_request=send['retry_request'],
                               sender_handle=SERVICE_SENDER,
@@ -10367,7 +10612,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if code in OUTAGE or code == 'orca_contract' or outcome.get('outage') is True:
                 record_pod_afk_attempt()
                 return None
-            if pod_afk_wake and code == 'operation_unknown':
+            if reconcile_unknown and code == 'operation_unknown':
                 if self.answer_alert_receipt(native, row, send, deadline=deadline) is True:
                     save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
                     return True
@@ -11674,6 +11919,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     and prev.get('checkout') == checkout
                     and prev.get('checkout_sha') == checkout_sha
                     and prev.get('checkout_commit') == checkout_commit
+                    and prev.get('release_lookup') == rel_info.get('release_lookup')
                     and isinstance(prev.get('first_seen'), (int, float)))
             first_seen = prev['first_seen'] if same else now
             watch['checkout_newer'] = {
@@ -11681,6 +11927,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 'checkout': checkout,
                 'checkout_sha': checkout_sha,
                 'checkout_commit': checkout_commit,
+                **({'release_lookup': rel_info['release_lookup']} if 'release_lookup' in rel_info else {}),
                 'detail': detail,
                 'first_seen': first_seen,
                 'seen_at': now,
@@ -11771,8 +12018,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 save('rows', old_key)
 
         short_sha = f' ({str(sha)[:12]})' if sha else ''
-        subject = f'Checkout ahead of installed release ({installed} -> {checkout})'
-        body = (f'Installed release {installed} is behind checkout {checkout}{short_sha} '
+        source = 'GitHub release' if 'release_lookup' in rec else 'checkout'
+        subject = f'{source[0].upper() + source[1:]} ahead of installed release ({installed} -> {checkout})'
+        body = (f'Installed release {installed} is behind {source} {checkout}{short_sha} '
                 f'with no active install job. '
                 f'The os lead owns installing it with the next release.')
         prior_row = watch['rows'].get(current_key)

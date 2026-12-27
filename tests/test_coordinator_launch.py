@@ -499,7 +499,13 @@ class CoordinatorLaunchTests(unittest.TestCase):
                     self.assertIn('ce_roles_thin', settings['statusLine']['command'])
                     self.assertEqual(settings['permissions'], {'deny': ['mcp__ce-browser']})
                 else:
-                    self.assertNotIn('--settings', captured['argv'])
+                    if agent == 'antigravity':
+                        self.assertEqual(captured['argv'], [
+                            exe, '--model', model + '-' + effort, '--settings',
+                            json.dumps({'trustedWorkspaces': [str(analysts_root)]}),
+                        ])
+                    else:
+                        self.assertNotIn('--settings', captured['argv'])
                     self.assertNotIn('--advisor', captured['argv'])
 
             # 2. Fresh Coordinator launch via --worktree sets canonical bar title at create time (omitting workspace).
@@ -1071,12 +1077,22 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             self.assertEqual(err, '')
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][0], expected_agy)
-            self.assertEqual(calls[0][1], [expected_agy, '--model', 'gemini-4-neon-high'])
+            self.assertEqual(calls[0][1], [expected_agy, '--model', 'gemini-4-neon-high', '--settings',
+                                           json.dumps({'trustedWorkspaces': [str(h['root'])]})])
             self.assertTrue(receipt_a.exists())
             seat_doc = json.loads(receipt_a.read_text(encoding='utf-8'))
             self.assertEqual(seat_doc['route'], {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'})
             self.assertEqual(seat_doc['studied_repo'], 'demo')
             self.assertEqual(seat_doc['task_slug'], 'topic-a')
+
+    def test_antigravity_analyst_never_starts_in_an_unverified_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = self._harness(tmp)
+            (h['root'] / '.git').mkdir()
+            rc, _, calls = h['run_start'](handle=self.TERM_A, pid=4242)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(calls, [])
+            self.assertFalse(h['pod_open_calls'])
 
     def test_analyst_launch_removes_only_the_idle_startup_shell_after_provider_readiness(self):
         import concurrent.futures
@@ -11624,7 +11640,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch('sys.stderr', new_callable=io.StringIO) as errors:
             select.return_value = {'selected': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}}
             self.assertEqual(launch.start(['--worktree', wt]), launch.HELD)
-            self.assertIn('complex\x60 label', errors.getvalue())
+            self.assertIn('deep\x60 label', errors.getvalue())
             select.assert_not_called()
             spawn.assert_not_called()
             tree['comment'] = 'Document complex search queries'
@@ -11755,7 +11771,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                         with self.assertRaises(launch.Refused) as error:
                             launch._require_coordinator_complex_label(
                                 'standard', f'{label}{brief} section {name}', project='theme')
-                        self.assertIn('Add the `complex` label', error.exception.detail)
+                        self.assertIn('Add the `deep` label', error.exception.detail)
             for name in ('Setup', 'Job 2a'):
                 launch._require_coordinator_complex_label('standard', f'Brief: {brief} section {name}', project='theme')
             with self.assertRaises(launch.Refused) as error:
@@ -11914,7 +11930,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=None) as archived, \
                     patch.object(launch, '_stored_coordinator_receipt_route', return_value=None) as old, \
                     patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('selection_reached')) as spawn, \
-                    patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue:
+                    patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue:
                 namespace = ce_pod_reads.pod_objectives_home(home=home) / ce_pod_reads.key('j3w1/theme')
                 namespace.mkdir(parents=True)
                 (namespace / f'{objective}.jsonl').write_text(json.dumps(record) + '\n')
@@ -11965,7 +11981,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     launch.resume_coordinator(worktree, **options)
                 archived.assert_called_with(worktree, objective=objective, run=run)
 
-                read_issue.return_value = {'labels': ['complex']}
+                read_issue.return_value = {'labels': ['deep']}
                 archived.return_value = None
                 old.return_value = None
                 pane_scan.return_value = ([{
@@ -12096,7 +12112,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', side_effect=orca), \
                 patch('ce_roles_thin.placement', return_value={'worktree': lead_worktree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue, \
+                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
                 patch.object(launch, 'select_coordinator_launch_route') as select, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as spawn, \
                 patch('sys.stdout', new_callable=io.StringIO):
@@ -12146,7 +12162,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_open_objective_run', return_value=None), \
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', return_value={'worktree': tree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'complex'}]}) as read_issue, \
+                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
                 patch('ce_start_ready._verify_dev_os_lead', return_value='run_lead'), \
                 patch.object(launch, 'select_coordinator_launch_route', return_value={'selected': sol}) as selection, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as guarded, \
@@ -12171,7 +12187,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             # A numbered slug does not excuse missing link metadata.
             del tree['linkedItems']
             read_issue.reset_mock(return_value=True)
-            read_issue.return_value = {'labels': [{'name': 'complex'}]}
+            read_issue.return_value = {'labels': [{'name': 'deep'}]}
             errors.truncate(0)
             errors.seek(0)
             self.assertEqual(launch.start(['--worktree', wt]), launch.HELD)
@@ -16225,6 +16241,111 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
             'ptyId': 'pty_962',
         }
 
+    def test_blocked_start_wakes_lead_once_without_input_on_each_route(self):
+        import ce_roles_thin as roles
+
+        for route in roles.COORDINATOR_DEFAULT_ROUTES:
+            for blocked, prepare in ((True, False), (True, True), (False, False)):
+                with self.subTest(route=route, blocked=blocked, prepare=prepare), tempfile.TemporaryDirectory() as tmp:
+                    home = pathlib.Path(tmp)
+                    wt = home / 'worktrees/os/issue-41'
+                    wt.mkdir(parents=True)
+                    binding = self._binding(wt)
+                    pane = dict(terminal=binding, title='Coordinator tab', route=route)
+                    sent = []
+
+                    def native(*args, **kwargs):
+                        if args[:2] == ('terminal', 'wait'):
+                            return {'wait': {'satisfied': not blocked, 'blockedReason': 'permission' if blocked else None}}
+                        if args[:2] == ('terminal', 'read'):
+                            return {'terminal': {'source': 'screen', 'tail': ['Trust? Esc to dismiss'] if blocked else []}}
+                        if args[:2] == ('terminal', 'show'):
+                            return {'terminal': {**binding, 'agentWait': {'state': 'idle'}}}
+                        if args[:2] == ('terminal', 'send'):
+                            sent.append(args)
+                            return {'send': {'accepted': True, 'prompt': {'observation': 'turn_started'}}}
+                        self.fail(args)
+
+                    with patch('ce_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
+                            patch.object(launch, '_launch_coordinator_pane', return_value=pane), \
+                            patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
+                            patch.object(launch._LocalOrcaAdapter, 'orca', return_value={
+                                'ok': True, 'result': {'message': {'id': 'msg_received'}}}) as mail:
+                        result = launch.start_guarded_coordinator(
+                            wt, route, issue_number=41, lead_run='run_lead41', native=native,
+                            lock_held=True, prepare_only=prepare, wait_ms=100)
+                    self.assertEqual(result['ok'], not blocked)
+                    if not blocked:
+                        mail.assert_not_called()
+                        self.assertEqual(len(sent), 1)
+                        continue
+                    self.assertEqual(sent, [])
+                    mail.assert_called_once()
+                    args = mail.call_args.args
+                    self.assertEqual(args[:2], ('orchestration', 'send'))
+                    self.assertEqual(args[args.index('--to') + 1], 'run:run_lead41')
+                    self.assertEqual(args[args.index('--type') + 1], 'handoff')
+                    body = args[args.index('--body') + 1]
+                    for detail in ('permission', pane['title'], binding['handle'], 'owner'):
+                        self.assertIn(detail, body)
+
+    def test_second_wait_dialog_resolves_standing_lead_and_stops_input(self):
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            wt = home / 'worktrees/os/issue-41'
+            wt.mkdir(parents=True)
+            binding = self._binding(wt)
+            pane = dict(terminal=binding, title='Coordinator', route=route)
+            lead = dict(role='lead', project='os', state='running', terminal='term_lead41',
+                        worktree=str(home / 'worktrees/os/lead'))
+            run = dict(id='run_lead41', coordinator_handle=lead['terminal'], legacy=0, consumer_generation=1)
+            events = []
+
+            def native(*args, **kwargs):
+                if args[:2] == ('terminal', 'wait'):
+                    events.append('wait')
+                    return {'wait': {'satisfied': False, 'blockedReason': 'permission' if 'esc' in events else None}}
+                if args[:2] == ('terminal', 'read'):
+                    text = 'Trust?' if 'esc' in events else 'Auto is now the default agent mode. Esc to dismiss'
+                    return {'terminal': {'source': 'screen', 'tail': [text]}}
+                if args[:2] == ('terminal', 'show'):
+                    return {'terminal': {**binding, 'agentWait': {'state': 'idle'}}}
+                if args[:2] == ('terminal', 'send'):
+                    self.assertEqual(args[args.index('--text') + 1], '\x1b')
+                    events.append('esc')
+                    return {'send': {'accepted': True}}
+                if args[:2] == ('orchestration', 'run-list'):
+                    return {'runs': [run], 'nextCursor': None}
+                if args[:2] == ('orchestration', 'run-show'):
+                    return {'run': run}
+                self.fail(args)
+
+            with patch('ce_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
+                    patch.object(launch, '_launch_coordinator_pane', return_value=pane), \
+                    patch.object(launch, '_read_standing_roles', return_value=[lead]), \
+                    patch.object(launch._LocalOrcaAdapter, 'orca', return_value={
+                        'ok': True, 'result': {'message': {'id': 'msg_received'}}}) as mail:
+                result = launch.start_guarded_coordinator(wt, route, issue_number=41, native=native,
+                                                          lock_held=True, wait_ms=100)
+            self.assertEqual(events, ['wait', 'esc', 'wait'])
+            mail.assert_called_once()
+            self.assertIn('run:run_lead41', mail.call_args.args)
+            self.assertTrue(result['lead_notified'])
+            self.assertFalse(result['confirmed'])
+            self.assertFalse(result['prompt_attempted'])
+            self.assertEqual(result['code'], 'coordinator_start_unconfirmed')
+
+    def test_unconfirmed_lead_mail_keeps_the_block_and_does_not_retry(self):
+        pane = dict(terminal=self._binding('/worktree'), title='Coordinator', route={'agent': 'claude'})
+        with patch.object(launch._LocalOrcaAdapter, 'orca', return_value={'ok': False}) as mail:
+            result = launch._blocked_coordinator_start(pane, 'permission', 'demo', 41, 'run_lead41', None)
+        mail.assert_called_once()
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['lead_notified'])
+        self.assertFalse(result['prompt_attempted'])
+        self.assertIn('Notify the lead', result['detail'])
+
     def test_agy_startup_notice_dismissed_with_esc_before_start_prompt_962(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
@@ -20197,20 +20318,32 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
 
                 # 2) resume_coordinator refuses an ordinary worktree whose Pod status has a reserved role branch.
+                for reserved_branch in ('orca/ce-lead', 'os/director', 'orca/ce-director'):
+                    with self.subTest(pod_branch=reserved_branch):
+                        with self.assertRaises(launch.Refused) as ctx:
+                            launch.resume_coordinator(
+                                task_wt,
+                                objective='bad-branch-obj',
+                                pod_status_reader=lambda _wt, b=reserved_branch: {
+                                    'state': 'open', 'objective': 'bad-branch-obj',
+                                    'branch': b, 'run': 'run_bad1147',
+                                },
+                            )
+                        self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
+
+                git_dir_wt = root / 'worktrees' / 'os' / 'misnamed-director'
+                git_dir_wt.mkdir(parents=True, exist_ok=True)
+                subprocess.run(['git', 'init', '-q', '-b', 'os/director', str(git_dir_wt)], check=True)
+                self.assertTrue(launch.is_reserved_role_branch('os/director'))
+                self.assertTrue(launch.is_reserved_role_branch('refs/heads/os/director'))
+                self.assertTrue(launch.is_reserved_role_branch('orca/ce-director'))
                 with self.assertRaises(launch.Refused) as ctx:
-                    launch.resume_coordinator(
-                        task_wt,
-                        objective='bad-branch-obj',
-                        pod_status_reader=lambda _wt: {
-                            'state': 'open', 'objective': 'bad-branch-obj',
-                            'branch': 'orca/ce-lead', 'run': 'run_bad1147',
-                        },
-                    )
+                    launch.resume_coordinator(git_dir_wt, objective='dir-branch-obj')
                 self.assertEqual(ctx.exception.code, 'reserved_role_worktree')
 
                 # 3) start_guarded_coordinator and _launch_coordinator_pane refuse reserved role worktrees.
                 route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
-                for target in (lead_wt, dir_wt, analysts_wt):
+                for target in (lead_wt, dir_wt, analysts_wt, git_dir_wt):
                     with self.subTest(start_target=str(target)):
                         with self.assertRaises(launch.Refused) as ctx:
                             launch.start_guarded_coordinator(target, route, issue_number=1147)

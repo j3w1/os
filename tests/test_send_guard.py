@@ -1201,6 +1201,15 @@ class PublicGuardTests(unittest.TestCase):
                 with self.subTest(command=command.split()[0]), self.assertRaises(Refused):
                     gh_args(self.gh, command.split())
 
+    def test_only_the_exact_attestation_verify_command_is_a_read(self):
+        from ce_privacy_gh import gh_args, Refused
+        for command in ('attestation verify archive.tar.gz --repo demo/trial', 'release download v0.6.630'):
+            self.assertEqual(gh_args(self.gh, command.split()), command.split())
+        for command in ('attestation', 'attestation download', 'attestation trusted-root',
+                        'attestation publish', 'attestation verify-other', 'attestation.verify'):
+            with self.subTest(command=command), self.assertRaises(Refused):
+                gh_args(self.gh, command.split())
+
     def test_public_routing_across_gh_reference(self):
         from ce_privacy_gh import classification, gh_args, Refused
         rows = json.loads((ROOT / 'tests/fixtures/gh-2.108.0-reference.json').read_text())
@@ -1612,6 +1621,22 @@ class PublicGuardTests(unittest.TestCase):
             self.assertEqual('SENT' in p.stdout, ok)
             if not ok:
                 self.assertIn('visibility', p.stderr)
+
+    def test_gh_completion_passes_directly_while_writes_stay_checked(self):
+        from ce_privacy_gh import gh_args, Refused
+        self.configure()
+        with patch.dict(os.environ, dict(self.env, VISIBILITY='')):
+            self.assertEqual(gh_args(self.gh, ['completion', '--shell', 'zsh']), ['completion', '--shell', 'zsh'])
+            self.assertEqual(gh_args(self.gh, ['completion', '-s', 'bash']), ['completion', '-s', 'bash'])
+        p = subprocess.run(['gh', 'completion', '--shell', 'zsh'],
+                           env=dict(self.env, VISIBILITY=''), text=True, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('SENT', p.stdout)
+        with patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(Refused, 'rule 2'):
+                gh_args(self.gh, ['issue', 'create', '--repo', 'demo/trial', '--title', 'Title', '--body', 'MauveMoon'])
+            with self.assertRaisesRegex(Refused, 'rule 2'):
+                gh_args(self.gh, ['api', 'repos/demo/trial/issues', '-f', 'body=MauveMoon'])
 
     def test_inspected_public_writes_disable_cli_prompts(self):
         import ce_send_guard as guard

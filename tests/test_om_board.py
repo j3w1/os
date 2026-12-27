@@ -12165,12 +12165,13 @@ class GuideTests(unittest.TestCase):
     def test_the_guides_put_owner_steps_on_the_board_through_these_commands(self):
         owner = ' '.join((support.ROOT / 'docs/agents/ROLES.md').read_text().split())
         for phrase in ('omctl tasks board step add', 'omctl tasks board build --json', '~/.cache/ce-dev/board/',
-                       'the Director (in its own tab) and j3w1', 'https://dev.example.com/'):
+                       'the Director (in its own tab) and j3w1', 'The live Workboard at the configured viewer'):
             self.assertIn(phrase, owner)
         director = (support.ROOT / 'kit/templates/roles/director.md').read_bytes()
         self.assertLessEqual(len(director), 12000, 'ce_roles.guide reads at most 12000 bytes')
         self.assertIn('tasks board step add', director.decode())
-        self.assertIn('https://dev.example.com/', director.decode())
+        self.assertIn('After every Workboard update j3w1 asked for, give the configured Workboard URL.',
+                      director.decode())
         self.assertNotIn('Artifact tool', owner.split("### The Workboard and j3w1's steps")[1].split('## Disclosed')[0])
         self.assertNotIn('upload', director.decode())
 
@@ -18231,7 +18232,7 @@ class WatchNoticeBoardTests(unittest.TestCase):
                 telegram.acknowledge('tg-77-final', 'sent', delivered_reply_to=77)
                 self.assertEqual(work_rows(at), [])
 
-    def test_workboard_projects_one_stale_wait_row_with_all_reasons(self):
+    def test_workboard_ignores_retired_stale_wait_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
@@ -18248,10 +18249,7 @@ class WatchNoticeBoardTests(unittest.TestCase):
                     'work': [], 'releases': [], 'agents': [], 'gaps': [], 'incomplete': [],
             }, now - 10)):
                 out = board.view(admin, now=now, part='board', initial=True)
-            row, = [item for item in out['work'] if item['id'].startswith('watch-stale-wait:')]
-            self.assertEqual(row['title'], 'Stale waits · issue-876')
-            self.assertEqual(row['lane'], 'paused')
-            self.assertEqual(row['next'], 'Met release wait, Owner answer unverified')
+            self.assertFalse([item for item in out['work'] if item['id'].startswith('watch-stale-wait:')])
 
 
 def agents_map_1061_inputs():

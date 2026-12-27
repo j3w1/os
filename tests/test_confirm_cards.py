@@ -4099,7 +4099,8 @@ class ReplaceCardTests(CardCase):
         stack.enter_context(patch.object(ce_hermes, 'managed_targets', return_value={}))
         stack.enter_context(patch.object(ce_orca, 'replace_targets', return_value=({}, {})))
         stack.enter_context(patch.object(rel, 'generated_documents', side_effect=lambda role: dict(self.docs)))
-        stack.enter_context(patch.object(rel, 'active_managed_paths', side_effect=lambda role: frozenset(self.docs)))
+        stack.enter_context(patch.object(rel, 'active_managed_paths',
+                                         side_effect=lambda role, *, ledger=(): frozenset(self.docs)))
         stack.enter_context(patch.object(rel, 'transaction_lock', side_effect=lambda role: contextlib.nullcontext()))
         stack.enter_context(patch('ce_kit.installed_release', return_value={'source_commit': 'a' * 40, 'version': '5.0.112'}))
         stack.enter_context(patch('ce_stage_d.assert_no_hold'))
@@ -4895,6 +4896,21 @@ class RecoverCardTests(CardCase):
         with self.assertRaises(adm.Refusal) as cm:
             self._propose_action(opened, 'reboot')
         self.assertEqual(cm.exception.code, 'stopped')
+
+    def test_recover_card_without_viewer_keeps_the_cli_report_in_both_states(self):
+        import ce_telegram_relay
+
+        with patch.object(ce_telegram_relay, 'WORKBOARD', ''):
+            active = self._open_recover()
+            self.admin.stop('owner', 'test stop')
+            stopped = self._open_recover(bind=False)
+
+        self.assertIsNotNone(active['card'])
+        self.assertIsNone(stopped['card'])
+        for result in (active, stopped):
+            self.assertTrue(result['ok'])
+            self.assertNotIn('Post-boot seat report (Agent Map)', result['reply_html'])
+            self.assertIn('<code>sudo omctl tasks roles report</code>', result['reply_html'])
 
     @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_recover_director_bring_back_uses_retained_session_and_764_guards_with_director_down(self):

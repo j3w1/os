@@ -4,7 +4,7 @@ The private UI is the owner's window onto OM Browser ([BROWSER.md](BROWSER.md)) 
 live desktop, control requests and takeover, the browser's files, the Password Manager
 ([SECRETS.md](../secure/SECRETS.md#password-manager)) and sign-in waits. It is served by the OM Browser controller
 and published to the owner's tailnet devices by Tailscale Serve at [the private HTTPS name](#the-private-name),
-`https://dev.example.com`.
+the configured `web_address`.
 
 | Page | Shows |
 |---|---|
@@ -248,7 +248,7 @@ sudo omctl host browser viewer disable apply
   user when it is empty, and keeps it otherwise.
 - `origin`: the node's tailnet HTTPS address and port, used by the viewer manager to identify its mapping.
   With unified-only `names`, the UI serves the private name on that port and the tailnet origin is metadata.
-- `names`: use `["dev.example.com"]` for the viewer. Each named listener accepts only this hostname.
+- `names`: use the configured `web_address` for the viewer. Each named listener accepts only this hostname.
   A file without `names` describes unnamed Serve mode.
 - `frame_ancestors` controls whether the viewer may be embedded. An empty list denies framing.
 - `self_addresses`: this machine's own tailnet addresses and loopback, which `enable` records from `tailscale
@@ -268,7 +268,7 @@ a nonempty `owner_login` and `self_addresses`, and a `refused_peers` entry for c
 
 ## The private name
 
-Public DNS answers `dev.example.com` with dev's tailnet IPv4 address. A registered device reaches
+Public DNS answers the configured `web_address` with dev's tailnet IPv4 address. A registered device reaches
 the viewer through Tailscale Serve. A device outside the tailnet cannot connect. The certificate name
 appears in public Certificate Transparency logs.
 
@@ -288,7 +288,7 @@ and state, SSH host keys or shadow; the socket binds loopback only). It:
   dev is the owner here, as it is for the UI. Tailscale SSH and a Tailscale operator user must stay off, because their
   port forwards would arrive as root's (`viewer status` flags an operator);
 - reads the PROXY header (at most 512 bytes, within 5 seconds) and refuses a source outside Tailscale's ranges;
-- presents the certificate for `dev.example.com` on this listener. SNI must name the configured
+- presents the certificate for the configured `web_address` on this listener. SNI must name the configured
   host. TLS requires version 1.2 or newer and HTTP/1.1;
 - passes the device address and SNI authority to the fixed root-only UI socket for the listener.
   The listener forwards to `/run/ce-browser-api/ui-tls.sock`.
@@ -322,7 +322,10 @@ receiving origin in `Origin`, and same-site fetch metadata is refused by the ses
 offer no CORS access.
 
 The shared pair lives in `/var/lib/ce-browser-tls/dev/`, under a root-only directory. The terminator
-picks up a new certificate pair automatically.
+picks up a new certificate pair automatically. When `cert_target` is set in `browser-ui.json` to
+`/etc/ce-edge/certs/<name>`, renewal checks and installs `fullchain.pem` and `privkey.pem` in that
+root-only directory for `gateway-door.socket`, `viewer status` checks `gateway-door.socket` and the
+renewal timer, and `viewer enable` and `viewer disable` refuse.
 
 ### The private name's certificate
 
@@ -369,7 +372,7 @@ The UI has two sockets, one for each way in. Both are made by systemd as root, m
    is not 443. That origin is the request's origin from here on.
 5. **The source is one of the owner's own nodes, now.** Last, the UI asks `tailscale whois` which node the source
    address belongs to now (an answer is reused for 30 seconds). It refuses the request when whois fails or takes
-   longer than 5 seconds, and when the node is one of the kit's machines (forge and ce-edge, by host
+   longer than 5 seconds, and when the node is one of the kit's machines (the development host and the gateway, by host
    name or DNS name, a re-enrolled `ce-edge-1` included), tagged, or another user's. Serve names the owner for a
    connection from any of the owner's untagged nodes. Dev's own node is one of them, and an agent on dev reaches
    ce-edge over SSH, so without this an agent on a kit machine would be the owner. Through Serve, whois is asked
@@ -409,7 +412,7 @@ gains nothing. Any other device of the owner is the owner: a device dev can reac
 PC that agents copy pastes from) lets an agent on dev be the owner through it. Keep dev's access to the owner's
 other devices off, or tag them. The kit's machines are recognised by name: root on ce-edge could rename
 it before the UI first sees it. Edge holds a preview certificate whose explicit SAN includes
-`dev.example.com` as well as the Namecheap key that can repoint it. Control of edge could therefore
+the configured `web_address` as well as the Namecheap key that can repoint it. Control of edge could therefore
 let someone impersonate the private name with a trusted certificate. If Tailscale ever names an operator user
 (`tailscale up --operator=…` or `tailscale set --operator=…`), every process running as that user can
 make Tailscale Serve forward raw connections to the UI

@@ -570,9 +570,12 @@ async function checkRowLinks(browser) {
       assert.equal(await page.locator('[data-wait-unavailable="1"]').count(), 1);
       assert.equal(await page.locator('[data-dashboard-row][aria-current="true"]').count(), 0);
 
-      // Next refresh succeeds: deferred reveal must NOT have been consumed by the failed initial draw
+      // Next refresh succeeds: deferred reveal must NOT have been consumed by the failed initial draw.
+      // Wait for both board and answers fetches to settle (/updated/) so a trailing answers redraw
+      // cannot replace the row DOM node between locator resolution and activeElement evaluation.
       await page.clock.fastForward(30000);
-      await page.waitForFunction(() => document.querySelector('[data-dashboard-row][aria-current="true"]')?.dataset.dashboardRow === 'os#745');
+      await page.waitForFunction(() => document.querySelector('[data-dashboard-row][aria-current="true"]')?.dataset.dashboardRow === 'os#745'
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
       assert.equal(await page.locator('[data-queue-holds]').isVisible(), true);
       assert.equal(await page.locator('[data-dashboard-row="os#745"]').evaluate(n => document.activeElement === n), true, 'Deferred reveal must focus target once drawn');
 
@@ -585,6 +588,142 @@ async function checkRowLinks(browser) {
       assert.equal(await page.locator('.sub-tabs a[href="/agents"]').evaluate(n => document.activeElement === n), true, 'Deferred reveal must happen exactly once');
       const unexpected = diagnostics.all().filter(d => !/503|Service Unavailable/.test(d));
       assert.deepEqual(unexpected, []);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // Waiting-card <article> focus preservation across concurrent answers redraw and periodic refresh (#22)
+  resetHandlers();
+  const baseWaitingBoard = baseBoard();
+  boardRead = {
+    ...baseWaitingBoard,
+    work: [
+      ...baseWaitingBoard.work,
+      { id: 'os#758', repo: sample.repo, item: 'Waiting card item', stage: 'you', status: 'Waiting on you' },
+      { id: 'os#759', repo: sample.repo, item: 'Waiting work item', stage: 'you', status: 'Waiting on you', next: 'Approve rollout' },
+    ],
+    steps: [{
+      id: 'wait-focus-step',
+      title: 'Confirm waiting step',
+      from: 'Director',
+      status: 'open',
+      blocker: '',
+      created: FIXTURE_CLOCK.iso,
+      parts: [{ kind: 'instruction', text: 'Check waiting step focus.' }],
+    }],
+    build: [{
+      ...baseWaitingBoard.build[0],
+      needs_you: {
+        coverage: 'complete',
+        omitted_cards: 0,
+        posts: [],
+        cards: [{
+          kind: 'question',
+          title: 'Approve waiting card?',
+          from: 'Analyst',
+          opened_at: NOW_SEC - 120,
+          expires_at: NOW_SEC + 3600,
+          work_id: 'os#758',
+        }],
+        telegram_url: 'https://t.me/CeFixtureBot',
+      },
+      telegram_until: NOW_SEC + 3600,
+    }],
+  };
+  {
+    const { page, context, diagnostics } = await openPage(browser, [1440, 900], false);
+    try {
+      await page.clock.install({ time: new Date(FIXTURE_CLOCK.iso) });
+      // Hold answers on initial load so board draws & reveals #row=os#758 first, then answers triggers a trailing redraw
+      let releaseAnswers;
+      const holdAnswers = new Promise(resolve => { releaseAnswers = resolve; });
+      answersHandler = (_url, reply) => { holdAnswers.then(() => reply()); };
+      await page.goto(pageUrl + '&load=wait-focus#row=' + encodeURIComponent('os#758'), { waitUntil: 'load' });
+      await page.waitForFunction(() => document.querySelector('[data-wait-kind="card"][data-dashboard-row="os#758"][aria-current="true"]') !== null);
+      const cardRow = page.locator('[data-wait-kind="card"][data-dashboard-row="os#758"]');
+      assert.ok(await cardRow.getAttribute('data-focus-id'), 'card waiting article must carry data-focus-id');
+      assert.equal(await cardRow.evaluate(n => document.activeElement === n), true, 'initial #row= reveal must focus card waiting article');
+
+      // Release concurrent answers fetch -> trailing redraw must replace DOM and preserve keyboard focus on the card <article>
+      const beforeAnswers = await cardRow.evaluateHandle(n => n);
+      answersHandler = null;
+      releaseAnswers();
+      await page.waitForFunction(
+        prev => !prev.isConnected && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''),
+        beforeAnswers,
+      );
+      await beforeAnswers.dispose();
+      assert.equal(await cardRow.evaluate(n => document.activeElement === n), true, 'card waiting article must keep focus across concurrent answers redraw');
+
+      // Periodic refresh must preserve focus on card, step, and work waiting <article> elements
+      for (const [kind, targetId] of [
+        ['card', 'os#758'],
+        ['step', 'owner:wait-focus-step'],
+        ['work', 'os#759'],
+      ]) {
+        const article = page.locator(`[data-wait-kind="${kind}"][data-dashboard-row="${targetId}"]`);
+        assert.equal(await article.count(), 1, `expected ${kind} waiting article ${targetId}`);
+        const focusId = await article.getAttribute('data-focus-id');
+        assert.ok(focusId && focusId.startsWith(`${kind}:`), `${kind} waiting article must carry ${kind}: data-focus-id`);
+        await article.focus();
+        assert.equal(await article.evaluate(n => document.activeElement === n), true);
+        const beforeRefresh = await article.evaluateHandle(n => n);
+        await page.clock.fastForward(30000);
+        await page.waitForFunction(
+          prev => !prev.isConnected && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''),
+          beforeRefresh,
+        );
+        await beforeRefresh.dispose();
+        assert.equal(
+          await page.locator(`[data-wait-kind="${kind}"][data-dashboard-row="${targetId}"]`).evaluate(n => document.activeElement === n),
+          true,
+          `${kind} waiting article must keep keyboard focus across periodic refresh`,
+        );
+      }
+
+      // If a focused waiting card disappears on refresh, focus falls back to wait-scroll instead of document.body
+      const workArticle = page.locator('[data-wait-kind="work"][data-dashboard-row="os#759"]');
+      await workArticle.focus();
+      boardRead = {
+        ...boardRead,
+        work: boardRead.work.filter(r => r.id !== 'os#759'),
+      };
+      await page.clock.fastForward(30000);
+      await page.waitForFunction(() => document.querySelector('[data-wait-kind="work"][data-dashboard-row="os#759"]') === null
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute('data-focus-id')),
+        'wait-scroll',
+        'removing a focused waiting article must fall back to wait-scroll',
+      );
+
+      // Removing the final focused waiting card must also fall back to the empty wait-scroll target instead of document.body
+      const stepArticle = page.locator('[data-wait-kind="step"][data-dashboard-row="owner:wait-focus-step"]');
+      await stepArticle.focus();
+      assert.equal(await stepArticle.evaluate(n => document.activeElement === n), true);
+      boardRead = {
+        ...boardRead,
+        work: boardRead.work.filter(r => r.id !== 'os#758'),
+        steps: [],
+        build: [{
+          ...boardRead.build[0],
+          needs_you: {
+            ...boardRead.build[0].needs_you,
+            cards: [],
+          },
+        }],
+      };
+      await page.clock.fastForward(30000);
+      await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 0
+        && document.querySelector('[data-wait-panel] [data-wait-empty]') !== null
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
+      assert.equal(
+        await page.locator('[data-wait-panel] [data-wait-empty][data-focus-id="wait-scroll"]').evaluate(n => document.activeElement === n),
+        true,
+        'removing the final focused waiting article must fall back to empty wait-scroll target',
+      );
+      assert.deepEqual(diagnostics.all(), []);
     } finally {
       await context.close();
     }
@@ -1275,7 +1414,10 @@ with tempfile.TemporaryDirectory() as d:
     assert.equal(await cards.count(), 8);
     assert.equal(await timeline.locator('.tl-row').count(), 5);
     releaseBoard();
-    await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 9);
+    // Wait for both board and answers fetches to settle (/updated/) so a trailing answers redraw
+    // cannot detach the copy button handle between locator resolution and activeElement evaluation.
+    await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 9
+      && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
     boardHandler = null;
     assert.equal(await scroll.evaluate(node => node.scrollTop), scrollTop);
     assert.equal(await renderedCard.getByRole('button', { name: 'Copy command', exact: true }).evaluate(n => document.activeElement === n), true, 'Focus preserved on copy button across changed refresh');
@@ -1681,7 +1823,12 @@ async function checkLifecycle(browser) {
       const holdRestore = new Promise(r => { releaseRestoreAnswers = r; });
       answersHandler = (_url, reply) => { holdRestore.then(() => reply()); };
       apiRequests.length = 0;
-      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      // The reauthorizing notice is already present from pagehide.
+      await Promise.all([
+        page.waitForResponse(response => response.url() === origin + '/api/om?view=board&fresh=1'
+          && response.request().method() === 'GET'),
+        page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))),
+      ]);
       await page.waitForFunction(() => document.querySelector('[data-recent-answers]')?.textContent.includes('Reauthorizing'));
       assert.doesNotMatch(await page.locator('body').textContent(), new RegExp(secretAnswer));
       assert.ok(apiRequests.includes('/api/om?view=board&fresh=1'), 'pageshow restore must request fresh=1');

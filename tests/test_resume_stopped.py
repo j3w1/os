@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -106,6 +107,7 @@ class ResumeStoppedTests(unittest.TestCase):
         issues: dict[int, dict | None] | None = None,
         installed_version: str | None = '5.0.280',
         installed_issues: set[int] | None = None,
+        live_commits: set[str] | None = None,
         euid: int | None = None,
         verify_lead=None,
         resume_coordinator=None,
@@ -124,6 +126,15 @@ class ResumeStoppedTests(unittest.TestCase):
         show_map = orca_terminal_show or {}
         idle_map = orca_terminal_idle or {}
         issues_map = issues if issues is not None else {}
+        shipped_set = set(installed_issues or ())
+        live_commit_set = set(live_commits or ()) | {f'{num:040x}' for num in shipped_set}
+        live_commit_full = {c.ljust(40, '0') for c in live_commit_set}
+        if installed_version is not None:
+            self.release_json.write_text(json.dumps({
+                'version': installed_version, 'source_commit': 'a' * 40, 'source_tree': 'b' * 40,
+            }))
+        else:
+            self.release_json.unlink(missing_ok=True)
 
         def fake_cmd(args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
             if args == ['pod', 'status', '--all', '--json']:
@@ -182,6 +193,40 @@ class ResumeStoppedTests(unittest.TestCase):
                         return 1, '', 'gh failed'
                     return 0, json.dumps(info), ''
                 return 0, json.dumps({'state': 'OPEN', 'labels': []}), ''
+            if args[:3] == ['gh', 'api', 'graphql']:
+                match = re.search(r'issue\(number:\s*(\d+)\)', args[4])
+                if match is None:
+                    raise AssertionError(f'Unexpected graphql args: {args}')
+                num = int(match.group(1))
+                oid = f'{num:040x}'
+                if num in shipped_set:
+                    issue_obj = {
+                        'number': num, 'state': 'CLOSED',
+                        'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                        'timelineItems': {'nodes': [{'closer': {
+                            '__typename': 'PullRequest', 'merged': True,
+                            'mergeCommit': {'oid': oid}, 'repository': {'nameWithOwner': 'j3w1/os'},
+                        }}]},
+                    }
+                else:
+                    issue_obj = {
+                        'number': num, 'state': 'OPEN',
+                        'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                        'timelineItems': {'nodes': []},
+                    }
+                return 0, json.dumps({'data': {'repository': {'issue': issue_obj}}}), ''
+            if args and args[0] == 'git':
+                if '--is-shallow-repository' in args:
+                    return 0, 'false\n', ''
+                if 'rev-parse' in args:
+                    prefix = next(a.removeprefix('--disambiguate=') for a in args if a.startswith('--disambiguate='))
+                    matches = [sha for sha in live_commit_full if sha.startswith(prefix)]
+                    return 0, ('\n'.join(matches) + '\n' if matches else ''), ''
+                if 'cat-file' in args:
+                    return 0, 'commit\n', ''
+                if 'merge-base' in args and '--is-ancestor' in args:
+                    commit = args[args.index('--is-ancestor') + 1]
+                    return (0 if commit in live_commit_full else 1), '', ''
             raise AssertionError(f'Unexpected command: {args}')
 
         owner_uid = os.getuid()
@@ -192,7 +237,6 @@ class ResumeStoppedTests(unittest.TestCase):
             owner_uid=owner_uid,
             euid=owner_uid if euid is None else euid,
             installed_version_reader=(lambda: installed_version),
-            installed_issues_reader=(lambda: installed_issues),
             verify_lead=verify_lead,
             resume_coordinator=resume_coordinator,
             admission_env=sr.StartReadyEnv(state_dir=self.tmp / 'admission', owner_uid=owner_uid,
@@ -301,30 +345,357 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(dry['restartable'][0]['wait_state'], 'all_met')
 
     def test_mixed_train_and_legacy_waits_match_watch(self):
-        from ce_release_waits import ready
+        from ce_release_waits import RETIRED_RELEASE_WAIT_REASON, ready
 
         objective, repo, at = 'issue-894', 'j3w1/os', 1797150000
         self._write_objective_log(objective, issue_num=894)
+        live_commit = 'c' * 12
+        live_commit_full = 'c' * 40
+        merge_oid = 'd' * 40
+        installed = {'source_commit': 'a' * 40, 'version': '5.0.406'}
         row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894', waits=tuple(
             pod_reads.Wait(objective, kind, value, at) for kind, value in (
-                ('issue', f'{repo}#876'), ('release', 'v5.0.406'), ('release', '880'),
-                ('release', 'train'),
+                ('issue', f'{repo}#876'), ('release', 'v5.0.406'), ('release', '880'), ('release', live_commit),
             )
         ))
-        installed = {'source_commit': 'a' * 40, 'version': '5.0.406'}
-        edge = {'state': 'verified', 'source': 'edge.release.install', 'commit': 'a' * 40, 'version': '5.0.406',
-                'manifest_digest': 'b' * 64}
-        shipped = {876, 880, 894}
-        env = rs.ResumeStoppedEnv(pod_objectives_dir=self.pod_objectives_dir, installed_version_reader=lambda: '5.0.406',
-                                  installed_issues_reader=lambda: shipped, edge_release_reader=lambda: edge,
-                                  issue_reader=lambda _: {'state': 'CLOSED'})
-        self.assertTrue(ready(row, '5.0.406', at + 1, own_issue=894, shipped=shipped, owner_answer=lambda _: False))
+
+        def run_cmd(args, *, timeout=30):
+            if args[:3] == ['gh', 'api', 'graphql']:
+                return 0, json.dumps({'data': {'repository': {'issue': {
+                    'number': 880, 'state': 'CLOSED',
+                    'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+                    'timelineItems': {'nodes': [{'closer': {
+                        '__typename': 'PullRequest', 'merged': True,
+                        'mergeCommit': {'oid': merge_oid}, 'repository': {'nameWithOwner': repo},
+                    }}]},
+                }}}}), ''
+            if args and args[0] == 'git':
+                if '--is-shallow-repository' in args:
+                    return 0, 'false\n', ''
+                if 'rev-parse' in args:
+                    prefix = next(a.removeprefix('--disambiguate=') for a in args if a.startswith('--disambiguate='))
+                    found = {live_commit: live_commit_full, merge_oid: merge_oid}.get(prefix)
+                    return 0, (f'{found}\n' if found else ''), ''
+                if 'cat-file' in args:
+                    return 0, 'commit\n', ''
+                if 'merge-base' in args:
+                    commit = args[args.index('--is-ancestor') + 1]
+                    return (0 if commit in (live_commit_full, merge_oid) else 1), '', ''
+            raise AssertionError(args)
+
+        env = rs.ResumeStoppedEnv(
+            pod_objectives_dir=self.pod_objectives_dir, run_cmd=run_cmd,
+            installed_version_reader=lambda: '5.0.406', issue_reader=lambda _: {'state': 'CLOSED'},
+        )
+        self.assertTrue(ready(row, '5.0.406', at + 1, own_issue=894, shipped={876, 880},
+                              owner_answer=lambda _: False, commit_live=lambda c: c == live_commit))
         with patch.object(rs, '_read_installed_release_info', return_value=installed):
             self.assertEqual(rs._evaluate_waits(row, env, {}, {}), ('all_met', None))
-            edge_row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894',
-                                     waits=(*row.waits, pod_reads.Wait(objective, 'release', 'edge', at)))
-            self.assertEqual(rs._evaluate_waits(edge_row, env, {}, {}),
-                             ('unknown', 'installed_edge_evidence_unavailable'))
+            for retired in ('train', 'edge'):
+                with self.subTest(retired=retired):
+                    old_row = pod_reads.Row(objective, repo, worktree='/fixture/issue-894', run='run_894',
+                                            waits=(pod_reads.Wait(objective, 'release', retired, at),))
+                    self.assertFalse(ready(old_row, '5.0.406', at + 1, own_issue=894, shipped={894},
+                                           owner_answer=lambda _: False))
+                    state, detail = rs._evaluate_waits(old_row, env, {}, {})
+                    self.assertEqual(state, 'unknown')
+                    self.assertIn(RETIRED_RELEASE_WAIT_REASON, detail)
+
+    def test_release_issue_and_commit_waits_prove_merge_containment_and_fail_closed(self):
+        import subprocess
+        from ce_release_waits import (
+            CLOSED_WITHOUT_MERGE_REASON,
+            RETIRED_RELEASE_WAIT_REASON,
+            is_release_wait_git_cmd,
+        )
+
+        repo_dir = self.tmp / 'git-os'
+        repo_dir.mkdir()
+        git_env = {
+            **os.environ,
+            'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
+            'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com',
+        }
+
+        def git(*args):
+            res = subprocess.run(['git', '-C', str(repo_dir), *args], env=git_env,
+                                 capture_output=True, text=True, check=True)
+            return res.stdout.strip()
+
+        git('init', '-b', 'main')
+        (repo_dir / 'a.txt').write_text('base\n')
+        git('add', 'a.txt')
+        git('commit', '-m', 'base')
+        c_base = git('rev-parse', 'HEAD')
+        (repo_dir / 'a.txt').write_text('pr1\n')
+        git('commit', '-am', 'merge pr1')
+        c_pr1 = git('rev-parse', 'HEAD')
+        (repo_dir / 'a.txt').write_text('pr2\n')
+        git('commit', '-am', 'merge pr2')
+        c_pr2 = git('rev-parse', 'HEAD')
+        (repo_dir / 'a.txt').write_text('release\n')
+        git('commit', '-am', 'release head')
+        c_rel = git('rev-parse', 'HEAD')
+
+        graphql_replies: dict[int, dict] = {}
+        graphql_calls: list[int] = []
+
+        def run_cmd(args, *, timeout=30):
+            if args[:3] == ['gh', 'api', 'graphql']:
+                self.assertEqual(len(args), 5)
+                self.assertEqual(args[3], '-f')
+                self.assertIn('closedByPullRequestsReferences(first: 20, includeClosedPrs: true)', args[4])
+                match = re.search(r'issue\(number:\s*(\d+)\)', args[4])
+                self.assertIsNotNone(match)
+                num = int(match.group(1))
+                graphql_calls.append(num)
+                reply = graphql_replies.get(num)
+                if reply is None:
+                    return 1, '', 'gh unavailable'
+                return 0, json.dumps({'data': {'repository': {'issue': reply}}}), ''
+            if is_release_wait_git_cmd(args) and args[4] == str(repo_dir):
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+                return proc.returncode, proc.stdout, proc.stderr
+            raise AssertionError(f'Unexpected command: {args}')
+
+        def set_installed(commit):
+            self.release_json.write_text(json.dumps({
+                'version': '5.0.500', 'source_commit': commit, 'source_tree': 'b' * 40,
+            }))
+
+        env = rs.ResumeStoppedEnv(
+            pod_objectives_dir=self.pod_objectives_dir,
+            release_json_path=self.release_json,
+            repo_checkout=repo_dir,
+            run_cmd=run_cmd,
+        )
+
+        def eval_wait(value, rel_cache=None):
+            row = pod_reads.Row('issue-12', 'j3w1/os', worktree='/fixture/issue-12', run='run_12',
+                                waits=(pod_reads.Wait('issue-12', 'release', value, 100),))
+            return rs._evaluate_waits(row, env, {}, {} if rel_cache is None else rel_cache)
+
+        # 1. Commit wait: unmet before installed release contains it, met once contained, unknown when missing locally.
+        set_installed(c_base)
+        self.assertEqual(eval_wait(c_pr1[:12])[0], 'unmet')
+        set_installed(c_rel)
+        self.assertEqual(eval_wait(c_pr1[:12]), ('all_met', None))
+        self.assertEqual(eval_wait('f' * 40), ('unknown', 'release_commit_unproved:' + 'f' * 40))
+
+        # 2. Issue wait via CLOSED_EVENT.closer (PR): unmet before installed release contains merge, met after.
+        graphql_replies[101] = {
+            'number': 101, 'state': 'CLOSED',
+            'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+            'timelineItems': {'nodes': [{'closer': {
+                '__typename': 'PullRequest', 'merged': True,
+                'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'},
+            }}]},
+        }
+        set_installed(c_base)
+        self.assertEqual(eval_wait('#101')[0], 'unmet')
+        set_installed(c_rel)
+        cache = {}
+        self.assertEqual(eval_wait('#101', cache), ('all_met', None))
+        # Cached within one pass (at most one GraphQL read per issue).
+        before_count = graphql_calls.count(101)
+        self.assertEqual(eval_wait('#101', cache), ('all_met', None))
+        self.assertEqual(graphql_calls.count(101), before_count)
+
+        # 3. Pod closed issue (closer is null) with multiple merged PRs + an unmerged PR + another repo PR:
+        #    ALL same-repo merged PRs must be contained in installed commit; unmerged/other-repo do not count.
+        graphql_replies[102] = {
+            'number': 102, 'state': 'CLOSED',
+            'closedByPullRequestsReferences': {'totalCount': 4, 'nodes': [
+                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': 'e' * 40}, 'repository': {'nameWithOwner': 'j3w1/other'}},
+            ]},
+            'timelineItems': {'nodes': [{'closer': None}]},
+        }
+        set_installed(c_pr1)
+        self.assertEqual(eval_wait('#102')[0], 'unmet')
+        set_installed(c_rel)
+        self.assertEqual(eval_wait('#102'), ('all_met', None))
+
+        # 4. Closed without any merged PR -> unproved with plain reason.
+        graphql_replies[103] = {
+            'number': 103, 'state': 'CLOSED',
+            'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]},
+            'timelineItems': {'nodes': [{'closer': None}]},
+        }
+        state_103, detail_103 = eval_wait('#103')
+        self.assertEqual(state_103, 'unknown')
+        self.assertIn(CLOSED_WITHOUT_MERGE_REASON, detail_103)
+
+        # 5. Merge commit missing locally -> unproved (never unmet).
+        graphql_replies[104] = {
+            'number': 104, 'state': 'CLOSED',
+            'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+            'timelineItems': {'nodes': [{'closer': {
+                '__typename': 'Commit', 'oid': '9' * 40, 'repository': {'nameWithOwner': 'j3w1/os'},
+            }}]},
+        }
+        self.assertEqual(eval_wait('#104'), ('unknown', 'release_commit_unproved:104'))
+
+        # 6. Retired train/edge wait words -> unknown with plain reason, even beside an open issue wait.
+        for retired in ('train', 'edge'):
+            st_r, det_r = eval_wait(retired)
+            self.assertEqual(st_r, 'unknown')
+            self.assertIn(RETIRED_RELEASE_WAIT_REASON, det_r)
+        mixed_retired_row = pod_reads.Row(
+            'issue-12', 'j3w1/os', worktree='/fixture/issue-12', run='run_12',
+            waits=(
+                pod_reads.Wait('issue-12', 'issue', '#999', 100),
+                pod_reads.Wait('issue-12', 'release', 'train', 100),
+            ),
+        )
+        env_with_open = rs.ResumeStoppedEnv(
+            pod_objectives_dir=self.pod_objectives_dir,
+            release_json_path=self.release_json,
+            repo_checkout=repo_dir,
+            run_cmd=run_cmd,
+            issue_reader=lambda _: {'state': 'OPEN'},
+        )
+        st_m, det_m = rs._evaluate_waits(mixed_retired_row, env_with_open, {}, {})
+        self.assertEqual(st_m, 'unknown')
+        self.assertIn(RETIRED_RELEASE_WAIT_REASON, det_m)
+
+        # 7. Short commit waits resolve objects only (never a branch or tag named like a hex prefix, nor a tree).
+        existing_prefixes = {sha[:7] for sha in (c_base, c_pr1, c_pr2, c_rel)}
+        branch_hex = next(f'deadb{i:02x}' for i in range(256) if f'deadb{i:02x}' not in existing_prefixes)
+        tag_hex = next(f'cafeb{i:02x}' for i in range(256) if f'cafeb{i:02x}' not in existing_prefixes)
+        git('branch', branch_hex, c_base)
+        git('tag', tag_hex, c_base)
+        c_tree = git('rev-parse', f'{c_base}^{{tree}}')
+        set_installed(c_rel)
+        self.assertEqual(eval_wait(branch_hex), ('unknown', 'release_commit_unproved:' + branch_hex))
+        self.assertEqual(eval_wait(tag_hex), ('unknown', 'release_commit_unproved:' + tag_hex))
+        self.assertEqual(eval_wait(c_tree), ('unknown', 'release_commit_unproved:' + c_tree))
+
+        # 8. Multi-PR issue with one unmet merge and one missing object returns unproved in EITHER order.
+        set_installed(c_base)
+        for idx, nodes in enumerate((
+            [
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ],
+            [
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ],
+        ), start=105):
+            graphql_replies[idx] = {
+                'number': idx, 'state': 'CLOSED',
+                'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': nodes},
+                'timelineItems': {'nodes': [{'closer': None}]},
+            }
+            self.assertEqual(eval_wait(f'#{idx}'), ('unknown', f'release_commit_unproved:{idx}'))
+
+        # 9. Malformed GraphQL shapes fail closed as release_issue_evidence_unavailable.
+        malformed_cases = (
+            {'number': 110, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
+             'timelineItems': {'nodes': [{}]}},  # missing closer key
+            {'number': 111, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                {'merged': True, 'mergeCommit': 'not-a-dict', 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+            {'number': 112, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': [
+                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+            {'number': 113, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
+                {'merged': 1, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+            ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
+        )
+        for bad in malformed_cases:
+            num = bad['number']
+            graphql_replies[num] = bad
+            self.assertEqual(eval_wait(f'#{num}'), ('unknown', f'release_issue_evidence_unavailable:{num}'))
+
+    def test_release_wait_privacy_guard_watch_allowlist_and_shallow_repo(self):
+        import ce_privacy_gh as privacy_gh
+        from ce_release_waits import (
+            commit_in_release,
+            issue_merge_graphql_args,
+            release_wait_git_args,
+        )
+
+        # 1. Managed gh privacy guard accepts our single-field read-only GraphQL query.
+        api_help = (
+            'FLAGS\n'
+            '  -f, --raw-field key=value   Add a string parameter in key=value format\n'
+            '  -F, --field key=value       Add a typed parameter in key=value format\n'
+            '  --hostname string           The GitHub hostname for the request\n'
+            '\n'
+            'INHERITED FLAGS\n'
+            '  --help[=true|false]         Show help for command\n'
+        )
+        gql_args = issue_merge_graphql_args('j3w1/os', 12)
+        with (patch.object(privacy_gh, 'read_gh', return_value=api_help),
+              patch.dict(os.environ, {'GH_HOST': 'github.com'})):
+            self.assertEqual(privacy_gh.gh_args('/fake/gh', gql_args[1:]), gql_args[1:])
+
+        # 2. StartReadyEnv(watch_reservation=True) allows exact release-wait GraphQL & Git probes,
+        #    rejects unrelated gh/git commands with 126, and enforces GIT_NO_LAZY_FETCH=1 on git runs.
+        repo_dir = self.tmp / 'repo'
+        sha_a, sha_b = 'a' * 40, 'b' * 40
+        allowed_git = [
+            release_wait_git_args(repo_dir, 'rev-parse', '--is-shallow-repository'),
+            release_wait_git_args(repo_dir, 'rev-parse', '--disambiguate=' + sha_a[:12]),
+            release_wait_git_args(repo_dir, 'cat-file', '-t', sha_a),
+            release_wait_git_args(repo_dir, 'merge-base', '--is-ancestor', sha_a, sha_b),
+        ]
+        rejected = [
+            ['gh', 'api', 'graphql', '-f', 'query=mutation { x }'],
+            ['gh', 'api', 'graphql', '-f', 'query={ viewer { login } }'],
+            ['git', '-C', str(repo_dir), 'show', 'HEAD:CHANGELOG.md'],
+            release_wait_git_args(repo_dir, 'fetch', 'origin'),
+            release_wait_git_args(repo_dir, 'merge-base', '--is-ancestor', 'refs/heads/main', sha_b),
+        ]
+        watch_env = sr.StartReadyEnv(watch_reservation=True)
+        seen_runs: list[tuple[list[str], dict | None]] = []
+
+        def fake_subproc(cmd, **kw):
+            seen_runs.append((list(cmd), kw.get('env')))
+            return Mock(returncode=0, stdout='', stderr='')
+
+        with patch('subprocess.run', side_effect=fake_subproc):
+            self.assertEqual(watch_env.exec(gql_args)[0], 0)
+            for git_cmd in allowed_git:
+                self.assertEqual(watch_env.exec(git_cmd)[0], 0)
+                self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+            before = len(seen_runs)
+            for bad_cmd in rejected:
+                self.assertEqual(watch_env.exec(bad_cmd), (126, '', 'unexpected_watch_reservation_command'))
+            self.assertEqual(len(seen_runs), before)
+
+            # ResumeStoppedEnv.exec and _watch_restart_run_cmd also set GIT_NO_LAZY_FETCH=1.
+            self.assertEqual(rs.ResumeStoppedEnv().exec(allowed_git[0])[0], 0)
+            self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+            self.assertEqual(rs._watch_restart_run_cmd(lambda *a: ['pod', *a])(allowed_git[0])[0], 0)
+            self.assertEqual(seen_runs[-1][1].get('GIT_NO_LAZY_FETCH'), '1')
+
+        # 3. Ambiguous --disambiguate and shallow repository both fail closed as release_commit_unproved.
+        def ambiguous_git(*args):
+            if args[:1] == ('rev-parse',) and args[1].startswith('--disambiguate='):
+                return 0, f'{sha_a}\n{"a" * 39}1\n', ''
+            raise AssertionError(args)
+
+        self.assertEqual(commit_in_release(sha_a[:12], sha_b, ambiguous_git), (None, 'release_commit_unproved'))
+
+        def shallow_git(*args):
+            if args == ('rev-parse', f'--disambiguate={sha_a}'):
+                return 0, f'{sha_a}\n', ''
+            if args == ('cat-file', '-t', sha_a):
+                return 0, 'commit\n', ''
+            if args == ('merge-base', '--is-ancestor', sha_a, sha_b):
+                return 1, '', ''
+            if args == ('rev-parse', '--is-shallow-repository'):
+                return 0, 'true\n', ''
+            raise AssertionError(args)
+
+        self.assertEqual(commit_in_release(sha_a, sha_b, shallow_git), (None, 'release_commit_unproved'))
 
     def test_idle_live_seat_no_wait_is_stale_and_refused_on_resume(self):
         self._write_objective_log('issue-801', issue_num=801)
@@ -553,7 +924,6 @@ class ResumeStoppedTests(unittest.TestCase):
             orca_terminals={row['worktree']: [] for row in rows}, issues={820: {'state': 'OPEN', 'labels': []}},
             verify_lead=lambda project: 'run_dclead')
         self.assertEqual(sorted(item['objective'] for item in rs.classify_objectives(env=env)['restartable']), ['issue-820', 'no-run'])
-        self.assertEqual(rs.observe_restartable_objectives(env=env), {'ok': True, 'objectives': ['issue-820']})
 
     def test_unavailable_seat_and_unknown_wait_evidence_fail_closed(self):
         # 1) Orca seat evidence unavailable
@@ -570,8 +940,6 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(dry['restartable'], [])
         self.assertEqual(dry['excluded'][0]['status'], 'unknown')
-        obs = rs.observe_restartable_objectives(env=env)
-        self.assertFalse(obs['ok'])
 
         code2, res = rs.run_resume_objective('issue-820', env=env)
         self.assertEqual(code2, 3)
@@ -1735,7 +2103,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self._write_objective_log(second, 902)
         rows = [_make_row(first, run='run_first', worktree=str(wt)),
                 _make_row(second, run='run_second', worktree=str(other))]
-        issues = {901: {'state': 'OPEN', 'labels': ['complex', 'priority:now']},
+        issues = {901: {'state': 'OPEN', 'labels': ['deep', 'priority:now']},
                   902: {'state': 'OPEN', 'labels': ['priority:next']}}
         binding = dict(handle='term_first', incarnationId='inc_first', worktreePath=str(wt),
                        worktreeId='wid_first', tabId='tab', leafId='leaf', ptyId='pty')
@@ -2127,7 +2495,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                                                   lead_run=self.lead_run)[0]
 
             self.assertEqual(offer()['objective'], objective)
-            issue['labels'] = ['complex']
+            issue['labels'] = ['deep']
             self.assertIsNone(offer())
             issue.update(labels=[], body='Tier: Complex')
             self.assertIsNone(offer())
@@ -2612,7 +2980,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 ('on-hold:j3w1', [{'name': 'on-hold:j3w1'}]),
                 ('wait:event', [{'name': 'wait:event'}]),
                 ('malformed-entry', [{}]),
-                ('tier-conflict', [{'name': 'complex'}]),
+                ('tier-conflict', [{'name': 'deep'}]),
             ):
                 with self.subTest(case=case_name):
                     _, held_sr_env = self._build_envs(
@@ -3100,20 +3468,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
     def test_resume_enforces_calibrated_pressure_hold_and_admits_a_thirteenth_coordinator(self):
         gib = sr.admission.GIB
         policy = sr._POLICY
-        host = os.uname().nodename
         wt = self._make_worktree('issue-1098')
         self._write_objective_log('issue-1098', 1098)
         row = _make_row('issue-1098', run='run_1098', worktree=str(wt))
-        cal_path = self.state_dir / sr.admission.CALIBRATION
-        cal_doc = {
-            'schema': 'ce-delivery-calibration/v1', 'host': host,
-            'policy_version': policy['policy_version'],
-            'complete_gates': policy['pressure_calibration_gates'],
-            'concurrent_gates': policy['pressure_concurrent_gates'],
-            'counted_attempts': [f'{i:032x}' for i in range(1, policy['pressure_calibration_gates'] + 1)],
-        }
-        cal_path.write_text(json.dumps(cal_doc))
-        cal_path.chmod(0o600)
         high_psi = {
             'host': {'memory': {'some': 0.0, 'full': 0.2}, 'io': {'some': 0.0, 'full': 0.0}},
             'workload': {'memory': {'some': 0.0, 'full': 0.0}, 'io': {'some': 0.0, 'full': 0.0}},
@@ -3136,10 +3493,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         )
         env.verify_lead = lambda _proj: self.lead_run
         env.resume_coordinator = lambda w, **kw: (resumed_calls.append(w) or {'ok': True, 'objective': 'issue-1098', 'worktree': w})
-        sr_env.calibration_path = cal_path
         sr_env.pressure_reader = lambda: psi_now[0]
         sr_env.monotonic = lambda: mono[0]
-        sr_env.host = host
         env.admission_env = sr_env
 
         # Seed first breach observation at t=185s so t=200s triggers sustained pressure hold.
@@ -3191,10 +3546,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             live_terminals=working_terms,
             prepare_pane=lambda w, r, **kw: {'ok': True, 'terminal': dead_binding},
         )
-        sr_full.calibration_path = cal_path
         sr_full.pressure_reader = lambda: healthy_psi
         sr_full.monotonic = lambda: 300.0
-        sr_full.host = host
         with patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=sr._default_codex_route()):
             code_p, res_p = rs.prepare_watch_restart(self.lead_run, env=env_full, sr_env=sr_full)
         self.assertEqual((code_p, res_p.get('state')), (0, 'prepared'))

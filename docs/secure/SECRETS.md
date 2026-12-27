@@ -359,7 +359,7 @@ are not installation tasks of the read-only commands.
   - `owner` j3w1, class `NATIVE_NONEXPORTABLE`, `purpose`, `logical_id`, `consumers` including
     `admin-executor`, and optional source metadata, with no capability list;
   - a plain absolute path with no `.`, `..`, empty or unusual components. Any component containing
-    `laptop-1`, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
+    workstation identity directories, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
     deploy key and bot token, `/etc/ce-dev/telegram/`) and `~/.orca` are refused.
 - The alias name `native` is reserved: `omctl secrets list native` and
   `omctl secrets info native ID` print placement metadata. `list` and `info` on an admin alias
@@ -468,8 +468,7 @@ digits, hyphens or underscores, beginning with a letter or digit. The filename i
 or `id_ed25519_SUFFIX` with letters, digits, hyphens or underscores in the suffix. For example,
 an existing workstation identity might be at `C:\Users\example\.ssh\laptop-2-dev\id_ed25519`. Never rename it
 or copy its plaintext to make a validator accept it. Inputs must be absolute paths, without dot
-traversal or ambiguous Win32 names. The origin hostname must match `laptop-1`, `laptop-2` or
-`forge`. No key generation is implemented.
+traversal or ambiguous Win32 names. The origin hostname must be one lowercase DNS label and match the workstation that owns the key. No key generation is implemented.
 
 On Windows the helper obtains the current process user's profile through native
 [`SHGetKnownFolderPath`](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath),
@@ -1283,18 +1282,27 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   `lfs_cap_bytes`) as ✕ lines.
 - **What it does.** Under the broker's write lock it takes a snapshot of `store.json` and streams it from memory
   through `zstd` and `age`, encrypted to that recipient; nothing unencrypted reaches the disk. The payload goes to
-  the private `j3w1/private-state` repository, branch `ce-password-manager` (no history), as
+  the private repository configured in `state_repo`, branch `ce-password-manager` (no history), as
   `ce-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
   key, its pinned host key and the shared LFS cap. It counts only after a fresh clone reads it back; then
-  `backup.json` records the store id and generation it holds. A generation already backed up publishes nothing.
+  the backup takes the broker's write lock again and updates `backup.json` only if the live store still
+  matches the snapshot. A live restore holds the same lock until it updates the receipt. A backup skips publication only
+  when the current branch still contains the payload and matching record for this exact snapshot
+  and recipient. A restore can reuse a generation number. To distinguish snapshots, the private
+  local commit record keeps a digest of the entire store. That digest stays out of Git, status,
+  the broker audit and the receipt. An older commit record without this proof requires a fresh backup.
+  [Configure the destination](../agents/HERMES.md#preservation-and-restore) before backup or restore.
 - **What it refuses.** A store that is not adopted, missing, corrupt or from a newer release; an unresolved 4.4
   write in the broker's journal; no recovery recipient; and a payload over the LFS cap. The lane has no reserved
   share of that cap, so OM Browser backups can fill it first, and a Password Manager backup is then refused with
   the cap message.
 - **Not in it:** the audit trail. The backup holds the store, and a restore keeps the live audit.
 - **The count.** `secrets tree password-manager` prints the changes not backed up yet, and the JSON of `pm.tree` and `pm.status`
-  carries `backup` (`generation`, `backed_up_generation`, `pending_changes`); `pending_changes` is null when this
-  store was never backed up.
+  carries `backup` (`generation`, `backed_up_generation`, `pending_changes` and, when needed, `backup_warning`).
+  After a file restore with no verified publication here, `backed_up_generation` is null. The count starts
+  at the restored generation. The Passwords page shows the count, including zero, alongside the warning
+  until a backup is verified at this destination. A receipt without a repository or branch gives
+  a warning and no count. Reading status leaves it untouched. The next successful backup replaces it.
 
 **Restore** works like OM Browser's ([BROWSER.md](../site/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
 identity never comes to dev.
@@ -1303,10 +1311,10 @@ identity never comes to dev.
 2. `sudo omctl secrets backup restore --import-prepare` makes a one-use transport key, root-only and valid 24
    hours, and prints only its recipient.
 3. First [save the recovery identity as a file](#age-recovery-identity) on your workstation. There,
-   `pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Store password-manager -Recipient
+   `pwsh -NoProfile -File .\machines\windows\Export-BrowserRestore.ps1 -Store password-manager -Repository OWNER/REPO -Recipient
    <recipient> -Identity <recovery.txt> -Out <file> [-Payload NAME]` re-encrypts the chosen backup to that
-   recipient. Without `-Apply` it shows the plan; with it, it writes the file and prints `IMPORT SHA-256`. Copy the
-   file to dev (`scp <file> forge:Downloads/password-manager-import.age`).
+   recipient. Use the configured Hermes `state_repo` for `OWNER/REPO`. Without `-Apply` it shows the plan; with it, it writes the file and prints `IMPORT SHA-256`. Copy the
+   file to dev (`scp <file> YOUR_MACHINE_NAME:Downloads/password-manager-import.age`).
 4. `sudo omctl secrets backup restore --import ~/Downloads/password-manager-import.age --target scratch`
    decrypts it in memory and prints the same SHA-256 to compare. It checks every member against the manifest, the
    store's own integrity check, its store id and generation, and compares it with the live store ("identical",
@@ -1330,7 +1338,7 @@ folder.
 and a second copy on a separate device. Only the owner opens that project. Verify the public line
 against the configured recipient before relying on either copy. Agents never handle either identity.
 
-**To compare again,** j3w1 saves the identity from Infisical as a file on laptop-1 or laptop-2, runs `age-keygen -y <recovery.txt>`
+**To compare again,** j3w1 saves the identity from Infisical as a file on a registered workstation, runs `age-keygen -y <recovery.txt>`
 there, and compares the printed `age1…` line with `age_recipient` in `/etc/ce-dev/hermes.json` on dev (reading it
 needs `sudo`). If the lines ever differ, never change `age_recipient`: stop and report it, because existing backups open only with the identity
 they were encrypted to.
@@ -1352,7 +1360,7 @@ These are facts of the owner's decisions, not reasons to refuse anything.
   TOTP seed, synced or not, except the Default, which needs the owner's confirmation (OD4, OD5). That includes code
   that runs there incidentally, such as a dependency's install script.
 - A value that reaches Hermes or a coding agent stays in that agent's session history, the old and new values of a
-  Default proposal included. Hermes's history is preserved, age-encrypted, in `j3w1/private-state`; Claude and
+  Default proposal included. Hermes's history is preserved, age-encrypted, in the configured state repository; Claude and
   Codex keep transcripts on dev; the model provider keeps its own records.
 - Telegram messages, reveals and Default proposals included, are ordinary cloud messages: OS cannot erase what
   Telegram or a device keeps.

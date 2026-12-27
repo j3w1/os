@@ -24,10 +24,12 @@ import { REFRESH_MS } from './ce-work-read.js';
   const EDGE_STATES = new Set(['active', 'absent', 'failing', 'expired', 'unknown', 'stale']);
   const HEALTH_SUMMARY_STATUSES = new Set(['ok', 'stale', 'unavailable']);
   const REASON_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
-  const RESERVED_HOSTS = new Set(['browser.dev.example.com']);
+  const { preview, viewer, reservedLabels } = C.deployment;
+  const RESERVED_HOSTS = new Set([viewer, ...reservedLabels.map(label => label + '.' + preview)]);
   const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
   const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-  const HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.dev\.example\.com$/;
+  const validHost = host => host.endsWith('.' + preview) &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host.slice(0, -preview.length - 1));
   const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
   const codePointLength = value => [...value].length;
 
@@ -116,7 +118,7 @@ import { REFRESH_MS } from './ce-work-read.js';
       throw new TypeError('Invalid preview record');
     }
     if (typeof raw.id !== 'string' || !ID_RE.test(raw.id) ||
-        typeof raw.hostname !== 'string' || !HOST_RE.test(raw.hostname) ||
+        typeof raw.hostname !== 'string' || !validHost(raw.hostname) ||
         RESERVED_HOSTS.has(raw.hostname) ||
         typeof raw.project !== 'string' || !PROJECT_RE.test(raw.project)) {
       throw new TypeError('Invalid preview identity');

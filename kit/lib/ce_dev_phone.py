@@ -4,6 +4,7 @@ from contextlib import suppress
 import errno
 import fcntl
 import hashlib
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import tempfile
 import time
 
 
+TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 STATE = Path('/home/ce-dev-phone')
 RUN = Path('/run/ce-dev-phone')
 PODMAN_RUN = Path('/run/ce-dev-phone-podman')
@@ -415,7 +417,7 @@ class Runtime:
 
     def pasta_command(self):
         return ('/usr/bin/pasta', '--foreground', '--config-net', '--quiet', '--runas', '0', '--ipv4-only',
-                '--ns-ifname', 'eth0', '--address', '192.0.2.2', '--netmask', '24', '--gateway', '192.0.2.1',
+                '--ns-ifname', 'eth0', '--address', str(TEST_NET_1[2]), '--netmask', '24', '--gateway', str(TEST_NET_1[1]),
                 '--no-map-gw', '--no-splice', '-t', 'none', '-u', 'none', '-T', 'none', '-U', 'none',
                 '--netns', str(self.netns), '--pid', str(self.private / 'pasta.pid'))
 

@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
 from ce_core import (CONFIG, ETC, HOME, HOSTS, ORCA_UNIT, VAR, as_owner, atomic, capture,
-                     iso_now, require_host, update_progress, visible_memory_gib)
+                     iso_now, update_progress, visible_memory_gib)
 from ce_manage import managed_diff, managed_retire_diff
 from ce_dev.style import echo
 from ce_machine_update import ORCA, SYSTEM, for_role, scope_name
@@ -50,7 +50,7 @@ import ce_install as inst
 import ce_browser_instances as instances
 import ce_release_lane as lane
 import ce_telegram_relay_inputs as relay_inputs
-from ce_install import KIT
+from ce_install import KIT, require_host
 from ce_shared_fmt import CHINA
 
 RECORD = VAR / 'release-update-status.json'
@@ -115,8 +115,9 @@ _DISPLAY, _SESSION, _BROWSER, _API_SOCKET, _UI_SOCKET, _UI_TLS_SOCKET, _CONTROLL
 #: release can restart a quiet controller, which only reconnects its engine. Restarting Chromium closes the owner's
 #: pages and requires separate activation. Left out on purpose: what the units import only lazily or indirectly
 #: (ce_dev and the like, which nearly every release changes), the agents'
-#: MCP adapter (Hermes: ce_install.HERMES_AFFECTING), and the Chromium policy (through the browser unit's bind) and
-#: native-messaging manifest, which Chromium reads again by itself.
+#: MCP adapter (Hermes: ce_install.HERMES_AFFECTING), and the native-messaging manifest.
+#: Chromium reloads policy itself. Its rendered viewer address also tracks the name loaded
+#: by the controller and TLS terminator, even when no kit source changed.
 #: The terminator follows the same rule: restarting it disconnects every viewer. Certificate changes
 #: reload themselves; a source/unit change names a try-restart for the owner's next convenient moment.
 #: The terminator imports ce_core's fixed listener address and the validated UI settings directly.
@@ -139,6 +140,8 @@ BROWSER_LOADED = (
     ('templates/ce-browser-tls.service', (_TLS,)), ('bin/ce-browser-tls', (_TLS,)),
     ('lib/ce_browser_tls.py', (_TLS,)), ('lib/ce_browser_certs.py', (_TLS,)),
     ('lib/ce_core.py', (_CONTROLLER, _TLS)),
+    ('lib/ce_settings.py', (_DISPLAY, _SESSION, _BROWSER, _CONTROLLER, _TLS)),
+    (str(inst.BROWSER_POLICY), (_CONTROLLER, _TLS)),
     ('lib/ce_roles_thin.py', (_CONTROLLER,)),
     ('lib/ce_tailnet.py', (_CONTROLLER,)),
     ('lib/ce_admin_store.py', (_CONTROLLER,)),
@@ -375,9 +378,7 @@ ROLE_HOSTS = {role: HOSTS[role] for role in ROLES}
 
 
 def status_model(kit=None, role=None) -> dict:
-    """Local state only: release, configuration, workspace, policy, maintenance,
-    last transaction. Subprocesses read local versions, Pod configuration, git state,
-    and systemctl status. This command performs no network lookup or package database sync."""
+    """Report installed state and available release without a package database sync."""
     import ce_core, ce_inventory, ce_kit, ce_toolchain, ce_machine_update, ce_orca
     import ce_project_contract as contract
     if role is None:
@@ -387,18 +388,27 @@ def status_model(kit=None, role=None) -> dict:
         raise ValueError('Unsupported release role.')
     kit = pathlib.Path(kit) if kit else KIT
     root = kit.parent
-    checkout = (root / 'VERSION').read_text().strip() if (root / 'VERSION').is_file() else None
+    installed = ce_kit.installed_release()
+    published = kit == ce_kit.INSTALLED
     try:
         failures, partial = ce_kit.integrity()
     except OSError as e:
         failures, partial = ['Installed tree not inspectable: ' + type(e).__name__], True
     managed = [f for f in failures if f.startswith('Managed configuration changed')]
     source_bad = [f for f in failures if f not in managed]
-    try:
-        paths = inst.changed_paths(kit)
-        pending_source = bool(paths['new'] or paths['changed'] or paths['removed'])
-    except OSError:
-        pending_source = None
+    source = ce_kit.published_source() if published else ce_kit.source_state(root)
+    stands = ce_kit.relation(installed, source)
+    checkout = source.get('version')
+    if published:
+        short_sha = (source['commit'] or '')[:12] or None
+        pending_source = None if stands == 'unknown' else stands != 'matches'
+    else:
+        short_sha = source_sha(root)
+        try:
+            paths = inst.changed_paths(kit)
+            pending_source = bool(paths['new'] or paths['changed'] or paths['removed'])
+        except OSError:
+            pending_source = None
     try:
         policy = ce_orca.policy_state()
     except Exception as e:
@@ -407,11 +417,8 @@ def status_model(kit=None, role=None) -> dict:
         workspace = contract.summary(contract.inspect(policy=policy, batch_worktrees=True))
     except Exception as e:
         workspace = {d: 'NOT_TESTED' for d in contract.DOMAINS}; workspace['detail'] = type(e).__name__
-    installed = ce_kit.installed_release()
     pins_root = ce_kit.INSTALLED
     hermes = hermes_summary(pins_root)
-    source = ce_kit.source_state(root)
-    stands = ce_kit.relation(installed, source)
     source_state = _source_grade(pending_source, stands, worktree_verified=(
         source.get('kind') != 'git' or source.get('clean') is not None))
     # Pins come from the release that is installed, never from a checkout that may propose
@@ -442,7 +449,8 @@ def status_model(kit=None, role=None) -> dict:
     return {
         'schema': 1,
         'role': role,
-        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': source_sha(root),
+        'release': {'installed': installed['version'], 'checkout': checkout, 'checkout_sha': short_sha,
+                    **({'release_lookup': source['state']} if published else {}),
                     'checkout_commit': source.get('head') or source.get('commit'),
                     'source_state': source_state, 'integrity': 'FAIL' if source_bad else 'PARTIAL' if partial else 'PASS',
                     'failures': source_bad[:10], 'installed_state': installed['state'],
@@ -570,10 +578,15 @@ def render_status(m, style=None) -> str:
     role = m.get('role', 'dev')
     relation = r.get('relation') or 'unknown'
     relation = 'matches the release archive (SHA256SUMS)' if relation == 'matches-release-archive' else relation
+    label = r['source_state'].lower().replace('_', ' ')
+    if 'release_lookup' in r:
+        label = {'CHECKOUT_NEWER': 'newer release available', 'CHECKOUT_OLDER': 'installed version is newer',
+                 'CHECKOUT_DIVERGED': 'release commit differs', 'UNKNOWN': 'not checked'}.get(r['source_state'], label)
     lines = ['OS UPDATE STATUS', '', 'Release',
              _row('Role', ROLE_HOSTS.get(role, role)),
-             _row('Checkout', str(r['checkout'] or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
-             _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + r['source_state'].lower().replace('_', ' ') + ')')),
+             _row('GitHub release' if 'release_lookup' in r else 'Checkout',
+                  str(r['checkout'] or r.get('release_lookup') or 'unknown') + (' @ ' + r['checkout_sha'] if r['checkout_sha'] else '')),
+             _row('Installed', str(r['installed'] or 'unknown') + ('' if r['source_state'] == 'CURRENT' else '  (' + label + ')')),
              _row('Integrity', r['integrity'].lower() + ('; ' + '; '.join(r['failures'][:3]) if r['failures'] else '')),
              _row('Record', str(r.get('installed_state') or 'unknown')
                   + (' @ ' + r['installed_commit'][:12] if r.get('installed_commit') else '')
@@ -656,7 +669,7 @@ def generated_documents(role) -> dict:
         env = env_values()
         docs[str(ETC / 'environment')] = '\n'.join(k + '="' + v + '"' for k, v in env.items()) + '\n'
         docs['/etc/profile.d/ce-dev.sh'] = inst.profile_text(env)
-        docs[str(ETC / 'AGENTS.md')] = (templates / 'AGENTS.md').read_text()
+        docs[str(ETC / 'AGENTS.md')] = inst.with_owner_rules((templates / 'AGENTS.md').read_text())
         docs[str(ETC / 'PROFILES.md')] = (templates / 'PROFILES.md').read_text()
         docs[str(HOME / '.zshrc')] = (templates / 'zshrc').read_text()
         for path in ('/etc/systemd/journald.conf.d/ce-dev.conf', '/etc/sysctl.d/60-ce-dev.conf'):
@@ -681,7 +694,7 @@ def generated_documents(role) -> dict:
     return docs
 
 
-def active_managed_paths(role) -> frozenset[str]:
+def active_managed_paths(role, *, ledger=()) -> frozenset[str]:
     """Every path that any active managed-file writer for `role` may record in the drift ledger.
 
     Broader than generated_documents(role), which is a partial planning preview: includes
@@ -693,6 +706,7 @@ def active_managed_paths(role) -> frozenset[str]:
         raise ValueError('Unknown machine role: ' + role)
     paths = set(generated_documents(role))
     if role == 'dev':
+        import ce_browser_launch as launch
         import ce_hermes_paths as hp
         import ce_orca
         templates = KIT / 'templates'
@@ -708,6 +722,17 @@ def active_managed_paths(role) -> frozenset[str]:
         paths.update('/etc/systemd/system/' + unit for unit in inst.OPTIONAL_DEV_UNITS)
         # Include memory-sized browser slices even if visible_memory_gib() failed in generated_documents().
         paths.update(inst.browser_documents(templates, visible_gib=16))
+        # A retained browser.json can select the native host from an earlier release.
+        native_dir = inst.NATIVE_MESSAGING_HOSTS
+        try:
+            with instances.selected(instances.MAIN):
+                native_host = launch.read_settings(instances.MAIN.settings)['native_host']
+        except (launch.Refusal, OSError):
+            # Without a trusted selection, none of this directory's recorded files are safe to retire.
+            paths.update(path for path in ledger if pathlib.Path(path).parent == native_dir)
+        else:
+            if native_host is not None:
+                paths.add(str(native_dir / (native_host + '.json')))
         # Retired Orca drop-ins still on disk (or uninspectable) belong to stage-policy's own fenced cleanup.
         for name in ce_orca.RETIRED_ORCA_DROPINS:
             dropin = ce_orca.DROP / name
@@ -755,7 +780,7 @@ def config_changes(role) -> list:
     except (OSError, ValueError):
         ledger = None
     if isinstance(ledger, dict) and ledger:
-        active = active_managed_paths(role)
+        active = active_managed_paths(role, ledger=ledger)
         retire_detail = {
             'forget': 'retired; already absent (drop record)',
             'remove': 'retired generated file',
@@ -1000,6 +1025,12 @@ def browser_controller_restart(instance, facts) -> dict:
         loaded = browser_loaded(paths, instance)
         inputs = [((inst.DEST / name).stat().st_mtime, name) for name, units in loaded.items()
                   if out['unit'] in units]
+        if instance == instances.MAIN:
+            policy = inst.BROWSER_POLICY
+            policy_stat = policy.stat()
+            if not stat.S_ISREG(policy_stat.st_mode):
+                raise ValueError('installed browser policy is not a regular file')
+            inputs.append((policy_stat.st_mtime, str(policy)))
         written, latest = max(inputs)
         promoted = inst.DEST.stat().st_ctime
         if not all(math.isfinite(t) for t in (written, promoted)):
@@ -1025,11 +1056,14 @@ def browser_controller_restarts() -> dict:
 
 
 def browser_changes(changes, previous=None) -> list:
-    """The source paths a release changes, with those of the failed run it resumes: that run may already have
-    promoted them, so this one no longer sees them as changes."""
-    paths = [c.subject for c in changes if c.cls in (SOURCE, RUNTIME_POLICY)]
+    """Include rendered viewer policy and inputs already promoted by a failed run."""
+    paths = [c.subject for c in changes if c.cls in (SOURCE, RUNTIME_POLICY)
+             or (c.cls == GENERATED_CONFIG and c.subject == str(inst.BROWSER_POLICY))]
+    prior = (previous.changes if previous else None) or {}
     for cls in (SOURCE, RUNTIME_POLICY):
-        paths += list(((previous.changes if previous else None) or {}).get(cls) or [])
+        paths.extend(prior.get(cls) or [])
+    if str(inst.BROWSER_POLICY) in (prior.get(GENERATED_CONFIG) or []):
+        paths.append(str(inst.BROWSER_POLICY))
     return paths
 
 
@@ -1815,7 +1849,7 @@ def reconcile_retired_config(role, *, candidates=None) -> dict:
     ledger = json.loads(ce_manage.STATE.read_text())
     if not isinstance(ledger, dict) or not ledger:
         return {'removed': [], 'forgotten': [], 'retained': []}
-    active = active_managed_paths(role)
+    active = active_managed_paths(role, ledger=ledger)
     results = {'removed': [], 'forgotten': [], 'retained': []}
     reserved = {path for path in ledger if _reserved_retirement_file(role, path)
                 and (candidates is None or path in candidates)}
@@ -2020,7 +2054,7 @@ def replace_plan_data(role: str = 'dev') -> dict:
     if not isinstance(ledger, dict):
         raise ValueError('Managed file ledger is malformed.')
     docs, orca_retired = _replace_targets(role, ledger)
-    active = active_managed_paths(role)
+    active = active_managed_paths(role, ledger=ledger)
     entries, diffs, unsupported = [], {}, []
     total_raw = 0
     total_diff = 0
@@ -2177,7 +2211,7 @@ def apply_replace_plan(entries, *, check=None, role: str = 'dev', on_progress=No
         if not isinstance(ledger, dict):
             raise ReplaceBatchError('replace_failed', 'Managed file ledger is malformed.')
         docs, orca_retired = _replace_targets(role, ledger)
-        active = active_managed_paths(role)
+        active = active_managed_paths(role, ledger=ledger)
         _, required_effects = _live_effects_for_entries(ordered_by_path, role)
         # Re-verify every target and on-disk file BEFORE touching the first file.
         for item in ordered_by_path:
@@ -2747,7 +2781,6 @@ def recovery(role) -> int:
     promotes source, restores the entry point and completion, and verifies the
     result. No package transaction, no tools, no configuration reconcile, no cloud
     action; the ordinary release apply does the rest once omctl works again."""
-    require_host(HOSTS[role])
     inst.require_docker_free_kit(KIT, role, required=True)
     if role == 'dev':
         import ce_stage_d
@@ -2755,6 +2788,7 @@ def recovery(role) -> int:
     echo('Verifying the checkout before repairing the control plane:')
     if not inst.verified_source(KIT.parent):
         raise ValueError('Source checkout failed release verification; nothing repaired.')
+    require_host(HOSTS[role])
     with transaction_lock(role):
         if role == 'dev':
             import ce_stage_d
@@ -2992,10 +3026,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
     """Install and reconcile the reviewed release; compose maintenance only on request."""
     scope = for_role(scope, role)
     maintenance = bool(scope)
-    require_host(HOSTS[role])
     if role == 'dev':
         import ce_stage_d
         ce_stage_d.assert_no_hold('release.apply')
+    inst.require_docker_free_kit(KIT, role, required=True)
+    require_host(HOSTS[role])
     inst.owner_and_mount(role, maintenance=False)
     import ce_orca
     with transaction_lock(role):
@@ -3055,8 +3090,10 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
         if resumed:
             # Source may already be promoted. A retry that fails before activation must
             # still leave the next retry enough information to reconcile those units.
-            for cls in (SOURCE, RUNTIME_POLICY):
+            for cls in (SOURCE, RUNTIME_POLICY, GENERATED_CONFIG):
                 prior_paths = resumed.changes.get(cls, ())
+                if cls == GENERATED_CONFIG:
+                    prior_paths = [path for path in prior_paths if path == str(inst.BROWSER_POLICY)]
                 if prior_paths:
                     tx.changes[cls] = sorted(set(prior_paths).union(tx.changes.get(cls, ())))
         if p.resume_of:

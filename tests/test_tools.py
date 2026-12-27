@@ -740,7 +740,7 @@ class DeliveryPolicyTests(unittest.TestCase):
             for retired in ('hosted_nightly_cron', 'hosted_weekly_cron', 'hosted_shard_seconds', 'hosted_max_shards',
                             'train_focus_jobs', 'train_focus_jobs_free', 'pin_jobs', 'coordinator_initial_cap',
                             'coordinator_staged_cap', 'coordinator_step', 'stage_healthy_gates', 'slowdown_window_gates',
-                            'slowdown_percent_of_baseline'):
+                            'slowdown_percent_of_baseline', 'pressure_calibration_gates', 'pressure_concurrent_gates'):
                 self.assertNotIn(retired, reviewed)
                 with self.subTest(retired=retired):
                     candidate.write_text(json.dumps({**reviewed, retired: '17 4 * * 1'}))
@@ -1076,6 +1076,19 @@ class ParallelSuiteTests(unittest.TestCase):
                     self.assertEqual(result['code'], 1)
                     self.assertEqual(result['failed_tests'], [f'{module}.{failed}'])
 
+    @staticmethod
+    def _allocator_stat_fields(pid):
+        try:
+            return pathlib.Path(f'/proc/{pid}/stat').read_bytes().rpartition(b') ')[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            return []
+
+    def test_allocator_stat_when_process_exits_during_read(self):
+        # A pidfd can be open while the process exits during the procfs read.
+        for error in (FileNotFoundError, ProcessLookupError):
+            with self.subTest(error=error), patch.object(pathlib.Path, 'read_bytes', side_effect=error):
+                self.assertEqual(self._allocator_stat_fields(123), [])
+
     def test_resident_memory_cap_kills_group_and_detached_children(self):
         import idle_clock
 
@@ -1121,10 +1134,7 @@ class ParallelSuiteTests(unittest.TestCase):
                             fd = None
                         if fd is not None:
                             try:
-                                try:
-                                    current = pathlib.Path(f'/proc/{pid}/stat').read_bytes().rpartition(b') ')[2].split()
-                                except FileNotFoundError:
-                                    current = []
+                                current = self._allocator_stat_fields(pid)
                                 if current and current[19] == fields[19]:
                                     exited = select.poll()
                                     exited.register(fd, select.POLLIN)

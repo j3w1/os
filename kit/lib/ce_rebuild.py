@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import argparse, json, os, pathlib, platform
 
-from ce_core import (HOME, HOSTS, INSTALLED, PUBLIC_IPV4, ROLE_SPEC, VAR, WORKSTATIONS, capture, config,
+from ce_core import (DOMAIN, HOME, HOSTS, INSTALLED, PUBLIC_IPV4, ROLE_SPEC, VAR, WORKSTATIONS, capture, config,
                      inspectable, role_of_host)
 
 DONE, PENDING, OWNER, UNKNOWN, INFO = 'done', 'pending', 'owner', 'not-inspectable', 'info'
@@ -129,16 +129,18 @@ def tailnet(role):
 
 
 def workstation_key(role):
-    # Keep the legacy stage id/callable for existing readers; the check covers
+    # Preserve the default stage id for existing readers. The check covers
     # every registered workstation and never infers key ownership from comments.
+    stage_id = (WORKSTATIONS[0].lower() if WORKSTATIONS else 'workstation') + '-ssh'
+
     def check():
         keys = HOME / '.ssh/authorized_keys'
         lines = [l for l in keys.read_text().splitlines() if l.strip() and not l.startswith('#')] if keys.is_file() else []
-        return stage('laptop-1-ssh', 'Workstation SSH keys authorized', OWNER if lines else PENDING,
+        return stage(stage_id, 'Workstation SSH keys authorized', OWNER if lines else PENDING,
                      str(len(lines)) + ' key(s) in ~/.ssh/authorized_keys; independently confirm a distinct key and interactive login for each registered workstation (' + ', '.join(WORKSTATIONS) + ')',
                      'from your workstation: enroll its destination public key and prove a key-only interactive login' if not lines else '',
                      'docs/run/SSH.md')
-    return _probe('laptop-1-ssh', 'Workstation SSH keys authorized', check, 'docs/run/SSH.md')
+    return _probe(stage_id, 'Workstation SSH keys authorized', check, 'docs/run/SSH.md')
 
 
 def foundation(role, seen=None):
@@ -227,7 +229,7 @@ def worker_test():
         from ce_doctor import standalone_acceptance
         level, detail = standalone_acceptance()
         return stage('worker-test', 'Worker boundary tested on this boot', DONE if level == 'PASS' else PENDING, detail,
-                     '' if level == 'PASS' else 'omctl agents test example.com apply', 'docs/build/REBUILD.md')
+                     '' if level == 'PASS' else f'omctl agents test {DOMAIN} apply', 'docs/build/REBUILD.md')
     return _probe('worker-test', 'Worker boundary tested on this boot', check, 'docs/build/REBUILD.md')
 
 

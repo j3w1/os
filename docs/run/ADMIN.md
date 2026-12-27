@@ -278,7 +278,7 @@ root's own effect line and the reason. The relay shows it with `Confirm` and `De
 
 ```text
 OS request · Director: Confirm · Needs you.
-The Director asks: Reboot forge. Orca, Hermes and the relay start at boot. See Orca restart and
+The Director asks to reboot the development host. Orca, Hermes and the relay start at boot. See Orca restart and
 reboot recovery in /usr/local/lib/ce-dev/docs/agents/ROLES.md.
 Operation: dev.reboot {}
 Why (the agent's words): "Kernel 6.18.61 is installed; 6.18.60 runs."
@@ -386,7 +386,7 @@ Expires 19:02.
     existing bring-back path resumes it in its same session.
   - **Model-free Telegram recovery (`/ce_recover`):** accepted only from j3w1's verified private Telegram
     DM through the kernel-pinned relay (`relay.recover.*`) and works with the Director down. Opens one card
-    with the read-only seat report first, a link to `https://dev.example.com/agents`, and buttons for
+    with the read-only seat report first, a link to `/agents` at the configured viewer, and buttons for
     **Bring back the Director** (`dev.roles.switch` `bring-back`), **Restart Orca when idle**
     (`dev.orca.maintain` `restart`), **Drain and restart Orca** (`dev.orca.maintain` `restart` with
     `drain:true`), and **Reboot** (`dev.reboot`). Each tap proposes the existing 15-minute `CONFIRM` card
@@ -833,11 +833,15 @@ steps for j3w1 in short, nonsecret plain words naming what is waiting, why, who 
 roughly when (using issue numbers as the only IDs). Workers report progress to their coordinator,
 who updates the objective they coordinate.
 
-Run `omctl tasks start-ready --dry-run --waits` to list open coordinators, their recorded reasons
-and when each wait began. It reads Pod, the start records, Orca's live tabs and Watch's idle finding. A job is
-`working` when a live agent tab holds its Run or sits in its worktree, or while its start or restart is not
-confirmed yet. `unknown, CODE` names a read that failed.
-Watch flags idle seats without a known reason and unready issues on the Workboard and the lead's next wake.
+Run `pod status --all --json` to see recorded waits across repositories.
+Watch mails the lead when a dependency reaches an open owner card or question, when an unowned
+pull request finishes its checks, or when a default-branch check fails or times out.
+Watch uses the latest completed result for each workflow, or each app for checks without a workflow. Each failing head gets one immediate notice and one reminder if it stays red for an hour
+with nothing running. The hourly list includes new quiet jobs, finished jobs whose tab is still open
+after ten minutes, unowned issues and unowned pull requests without checks. A job qualifies after an hour without a Pod record when
+it has no running worker, active check on its head, or open card. Changing a note or wait does
+not earn a second notice. Messages start with `OS Watch: Standstill`. After an hour without a
+complete check, Watch reports the gap to the lead and Director, then reports recovery.
 
 #### Work requests
 
@@ -1298,7 +1302,7 @@ The report names them.
 For any seat the seat report still names, follow
 [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery).
 From Telegram (including while the Director is down), `/ce_recover` renders the read-only seat report
-first with a link to `https://dev.example.com/agents` and opens existing 15-minute confirmation cards
+first with a link to `/agents` at the configured viewer and opens existing 15-minute confirmation cards
 for Director bring-back (primary), idle Orca restart, drained Orca restart, or reboot.
 Run `sudo omctl tasks roles report --json` first (read-only, works with no Director and monitoring off)
 to inspect standing roles, coordinators and Lab Analysts in one same-runtime snapshot before acting.
@@ -1359,7 +1363,7 @@ retired entries.
 After an uncertain resume result, run the role's `reconcile apply --json` for a fresh check of
 the recorded terminal.
 
-The Director's reserved branch is `orca/ce-director` in
+The Director's reserved branch is `os/director` in
 `~/worktrees/os/director`. It is never pushed. A Director record on any other branch fails
 its binding check; no card or operation changes the recorded branch.
 
@@ -1476,7 +1480,7 @@ Leads start and resume coordinators through OS's coordinator launcher with brows
 Create the task worktree with `omctl tasks add PROJECT TASK [BASE] apply`, then launch or resume through the
 launcher.
 
-The issue's `complex` label selects the Complex coordinator tier. Standard follows
+The issue's `deep` label selects the Complex coordinator tier. Standard follows
 1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.
 Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`.
 The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction still describes Standard.
@@ -1549,7 +1553,7 @@ in Orca before starting a named worktree that has no issue number. Unproved bind
 A direct issue start submits the same Pod opening prompt as `start-ready`, including the launch decision.
 An explicit issue route must belong to the reserved tier. Mark Complex work with `Tier: Complex` or
 `[Complex]` in the objective text or the worktree comment for a fresh start. For Complex work,
-add the `complex` label and open the objective from that issue with `pod open --issue N`.
+add the `deep` label and open the objective from that issue with `pod open --issue N`.
 
 To cite a local Analyst brief in the objective, issue or fresh worktree comment, use
 `Brief: ~/evidence/PROJECT/analysts/TASK/JOBS.md section Job C0`. Put the path on the same line
@@ -1566,7 +1570,7 @@ does not fetch web links.
 Automatic starts without an issue or a Complex marker use Standard. `resume --worktree WT` reads the exact
 repository and issue from the bound Pod objective, including in worktrees that have no Orca issue link.
 It uses the issue's labels when the objective has no reserved tier. If a reserved Standard tier conflicts
-with a `complex` label, resume reports the conflict and the Complex chain before launching a pane.
+with a `deep` label, resume reports the conflict and the Complex chain before launching a pane.
 Watch checks the issue before ranking starts and restarts, then checks again before sending the prompt.
 If a Standard reservation conflicts with a Complex label or marker, Watch skips it so other eligible
 work can proceed. Removing the label does not downgrade a recorded Complex reservation.
@@ -1610,7 +1614,7 @@ the reason), wake idle bound coordinators with unread Run mail, flag coordinator
 minutes as stalled (also surfaced on `omctl tasks roles report` and the Workboard), and inspect Orca's retained
 sidebar rows. `resume-all`, `resume-stopped`, Watch, `start-ready`, and `ce-coordinator-launch` never launch or reuse
 a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces) or on a reserved role branch
-(`orca/ce-lead`, `orca/ce-director`), and never count a standing-role pane as a coordinator; they hold such objectives
+(`orca/ce-lead`, `os/director`, `orca/ce-director`), and never count a standing-role pane as a coordinator; they hold such objectives
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and
@@ -2025,15 +2029,11 @@ exactly `ready`. It excludes issues labeled `on-hold:j3w1` and reports when an o
 a live Orca coordinator with an issue-bound Run, or a registered task worktree already covers the issue.
 Worktree matches use Orca's GitHub issue links or OS's issue-number display names, including custom paths.
 The preview changes no state and fails closed when the GitHub, Pod or Orca inventory it needs is incomplete.
-When an existing Watch wake (`--at` or `--ci-run`) fires for the proven standing
-`os` lead Run, Watch reuses this same read-only selection inside one fixed bounded owner observation
-(never opening user-owned Pod logs as root) before persisting the wake mail body and appends one bounded ready-issue
-summary line (distinguishing `none` from `unavailable`). The persisted wake body stays fixed on retry.
 
 `omctl tasks start-ready --issue N` executes a guarded start for one explicit issue from the verified live
-`os` lead. Wait for code dependencies to merge before starting work. Use the read-only
-`--dry-run --waits` view for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
-`on-hold:j3w1`, any GitHub blocked-by relation, and open Pod
+`os` lead. Wait for code dependencies to merge before starting work. Use
+`pod status --all --json` for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
+`on-hold:j3w1`, any open or unreadable GitHub blocked-by relation, and open Pod
 objective binding, and checks for live coordinators and registered task worktrees before reserving.
 It refuses duplicates, including in-flight reservations and retained unknown state before the
 new coordinator opens Pod. The number of working coordinators is not limited
@@ -2043,10 +2043,9 @@ The launch needs an eligible route in the permanent fallback chain and a readabl
 no `implement` hold. Linux `MemAvailable` must be at least 12 GiB, with at least 8 GiB of headroom under the
 workload slice's `memory.high` when finite (subtracting reclaimable `inactive_file` page cache from
 `memory.stat`, while keeping `shmem` counted). Unavailable or invalid required memory evidence holds a launch.
-Pressure holds stay advisory during calibration until 10 complete ordinary gates including at least
-3 concurrent overlaps are recorded; once calibrated, sustained host or workload PSI breaches at or
-above 1% memory `some`, 0.1% memory `full`, or 2% I/O `full` (confirmed across a 10-second gap) hold new
-starts until pressure stays continuously healthy for 60 seconds with at least 16 GiB host `MemAvailable`
+Sustained host or workload PSI breaches at or above 1% memory `some`, 0.1% memory `full`, or
+2% I/O `full` (confirmed across a 10-second gap) hold new starts from the first install on,
+until pressure stays continuously healthy for 60 seconds with at least 16 GiB host `MemAvailable`
 and 10 GiB workload memory headroom. A missing or unproved sample appears as unavailable.
 CPU load is reported for context. It refuses any pre-existing `issue-N` worktree path (regular path, symlink
 including dangling, dirty, or apparently safe) without attempting Git or Orca adoption, creates a fresh task
@@ -2074,8 +2073,9 @@ Memory and pressure holds use the installed policy and the latest available obse
 During each monitor service sweep, Watch can start one eligible ready issue and restart one eligible dead or absent
 refused coordinator using the reserved coordinator tier, the standing lead's protected Run, and the same
 start-ready gates and lock. Starts skip issues with active reservations, open objectives, live coordinators or
-existing task worktrees. A ready issue becomes eligible when its install blocker is closed and named in an installed
-release. An unverified dependency blocks a start. A closed issue alone cannot prove installation.
+existing task worktrees. A ready issue can start once GitHub confirms that all its blockers are closed.
+An open blocker or incomplete dependency information still prevents a start. If a later step of
+an OS objective requires an OS issue's code to be installed, record a separate `release:#N` wait for that step.
 A coordinator may hold objectives of several worktrees: while the holder of an objective's Run is a connected local tab
 running an agent, that objective counts as active wherever the tab sits. If Orca's tab list is unreadable, the holder is
 unknown and nothing starts. Watch reads the chosen seat again right before it reserves the restart.
@@ -2348,7 +2348,11 @@ star on the recommendation.
   a round focused on that point, followed by shipping through the usual gates.
 - For a repeated cap decision on the same issue, add `--second-cap`. The command also detects a
   failed round beyond the cap. With multiple findings, it recommends **Split and retry**, or
-  **Park** when you pass `--no-split` because the work cannot be split.
+  **Park** when you pass `--no-split` because the work cannot be split. To choose the star yourself
+  with multiple findings, give a reason in the question position and pass `--recommend N`.
+  Only **Split and retry** and **One more round** qualify, and only when offered. For example,
+  `omctl tasks ask review-82 "Both fixes need the same change." --kind review-cap --second-cap --plain-summary "Two checks failed on the same input." --recommend 2 --afk-exclusions none --json`
+  recommends **One more round**.
 - Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If j3w1
   chooses it, use his words to record the applicable Pod waiver before proceeding.
 - When the case supplies no automatic recommendation, put your reason in the quoted question
@@ -2431,6 +2435,8 @@ census, and never retire a live sender:
 - The current verified Director runs `omctl tasks resolve-request REQUEST --reason "…" --json` to retire
   it (`state = superseded`, `orphan_retirement` audit record with the fresh census exit proof and reason;
   returns a narrow retirement receipt without exposing the answer text or Telegram metadata).
+  The same command can retire an older open AFK review card with the same proof that the sender
+  has gone. OS checks the answer again in Pod. A selection, claim or old timestamp alone is insufficient.
 The monitor keeps the original send request while its outcome is uncertain and checks its receipt
 before sending to a replacement Director Run.
 
@@ -2451,7 +2457,9 @@ Replies accept the same `--html` tags and preserve line breaks. For example,
 `omctl tasks reply oq-0123456789abcdef01234567 '<b>Both checks passed.</b>' --html --json`.
 Put flags before `--` when passing a literal argument such as `--html` as reply text.
 
-When the asker receives an **Other options** request, reuse the original reference, revision,
+When the asker receives an **Other options** request for a Pod card that already has a selection,
+use the original reference and a new `--revision` to offer different choices.
+For other cards, reuse the original reference, revision,
 question and `--html` setting with `omctl tasks ask`. Add `--append-options TAP_UPDATE` using the
 update ID in that mail, two to four new `--option` flags and a `--recommend N` for one of the new
 choices. Reuse the same tap and choices on retry. The card keeps the original message and choices.
@@ -2723,11 +2731,19 @@ Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a
 2 minutes old and AFK is active, Watch sends the project's lead the exact
 `omctl tasks afk select` command for that card, revision and AFK window. The broker
 checks that the selecting seat is distinct from the asker. Watch then wakes the existing
-Pod Run holder with the exact command to record the delegated recommendation. The card leaves `needs-you` and the
-Workboard once Pod's own status shows that answer; a question or Other options from j3w1 brings it back.
+Pod Run holder with the exact command to record the delegated recommendation. If either step is
+ten minutes late, Watch checks again before waking the Director once for that step.
+The ten minutes start when the step becomes eligible, after any question or tap delay.
+An issue hold prevents the alert. If no other lead can select, the Director still hears about the delay.
 
-The selection expires with its AFK window or if the card's revision, recommendation or Run
-changes. The current holder can consume it once (exact retries within the same active window
+Watch closes a review card when Pod shows the current delegated decision for that objective,
+Run, action and AFK window. An unreadable status, a different or superseded decision, or a
+new question from j3w1 leaves the card open. A confirmed scope card leaves `needs-you` and
+the Workboard but stays open for a later response.
+
+Once selected, a Pod card needs a new revision to change its choices. The selection expires
+with its AFK window or if the card's revision, recommendation or Run changes.
+The current holder can consume it once (exact retries within the same active window
 stay idempotent). Pod status still shows historical delegated park records.
 
 ## Pod objectives (`P`)
@@ -3317,10 +3333,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   dropped mark so asking again for that same attempt answers `dropped` (never `fired`) and never issues a
   fresh retry id or sends a duplicate. Watch also rechecks both marks under lock before queueing a
   completion send. After a re-run, a new attempt of the same run ID can be set again. A run that completed more
-  than seven days ago is refused: read its result yourself. For the proven standing `os` lead Run only,
-  Watch appends one bounded ready-issue summary line (reusing `omctl tasks start-ready` selection inside one fixed
-  bounded owner observation, never opening user-owned Pod logs as root, distinguishing `none` from `unavailable`)
-  before persisting the wake mail body; retries keep the exact persisted body unchanged.
+  than seven days ago is refused: read its result yourself. Retries keep the exact persisted body unchanged.
 - **Seats blocked by a modal prompt (#1124).** The same Watch pass checks live seat panes for an agent
   feedback survey or similar interactive modal prompt that blocks Orca mail delivery, and sends one
   receipt-verified `--type handoff` wake to that seat's lead naming the seat, pane handle, and bounded
@@ -3382,7 +3395,7 @@ the original observation time and reading ID.
 
 | Area | Source |
 |---|---|
-| forge | Monitored probes from `omctl host check` (medium cadence), the `omctl host update status --json` report, and every-sweep host `statvfs` and memory PSI reads: disk space (`dev/disk:/`, `dev/disk:/home`, `dev/disk:/boot`: filesystem identity and capacity read from the same open directory; independent `/` and `/home` round used percentage to one decimal before checking WARN >= 80% and FAIL >= 95%, while a distinct `/boot` filesystem compares unrounded for exact WARN >= 80% and FAIL >= 95%; confirmed shared mounts deduplicated to one primary finding; current `statvfs` owning every checked mount—including `UNKNOWN` for unreadable mounts—rather than falling back to `host check` rows without current identity; and persisted incident state reconciled by filesystem identity so a filesystem still observed at another tracked mount keeps its incident across aliases, split, rejoin and swap without double-notifying, while a replacement filesystem starts fresh and opens its own incident without inheriting pending or open state), memory pressure (`dev/pressure:memory`) and its observation blind spot (`dev/observed:pressure-memory`), memory, the browser's memory (`dev/browser-memory:browser`), failed units, sshd, firewall, DNS, clock, integrity, a release waiting, drift, tool pins, a failed transaction, a pending reboot |
+| Development host | Monitored probes from `omctl host check` (medium cadence), the `omctl host update status --json` report, and every-sweep host `statvfs` and memory PSI reads: disk space (`dev/disk:/`, `dev/disk:/home`, `dev/disk:/boot`: filesystem identity and capacity read from the same open directory; independent `/` and `/home` round used percentage to one decimal before checking WARN >= 80% and FAIL >= 95%, while a distinct `/boot` filesystem compares unrounded for exact WARN >= 80% and FAIL >= 95%; confirmed shared mounts deduplicated to one primary finding; current `statvfs` owning every checked mount—including `UNKNOWN` for unreadable mounts—rather than falling back to `host check` rows without current identity; and persisted incident state reconciled by filesystem identity so a filesystem still observed at another tracked mount keeps its incident across aliases, split, rejoin and swap without double-notifying, while a replacement filesystem starts fresh and opens its own incident without inheriting pending or open state), memory pressure (`dev/pressure:memory`) and its observation blind spot (`dev/observed:pressure-memory`), memory, the browser's memory (`dev/browser-memory:browser`), failed units, sshd, firewall, DNS, clock, integrity, a release waiting, drift, tool pins, a failed transaction, a pending reboot |
 | Hermes | The Hermes lifecycle: an outage, a conflict, a chat that does not hand the home back |
 | Telegram relay | Telegram, the token, the bot, custody, messages waiting, a stale poll |
 | Orca | Host check's Orca service, IPC and listener rows, and the generated Orca policy in update status |
@@ -3518,7 +3531,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 |---|---|---|---|---|---|---|
 | `git.push` | Push one exact commit to a hermes/, orca/ or agent/ branch, fast-forward only. | M | govx | `github-native` | — | required, built |
 
-#### This machine (forge) (`D`)
+#### This machine (`D`)
 
 | Capability | Does | Class | Runs as | Credentials | Notice | Status |
 |---|---|---|---|---|---|---|
@@ -3536,7 +3549,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 | `dev.orca.maintain` | Orca maintenance as one operation: drain, resume, restart or update. | D | root | — | Orca maintenance: | required, built |
 | `dev.reboot` | Reboot this machine. | D | root | — | Orca, Hermes and the relay start at boot. See [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery). | required, built |
 
-#### ce-edge (`E`)
+#### Gateway (`E`)
 
 | Capability | Does | Class | Runs as | Credentials | Notice | Status |
 |---|---|---|---|---|---|---|

@@ -20,6 +20,7 @@ import json
 import math
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import re
 import shlex
 import stat
@@ -64,7 +65,7 @@ STORED_STEP_STRINGS = frozenset({
 })
 STORED_STEP_NONBLANK = ('title', 'why', 'from', 'by')
 STORED_STEP_STATUSES = frozenset({'open', 'done', 'dropped'})
-CHINA = dt.timezone(dt.timedelta(hours=8))
+CHINA = ZoneInfo(getattr(c, 'TIME_ZONE', None) or c._DEPLOY['time_zone'])
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 ROLE_READBACKS = ('dev.roles.status', 'dev.roles.reconcile')
 RECOVERY_GAP = 'Orca recovery records: unknown'
@@ -1463,7 +1464,7 @@ def _weekly_delivery_view(read, now):
 
 
 def _stale_wait_rows(read, now):
-    """Render Watch's stale wait report as one Workboard row per objective."""
+    """Keep only independent overlap and duplicate reports."""
     from ce_release_waits import read_stale_entries, stale_entry_detail
 
     try:
@@ -1473,13 +1474,9 @@ def _stale_wait_rows(read, now):
     return [{
         'id': 'watch-stale-wait:' + st.digest([item['repository'], item['objective']])[7:39],
         'lane': 'paused', 'repo': _repo(item['repository']), 'number': None, 'url': '',
-        'title': ('Overlapping work' if 'overlap' in item['reasons'] else
-                  'Install dependency' if 'install_blocker' in item['reasons'] else
-                  'Unready work' if 'unready' in item['reasons'] else f"Stale waits · {item['objective']}"),
+        'title': 'Overlapping work' if 'overlap' in item['reasons'] else 'Unbound duplicate',
         'who': 'Repository lead', 'next': stale_entry_detail(item),
-        **({'wait_objective': item['objective'], 'wait_since': item['since']}
-           if 'idle' in item['reasons'] else {}),
-    } for item in read_stale_entries(report, now)]
+    } for item in read_stale_entries(report, now) if item['reasons'] in (['overlap'], ['unbound_duplicate'])]
 
 
 def _late_ci_wake_rows(read, now):
@@ -5564,7 +5561,13 @@ def _release_catalog_rows(value, *, stale, issue_titles=None):
             continue
         entry = dict(row, **{host: None for host in RELEASE_HOSTS if stale and row.get(host) == 'now'})
         entry.pop('edge', None)
-        if entry.get('publication') != 'published':
+        if stale and 'prerelease' in entry:
+            # A retained snapshot cannot say which version is Latest or what main contains now.
+            for key in ('publication', 'prerelease', 'title', 'summary'):
+                entry.pop(key, None)
+        if entry.get('publication') != 'published' and not (
+                entry.get('publication') == 'prepared' and entry.get('product') == 'OS' and not stale
+                and entry.get('prerelease') is True):
             entry.pop('publication', None)
         if isinstance(entry.get('title'), str):
             clean_title = line(_text(entry['title']), 140)
@@ -5583,21 +5586,6 @@ def _release_catalog_rows(value, *, stale, issue_titles=None):
     return out
 
 
-_VERSION_PART_SPLIT = re.compile(r'[.+-]')
-_VERSION_LEADING_INT = re.compile(r'^\s*(\d+)')
-
-
-def _dashboard_version_key(version):
-    """Dashboard-equivalent version sort key (matches ce-work-read.js versionCmp)."""
-    parts = []
-    for part in _VERSION_PART_SPLIT.split(str(version)):
-        match = _VERSION_LEADING_INT.match(part)
-        parts.append(int(match.group(1)) if match else 0)
-    while len(parts) > 1 and parts[-1] == 0:
-        parts.pop()
-    return tuple(parts)
-
-
 def _dashboard_detail_indices(rows, *, ce_only=False, limit=5):
     """Return indices of the top `limit` eligible OS rows using Dashboard's version ordering."""
     eligible = []
@@ -5609,7 +5597,7 @@ def _dashboard_detail_indices(rows, *, ce_only=False, limit=5):
         version = line(_text(row.get('version')), 40)
         if not version or not _release_date(row.get('date')):
             continue
-        eligible.append((idx, _dashboard_version_key(version)))
+        eligible.append((idx, c.os_version_key(version)))
     eligible.sort(key=lambda item: item[1], reverse=True)
     return {idx for idx, _ in eligible[:limit]}
 
@@ -6438,12 +6426,12 @@ def _pick_timeline_segment(active):
 
 
 def _timeline_segments(entry, observed, *, window_start=None):
-    """Project dated state segments (China time) from verified transitions and Pod chronology.
+    """Project dated state segments (local time) from verified transitions and Pod chronology.
 
     Never promotes `observation` events to exact starts and never fabricates spans for absent,
     future, malformed or unbound data. Active states run open-ended through `observed` (or the
     item's dated close time if earlier). Overlapping sources resolve via `_pick_timeline_segment`.
-    When `window_start` is omitted, clips to today's China midnight.
+    When `window_start` is omitted, clips to today's local midnight.
     """
     from ce_shared_fmt import AGENT_STATES
 
@@ -6462,7 +6450,7 @@ def _timeline_segments(entry, observed, *, window_start=None):
         start = float(window_start)
     else:
         stamp = dt.datetime.fromtimestamp(observed, CHINA)
-        start = stamp.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        start = dt.datetime.combine(stamp.date(), dt.time.min, CHINA).timestamp()
 
     close_times = []
     valid_events = []
@@ -6922,7 +6910,7 @@ def _kpi_daily_sample(work, *, requests=None, work_complete=False, requests_comp
 
 
 def _update_kpi_daily(previous, sample, *, now):
-    """Carry forward up to 7 China days of validated daily KPI observations and record today's observed metrics."""
+    """Carry forward up to 7 local days of validated daily KPI observations and record today's observed metrics."""
     days = _kpi_window_days(now)
     if not days:
         return {}
@@ -6953,7 +6941,7 @@ def _update_kpi_daily(previous, sample, *, now):
 
 
 def _kpi_sparks(kpi_daily, *, now, stale):
-    """Build validated `kpi_sparks` series (2..7 real China days per metric; never pads missing days)."""
+    """Build validated `kpi_sparks` series (2..7 real local days per metric; never pads missing days)."""
     if stale or not status._dated(now) or not isinstance(kpi_daily, dict):
         return None
     days = _kpi_window_days(now)
@@ -7461,9 +7449,10 @@ def now_page(page, now):
     """Keep the display facts used by Work → Now and the counts for its navigation."""
     build, = page['build']
     build = dict(build)
-    today = now - (now + 8 * 3600) % 86400
-    day = dt.datetime.fromtimestamp(now, CHINA).date().isoformat()
-    week = today - 6 * 86400
+    local_date = dt.datetime.fromtimestamp(now, CHINA).date()
+    day = local_date.isoformat()
+    today = dt.datetime.combine(local_date, dt.time.min, CHINA).timestamp()
+    week = dt.datetime.combine(local_date - dt.timedelta(days=6), dt.time.min, CHINA).timestamp()
     counts = dict(open=0, next=0, done=0, closedToday=0, closed7=0, dated=False)
     projects = {}
     work = []
@@ -7541,7 +7530,8 @@ def now_page(page, now):
         build['release_history'] = history
     if isinstance(build.get('release_rows'), list):
         catalog = build['release_rows']
-        base_fields = ('product', 'version', 'date', 'publication', 'dev')
+        # Expiry needs the GitHub marker even for a published release (prerelease=False).
+        base_fields = ('product', 'version', 'date', 'publication', 'prerelease', 'dev')
         detail_fields = ('at', 'title', 'issues', 'issue_names')
         detail_row_indices = _dashboard_detail_indices(catalog, ce_only=True, limit=5)
         projected_rows = []
@@ -9759,7 +9749,7 @@ def _bound_step_growth(section, bound_ids):
 
 
 def _step_version(value):
-    return tuple(map(int, value.split('.'))) if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}', _text(value)) else ()
+    return c.os_version_key(value)
 
 
 def step_blocker(step, dev_version, *, dev_commit=None):
@@ -9782,7 +9772,7 @@ def step_blocker(step, dev_version, *, dev_commit=None):
         if bound and dev_commit != bound:
             return BOUND_RELEASE_BLOCKER
         if needed and _step_version(dev_version) < needed:
-            return 'Waiting for OS ' + '.'.join(map(str, needed)) + ' on dev'
+            return 'Waiting for OS ' + '.'.join(map(str, needed[1:])) + ' on dev'
     except Exception:
         return fallback
     return ''

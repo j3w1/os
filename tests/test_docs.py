@@ -199,6 +199,145 @@ class LifecycleGuidanceTests(unittest.TestCase):
                 self.assertIn('open unanswered lead question', text.lower())
                 self.assertIn('sole wait', text.lower())
 
+    def test_hosted_check_wake_ownership_guidance_covers_all_r1_cases(self):
+        """#15 PoD 1: R1 common hosted-check wake rule in ROLES.md, linked from coordinator and lead guides."""
+        roles_raw = (ROOT / 'docs/agents/ROLES.md').read_text()
+        self.assertIn('<a id="hosted-check-wakes"></a>', roles_raw)
+        section = ' '.join(
+            roles_raw.split('<a id="hosted-check-wakes"></a>', 1)[1]
+            .split('\n\n**Keep independent work moving.**', 1)[0]
+            .split()
+        )
+        coord = ' '.join((ROOT / 'kit/templates/roles/coordinator.md').read_text().split())
+        lead = ' '.join((ROOT / 'kit/templates/roles/lead.md').read_text().split())
+
+        # Ambiguous coordinator wording replaced; both role guides reference the common rule.
+        self.assertNotIn('When you start a hosted GitHub Actions run', coord)
+        for name, guide in (('coordinator.md', coord), ('lead.md', lead)):
+            with self.subTest(guide=name):
+                self.assertIn('[hosted check wakes](/usr/local/lib/ce-dev/docs/agents/ROLES.md#hosted-check-wakes)', guide)
+        self.assertIn('responsible for a merge or release check', section)
+        self.assertIn('responsible for a merge or release check', lead)
+
+        # Common rule covers identity, multiple blockers vs aggregate workflow, states, and no-polling limits.
+        for phrase in (
+            'workflow, repository, current SHA, run ID and attempt',
+            'Read status once.',
+            'several independent blockers, account for each',
+            'single required aggregate workflow can cover its own jobs',
+            '`omctl tasks wake --ci-run RUN_ID --repo OWNER/REPO` in the owning Run',
+            'Pod note alongside the appropriate wait',
+            'a `parked:` reason alone subscribes to nothing',
+            '`recorded`, `waiting` (already pending) or `sending`',
+            'perform the existing ownership check first',
+            'clear only resolved waits (`pod record --clear-wait`)',
+            'No blind re-registration, duplicate watchers, repeated timers or polling.',
+        ):
+            with self.subTest(common=phrase):
+                self.assertIn(phrase, section)
+
+        # Every PoD 1 scenario ends in action, verified coverage, or an explicit handoff.
+        scenarios = {
+            'automatic push': (
+                'At push, automatic push, PR open/update, rerun, merge or takeover',
+                '`omctl tasks wake --ci-run RUN_ID --repo OWNER/REPO` in the owning Run',
+            ),
+            'result already complete': (
+                'Act on completed results immediately.',
+                'On `fired`, read the result now and act on it.',
+            ),
+            'same-ID rerun': (
+                'A same-ID rerun starts a new attempt and needs fresh verification.',
+            ),
+            'stale SHA': (
+                'Ignore superseded results for a stale SHA.',
+                'reconcile all pending results for the current head',
+            ),
+            'missing run': (
+                'If a run is not visible yet (missing run), use one existing timed wake (`omctl tasks wake --at TIME`) for a bounded discovery retry.',
+                'unresolved discovery, recheck the head and result once.',
+                'ask the lead to take responsibility for the uncovered check through the existing question and reply path (`--type question`)',
+            ),
+            'full slots': (
+                'full slots (four waiting wakes per Run)',
+                'recheck the head and result once.',
+                'ask the lead to take responsibility for the uncovered check through the existing question and reply path (`--type question`)',
+            ),
+            'dropped wake': (
+                'On refusal, `dropped` state',
+                'recheck the head and result once.',
+                'the lead verifies coverage or escalates the concrete blocker through its existing route.',
+            ),
+            'changed Run': (
+                'Recheck coverage after a handoff or takeover: mail sent to the former Run does not cover the successor',
+                'a changed Run must verify status and register its own wake for any still-pending blocker.',
+            ),
+        }
+        for scenario, phrases in scenarios.items():
+            for phrase in phrases:
+                with self.subTest(scenario=scenario, phrase=phrase):
+                    self.assertIn(phrase, section)
+
+    def test_independent_work_continuation_guidance_and_walkthrough_r2(self):
+        """#15 PoD 2: R2 keeps independent work moving without weakening dependencies, proof or holds."""
+        roles_raw = (ROOT / 'docs/agents/ROLES.md').read_text()
+        section = ' '.join(
+            roles_raw.split('**Keep independent work moving.**', 1)[1]
+            .split('\n\nOrdinary cards', 1)[0]
+            .split()
+        )
+        coord = ' '.join((ROOT / 'kit/templates/roles/coordinator.md').read_text().split())
+        lead = ' '.join((ROOT / 'kit/templates/roles/lead.md').read_text().split())
+
+        # Common rule in ROLES.md and references in both role guides.
+        for phrase in (
+            'Distinguish work that requires upstream code from a restriction on eventual merge',
+            'wait for code dependencies to merge before starting work',
+            'independent preparation, eligible work and reviews whose prerequisites are already satisfied',
+            'pod status --all --json',
+            'start eligible independent work within capacity or record the concrete blocker',
+            'a blocked merge stays blocked',
+            'a genuinely dependent job stays waiting on upstream code',
+            'a review missing required test proof stays blocked',
+            'a release decision remains held',
+            'Preserve focused test proof before review, independent review, required green checks, approved bases and existing merge authority',
+            'never promise an earlier review when its prerequisites are missing',
+        ):
+            with self.subTest(roles=phrase):
+                self.assertIn(phrase, section)
+
+        for phrase in (
+            'distinguish work that requires upstream code',
+            'restriction on eventual merge',
+            'independent preparation, eligible work and reviews whose prerequisites are already satisfied',
+            'never promise an earlier review when its prerequisites are missing',
+        ):
+            with self.subTest(coordinator=phrase):
+                self.assertIn(phrase, coord)
+
+        self.assertIn('Watch mails you what stands still, what is finished but open, and what nobody owns. '
+                      'Act on each line in the same turn.', lead)
+
+        # Walkthrough: one blocked merge, one genuinely dependent job, one independent job,
+        # one review missing test proof, and one held release decision -> only eligible work starts.
+        queue = [
+            {'id': 'job-blocked-merge', 'kind': 'merge', 'blocked_merge': True, 'needs_upstream_code': False, 'test_proof': True, 'release_held': False},
+            {'id': 'job-dependent', 'kind': 'work', 'blocked_merge': False, 'needs_upstream_code': True, 'test_proof': True, 'release_held': False},
+            {'id': 'job-independent', 'kind': 'work', 'blocked_merge': False, 'needs_upstream_code': False, 'test_proof': True, 'release_held': False},
+            {'id': 'review-no-proof', 'kind': 'review', 'blocked_merge': False, 'needs_upstream_code': False, 'test_proof': False, 'release_held': False},
+            {'id': 'release-decision', 'kind': 'release', 'blocked_merge': False, 'needs_upstream_code': False, 'test_proof': True, 'release_held': True},
+        ]
+
+        def eligible_to_start(item):
+            if item['blocked_merge'] or item['needs_upstream_code'] or item['release_held']:
+                return False
+            if item['kind'] == 'review' and not item['test_proof']:
+                return False
+            return True
+
+        started = [item['id'] for item in queue if eligible_to_start(item)]
+        self.assertEqual(started, ['job-independent'])
+
     def test_coordinator_role_does_not_request_progress_or_first_turn_mail(self):
         role = ' '.join((ROOT / 'kit/templates/roles/coordinator.md').read_text().lower().split())
         request = re.search(
@@ -660,6 +799,20 @@ class CommandReferenceTests(unittest.TestCase):
         self.assertEqual(REFERENCE.main.__module__ and REFERENCE.updated(REFERENCE.DOC.read_text()),
                          REFERENCE.DOC.read_text(), 'run tools/render-command-reference.py')
 
+    def test_reference_examples_do_not_follow_the_configured_domain(self):
+        import ce_core
+        from ce_dev import cli
+
+        domain = 'deployment.test'
+        committed = REFERENCE.DOC.read_bytes()
+        spec = registry.by_path(('tasks', 'add'))
+        with patch.object(ce_core, 'DOMAIN', domain):
+            generated = REFERENCE.updated(committed.decode('utf-8'))
+            runtime = cli.help_data(spec.path, spec, registry.DEV)
+        self.assertEqual(generated.encode('utf-8'), committed)
+        self.assertNotIn(domain, generated)
+        self.assertIn(f'omctl tasks add {domain} CE-0102', runtime['examples'])
+
     def test_the_block_is_derived_from_the_registry(self):
         block = REFERENCE.render()
         for spec in registry.REGISTRY:
@@ -1063,7 +1216,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_orders_for_every_agent(self):
         core = ' '.join((ROOT / self.CORE).read_text().split())
         for rule in ('Show j3w1 short China times (19:02, Wed 19:02, Nov 3), never UTC/ISO.',
-                     'j3w1 uses laptop-1 and laptop-2; machine-facing work must work from both, never hardcode one.',
+                     'Machine-facing work must support all configured workstations. Never hardcode one.',
                      "Browser and phone work, in any browser including Orca's, goes to a scout or scout-deep "
                      "worker (rules: docs/site/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
                      'Never push reserved role branches (e.g. orca/ce-lead) to GitHub.'):
@@ -1094,7 +1247,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_november_director_orders(self):
         text = ' '.join((ROOT / 'kit/templates/roles/director.md').read_text().split())
         for rule in ('File the Smallest fix first. Offer extras to j3w1 only as optional.',
-                     'After every Workboard update j3w1 asked for, give https://dev.example.com/.',
+                     'After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                      'Before `run-use` after any restart, check your role status and `ps` of your parent',
                      'A typed role resume whose outcome is `unknown` may have worked: read the role record',
                      'Run long host commands in the background, never under a short timeout.',
@@ -3028,8 +3181,8 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             return ' '.join((ROOT / path).read_text(encoding='utf-8').split())
 
         admin = guide('docs/run/ADMIN.md')
-        # Calibrated PSI pressure holds (10 gates / 3 concurrent, 1%/0.1%/2%) and 60s 16/10 GiB recovery.
-        for phrase in ('10 complete ordinary', '3 concurrent', '1%', '0.1%', '2%', '60 seconds', '16 GiB', '10 GiB'):
+        # PSI pressure holds (1%/0.1%/2%) and 60s 16/10 GiB recovery from first install on.
+        for phrase in ('1%', '0.1%', '2%', '60 seconds', '16 GiB', '10 GiB'):
             self.assertIn(phrase, admin, f'ADMIN.md missing {phrase!r}')
         for name, doc in (('ADMIN.md', admin), ('ROLES.md', guide('docs/agents/ROLES.md')),
                           ('MODEL-STRATEGY.md', guide('docs/agents/MODEL-STRATEGY.md'))):
@@ -3037,7 +3190,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             self.assertNotIn('12 working coordinators', doc, name)
             self.assertNotIn('12 → 14', doc, name)
             if name != 'ADMIN.md':
-                for phrase in ('10 complete ordinary', '60s', '16/10 GiB'):
+                for phrase in ('60s', '16/10 GiB'):
                     self.assertIn(phrase, doc, f'{name} missing {phrase!r}')
 
     def test_1111_review_tier_label_fallback_documented_in_coordinator_template_and_maintain(self):

@@ -20,7 +20,7 @@ READS = """repo.view repo.list repo.clone repo.deploy-key.list issue.view issue.
     pr.view pr.list pr.status pr.diff pr.checks pr.checkout release.view release.list release.download
     release.verify release.verify-asset workflow.view workflow.list run.view run.list run.watch run.download
     search.code search.issues search.prs search.repos search.commits label.list cache.list alias.list
-    config.get config.list auth.status""".split()
+    config.get config.list auth.status attestation.verify""".split()
 LOCAL = 'auth.login auth.setup-git auth.git-credential'.split()
 TEXT = """issue.create issue.comment issue.edit issue.close issue.reopen pr.create pr.edit pr.comment pr.review
     pr.close pr.reopen pr.merge release.create release.edit repo.create repo.edit workflow.run run.rerun api""".split()
@@ -223,7 +223,7 @@ def classification(command):
 
 def gh_args(gh, args, exec_env=None):
     exec_env = {} if exec_env is None else exec_env
-    if not args or args[0] in ('--version', 'version', 'help'):
+    if not args or args[0] in ('--version', 'version', 'help', 'completion'):
         return args
     if args[0] == 'co' and re.search(r'(?m)^co:\s*pr checkout$', read_gh(gh, ['alias', 'list'])):
         return ['pr', 'checkout', *args[1:]]

@@ -209,6 +209,112 @@ class ConciergeTests(unittest.TestCase):
 
 
 class ReleaseHistoryTests(unittest.TestCase):
+    def test_expired_board_and_now_drop_current_github_release_claims(self):
+        from ce_work import board, projection
+
+        start = 1_800_000_000
+        commit = 'a' * 40
+        current = dict(state='verified', version='0.6.630', commit=commit)
+        path = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'om.json'
+        for label, publication, disposition in (('Latest', 'published', 'released'),
+                                                ('Pre-release', 'prepared', 'merged')):
+            with self.subTest(label=label):
+                row = dict(version=current['version'], date='2026-11-01', commit=commit, label=label,
+                           installed=commit, main=commit if disposition == 'released' else 'b' * 40,
+                           disposition=disposition)
+                build = {'stale': False, 'release_rows': []}
+                status._add_os_catalog(build, [row], current, None)
+                build['release_rows'] = board._release_catalog_rows(build['release_rows'], stale=False)
+                page = dict(work=[], agents=[], steps=[], releases=[], build=[build])
+                projection._atomic_publish(path, dict(schema=projection.SCHEMA, generated_at=start,
+                                                       max_age_s=60, board=page, now=board.now_page(page, start)))
+                fresh = projection.read_published(path, now=start + 60)
+                expired = projection.read_published(path, now=start + 61)
+                for view in ('board', 'now'):
+                    before = fresh[view]['build'][0]['release_rows'][0]
+                    self.assertEqual(before['publication'], publication)
+                    self.assertIn(label, before['title'])
+                    self.assertIn(disposition, before['title'])
+                    self.assertEqual(before['dev'], 'now')
+                    after = expired[view]['build'][0]['release_rows'][0]
+                    self.assertEqual(after['version'], current['version'])
+                    self.assertIsNone(after['dev'])
+                    for field in ('publication', 'prerelease', 'title', 'summary'):
+                        self.assertNotIn(field, after)
+
+    def test_public_release_cache_marks_failed_reads_and_stale_snapshots(self):
+        from ce_work import board, slow_inputs
+
+        commit = 'a' * 40
+        rows = [dict(version='0.6.630', commit=commit, label='Latest', date='2026-11-01',
+                     main=commit, installed=commit, disposition='released')]
+        reader = Mock(return_value=rows)
+        fresh = slow_inputs._refresh_github_source(reader, 'releases', {}, 1000)
+        reader.side_effect = OSError('offline')
+        failed = slow_inputs._refresh_github_source(reader, 'releases', fresh, 1600)
+        with tempfile.TemporaryDirectory() as tmp:
+            slow_inputs.save_atomic(pathlib.Path(tmp), {'schema': slow_inputs.SCHEMA, 'releases': failed})
+            cached, gap = slow_inputs.read_releases(slow_inputs.load(tmp), 1601)
+        self.assertEqual(cached, rows)
+        self.assertIn('refresh failed', gap)
+        current = dict(state='verified', version='0.6.630', commit=commit)
+        snapshot = {'release_rows': []}
+        status._add_os_catalog(snapshot, cached, current, gap)
+        self.assertNotIn('publication', snapshot['release_rows'][0])
+        self.assertNotIn('main ', snapshot['release_rows'][0]['title'])
+        snapshot = {'release_rows': []}
+        status._add_os_catalog(snapshot, rows, current, None)
+        stale = board._release_catalog_rows(snapshot['release_rows'], stale=True)[0]
+        self.assertIsNone(stale['dev'])
+        self.assertNotIn('publication', stale)
+        self.assertNotIn('title', stale)
+        reader.assert_called_with('releases')
+
+    def test_os_merged_and_released_use_the_installed_commit_without_a_release_branch(self):
+        import subprocess
+        import ce_kit
+        from ce_work import board, slow_inputs
+
+        repo = support.git_repo(pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'os')
+        older = support.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        support.git(repo, 'commit', '--allow-empty', '-m', 'Merged change')
+        main = support.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        self.assertEqual(support.git(repo, 'branch', '--format=%(refname:short)').stdout.strip(), 'main')
+
+        def call(argv, **kwargs):
+            self.assertEqual(kwargs['env_extra']['GIT_NO_LAZY_FETCH'], '1')
+            result = subprocess.run(argv, cwd=repo, capture_output=True)
+            return result.returncode, result.stdout, result.stderr
+
+        native = types.SimpleNamespace(call=call)
+        prior = dict(tag_name='v0.6.630', target_commitish=older, prerelease=False, published_at='2026-11-01T00:00:00Z')
+        newer = dict(prior, tag_name='v0.6.631', target_commitish=main, prerelease=True)
+        installed = dict(state='ok', version='0.6.630', source_commit=older)
+        with patch.object(ce_kit, 'release_catalog', return_value=[newer, prior]), \
+                patch.object(ce_kit, '_release_api', return_value=prior), \
+                patch.object(ce_kit, 'release_ref', return_value=main), \
+                patch.object(ce_kit, 'installed_release', return_value=installed):
+            for expected in ('merged', 'released'):
+                rows = status._os_catalog(native)
+                self.assertEqual(rows[0]['disposition'], expected)
+                current = dict(state='verified', version=installed['version'], commit=installed['source_commit'])
+                snapshot = {'release_rows': []}
+                status._add_os_catalog(snapshot, rows, current, None)
+                displayed = board._release_catalog_rows(snapshot['release_rows'], stale=False)
+                self.assertIn('main ' + main[:12] + ' ' + expected, displayed[0]['title'])
+                self.assertEqual([row['publication'] for row in displayed], ['prepared', 'published'])
+                self.assertEqual([row['version'] for row in displayed if row['dev'] == 'now'], [installed['version']])
+                self.assertIn('Latest', displayed[1]['title'])
+                installed.update(version='0.6.631', source_commit=main)
+
+        cache = {'releases': {'rows': rows, 'observed_at': 1000}}
+        cached, gap = slow_inputs.read_releases(cache, 1001 + slow_inputs.GITHUB_STALE_S)
+        self.assertIn('stale', gap)
+        stale = {'release_rows': []}
+        status._add_os_catalog(stale, cached, current, gap)
+        self.assertNotIn('publication', stale['release_rows'][0])
+        self.assertNotIn('main ', stale['release_rows'][0]['title'])
+
     def test_tool_observation_failure_keeps_existing_monitor_snapshot(self):
         from ce_monitor import Monitor
 

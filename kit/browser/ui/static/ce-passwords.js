@@ -1113,12 +1113,14 @@ export function mountPasswords(target, props = {}) {
         }
         const source = tree.source || {};
         const backup = tree.backup || {};
+        const pending = backup.pending_changes;
+        const showCount = typeof pending === 'number' && (pending > 0 || (pending === 0 && backup.backup_warning));
         box.append(el('p', {
             class: 'fld-msg',
             text: 'Local store' + (source.generation !== undefined ? ', generation ' + source.generation : '')
                 + ', read ' + when(tree.fetched_at)
-                + (typeof backup.pending_changes === 'number' && backup.pending_changes > 0
-                    ? '. ' + backup.pending_changes + ' change' + (backup.pending_changes === 1 ? '' : 's') + ' not backed up yet.' : '.'),
+                + (showCount ? '. ' + pending + ' change' + (pending === 1 ? '' : 's') + ' not backed up yet.' : '.')
+                + (backup.backup_warning ? ' ' + backup.backup_warning : ''),
         }));
     }
 
@@ -2341,7 +2343,7 @@ export function mountPasswords(target, props = {}) {
             .map((a) => [a.id, a.label + ' — ' + a.path])), r.idp_account || '');
         idp.input.name = 'idp_account';
         const origins = textAreaField('Sites it fills on, one origin per line', { name: 'origins', rows: '3' },
-            'https://HOST, or http:// for a private LAN host such as http://192.0.2.57 or http://nas.lan');
+            `https://HOST, or http:// for a private LAN host such as http://${C.deployment.lanExample} or http://nas.lan`);
         origins.input.value = (r.origins || []).join('\n');
         const totp = checkboxField('Enter the TOTP code automatically', Boolean(r.totp && r.totp.auto), { name: 'totp_auto' });
         return [

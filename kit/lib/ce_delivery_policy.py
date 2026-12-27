@@ -17,8 +17,6 @@ LIMITS = {
     'host_memory_resume_gib': (16, 1024),
     'workload_memory_floor_gib': (8, 1024),
     'workload_memory_resume_gib': (10, 1024),
-    'pressure_calibration_gates': (10, 100),
-    'pressure_concurrent_gates': (3, 100),
     'pressure_observation_gap_seconds': (10, 300),
     'healthy_resume_seconds': (60, 600),
     'train_batch_cap': (1, 8),
@@ -36,7 +34,7 @@ PRESSURE_LIMITS = {'memory_some_avg10_percent': 1, 'memory_full_avg10_percent': 
 RETIRED = frozenset({'hosted_nightly_cron', 'hosted_weekly_cron', 'hosted_shard_seconds', 'hosted_max_shards',
                      'train_focus_jobs', 'train_focus_jobs_free', 'pin_jobs', 'coordinator_initial_cap',
                      'coordinator_staged_cap', 'coordinator_step', 'stage_healthy_gates', 'slowdown_window_gates',
-                     'slowdown_percent_of_baseline'})
+                     'slowdown_percent_of_baseline', 'pressure_calibration_gates', 'pressure_concurrent_gates'})
 
 
 def _unique(pairs):
@@ -69,7 +67,6 @@ def read_policy(path=None):
         and data['min_free_build_slots'] <= data['pod_build_cap']
         and data['host_memory_resume_gib'] > data['host_memory_floor_gib']
         and data['workload_memory_resume_gib'] > data['workload_memory_floor_gib']
-        and data['pressure_concurrent_gates'] <= data['pressure_calibration_gates']
         and data['pressure_observation_gap_seconds'] <= data['healthy_resume_seconds']
         and data['memory_full_avg10_percent'] <= data['memory_some_avg10_percent']
         and data['train_chromium_jobs'] <= data['train_gate_jobs']
