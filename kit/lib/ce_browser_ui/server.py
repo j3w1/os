@@ -840,7 +840,7 @@ def pm_tree_view(tree):
         **pm_view_fields(tree, 'fetched_at', 'dev_retry_unavailable'),
         'accounts': pm_account_views(tree.get('accounts')),
         'source': pm_view_fields(tree.get('source'), 'generation'),
-        'backup': pm_view_fields(tree.get('backup'), 'pending_changes'),
+        'backup': pm_view_fields(tree.get('backup'), 'pending_changes', 'backup_warning'),
         'partial_reasons': [pm_view_fields(reason, 'reason', 'path')
                             for reason in pm_view_items(tree.get('partial_reasons'), dict)],
         'proposals': [{**pm_view_fields(p, 'id', 'state'), 'account': pm_view_fields(p.get('account'), 'label')}

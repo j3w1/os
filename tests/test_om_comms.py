@@ -1763,8 +1763,12 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 driver = asyncio.create_task(path_exists_driver())
                 try:
                     # Startup roster publication wakes initial build through PathExists driver (no manual call!)
+                    startup_deadline = time.monotonic() + 2.0
                     self.assertTrue(await self._wait_for(lambda: len(builds) >= 1), 'initial PathExists wake must build')
-                    await asyncio.sleep(0.06)
+                    self.assertTrue(
+                        await self._wait_for(lambda: bool(runs), timeout=startup_deadline - time.monotonic()),
+                        'initial PathExists run must finish before counting worker-start runs',
+                    )
                     base_builds = len(builds)
                     base_runs = len(runs)
 

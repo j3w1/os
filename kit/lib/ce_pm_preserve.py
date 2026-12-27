@@ -2,7 +2,7 @@
 
 The local store (ce_pm_store: /var/lib/ce-secrets-broker/pm/store.json) is the only copy on dev of the passwords that
 are not synced. A backup publishes one encrypted copy of it to the ce-password-manager branch of the private OM Hermes
-state repository (j3w1/private-state), beside the OM Browser backups, and only when the owner runs it (OD10):
+state repository, beside the OM Browser backups, and only when the owner runs it (OD10):
 
     sudo omctl secrets backup            the plan: the store's generation and the changes since the last backup
     sudo omctl secrets backup apply      capture, encrypt, publish, read back, record
@@ -57,7 +57,7 @@ import uuid
 
 import ce_pm_store as pms
 import ce_secrets as s
-from ce_core import (DEV_HOST, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (DEV_HOST, WORKSTATIONS, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host)
 from ce_dev import model
@@ -85,9 +85,9 @@ HEX40 = re.compile(r'[0-9a-f]{40}\Z')
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 NO_RECIPIENT = ('No recovery recipient is configured: put the public age1... line of your recovery identity into '
                 'age_recipient in /etc/ce-dev/hermes.json (sudo vim /etc/ce-dev/hermes.json; the same recipient '
-                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on laptop-1 or '
-                'laptop-2 and keep a copy of it off os: never only in this '
-                'Password Manager, whose backup it opens (docs/agents/HERMES.md, setup step 6). Nothing was backed up.')
+                'OM Hermes preservation and OM Browser backups use). Make a classic X25519 recovery identity on '
+                + (' or '.join(WORKSTATIONS) or 'your workstation') + ' and keep it off ' + DEV_HOST
+                + ': never only in this Password Manager, whose backup it opens (docs/agents/HERMES.md, setup step 6). Nothing was backed up.')
 
 
 class Refused(model.Refused):
@@ -98,14 +98,14 @@ class Unverified(ValueError):
     """The backup is published but was not read back: an error (exit 2), never a refusal."""
 
 
-# ---------- the lane: the ce-password-manager branch of j3w1/private-state ----------
+# ---------- the lane: the ce-password-manager branch of the state repository ----------
 
-BRANCH = FOLDER = 'ce-password-manager'
+BRANCH = FOLDER = pms.BACKUP_BRANCH
 PAYLOADS = FOLDER + '/payload'
-README = """# Password Manager backups
+README = f"""# Password Manager backups
 
 This branch of the OM Hermes preservation repository holds encrypted backups of the OS Password Manager's local
-store on forge. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
+store on {DEV_HOST}. Only `sudo omctl secrets backup apply` writes it; it never touches OM Hermes's branch
 (main) or the OM Browser backups (ce-browser).
 
 - `payload/<UTC time>.tar.zst.age` (Git LFS): one backup, age-encrypted to the owner's recovery recipient. It holds
@@ -118,7 +118,7 @@ Cost: GitHub meters Git LFS storage and bandwidth, and a history rewrite never f
 whole encrypted size for good. A backup refuses when the repository would pass `lfs_cap_bytes` less a reserve kept
 for OM Hermes (twice its payload on its branch).
 
-Restore: the recovery identity never goes to forge (docs/secure/SECRETS.md):
+Restore: the recovery identity never goes to {DEV_HOST} (docs/secure/SECRETS.md):
 
     sudo omctl secrets backup restore --import-prepare        # a one-use transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient <age1...> -Identity <file> -Out <file> -Repository "<your state repository>" -Apply
@@ -148,7 +148,7 @@ def lane():
     if _LANE is None:
         import ce_browser_preserve as P
         _LANE = P.Lane(BRANCH, FOLDER, lambda: repo_dir(), lambda: pending_path(), lambda row: record(row),
-                       verified=lambda commit, names: mark_backed_up(commit))
+                       verified=lambda repo, commit, names: mark_backed_up(repo, commit))
     return _LANE
 
 
@@ -193,10 +193,9 @@ def is_root() -> bool:
     return os.geteuid() == 0
 
 
-def owner_recipient() -> str:
+def owner_recipient(settings) -> str:
     """The owner's recovery recipient: age_recipient in /etc/ce-dev/hermes.json (root-only)."""
     import ce_hermes_paths as hp
-    settings = state_settings()
     recipient = settings.get('age_recipient') or ''
     if not hp.AGE_RECIPIENT.fullmatch(recipient):
         raise Refused(NO_RECIPIENT)
@@ -227,11 +226,14 @@ def root_dir(path: pathlib.Path) -> pathlib.Path:
 
 
 def record(row: dict):
-    """One line of the lane's record: ids, generations, sizes and digests of ciphertext, never a value."""
+    """Private metadata. Only the local commit row carries the digest of the entire snapshot."""
     root_dir(STATE)
     row = dict(row, at=utc())
     fd = os.open(records(), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'a') as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise Refused('The backup record is not a private file. Inspect ' + str(records()) + '.')
         f.write(json.dumps(row, sort_keys=True) + '\n')
 
 
@@ -249,19 +251,20 @@ def rows() -> list:
     return out
 
 
-def committed(commit) -> dict | None:
+def committed(repo, commit) -> dict | None:
     """What the backup commit `commit` holds, as recorded when it was made: store id, generation, digest."""
     for row in reversed(rows()):
-        if row.get('kind') == 'commit' and row.get('commit') == commit:
+        if (row.get('kind') == 'commit' and row.get('commit') == commit
+                and row.get('repo') == repo and row.get('branch') == BRANCH):
             return row
     return None
 
 
-def last_backup() -> dict | None:
+def last_backup(repo) -> dict | None:
     """The newest backup row with what its commit holds; None before the first backup apply."""
     for row in reversed(rows()):
-        if row.get('kind') == 'backup':
-            facts = committed(row.get('commit')) or {}
+        if row.get('kind') == 'backup' and repo and row.get('repo') == repo and row.get('branch') == BRANCH:
+            facts = committed(repo, row.get('commit')) or {}
             return {'result': row.get('result'), 'commit': row.get('commit'), 'at': row.get('at'),
                     'generation': facts.get('generation'), 'sha256': facts.get('sha256'),
                     'encrypted_bytes': facts.get('encrypted_bytes'), 'created_at': facts.get('created_at')}
@@ -273,13 +276,15 @@ def last_backup() -> dict | None:
 def live_facts(st) -> dict:
     """The live store's state and, when it reads, its id, generation and counts; never a value."""
     try:
-        document = st.load()
+        raw = st.raw()
+        document = pms.decode(raw)
     except s.Coded as e:
         return {'state': e.code}
     except (OSError, s.Refusal):
         return {'state': 'refused'}
     return dict(counts(document['body']), state='ok', store_id=document['store_id'],
-                generation=document['generation'], schema_version=document['schema_version'])
+                generation=document['generation'], schema_version=document['schema_version'],
+                store_sha256=hashlib.sha256(raw).hexdigest())
 
 
 def counts(body) -> dict:
@@ -356,6 +361,7 @@ def read_backed_up(st=None) -> dict | None:
     except ValueError:
         return None
     if (not isinstance(doc, dict) or doc.get('schema_version') != BACKUP_SCHEMA
+            or 'commit' not in doc or 'sha256' not in doc or (doc['commit'] is None) != (doc['sha256'] is None)
             or not isinstance(doc.get('store_id'), str) or not pms.UUID4.fullmatch(doc['store_id'])
             or type(doc.get('generation')) is not int or doc['generation'] < 1 or not isinstance(doc.get('at'), str)
             or not (doc.get('commit') is None or isinstance(doc['commit'], str) and HEX40.fullmatch(doc['commit']))
@@ -364,11 +370,13 @@ def read_backed_up(st=None) -> dict | None:
     return doc
 
 
-def write_backed_up(st, store_id, generation, commit, sha256):
-    """backup.json, root 0600, replaced atomically: {schema_version, store_id, generation, at, commit, sha256}, all
+def write_backed_up(st, store_id, generation, commit, sha256, *, repo=None):
+    """backup.json, root 0600, replaced atomically with the destination and verified store generation, all
     nonsecret (sha256 is the encrypted payload's, its LFS object id)."""
+    repo = repo or state_settings()['state_repo']
     folder = store_folder(st)
-    data = (json.dumps({'schema_version': BACKUP_SCHEMA, 'store_id': store_id, 'generation': generation, 'at': utc(),
+    data = (json.dumps({'schema_version': BACKUP_SCHEMA, 'repo': repo, 'branch': BRANCH,
+                        'store_id': store_id, 'generation': generation, 'at': utc(),
                         'commit': commit, 'sha256': sha256}, sort_keys=True, separators=(',', ':')) + '\n').encode()
     temporary = folder / ('.backup.' + uuid.uuid4().hex + '.tmp')
     fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -394,25 +402,29 @@ def sync_dir(path):
 
 
 def pending_changes(facts, backed) -> int | None:
-    """Changes since the last verified backup of this very store; None when it was never backed up (another store id
-    counts as never)."""
+    """Count from a verified backup or a file restore of this store. A restore alone is no proof of publication."""
     if facts.get('state') != 'ok' or not backed or backed['store_id'] != facts['store_id']:
         return None
     return max(facts['generation'] - backed['generation'], 0)
 
 
-def mark_backed_up(commit):
+def mark_backed_up(repo, commit):
     """After a verified read-back of `commit` (this run's, or one an earlier run left unverified): backup.json names
     the generation that commit holds, as recorded when it was made. A failure here is an error, and the
     pending-publish marker stays, so the next backup apply reads it back and writes this again."""
-    facts = committed(commit)
+    facts = committed(repo, commit)
     if not facts or not pms.UUID4.fullmatch(str(facts.get('store_id'))) or type(facts.get('generation')) is not int:
         echo('! ' + commit[:12] + ' is read back, but this machine has no record of the generation it holds, so '
              'backup.json is unchanged.')
         return
     st = store()
+    current = live_facts(st)
+    # A verified retry belongs in the audit even when only a newer snapshot can update the count.
     try:
-        write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'))
+        if facts.get('store_sha256') and current.get('store_sha256') == facts['store_sha256']:
+            write_backed_up(st, facts['store_id'], facts['generation'], commit, facts.get('sha256'), repo=repo)
+        else:
+            echo('The verified snapshot differs from the live store. Keeping the current backup count.')
     except (OSError, Refused) as e:
         raise ValueError(BRANCH + ' holds ' + commit[:12] + ' and it was read back, but ' + str(st.folder / pms.BACKUP)
                          + ' could not be written (' + type(e).__name__ + '), so status does not count it yet. Run '
@@ -561,6 +573,7 @@ def backup_main(do_apply) -> int:
     import ce_browser_preserve as P
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
+    settings = state_settings()
     st = store()
     facts = live_facts(st)
     if facts['state'] != 'ok':
@@ -568,16 +581,16 @@ def backup_main(do_apply) -> int:
     opened = open_journal_entries()
     if opened:
         raise Refused(journal_refusal(opened))
-    recipient = owner_recipient()
-    settings = state_settings()
+    recipient = owner_recipient(settings)
     repo, folder = settings['state_repo'], repo_dir()
-    backed = read_backed_up(st)
+    backed, warning = destination_receipt(st, repo)
     since = pending_changes(facts, backed)
     with lane_refusals():
         pre = P.repo_preflight(settings, lane())
         room = None
         if (folder / '.git').is_dir():
             with contextlib.suppress(pr.Refused, OSError):
+                pr.verify_origin(repo, folder)
                 room = P.lfs_room(repo, settings, folder)
     lines = ['PASSWORD MANAGER BACKUP PLAN (to ' + repo + ', branch ' + BRANCH + ')', '',
              '  Captures           the local store (' + str(st.folder / MEMBER) + ') at generation '
@@ -585,10 +598,10 @@ def backup_main(do_apply) -> int:
              + str(facts['accounts'].get('prod', 0)) + ', dev ' + str(facts['accounts'].get('dev', 0)) + '), '
              + str(facts['entries']) + ' passwords in their histories, notes, TOTP seeds, proposals and sync settings; '
              'read under the broker\'s write lock, never written unencrypted',
-             '  Last backup        ' + ('never (no verified backup of this store)' if since is None else
+             '  Last backup        ' + (warning or ('never (no verified backup of this store)' if since is None else
                                         'generation ' + str(backed['generation']) + ' at ' + backed['at']
                                         + (' (commit ' + backed['commit'][:12] + ')' if backed['commit'] else '')
-                                        + ': ' + str(since) + ' change' + ('' if since == 1 else 's') + ' since'),
+                                        + ': ' + str(since) + ' change' + ('' if since == 1 else 's') + ' since')),
              '  Encrypted to       ' + recipient + ' (age_recipient in /etc/ce-dev/hermes.json): only your recovery '
              'identity opens it',
              '  Publishes          ' + PAYLOADS + '/<UTC time>.tar.zst.age (Git LFS) and its record (numbers only), on '
@@ -600,7 +613,9 @@ def backup_main(do_apply) -> int:
              'whole encrypted size for good; its size is shown, and the cap checked, before anything is pushed',
              '  Counts as backed up only after a fresh clone reads it back: then ' + str(st.folder / pms.BACKUP)
              + ' names generation ' + str(facts['generation'])]
-    if since == 0:
+    if warning and since is not None:
+        lines.append('  Changes since restore: ' + str(since))
+    if since == 0 and room and same_backup(backed, facts, recipient, repo, folder, pre['head'], facts['store_sha256']):
         lines.append('  i Nothing changed since the last verified backup: apply publishes nothing unless the recovery '
                      'recipient changed.')
     lines += ['  ✕ ' + problem for problem in pre['problems']]
@@ -618,12 +633,40 @@ def backup_main(do_apply) -> int:
     return publish_apply(settings, recipient)
 
 
-def same_backup(backed, manifest, recipient) -> bool:
-    """Whether the last verified backup already holds this very generation of this store, for this recipient."""
-    if not backed or (backed['store_id'], backed['generation']) != (manifest['store_id'], manifest['generation']):
+def destination_receipt(st, repo):
+    backed = read_backed_up(st)
+    if backed and (not repo or backed.get('repo') != repo or backed.get('branch') != BRANCH):
+        return None, pms.BACKUP_WARNING
+    if backed and backed['commit'] is None:
+        return backed, pms.RESTORE_WARNING
+    return backed, None
+
+
+def same_backup(backed, manifest, recipient, repo, folder, head, store_sha256) -> bool:
+    """Prove that this generation's verified payload is still on the destination branch."""
+    import ce_browser_preserve as P
+    import ce_hermes_preserve as pr
+    if not head or not backed or not backed['commit'] or not backed['sha256']:
         return False
-    facts = committed(backed['commit']) if backed['commit'] else None
-    return facts is None or facts.get('recipient') == recipient
+    commit = backed['commit']
+    facts = committed(repo, commit)
+    if (not facts or facts.get('recipient') != recipient or facts.get('sha256') != backed['sha256']
+            or facts.get('store_sha256') != store_sha256
+            or any(facts.get(k) != manifest[k] or backed[k] != manifest[k] for k in ('store_id', 'generation'))
+            or not P.PAYLOAD_NAME.fullmatch(str(facts.get('payload')))
+            or not P.is_ancestor(repo, folder, commit, head)):
+        return False
+    path = head + ':' + PAYLOADS + '/' + facts['payload']
+    pointer = pr.git(repo, folder, 'show', path, check=False)
+    match = pr.POINTER.fullmatch(pointer.stdout)
+    if pointer.returncode or not match or match[1] != backed['sha256']:
+        return False
+    sidecar = pr.git(repo, folder, 'show', path.replace('.tar.zst.age', '.json'), check=False)
+    try:
+        doc = json.loads(sidecar.stdout)
+    except ValueError:
+        return False
+    return sidecar.returncode == 0 and isinstance(doc, dict) and doc.get('sha256') == match[1]
 
 
 def publish_apply(settings, recipient) -> int:
@@ -643,7 +686,8 @@ def publish_apply(settings, recipient) -> int:
         st = store()
         made = capture(st)
         m = made['manifest']
-        if same_backup(read_backed_up(st), m, recipient):
+        backed, _ = destination_receipt(st, repo)
+        if same_backup(backed, m, recipient, repo, folder, head, m['members'][0]['sha256']):
             made = None
             echo('Nothing changed since the last verified backup (generation ' + str(m['generation']) + '); nothing '
                  'was published.')
@@ -663,7 +707,8 @@ def publish_apply(settings, recipient) -> int:
             made = None
             sidecar = backup_record(m, enc)
             commit, room = commit_backup(repo, settings, folder, name, enc, sidecar)
-            record({'kind': 'commit', 'commit': commit, 'payload': name, 'store_id': m['store_id'],
+            record({'kind': 'commit', 'repo': repo, 'branch': BRANCH, 'commit': commit, 'payload': name, 'store_id': m['store_id'],
+                    'store_sha256': m['members'][0]['sha256'],
                     'generation': m['generation'], 'sha256': enc['sha256'], 'encrypted_bytes': enc['size'],
                     'created_at': m['created_at'], 'recipient': recipient})
         except BaseException as e:
@@ -672,7 +717,7 @@ def publish_apply(settings, recipient) -> int:
             if enc:
                 P.drop_object(folder, enc['sha256'])
             with contextlib.suppress(OSError, Refused):
-                record({'kind': 'backup', 'result': 'failed', 'reason': type(e).__name__})
+                record({'kind': 'backup', 'repo': repo, 'branch': BRANCH, 'result': 'failed', 'reason': type(e).__name__})
             raise
         finally:
             os.close(dir_fd)
@@ -681,13 +726,13 @@ def publish_apply(settings, recipient) -> int:
                                                            'lfs_total_bytes': room['total']}, ln)
         except (P.Refused, P.Unverified) as e:
             with contextlib.suppress(OSError, Refused):
-                record({'kind': 'backup', 'commit': commit, 'reason': str(e)[:300],
+                record({'kind': 'backup', 'repo': repo, 'branch': BRANCH, 'commit': commit, 'reason': str(e)[:300],
                         'result': 'unverified' if isinstance(e, P.Unverified) else 'not-published'})
             raise
     echo('✓ Backed up the Password Manager store at generation ' + str(m['generation']) + ' (' + str(m['entries'])
          + ' passwords in ' + str(sum(m['accounts'].values())) + ' accounts) to ' + repo + ' ' + BRANCH + ' at '
          + commit[:12] + ': ' + PAYLOADS + '/' + name + ', ' + size_text(enc['size']) + ' encrypted, SHA-256 '
-         + enc['sha256'] + '; commit and object read back, and ' + str(store().folder / pms.BACKUP) + ' updated.')
+         + enc['sha256'] + '; commit and object read back.')
     echo('  LFS storage now about ' + size_text(room['total']) + ' of ' + size_text(room['cap']) + ' ('
          + size_text(room['reserve']) + ' kept for OM Hermes). Restore: ' + RESTORE)
     return 0
@@ -720,7 +765,7 @@ def commit_backup(repo, settings, folder, name, enc, sidecar) -> tuple:
                + str(sidecar['entries']) + ' passwords; ' + size_text(sidecar['encrypted_bytes']) + ' encrypted; SHA-256 '
                + sidecar['sha256'] + '.\nWritten by omctl secrets backup apply.\n')
     pr.git(repo, folder, '-c', 'user.name=Password Manager backup',
-           '-c', 'user.email=ce-password-manager@forge.invalid', 'commit', '-q', '-F', '-', input=message)
+           '-c', f'user.email=ce-password-manager@{DEV_HOST}.invalid', 'commit', '-q', '-F', '-', input=message)
     return pr.git(repo, folder, 'rev-parse', 'HEAD').stdout.strip(), room
 
 
@@ -749,7 +794,7 @@ def repository_restore(payload, do_apply) -> int:
     settings = state_settings()
     repo, folder = settings['state_repo'], repo_dir()
     if not hp.DEPLOY_KEY.is_file():
-        raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The your workstation step '
+        raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The workstation step '
                       'reads the repository with your own GitHub login:\n' + export_steps(payload, repo=repo))
     with upd.management(), lane_refusals():
         pr.checkout(repo, BRANCH, folder)
@@ -785,6 +830,7 @@ def import_prepare() -> int:
     printed, replacing any earlier one; only its recipient is shown. An import apply that decrypts with it destroys
     it, and so does its expiry."""
     import ce_hermes_paths as hp
+    repo = state_settings()['state_repo']
     folder = root_dir(transport_dir())
     if destroy_transport():
         echo('Destroyed the earlier transport key.')
@@ -814,7 +860,7 @@ def import_prepare() -> int:
          'On your workstation, with your recovery identity, for the newest backup on ' + BRANCH + ' (add -Payload NAME for another):\n'
          '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Store password-manager -Recipient ' + recipient
          + ' -Identity <your recovery identity file> -Out <new file>'
-         + hp.restore_repository_option() + 'It prints a SHA-256; copy <new file> here, then:\n'
+         + hp.restore_repository_option(repo) + 'It prints a SHA-256; copy <new file> here, then:\n'
          '  ' + RESTORE + ' --import <file> --target scratch')
     return 0
 
@@ -1021,6 +1067,7 @@ def restore_import(path, target, do_apply) -> int:
     has decrypted with the transport key, the key is destroyed, whatever follows."""
     if target not in ('scratch', 'live'):
         raise Refused('--target is scratch (verify in memory) or live (replaces the live store).')
+    repo = state_settings()['state_repo']
     key = transport()
     src = open_import(path)
     progress = {}
@@ -1086,7 +1133,7 @@ def restore_import(path, target, do_apply) -> int:
             + (' The live store is ' + str(live['generation'] - m['generation']) + ' changes AHEAD of this backup: they '
                'leave the live store.' if ahead else '')
             + ' The current store is copied to ' + str(rollback_root()) + ', never deleted.')
-        return place_live(unpacked, live)
+        return place_live(unpacked, live, repo)
     finally:
         os.close(src)
         unpacked = live_raw = key = None
@@ -1110,7 +1157,7 @@ def same_live(a, b) -> bool:
     return all(a.get(k) == b.get(k) for k in keys)
 
 
-def place_live(unpacked, shown) -> int:
+def place_live(unpacked, shown, repo) -> int:
     """The verified store in place of the live one, under the broker's write lock. The live store as it is (also when
     it fails its check) is copied first into a dated rollback folder; the restored document replaces it atomically
     (temporary file, fsync, rename, fsync of the folder) and is read back; a failure after the replace puts the
@@ -1157,9 +1204,9 @@ def place_live(unpacked, shown) -> int:
             record({'kind': 'restore', 'result': 'failed', 'reason': type(e).__name__,
                     'rollback': str(rollback) if rollback else None})
         raise
-    facts = published(m['store_id'], m['generation'])
+    facts = published(repo, m)
     try:
-        write_backed_up(st, m['store_id'], m['generation'], facts.get('commit'), facts.get('sha256'))
+        write_backed_up(st, m['store_id'], m['generation'], facts.get('commit'), facts.get('sha256'), repo=repo)
     except (OSError, Refused) as e:
         # Never a stale count: without backup.json the store reads as never backed up until the next backup.
         with contextlib.suppress(OSError):
@@ -1181,13 +1228,16 @@ def place_live(unpacked, shown) -> int:
     return 0
 
 
-def published(store_id, generation) -> dict:
-    """The published commit and payload digest of this store's generation, when this machine recorded them."""
+def published(repo, manifest) -> dict:
+    """The published commit for these exact bytes. A restore can reuse a generation number."""
     out = {}
-    verified = {row.get('commit') for row in rows() if row.get('kind') == 'backup' and row.get('result') == 'published'}
+    verified = {row.get('commit') for row in rows() if row.get('kind') == 'backup' and row.get('result') == 'published'
+                and row.get('repo') == repo and row.get('branch') == BRANCH}
     for row in rows():
-        if (row.get('kind') == 'commit' and row.get('commit') in verified and row.get('store_id') == store_id
-                and row.get('generation') == generation):
+        if (row.get('kind') == 'commit' and row.get('repo') == repo and row.get('branch') == BRANCH
+                and row.get('commit') in verified and row.get('store_id') == manifest['store_id']
+                and row.get('generation') == manifest['generation']
+                and row.get('store_sha256') == manifest['members'][0]['sha256']):
             out = {'commit': row['commit'], 'sha256': row.get('sha256')}
     return out
 
@@ -1254,12 +1304,17 @@ def status() -> dict:
         return {'last_backup': 'not-inspectable', 'backed_up': 'not-inspectable', 'pending_changes': None,
                 'transport_key': 'not-inspectable', 'restore_rollbacks': 'not-inspectable'}
     st = store()
-    backed = read_backed_up(st)
+    repo = None
+    with contextlib.suppress(Refused):
+        repo = state_settings()['state_repo']
+    backed, warning = destination_receipt(st, repo)
     facts = live_facts(st)
-    out = {'branch': BRANCH, 'last_backup': last_backup(),
-           'backed_up': {k: backed[k] for k in ('generation', 'at', 'commit')} if backed else None,
+    out = {'branch': BRANCH, 'last_backup': last_backup(repo),
+           'backed_up': {k: backed[k] for k in ('generation', 'at', 'commit')} if backed and not warning else None,
            'generation': facts.get('generation'), 'pending_changes': pending_changes(facts, backed),
            'restore_rollbacks': restore_rollbacks()}
+    if warning:
+        out['backup_warning'] = warning
     try:
         out['transport_key'] = 'prepared' if (transport_dir() / 'transport.json').exists() else 'none'
     except OSError:

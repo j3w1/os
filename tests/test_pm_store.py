@@ -452,6 +452,8 @@ class Document(StoreCase):
         self.write('owner', 'meta', account['id'], changes={'label': 'x'})
 
     def test_a_snapshot_is_the_documents_bytes_and_generation_and_status_counts_unsaved_changes(self):
+        import ce_hermes_paths as hp
+        self.enterContext(patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/test-state'}))
         self.seed(new_account())
         raw, generation = self.store().snapshot()
         self.assertEqual((raw, generation), ((self.base / 'pm' / 'store.json').read_bytes(), 1))
@@ -479,10 +481,12 @@ class Document(StoreCase):
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
                          {'generation': 2, 'backed_up_generation': None, 'pending_changes': None})
         (self.base / 'pm' / 'backup.json').write_text(json.dumps({'schema_version': 1, 'store_id': store_id,
+                                                                  'repo': 'j3w1/test-state', 'branch': 'ce-password-manager',
                                                                   'generation': 2, 'at': '2026-10-16T00:00:00Z',
                                                                   'commit': None, 'sha256': None}))
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
-                         {'generation': 2, 'backed_up_generation': 2, 'pending_changes': 0})
+                         {'generation': 2, 'backed_up_generation': None, 'pending_changes': 0,
+                          'backup_warning': 'Changes counted from restore. No verified backup at this destination.'})
 
 
 # ---------- validation of every field ----------

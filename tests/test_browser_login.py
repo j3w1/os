@@ -2029,7 +2029,9 @@ class DeviceApprovalTests(Case):
             w.site.pages['device']['signals']['device_challenge'] = {
                 'prompt': self.PROMPT.replace('15', '42'), 'number': '42',
                 'device': 'Samsung phone', 'expiry': 'Expires in 2 minutes'}
-            await w.until(lambda: len(w.relay.asked('human')) == 2)
+            # The replacement request and the separately scheduled cancellation can arrive in either order.
+            cancelled = {'v': 1, 'op': 'auth.cancel', 'request_id': old.request_id}
+            await w.until(lambda: len(w.relay.asked('human')) == 2 and cancelled in w.relay.requests)
             [fresh] = await w.pending('human')
             self.assertNotEqual(old.request_id, fresh.request_id)
             self.assertEqual(old.state, 'cancelled')
