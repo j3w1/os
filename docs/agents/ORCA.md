@@ -6,7 +6,7 @@ provider accounts. Registered workstations and the phone connect as clients: thi
 Orca's **remote server mode**, not a second Orca on your workstation reaching dev over SSH. Never add `ce-edge`
 as an Orca SSH host; its relay needs Node and build tools, which do not belong on edge.
 
-The kit pins Orca **v1.4.321** and its AppImage byte count and SHA-256 in
+The kit pins Orca **v1.4.324** and its AppImage byte count and SHA-256 in
 `kit/templates/toolchain.json`. Fresh installs try the GitHub release first, then the
 [vendor download](https://downloads.orca.dev/latest/orca-linux.AppImage) when GitHub is unavailable.
 The AppImage must match all three pinned values.

@@ -11,9 +11,9 @@
   "agy_url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz",
   "agy_sha512": "de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868",
   "agy_sha256": "54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78",
-  "orca": "v1.4.321",
-  "orca_sha256": "f114ba40a9449f12801dbf338f5eaaa3993c2348ad227a032e109321c70ae8fc",
-  "orca_size": 351502683,
+  "orca": "v1.4.324",
+  "orca_sha256": "22781aeef062e3079dbe8e72f9f3cf3c94ceed8256ae46c53763ca57e36edfd3",
+  "orca_size": 356290529,
   "oh_my_zsh": {
     "repo": "https://github.com/ohmyzsh/ohmyzsh.git",
     "commit": "85eb471f60886ff4344dc7ede65b247640ccb287"
