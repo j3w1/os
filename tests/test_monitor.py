@@ -13191,6 +13191,72 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 
 class WatchSweepTests(WatchCase):
+    def test_weekly_failure_is_reported_when_neither_store_can_write(self):
+        log = io.StringIO()
+        write = st.write_atomic
+
+        def fail_both(path, data, *args, **kwargs):
+            if path in (self.monitor.state_path, self.store.root / 'watch.json'):
+                raise OSError(errno.EIO, 'no storage')
+            return write(path, data, *args, **kwargs)
+
+        with (patch.object(st, 'write_atomic', side_effect=fail_both),
+              contextlib.redirect_stderr(log), self.assertRaises(OSError)):
+            self.monitor.sweep()
+        self.assertIn('weekly delivery counters unavailable', log.getvalue())
+
+    def test_initial_monitor_save_failure_books_the_gap_before_aborting(self):
+        import ce_delivery_admission as admission
+
+        sunday = 1_797_177_300.0
+        week = admission.china_iso_week(sunday)
+        write = st.write_atomic
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.clock.t = sunday
+                self.monitor = self.make()
+                seed = admission.record_weekly_pass(None, now=sunday - 300)
+                mon.watch_change(self.store, lambda w: w.update(weekly_counters=seed), sunday)
+
+                def fail_marker(path, data, *args, **kwargs):
+                    if path == self.monitor.state_path and json.loads(data).get('pending_watch_gaps'):
+                        if committed:
+                            write(path, data, *args, **kwargs)
+                        raise OSError(errno.EIO, 'monitor state')
+                    return write(path, data, *args, **kwargs)
+
+                with (patch.object(st, 'write_atomic', side_effect=fail_marker),
+                      patch.object(self.monitor, '_watch_upkeep') as upkeep, self.assertRaises(OSError)):
+                    self.monitor.sweep()
+                upkeep.assert_not_called()
+                self.monitor = self.make()
+                self.sweep()
+                self.sweep()
+                bucket = self.record()['weekly_counters']['weeks'][week]
+                self.assertEqual((bucket['last_pass_at'], bucket['passes'], bucket['gaps']), (sunday, 2, 1))
+                self.assertNotIn('pending_watch_gaps', self.state())
+
+    def test_owner_gap_reaches_weekly_file_before_tab_lookup_when_monitor_save_fails(self):
+        import ce_delivery_admission as admission
+
+        monday = 1_797_177_610.0
+        week = admission.china_iso_week(monday)
+        write = st.write_atomic
+
+        def fail_marker(path, data, *args, **kwargs):
+            if path == self.monitor.state_path and week in json.loads(data).get('pending_watch_gaps', {}):
+                raise OSError(errno.EIO, 'monitor state')
+            return write(path, data, *args, **kwargs)
+
+        with patch.object(st, 'write_atomic', side_effect=fail_marker):
+            self._owner_week_boundary('lookup', crash=True)
+
+    def test_owner_window_refusals_crossing_monday_keep_their_week(self):
+        for case in ('frozen', 'unreadable', 'submit_frozen', 'submit_unreadable'):
+            with self.subTest(case=case):
+                self._owner_week_boundary(case)
+                mon.watch_change(self.store, lambda w: w.pop('weekly_counters', None), self.clock())
+
     def _owner_week_boundary(self, case, *, crash=False):
         import ce_coordinator_launch as launch
         import ce_delivery_admission as admission
@@ -13213,6 +13279,11 @@ class WatchSweepTests(WatchCase):
             'empty': [dict(none, **failed)],
             'refused': [dict(ok=False, code='host_memory_low', **failed)],
             'first': [dict(unseen, **failed), none],
+            'lookup': [dict(unseen, **failed)],
+            'frozen': [dict(ok=False, code='window_frozen', **failed)],
+            'unreadable': [dict(ok=False, code='window_unreadable', **failed)],
+            'submit_frozen': [prepared, dict(ok=False, code='window_frozen', **failed)],
+            'submit_unreadable': [prepared, dict(ok=False, code='window_unreadable', **failed)],
             'second': [unseen, dict(none, **failed)],
             'stopped': [dict(unseen, **failed)],
             'submit': [prepared, dict(ok=True, issue=899, state='started', **failed)],
@@ -13241,7 +13312,8 @@ class WatchSweepTests(WatchCase):
               patch.object(mon.os, 'geteuid', return_value=0), patch.object(pathlib.Path, 'read_text', cgroup),
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'),
               patch.object(self.monitor, '_look_at_stuck_jobs', return_value=([], [])),
-              patch.object(self.monitor, '_look_for_old_tabs', return_value=found),
+              patch.object(self.monitor, '_look_for_old_tabs', return_value=found,
+                           side_effect=SystemExit if case == 'lookup' else None),
               patch.object(self.monitor, '_name_held_restarts'),
               patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
               patch.object(launch, '_verify_coordinator_replacement', return_value=proof),
@@ -13257,7 +13329,10 @@ class WatchSweepTests(WatchCase):
             self.assertEqual(calls[-1][1], '899')
         if case == 'finalize':
             self.assertEqual(calls[-1][1], '--fail')
-        if crash:
+        if case == 'lookup':
+            self.assertEqual(self.record()['weekly_counters']['weeks'][after]['gaps'], 1)
+            self.assertNotIn(after, self.state()['pending_watch_gaps'])
+        elif crash:
             self.assertEqual(self.state()['pending_watch_gaps'][after], monday)
         self.monitor = self.make()
         with patch.object(self.monitor, '_watch_start_ready') as start:
@@ -13277,7 +13352,19 @@ class WatchSweepTests(WatchCase):
                 mon.watch_change(self.store, lambda w: w.pop('weekly_counters', None), self.clock())
 
     def test_owner_gap_survives_crash_between_reply_and_weekly_write(self):
-        self._owner_week_boundary('first', crash=True)
+        write = st.write_atomic
+        failed = False
+
+        def fail_immediate(path, data, *args, **kwargs):
+            nonlocal failed
+            if not failed and path == self.store.root / 'watch.json' and 'weekly_counters' in json.loads(data):
+                failed = True
+                raise OSError(errno.ENOSPC, 'weekly write')
+            return write(path, data, *args, **kwargs)
+
+        with patch.object(st, 'write_atomic', side_effect=fail_immediate):
+            self._owner_week_boundary('first', crash=True)
+        self.assertTrue(failed)
 
     def test_sunday_commit_then_failed_rewrite_keeps_the_later_sweep_gap(self):
         import ce_delivery_admission as admission

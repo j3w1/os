@@ -4360,6 +4360,52 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual((code_u, res_u['state'], res_u['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_u['reason'], 'priority_unavailable')
 
+    def test_window_replies_keep_weekly_error_time_before_prepare_or_submit_can_enter(self):
+        import ce_monitor as monitor
+
+        env, _, launcher = self._build_env()
+        env.now = 1_797_177_610.0
+        with patch.object(start_ready, '_freeze_snapshot', return_value={'coordinators': []}):
+            self.assertEqual(start_ready._window_command(env, '--freeze-window', 'night'), 0)
+        binding = dict(handle='term_left', incarnationId='inc', worktreeId='wid',
+                       worktreePath=str(self.worktrees_root / 'os' / 'issue-896'),
+                       tabId='tab', leafId='leaf', ptyId='pty')
+        read = start_ready.admission._read_private_json
+        write = start_ready._write_state_json
+
+        def fail_flag(name, **kwargs):
+            if name == start_ready._WINDOW_FLAG and refusal == 'window_unreadable':
+                raise OSError('window read')
+            return read(name, **kwargs)
+
+        def fail_weekly(fd, name, data):
+            if name == start_ready.admission.WEEKLY_COUNTERS:
+                raise OSError('full')
+            return write(fd, name, data)
+
+        for refusal in ('window_frozen', 'window_unreadable'):
+            for args in ([], ['896', json.dumps(binding), 'unused']):
+                for stage in ('read_weekly_counters', 'record_weekly_pass', 'write'):
+                    with self.subTest(refusal=refusal, submit=bool(args), stage=stage), contextlib.ExitStack() as stack:
+                        stack.enter_context(patch.object(start_ready.admission, '_read_private_json', side_effect=fail_flag))
+                        if stage == 'write':
+                            stack.enter_context(patch.object(start_ready, '_write_state_json', side_effect=fail_weekly))
+                        else:
+                            stack.enter_context(patch.object(start_ready.admission, stage, side_effect=OSError(stage)))
+                        stack.enter_context(patch.object(start_ready, 'StartReadyEnv', return_value=env))
+                        stack.enter_context(patch.object(start_ready.c, 'uidgid', return_value=(self.uid, self.uid)))
+                        argv = ['-c', str(ROOT / 'kit/lib'), self.lead_run, *args]
+                        stack.enter_context(patch.object(monitor.sys, 'argv', argv))
+                        stack.enter_context(patch.object(monitor.sys, 'path', list(monitor.sys.path)))
+                        printed = stack.enter_context(patch('builtins.print'))
+                        exec(monitor.WATCH_READY_START_CODE, {})
+                        wire = json.loads(printed.call_args.args[0])
+                        self.assertEqual((wire['ok'], wire['code']), (False, refusal))
+                        self.assertEqual(wire.get('weekly_error_at'), env.now)
+                        self.assertEqual(wire['weekly_error'], 'OSError')
+                        self.assertFalse(wire['weekly_recorded'])
+        launcher.assert_not_called()
+
     def test_owner_weekly_failure_time_survives_prepare_refusal_finalize_and_submit(self):
         import ce_monitor as monitor
 
