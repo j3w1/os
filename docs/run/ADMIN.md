@@ -838,6 +838,9 @@ and when each wait began. It reads Pod, the start records, Orca's live tabs and 
 `working` when a live agent tab holds its Run or sits in its worktree, or while its start or restart is not
 confirmed yet. `unknown, CODE` names a read that failed.
 Watch flags idle seats without a known reason and unready issues on the Workboard and the lead's next wake.
+If a project has open work and its lead and coordinators have all been idle for 30 minutes,
+Watch wakes the Director once, even when Pod lists waits. Running workers, scheduled wakes and
+held work are excluded. Watch checks the project again before sending.
 
 #### Work requests
 
@@ -2347,7 +2350,11 @@ star on the recommendation.
   a round focused on that point, followed by shipping through the usual gates.
 - For a repeated cap decision on the same issue, add `--second-cap`. The command also detects a
   failed round beyond the cap. With multiple findings, it recommends **Split and retry**, or
-  **Park** when you pass `--no-split` because the work cannot be split.
+  **Park** when you pass `--no-split` because the work cannot be split. To choose the star yourself
+  with multiple findings, give a reason in the question position and pass `--recommend N`.
+  Only **Split and retry** and **One more round** qualify, and only when offered. For example,
+  `omctl tasks ask review-82 "Both fixes need the same change." --kind review-cap --second-cap --plain-summary "Two checks failed on the same input." --recommend 2 --afk-exclusions none --json`
+  recommends **One more round**.
 - Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If j3w1
   chooses it, use his words to record the applicable Pod waiver before proceeding.
 - When the case supplies no automatic recommendation, put your reason in the quoted question
@@ -2430,6 +2437,8 @@ census, and never retire a live sender:
 - The current verified Director runs `omctl tasks resolve-request REQUEST --reason "…" --json` to retire
   it (`state = superseded`, `orphan_retirement` audit record with the fresh census exit proof and reason;
   returns a narrow retirement receipt without exposing the answer text or Telegram metadata).
+  The same command can retire an older open AFK review card with a recorded Pod answer and the
+  same proof that the sender has gone. A selection or a claim alone is insufficient.
 The monitor keeps the original send request while its outcome is uncertain and checks its receipt
 before sending to a replacement Director Run.
 
@@ -2722,11 +2731,17 @@ Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a
 2 minutes old and AFK is active, Watch sends the project's lead the exact
 `omctl tasks afk select` command for that card, revision and AFK window. The broker
 checks that the selecting seat is distinct from the asker. Watch then wakes the existing
-Pod Run holder with the exact command to record the delegated recommendation. The card leaves `needs-you` and the
-Workboard once Pod's own status shows that answer; a question or Other options from j3w1 brings it back.
+Pod Run holder with the exact command to record the delegated recommendation. If either step is
+ten minutes late, Watch checks again before waking the Director once for that step.
 
-The selection expires with its AFK window or if the card's revision, recommendation or Run
-changes. The current holder can consume it once (exact retries within the same active window
+Watch closes a review card when Pod shows the current delegated decision for that objective,
+Run, action and AFK window. An unreadable status, a different or superseded decision, or a
+new question from j3w1 leaves the card open. A confirmed scope card leaves `needs-you` and
+the Workboard but stays open for a later response.
+
+Once selected, a Pod card needs a new revision to change its choices. The selection expires
+with its AFK window or if the card's revision, recommendation or Run changes.
+The current holder can consume it once (exact retries within the same active window
 stay idempotent). Pod status still shows historical delegated park records.
 
 ## Pod objectives (`P`)

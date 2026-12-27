@@ -1590,7 +1590,7 @@ omctl tasks ask REFERENCE [QUESTION] [OPTIONS]
 | `--afk-exclusions <flags>` | With --option-types or --kind: none, or comma-separated flags that keep the card for j3w1: money, secrets, replace, drained, default-password, waiver, data-integrity. |
 | `--plain-summary <text>` | Required for review-cap: 2–4 short plain lines on what is wrong, with no file paths. |
 | `--known-limit <text>` | For review-cap, describe the limit j3w1 would have to waive to ship. |
-| `--second-cap` | For review-cap, mark a repeated cap decision for the same issue. |
+| `--second-cap` | For review-cap, mark a repeated cap decision for the same issue. With several findings, use QUESTION and --recommend N together to recommend an offered Split and retry or One more round. |
 | `--no-split` | For review-cap, omit Split and retry when the work cannot be split. |
 | `--revision <reference>` | New revision for changed question content; reuse it on retry. After a stop/resume refusal, use a new revision. |
 | `--append-options <tap-update>` | Append two to four genuine new choices to the existing open card for this exact Other options tap update ID. Reuse the original REFERENCE, QUESTION, --revision, --html choice and tap update ID on retry; moves ★ to the new --recommend choice. |
@@ -1816,7 +1816,7 @@ omctl tasks resolve-request REQUEST [OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--takeover` | Take over an orphaned answered ordinary question from a verified successor seat for the same role or open objective. |
-| `--reason <text>` | As the current verified Director, retire an orphaned answered ordinary question with fresh Orca census exit proof and this audit reason (exclusive with --takeover). |
+| `--reason <text>` | As the current verified Director, retire an orphaned ordinary answer or recorded AFK review with fresh Orca census exit proof and this audit reason (exclusive with --takeover). |
 | `--json` | Print the supported machine-readable result. |
 
 **Examples**

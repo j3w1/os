@@ -3913,7 +3913,8 @@ class WatchIdleLeadTests(WatchCase):
 
         coord = self.add_idle_pane({'terminal': 'term_coord', 'worktree': self.FIXTURE + '/task', 'run': 'run_coord'})
         row, = self.orca.objectives
-        self.orca.objectives = [dataclasses.replace(row, waits=(Wait('task', 'issue', '42', self.clock() - 2000),))]
+        self.orca.objectives = [dataclasses.replace(row, opened='2026-01-01T00:00:00Z',
+                                                   waits=(Wait('task', 'issue', '42', self.clock() - 2000),))]
         for patcher in (patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')),
                         patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 12))):
             patcher.start()
@@ -11196,6 +11197,28 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertTrue(any(selected))
         self.assertFalse(self.late_mail())
 
+    def test_recording_before_late_mail_cancels_the_wake(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.watch(0)
+        deliver = self.monitor.watch_mail
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'Pod AFK late' in mail['subject']:
+                requests.claim_pod_afk(
+                    row['id'], project=card['project'], run=card['run'], claimant='term_coord',
+                    objective=card['objective'], action=card['kind'], scope=None,
+                    failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None)
+            return deliver(native, key, mail, *args, **kwargs)
+
+        with (patch.object(self.monitor, 'watch_mail', side_effect=before_send),
+              patch.object(self.orca, 'pod_objective', return_value=shown, create=True)):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        self.assertEqual(requests.get(row['id'])['state'], 'closed')
+
     def test_only_matching_current_pod_review_decision_closes_card(self):
         requests, row, window, select = self.afk_review()
         card = select()
@@ -11206,7 +11229,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
         status = dict(objective=card['objective'], run=card['run'], decisions=[decision])
         for reply in (TimeoutError(), dict(status, decisions=[]), dict(status, decisions=[dict(decision, superseded=True)]),
-                      dict(status, objective='other'), dict(status, decisions=[dict(decision, kind='split')]), status):
+                      dict(status, objective='other'), dict(status, decisions=[dict(decision, kind='split')]),
+                      dict(status, pending_decisions=[dict(kind='review_cap', failed_reviews=card['failed_reviews'])]),
+                      dict(status, decisions=[decision, dict(decision, kind='split')]), status):
             self.clock.advance(600)
             with patch.object(self.orca, 'pod_objective', side_effect=[reply], create=True):
                 self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)

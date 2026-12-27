@@ -90,6 +90,7 @@ OUTBOX_MAX_AGE_S = 24 * 3600
 OUTBOX_RECOVERED_AGE_S = 3600
 LEGACY_NOTICE_INCIDENT = re.compile(r' · (inc-[0-9a-f]{8}) · sw-[0-9a-f]{8}</i>\Z')
 WATCH_TRIES = 3      # Watch: sweeps an unproved wake/op mail is read back before it is dropped
+AFK_LATE_SECONDS = 10 * 60
 WATCH_READ_S = 6     # Watch: seconds one GitHub read may take in a sweep
 POD_LIST_S = 10      # Watch: one `pod status --all`. The confined runner leaves the command itself less than half (#1292)
 WATCH_READS = 3      # Watch: such reads a hanging service can cost a sweep; mail never waits for more
@@ -6235,7 +6236,17 @@ class Monitor:
                         sent = self.watch_mail(native, key, row, save, final or idle_check_gone(row), idle_check_gone)
                     elif key.startswith('idle-lead:'):
                         def idle_lead_gone(mail):
-                            return gone(mail) or (idle_leads or {}).get(key) != mail['to']
+                            if gone(mail) or (idle_leads or {}).get(key) != mail['to']:
+                                return True
+                            if not mail.get('idle_project') or not mail.get('send'):
+                                return False
+                            current = self._read_watch_state()
+                            if not current:
+                                return True
+                            fresh = self.idle_lead_watch(
+                                native, current, save, letter, self.clock(),
+                                watch_quiet(self.store)[0], deadline=deadline, recheck=mail['idle_project'])
+                            return not fresh or fresh.get(key) != mail['to'] or gone(mail)
                         sent = self.watch_mail(native, key, row, save, final or idle_lead_gone(row), idle_lead_gone,
                                                deadline=deadline)
                     elif undelivered_card:
@@ -6333,7 +6344,7 @@ class Monitor:
             return False
         return '0::/system.slice/ce-monitor.service' in cgroup
 
-    def idle_lead_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
+    def idle_lead_watch(self, native, watch, save, letter, now, quiet, *, deadline=None, recheck=None):
         """Queue one wake per idle period. A None result or entry leaves the relevant sends pending."""
         from ce_hermes_broker import canonical_origin_repository
         from ce_core import _open_orca_db_ro
@@ -6354,6 +6365,8 @@ class Monitor:
         leads = {}
         for role in roles:
             run, project = role.get('run'), role.get('project')
+            if recheck is not None and recheck != project:
+                continue
             if (role['role'] == 'lead' and role['state'] == 'running'
                     and not role.get('pending') and not role.get('exit_proof')
                     and isinstance(run, str) and RUN.fullmatch(run) and run not in quiet
@@ -6388,23 +6401,34 @@ class Monitor:
         for run in sorted(idle, key=lambda run: (run <= cursor, run)):
             project, incarnation, since = idle[run]
             registered = f'{c.OWNER}/{project}'
-            if any(row.run == run or _in(row, registered) for row in objectives.values()):
+            repository = canonical_origin_repository(project)
+            jobs = [row for row in objectives.values() if _in(row, registered) or repository and _in(row, repository)]
+            if jobs:
+                project_since = self._idle_project_since(project, jobs, observed, timed_runs.union(quiet), now)
+                if project_since is None:
+                    continue
+                ref = st.digest(['project', run, incarnation, project_since,
+                                 sorted((j.objective, j.run) for j in jobs)])[7:19]
+            elif recheck is not None or any(row.run == run for row in objectives.values()):
                 continue
-            ref = st.digest([run, incarnation, since])[7:19]
+            else:
+                ref = st.digest([run, incarnation, since])[7:19]
             key = f'idle-lead:{run}:{ref}'
             _, dropped = _sweep_mail_marks(key, key)
             for mark, at in list(watch['seen'].items()):
-                if (at < since and mark.startswith((f'idle-lead:{run}:', f'idle-lead-dropped:{run}:'))):
+                if (recheck is None and at < since
+                        and mark.startswith((f'idle-lead:{run}:', f'idle-lead-dropped:{run}:'))):
                     save('seen', mark)
             if key in watch['seen'] or dropped in watch['seen']:
                 continue
-            repository = canonical_origin_repository(project)
             if repository is None:
                 active[key] = None
                 continue
-            if any(_in(row, repository) for row in objectives.values()):
-                continue
-            if project == 'os' and queued:
+            if jobs:
+                if recheck is None and has_budget():
+                    last_read = run
+                ready = self._idle_project_unheld(native, repository, jobs, has_budget)
+            elif project == 'os' and queued:
                 ready = True
             elif has_budget():
                 last_read = run
@@ -6416,14 +6440,63 @@ class Monitor:
                 continue
             if not ready:
                 continue
-            active[key] = 'run:' + run
-            desired = letter(run, 'lead idle with work queued',
-                             f'{project} has ready or queued work. Check the queue and continue the next item.', ref=ref)
+            if jobs:
+                target = self.answer_alert_target()
+                if not target:
+                    continue
+                active[key] = target
+                if recheck is not None:
+                    continue
+                desired = letter(target[4:], 'project idle for thirty minutes',
+                                 f'{project} has open work and no active seats. Check the waits with the lead.', ref=ref)
+                desired['idle_project'] = project
+            else:
+                active[key] = 'run:' + run
+                desired = letter(run, 'lead idle with work queued',
+                                 f'{project} has ready or queued work. Check the queue and continue the next item.', ref=ref)
             desired.update(mark=key, wake=True)
             self._reconcile_or_retarget_sweep_row(native, watch, save, key, dropped, desired)
         if last_read != cursor:
             watch_change(self.store, lambda current: current.update(idle_lead_cursor=last_read), now)
         return active
+
+    def _idle_project_since(self, project, jobs, observed, blocked, now):
+        """Waits describe dependencies. Require evidence of inactivity from every live seat."""
+        from ce_core import _open_orca_db_ro
+        from ce_release_waits import STALE_WAIT_SECONDS, bound_coordinators, idle_since
+        from ce_roles_thin import placement
+
+        if any(row.waits is None or row.unaccepted or not self._valid_project_worktree(row.worktree, project)
+               for row in jobs):
+            return None
+        with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+            coords = bound_coordinators(jobs, *observed, conn, blocked_runs=blocked)
+        if len(coords) != len(jobs):
+            return None
+        paths = {row.worktree for row in jobs} | {placement('lead', project)['worktree']}
+        starts = [idle_since(agent, now) for tree in observed[0] if tree.get('path') in paths
+                  for agent in tree['agents'] if agent.get('hasLivePty')]
+        starts.extend(self._parse_iso_epoch(row.opened) for row in jobs)
+        starts.extend(wait.at for row in jobs for wait in row.waits)
+        if None in starts or now - max(starts) < STALE_WAIT_SECONDS:
+            return None
+        return max(starts)
+
+    def _idle_project_unheld(self, native, repository, jobs, has_budget):
+        from ce_installed_release import _expected_owner_uid
+        from ce_pod_reads import Problem, objective_title_context
+
+        for row in jobs:
+            if not has_budget():
+                return None
+            try:
+                _, issue = objective_title_context(row, home=c.HOME, owner_uid=_expected_owner_uid())
+                unheld = self._release_wait_issue_unheld(native, repository, issue)
+            except (OSError, ValueError, Problem):
+                return None
+            if unheld is not False:
+                return unheld
+        return False
 
     @staticmethod
     def _idle_lead_has_ready_work(native, repository):
@@ -9393,10 +9466,20 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None if self._pod_afk_quiet_runs() is None else False
         return self._project_lead_state(project)
 
+    def _afk_step_late(self, row, window, objective, phase, now):
+        from ce_owner_requests import POD_AFK_DELAY
+
+        wait = next(w for w in objective.waits if w.type == 'owner' and w.value == row['id'])
+        start = max(row['created_at'] + POD_AFK_DELAY, self._parse_iso_epoch(window['started_at']), wait.at)
+        if phase == 'claim':
+            # Old selections have no timestamp. Their claim or last update is a conservative bound.
+            start = max(start, row['afk_selection'].get('at') or row.get('afk_claimed_at') or row['updated_at'])
+        return now - start >= AFK_LATE_SECONDS
+
     def _pod_afk_mail_still_valid(self, native, mail, *, epoch, quiet, deadline=None):
         """Return True when valid, False when proved invalid, or None on unreadable/timed-out reads."""
         from ce_afk import delegated_window_locked
-        from ce_owner_requests import Requests, Unavailable, pod_afk_card, pod_afk_selection
+        from ce_owner_requests import Requests, Unavailable, afk_question_holds, pod_afk_card, pod_afk_selection
         from ce_peer import Refusal
         from ce_roles_thin import RecordError
         import ce_pod_reads as pod_reads
@@ -9404,6 +9487,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         meta = mail.get('afk_meta')
         if not isinstance(meta, dict):
             return False
+        late = meta.get('late') is True
         requests = Requests(self.store)
         try:
             if not requests._directory(create=False):
@@ -9427,14 +9511,15 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                         return False
                     except (OSError, ValueError, st.StoreError, Unavailable):
                         return None
-                    card = pod_afk_card(row, epoch=epoch, now=current)
+                    card = pod_afk_card(row, epoch=epoch, now=current, allow_claimed=late)
                     if (card is None or card['revision'] != meta.get('revision')
-                            or card['content'] != meta.get('content')):
+                            or card['content'] != meta.get('content') or row.get('afk_recorded_at')
+                            or late and afk_question_holds(row, requests._rows(), now=current)):
                         return False
                     phase = 'claim' if pod_afk_selection(row, card, window) is not None else 'select'
                     if phase != meta.get('phase'):
                         return False
-                    return row, card, phase, current
+                    return row, card, phase, current, window
             except (OSError, st.StoreError, ValueError, Unavailable):
                 return None
 
@@ -9443,12 +9528,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None
         if checked is False:
             return False
-        row, card, phase, current = checked
+        row, card, phase, current, window = checked
         target = self._pod_afk_lead_state(card['project']) if phase == 'select' else card['run']
         if target is None:
             return None
         if (target is False or target in quiet or (phase == 'select' and target == card['run'])
-                or mail.get('to') != 'run:' + target):
+                or mail.get('to') != (self.answer_alert_target() if late else 'run:' + target)):
             return False
         timeout = min(POD_LIST_S, deadline - time.monotonic() - 50) if deadline else POD_LIST_S
         if timeout < 0.001:
@@ -9466,13 +9551,23 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                                                           allow_different_worktree=True)]
         if len(matched) != 1:
             return False
+        if late:
+            if not self._afk_step_late(row, window, matched[0], phase, current):
+                return False
+            if row.get('afk_claim'):
+                timeout = min(15, deadline - time.monotonic() - 50) if deadline else 15
+                if timeout < 0.001:
+                    return None
+                recorded = self._read_pod_afk_record(native, row['afk_claim'], timeout)
+                if recorded is not False:
+                    return None if recorded is None else False
         # Recheck live administration epoch, quiet state, AFK state, card, phase and destination after the external Pod read.
         rechecked = local_check()
         if rechecked is None:
             return None
         if rechecked is False:
             return False
-        _, rechecked_card, rechecked_phase, _ = rechecked
+        _, rechecked_card, rechecked_phase, _, _ = rechecked
         fresh_quiet = self._pod_afk_quiet_runs()
         if fresh_quiet is None:
             return None
@@ -9484,39 +9579,63 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if (rechecked_target is False or rechecked_target in live_quiet
                 or rechecked_card['run'] in live_quiet
                 or (rechecked_phase == 'select' and rechecked_target == rechecked_card['run'])
-                or mail.get('to') != 'run:' + rechecked_target):
+                or mail.get('to') != (self.answer_alert_target() if late else 'run:' + rechecked_target)):
             return False
         # Re-verify live administration authority after potentially blocking lead/quiet lookups.
         final_checked = local_check()
         if final_checked is None:
             return None
-        return final_checked is not False
+        return final_checked is not False and (not late or final_checked[0].get('afk_claim') == row.get('afk_claim'))
 
-    def _confirm_pod_afk_records(self, native, requests, now, read_time):
-        """Mark each Pod card whose Delegated answer Pod itself shows. Only then does it leave the open list (#1292).
-
-        One read settles a card. A failed or empty read is tried again in later sweeps, WATCH_TRIES times in all.
-        """
+    def _read_pod_afk_record(self, native, claim, timeout):
         from ce_admin_fam_pod import Native
         from ce_peer import Refusal
 
+        card = claim['card']
+        observer = native if card['project'] == 'os' else Native(card['project'], store=self.store)
+        try:
+            shown = observer.pod_objective(card['objective'], timeout=timeout, local=True)
+        except (Refusal, OSError, ValueError, TimeoutError):
+            return None
+        if (not isinstance(shown, dict) or shown.get('objective') != card['objective']
+                or shown.get('run') != card['run']):
+            return None
+        # A previous cap in this same AFK window can have the same recommendation.
+        if card['kind'] != 'scope' and shown.get('pending_decisions'):
+            return False
+        latest = next((item for item in reversed(shown.get('decisions', []))
+                       if item['by'] == 'delegated' and (item['kind'] == 'scope') == (card['kind'] == 'scope')), None)
+        return bool(latest and latest['superseded'] is False and latest['kind'] == card['kind']
+                    and latest['window']['id'] == claim['window'])
+
+    def _confirm_pod_afk_records(self, native, requests, now, read_time):
+        """Confirm against Pod, backing off after the first few reads if its write was delayed."""
+        from ce_owner_requests import recorded_afk_review
+
         for row in requests.rows():
             claim = row.get('afk_claim')
-            if not claim or row.get('afk_recorded_at') or row['state'] != 'open' or row.get('afk_record_reads', 0) >= WATCH_TRIES:
+            if (not claim or row.get('afk_recorded_at') or row['state'] != 'open'
+                    or row.get('afk_record_reads', 0) >= WATCH_TRIES
+                    and now - row.get('afk_record_checked_at', 0) < AFK_LATE_SECONDS):
                 continue
             if (timeout := read_time()) < 0.001:
                 return
-            card = claim['card']
-            observer = native if card['project'] == 'os' else Native(card['project'], store=self.store)
-            try:
-                shown = observer.pod_objective(card['objective'], timeout=timeout, local=True) or {}
-            except (Refusal, OSError, ValueError, TimeoutError):
-                shown = {}
-            recorded = shown.get('run') == card['run'] and any(
-                item['by'] == 'delegated' and item['kind'] == card['kind'] and item['window']['id'] == claim['window']
-                for item in shown.get('decisions', []))
-            requests.update(row['id'], lambda item: item.update(
-                {'afk_recorded_at': now} if recorded else {'afk_record_reads': item.get('afk_record_reads', 0) + 1}))
+            recorded = self._read_pod_afk_record(native, claim, timeout)
+
+            def confirm(item):
+                if item['state'] != 'open' or item.get('afk_claim') != claim or item.get('afk_recorded_at'):
+                    return
+                if not recorded:
+                    item.update(afk_record_reads=item.get('afk_record_reads', 0) + 1, afk_record_checked_at=now)
+                    return
+                control = self.store.state()
+                if control.get('mode') != 'normal' or control.get('epoch') != item.get('epoch'):
+                    return
+                item['afk_recorded_at'] = now
+                if recorded_afk_review(item, epoch=control['epoch'], now=self.clock(), rows=requests._rows):
+                    requests._retire(item, 'closed')
+
+            requests.update(row['id'], confirm, strict=True)
 
     def _wake_pod_afk_cards(self, native, watch, save, letter, now, epoch, requests, quiet, read_time, active=None):
         from shlex import join
@@ -9564,7 +9683,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             for row, _ in cards:
                 waits(row, reason)
 
-        cards = [(row, card) for row in rows if (card := pod_afk_card(row, epoch=epoch, now=now))
+        cards = [(row, card) for row in rows if not row.get('afk_recorded_at')
+                 and row.get('afk_delegated_window') in (None, window['id'])
+                 and (card := pod_afk_card(row, epoch=epoch, now=now, allow_claimed=True))
                  and not afk_question_holds(row, rows, now=now)]
         for row in rows:
             if ordinary_afk_choice(row, epoch=epoch, now=now) is not None:
@@ -9638,7 +9759,22 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             taps = [mode[key]['update_id'] for key in ('tap', 'answer_source') if key in mode]
             taps += sorted(item['id'] for item in rows if item.get('followup_of') == row['id'])
             ref = st.digest([card['id'], card['revision'], card['content'], window['id'], phase, target, *taps])[7:39]
-            key = 'pod-afk-' + phase + ':' + ref
+            prefix = 'pod-afk-' + phase + ':'
+            afk_meta = {'card': card['id'], 'revision': card['revision'], 'content': card['content'],
+                        'window': window['id'], 'phase': phase}
+            if self._afk_step_late(row, window, matched[0], phase, now) and (director := self.answer_alert_target()):
+                alert_ref = st.digest(['late', afk_meta])[7:39]
+                alert = prefix + alert_ref
+                active_rows[alert] = director
+                if alert not in watch['rows'] and not any(k in watch['seen'] for k in _sweep_mail_marks(alert, alert)):
+                    step = 'selection by the lead' if phase == 'select' else 'recording by the asker'
+                    body = (f"{card['project']} {card['objective']} is waiting for {step} on {card['id']} "
+                            "after ten minutes. Check the responsible seat.")
+                    mail = letter(director[4:], 'Pod AFK late ' + phase, body, ref=alert_ref)
+                    planned.append((alert, dict(mail, mark=alert, wake=True, afk_meta=dict(afk_meta, late=True))))
+            if row.get('afk_delegated_window') is not None:
+                continue
+            key = prefix + ref
             active_rows[key] = 'run:' + target
             waits(row, 'The OS lead had not selected its answer yet.' if phase == 'select'
                   else 'The asking agent had not recorded its answer yet.')
@@ -9647,8 +9783,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 body = ('Select the recorded AFK recommendation as the verified lead. Run: ' if phase == 'select'
                         else 'Record the verified AFK selection as the current objective Run holder. Run: ')
                 mail = letter(target, 'Pod AFK ' + phase, body + join(command), ref=ref)
-                afk_meta = {'card': card['id'], 'revision': card['revision'], 'content': card['content'],
-                            'window': window['id'], 'phase': phase}
                 planned.append((key, dict(mail, mark=key, wake=True, afk_meta=afk_meta)))
         if active is not None:
             active['rows'] = active_rows
