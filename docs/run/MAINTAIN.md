@@ -43,7 +43,7 @@ the step and changes nothing.
 |---|---|
 | `PULL` | moving the checkout forward to the newest reviewed commit |
 | `INSTALL` | replacing the installed kit (the old copy is kept for rollback) |
-| the full commit id | root installs a commit on dev, unless `--commit` names it |
+| the full commit id | root installs a commit on dev, unless `--commit` names it without `--tag` |
 | `PACKAGES` | an Arch package transaction |
 | `REPLACE` | overwriting or removing a hand-edited generated file (read the difference first; may also be given by j3w1's verified tap on a `dev.config.replace` confirmation card bound to the exact diff digest delivered via `owner.file.send`, never by an agent) |
 | `DRAINED` | stopping Orca (`DRAINED` may also be given by j3w1's own verified tap on a drain confirmation card (`dev.orca.maintain` with `drain:true`) that lists every live session; never by an agent). Once Orca runs under `KillMode=process`, live terminals and agents keep running across an Orca-only stop or update; before that first restart (old `KillMode=mixed`) and on a reboot, every live terminal and agent ends |
@@ -138,9 +138,43 @@ and its own record for each version, including an upgrade from 0.6.630 to 0.6.63
 Afterward, check `sudo omctl host update integrity` and confirm the installed
 `release.json` names the intended version, commit, tree and manifest digest.
 
+### Install a verified release on OS
+
+After the switch, use the installed updater from the owner's SSH session.
+Review the full commit on GitHub before proceeding.
+
+```bash
+omctl host update plan
+sudo omctl host update apply --commit FULL_COMMIT
+```
+
+The updater checks the newest published release, including pre-releases. If the
+commit differs, it stops. Omit `--commit` to type the full reviewed ID at the
+prompt. If another installation finishes while you decide, plan again.
+`--no-pull` still requires a verified download. Only the legacy checkout accepts `--pull`.
+
+For an explicit rollback or a retry of the installed version, substitute its tag
+and full commit together. The updater still checks the build proof and asks you
+to type that commit. A later publication cannot change the selection.
+
+```bash
+sudo omctl host update apply --tag v0.6.630 --commit FULL_COMMIT
+```
+
+The approved release card checks the merged commit against main, binds the archive
+and manifest digests to the plan and verifies the download again before dispatch.
+Governed maintenance downloads a fresh verified copy of the installed release.
+
+From the bound OS lead session, the background form is
+`sudo omctl host update apply --no-pull --commit FULL_COMMIT --yes --detach`.
+Check `omctl host update status --json` for the job and its log. A repeated request
+after rollback reports the old job as superseded. It cannot reinstall a release.
+Check the installed version, full commit, tree and manifest digest in `release.json`
+and run `sudo omctl host update integrity`.
+
 ### Checkout-based updates
 
-From an SSH login as `j3w1`, not from an Orca terminal:
+On a legacy checkout-based host, use an SSH login as `j3w1` outside Orca:
 
 ```bash
 omctl host update plan                              # read-only: what would change
@@ -944,7 +978,9 @@ The accepted limits of this slice are explicit:
   falls before the cutoff and the release has no evidence of a change.
   A stopped relay stays stopped. The release reports a restart only after it sees a new invocation with
   a matching receipt. If that proof has yet to appear after one short grace period, the release reports
-  a pending warning. With the checkout still at the same reviewed commit, run
+  a pending warning. On installed OS, retry with the installed tag and full commit using
+  `sudo omctl host update apply --tag v0.6.630 --commit FULL_COMMIT` with the actual values.
+  On a legacy host with the checkout still at the same reviewed commit, run
   `sudo omctl host update apply --no-pull` again. Even when the kit is already installed, apply
   compares the current invocation's startup receipt with the installed digest and retries
   `try-restart` if the old invocation still needs it. An invocation with verified current inputs

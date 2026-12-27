@@ -4,16 +4,16 @@
 configuration and staged Orca policy, never a package transaction or a restart.
 Machine maintenance is composed only on request, by part: `--system` (Arch and the
 developer tools, Orca keeps running), `--orca` (Orca itself, asks DRAINED) or `--all`.
-The checkout is verified against its release manifest before anything is installed.
+Installed OS verifies the published archive and build proof before handover.
 
-On dev, root never runs or installs the checkout's working tree (#62 F-1): it hands
+On legacy hosts, root never runs or installs the checkout's working tree (#62 F-1): it hands
 over to a protected, root-owned copy of one exact commit, the one GitHub names as main
 or the one the owner typed.
 """
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib
 import io
 import json
@@ -97,7 +97,13 @@ def installed_release(root: pathlib.Path | None = None) -> dict:
 def uses_releases() -> bool:
     """Only installed OS releases use the public catalog in the background collector."""
     installed = installed_release()
-    return installed['state'] == 'ok' and str(installed.get('version')).startswith('0.')
+    return installed.get('state') == 'ok' and str(installed.get('version')).startswith('0.')
+
+
+def release_host() -> bool:
+    """A damaged release record must not switch an installed OS back to Git."""
+    version = INSTALLED / 'VERSION'
+    return uses_releases() or (version.is_file() and version.read_text().strip().startswith('0.'))
 
 
 def published_source() -> dict:
@@ -532,24 +538,31 @@ def protected_identity(root) -> dict | None:
 
 
 def verify_tree(root) -> tuple[bool, str]:
-    """tools/verify-release.py inside a protected tree, as the caller, with no git on PATH:
+    """Verify Cut archives as data. For Git copies use tools/verify-release.py without git:
     it can only judge the folder against SHA256SUMS (archive mode), so every listed file
     must match and nothing else may be there. A stale manifest is never regenerated here;
     the commit must carry a valid one, as reviewed main does (CI runs the same check)."""
     root = pathlib.Path(root)
     from ce_dev.cli import detect_role
     from ce_install import require_docker_free_kit
+    import ce_protected_tree as pt
+    record = protected_identity(root)
     try:
         # Governed installs also come here, before executing their selected copy.
         require_docker_free_kit(root / 'kit', detect_role())
-        p = subprocess.run([sys.executable, '-I', '-B', str(root / 'tools/verify-release.py')], capture_output=True,
-                           text=True, timeout=300, cwd='/', env={'PATH': '/nonexistent', 'LC_ALL': 'C.UTF-8'})
-        ok, text = p.returncode == 0, (p.stdout.strip() or p.stderr.strip() or 'no verdict')
+        if record and record.get('origin') == 'github-release':
+            count, digest = pt.verify_manifest_tree(root)
+            if digest != record.get('manifest_digest'):
+                raise ValueError('Protected release manifest changed.')
+            ok, text = True, f'PASS release manifest: {count} files verified.'
+        else:
+            p = subprocess.run([sys.executable, '-I', '-B', str(root / 'tools/verify-release.py')], capture_output=True,
+                               text=True, timeout=300, cwd='/', env={'PATH': '/nonexistent', 'LC_ALL': 'C.UTF-8'})
+            ok, text = p.returncode == 0, (p.stdout.strip() or p.stderr.strip() or 'no verdict')
     except (OSError, subprocess.TimeoutExpired) as e:
         ok, text = False, 'FAIL release manifest: the check could not run (' + type(e).__name__ + ')'
-    except ValueError as e:
+    except (pt.Unverified, ValueError) as e:
         ok, text = False, str(e)
-    record = protected_identity(root)
     if record is not None:
         note(record, state='verified' if ok else 'failed', reason=None if ok else 'verify: ' + text[:300])
     return ok, text
@@ -651,7 +664,7 @@ def _verify_provenance(archive, release):
         if isinstance(subjects, list) and any(
                 isinstance(s, dict) and isinstance(s.get('digest'), dict)
                 and s['digest'].get('sha256') == release['archive_sha256'] for s in subjects):
-            return
+            return proof
     raise ValueError('GitHub build attestation does not cover this archive.')
 
 
@@ -682,18 +695,45 @@ def _require_protected_cut(tree, record):
     raise ValueError('The Cut archive needs a matching root-owned source.json and VERSION before installation.')
 
 
-def check_release(tag=None):
-    """Verify a published release as data and remove all temporary files before returning."""
+def release_matches(record, installed):
+    """Match the protected archive against the installed release.json."""
+    return (installed.get('state') == 'ok' and record['version'] == installed.get('version')
+            and record['commit'] == installed.get('source_commit')
+            and record['source_tree'] == installed.get('source_tree')
+            and record['manifest_digest'] == installed.get('manifest_digest'))
+
+
+def require_release_base(record):
+    """Under the transaction lock, before any lifecycle or maintenance effects."""
+    if record and record.get('origin') == 'github-release' and record.get('base') != installed_release():
+        raise ValueError('The installed release changed during preparation. Plan again.')
+
+
+@contextmanager
+def verified_release(tag=None, *, commit=None, expected=None, persist=False, admission=False):
+    """Only an installation keeps a protected copy. Every attempt gets fresh verified bytes."""
     import ce_protected_tree as pt
     from ce_core import os_version_key
+    installed = dict(installed_release())
+    if (persist or admission) and installed['state'] != 'ok':
+        raise ValueError('Cannot identify the installed release. Check the installed release record.')
     release = _select_github_release(tag)
-    installed = installed_release()
+    if commit is not None and release['commit'] != commit:
+        raise ValueError('Release tag does not match the requested commit. Nothing installed.')
+    if expected is not None and release != expected:
+        raise ValueError('Release changed after planning. Nothing installed.')
     if tag is None and installed['state'] == 'ok':
         key = os_version_key(installed['version'])
         if not key or os_version_key(release['version']) < key:
             raise ValueError('Refusing a possible downgrade. Name the older release explicitly with --tag.')
-    # A confined verifier has a private /tmp, so its input must be visible outside /tmp.
-    parent = VAR if _reader_root() else None
+    if persist:
+        if not _reader_root():
+            raise ValueError('Only root may save a protected release.')
+        PROTECTED.mkdir(mode=0o755, exist_ok=True)
+        if not _owned(PROTECTED, True):
+            raise ValueError('Unsafe protected release folder.')
+    # The verifier has a private /tmp. Admission can write only inside admin (0711). The verifier traverses it by name.
+    parent = (VAR / 'admin' if admission else VAR) if _reader_root() else None
     with tempfile.TemporaryDirectory(prefix='.os-release-', dir=parent) as tmp:
         folder = pathlib.Path(tmp)
         archive = folder / release['archive_name']
@@ -705,7 +745,7 @@ def check_release(tag=None):
         if _reader_root():
             archive.chmod(0o644)
             folder.chmod(0o711)
-        _verify_provenance(archive, release)
+        proof = _verify_provenance(archive, release)
         if archive.read_bytes() != data:
             raise ValueError('Archive changed during verification.')
         tree = folder / 'tree'
@@ -721,7 +761,20 @@ def check_release(tag=None):
             raise ValueError('Archive version or commit differs from the attested tag.')
         if _select_github_release(release['tag']) != release:
             raise ValueError('Release tag or asset changed during verification.')
-    return dict(release, source_tree=identity['tree'], manifest_digest=digest, files=count)
+        record = dict(release, schema_version=1, origin='github-release', source_tree=identity['tree'],
+                      path=str(tree), files=count, manifest_digest=digest, attestation=proof,
+                      state='verified', reason=None, created_at=iso_now().isoformat(), base=installed)
+        if persist:
+            from ce_install import require_docker_free_kit
+            require_docker_free_kit(tree / 'kit', 'dev', required=True)
+            prune(PROTECTED)
+            target = PROTECTED / (release['commit'][:12] + '-' + str(time.time_ns()))
+            record['path'] = str(target / 'tree')
+            _save(folder, record)
+            tree.chmod(0o755)
+            folder.chmod(0o755)
+            folder.rename(target)
+        yield record
 
 
 def release_summary(head, checkout=None) -> list[str]:
@@ -1040,15 +1093,14 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
         if (a.action != 'apply' or role != 'dev' or scope or a.only or a.missing or a.activate or a.detach
                 or a.resume_job or a.yes or a.json or a.pull or a.no_pull or a.commit):
             raise Refused('Use host update apply --check-only with only an optional --tag v0.6.N.')
-        record = check_release(a.tag)
-        print(f"Verified {record['tag']} from {record['commit']} with GitHub build attestation.")
-        print(f"Source tree {record['source_tree']}")
-        print(f"Archive SHA-256 {record['archive_sha256']}   Manifest SHA-256 {record['manifest_digest']}")
+        with verified_release(a.tag) as record:
+            print(f"Verified {record['tag']} from {record['commit']} with GitHub build attestation.")
+            print(f"Source tree {record['source_tree']}")
+            print(f"Archive SHA-256 {record['archive_sha256']}   Manifest SHA-256 {record['manifest_digest']}")
         print('No copy was kept. Nothing was installed.')
         return 0
-    if a.tag:
-        raise Refused('Use --tag only with --check-only and install by hand from the verified protected tree '
-                      'with sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull.')
+    if a.tag and (a.action != 'apply' or root != INSTALLED or not a.commit or a.only or a.detach or a.pull):
+        raise Refused('Use --tag with --commit FULL_COMMIT on the installed updater, without --only, --detach or --pull.')
     if a.resume_job and not a.detach:
         raise Refused('--resume-job requires --detach and the commit of the recorded install job.')
     if a.detach:
@@ -1086,7 +1138,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
         if a.commit:
             raise Refused('--only runs the installed release\'s own installers; it takes no --commit.')
         if root != INSTALLED:
-            copy, installed = (protected_identity(root.parent) or {}).get('commit'), installed_release().get('source_commit')
+            record = protected_identity(root.parent)
+            copy, installed = (record or {}).get('commit'), installed_release().get('source_commit')
             if not (copy and installed and copy == installed):
                 raise Refused('--only runs only from the installed release. Install this release first '
                               '(sudo omctl host update apply), then run --only.')
@@ -1126,7 +1179,30 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             return 1 if text.startswith('Cannot look up') else 0
         from ce_core import DEV_HOST, require_host
         require_host(DEV_HOST)
+        if root != INSTALLED and record.get('origin') == 'github-release':
+            import ce_release
+            with ce_release.transaction_lock(role):
+                require_release_base(record)
+                return ce_machine_update.apply_tools(root, role, a.only)
         return ce_machine_update.apply_tools(root, role, a.only)
+    if root == INSTALLED and (a.tag or release_host()):
+        if a.pull:
+            raise Refused('Installed OS updates use GitHub releases. Omit --pull.')
+        if a.action == 'apply' and not _reader_root():
+            raise Refused('Run the installed release update with sudo.')
+        with verified_release(a.tag, commit=a.commit, persist=a.action == 'apply') as record:
+            tree = pathlib.Path(record['path'])
+            if _reader_root() and (not a.commit or a.tag):
+                from ce_manage import confirm
+                confirm(f"Run verified {record['tag']} at {record['commit']} as root? Type the full reviewed commit.",
+                        record['commit'])
+            a.commit, a.tag = record['commit'], None
+            child = relaunch_argv(a, no_pull=True)
+            if a.action == 'plan':
+                return subprocess.run([sys.executable, '-I', '-B', str(tree / 'kit/bin/omctl'), *child],
+                                      env=dict(os.environ, CE_KIT_SOURCE=str(tree))).returncode
+            os.environ.update(CE_KIT_SOURCE=str(tree), PYTHONDONTWRITEBYTECODE='1')
+            return reexec_to_checkout(child, tree / 'kit/bin/omctl')
     if root == INSTALLED:
         checkout = source_root()
         if a.action == 'apply':

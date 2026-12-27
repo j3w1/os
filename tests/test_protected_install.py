@@ -545,12 +545,152 @@ class ReleaseDownloadTests(unittest.TestCase):
             submit.assert_not_called()
             self.assertEqual(jobs._jobs('install'), [job])
 
+    def promote(self, tree):
+        bindir = self.base / 'bin'
+        bindir.mkdir(exist_ok=True)
+        with patch.multiple(inst, KIT=tree / 'kit', DEST=ce_kit.INSTALLED, BINDIR=bindir,
+                            ROLLBACK=self.base / 'rollback'):
+            inst._sync_source('dev')
+        installed = json.loads((ce_kit.INSTALLED / 'release.json').read_text())
+        self.assertEqual(installed, dict(schema_version=1, source_commit=self.sha, source_tree=self.tree,
+                                         version='0.6.630', manifest_digest=hashlib.sha256(
+                                             (tree / 'SHA256SUMS').read_bytes()).hexdigest()))
+        self.installed.update(installed)
+        self.assertTrue(ce_kit.release_matches(ce_kit.protected_identity(tree), self.installed))
+
+    def test_explicit_rollback_requires_matching_commit_proof_and_owner_answer(self):
+        self.installed['version'] = '0.6.631'
+        with patch.object(cli, 'replace_process') as execute, patch('ce_manage.confirm') as confirm:
+            args = ['apply', '--tag', self.tag, '--commit']
+            with self.assertRaisesRegex(ValueError, 'requested commit'):
+                ce_kit.update_main([*args, 'e' * 40], here=ce_kit.INSTALLED)
+            self.assertFalse(ce_kit.PROTECTED.exists())
+            self.attested = False
+            with self.assertRaisesRegex(ValueError, 'attestation'):
+                ce_kit.update_main([*args, self.sha], here=ce_kit.INSTALLED)
+            self.assertFalse(list(ce_kit.PROTECTED.glob('*')))
+            confirm.assert_not_called()
+            execute.assert_not_called()
+            self.attested = True
+            ce_kit.update_main([*args, self.sha], here=ce_kit.INSTALLED)
+            confirm.assert_called_once()
+            self.assertEqual(confirm.call_args.args[1], self.sha)
+        entry, argv = execute.call_args.args
+        self.assertEqual(argv, ['host', 'update', 'apply', '--no-pull', '--commit', self.sha])
+        tree = entry.parents[2]
+        record = ce_kit.protected_identity(tree)
+        self.assertEqual(record['attestation'], self.proof)
+        self.assertEqual(record['archive_sha256'], hashlib.sha256(self.data).hexdigest())
+        ce_kit.require_release_base(record)
+        self.promote(tree)
+        (tree / 'kit/bin/omctl').write_text('changed')
+        self.assertFalse(ce_kit.verify_tree(tree)[0])
+
+    def test_card_installs_only_the_verified_plan_and_reads_back_the_same_manifest(self):
+        import ce_admin_fam_dev as admin
+
+        (self.base / 'admin').mkdir()
+        with (patch.object(inst, 'installed_manifest', return_value={}),
+              patch.object(admin, 'commit_checks', return_value=dict(passed=1, pending=[], failing=[]))):
+            facts = admin.plan_release_install({'sha': self.sha}, {})
+        facts['ship'] = dict(repo=admin.REPO, head='e' * 40, candidate='e' * 40, base='d' * 40, pr=7,
+                             merged_at='2026-01-01T00:00:00Z')
+        step = dict(op='fixture', args={'sha': self.sha}, capability='dev.release.install',
+                    facts=facts, caller_native={})
+        with patch.object(admin, '_run') as child:
+            with patch.dict(self.asset, digest='sha256:' + 'f' * 64), self.assertRaisesRegex(
+                    admin.StepError, 'changed after planning'):
+                admin.release_install(step)
+            self.attested = False
+            with self.assertRaisesRegex(admin.StepError, 'attestation'):
+                admin.release_install(step)
+            child.assert_not_called()
+        self.attested = True
+        tx = dict(status='complete', source_sha=self.sha[:12], source_commit=self.sha,
+                  to_version=facts['version'], manifest_sha256=facts['manifest_digest'],
+                  started_at='2026-01-01T00:00:00Z')
+
+        def apply(argv, *, env, **kwargs):
+            tree = pathlib.Path(env['CE_KIT_SOURCE'])
+            self.assertEqual(argv, admin.apply_argv(tree, ('INSTALL',)))
+            self.promote(tree)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with (patch.object(admin, '_run', side_effect=apply), patch.object(admin, '_transaction', return_value=tx),
+              patch.object(admin, '_timeout', return_value=30), patch.object(admin, '_since', return_value=1),
+              patch('ce_admin_credential.verify_root_launch') as verify, patch.object(admin, 'dispatch') as dispatch):
+            result = admin.release_install(step)
+            self.assertEqual([c.kwargs['claim'] for c in verify.call_args_list], ['verifying', 'dispatching'])
+            dispatch.assert_called_once_with(step['capability'])
+            self.assertEqual(result['native']['release']['commit'], self.sha)
+            op = {'plan': {'facts': facts}}
+            self.assertEqual(admin.readback_release_install(op), 'succeeded')
+            for key, value in (('source_commit', 'f' * 40), ('to_version', '0.6.631'), ('manifest_sha256', None)):
+                with self.subTest(key=key), patch.dict(tx, {key: value}):
+                    self.assertIsNone(admin.readback_release_install(op))
+            self.installed['manifest_digest'] = 'e' * 64
+            self.assertIsNone(admin.readback_release_install(op))
+
+    def test_maintenance_rechecks_even_a_same_version_install_before_tool_changes(self):
+        with ce_kit.verified_release(persist=True) as record:
+            self.promote(pathlib.Path(record['path']))
+        with ce_kit.verified_release(persist=True) as current:
+            self.installed['manifest_digest'] = 'd' * 64
+            with (patch('ce_core.require_host'), patch.object(ce_release, 'transaction_lock') as lock,
+                  patch('ce_machine_update.apply_tools') as apply, self.assertRaisesRegex(ValueError, 'changed')):
+                ce_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(current['path']) / 'kit')
+            lock.assert_called_once_with('dev')
+            apply.assert_not_called()
+
+    def test_relay_retry_pins_a_published_version_and_keeps_checkout_retry(self):
+        tx = ce_release.Transaction('tx', 'dev', 'now', to_version='0.6.630', source_commit=self.sha)
+        self.assertEqual(ce_release.relay_retry(tx),
+                         f'sudo omctl host update apply --tag {self.tag} --commit {self.sha}')
+        tx.to_version = '5.0.630'
+        self.assertEqual(ce_release.relay_retry(tx), 'sudo omctl host update apply --no-pull')
+
+    def test_repeated_request_requires_the_same_completed_transaction(self):
+        import ce_release_jobs as jobs
+
+        with (patch.object(jobs.core, 'VAR', self.base),
+              patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+              patch('os.chown'), patch('os.geteuid', return_value=0), patch.object(jobs, '_active', return_value=None),
+              patch.object(jobs, '_submit') as submit, patch.object(jobs, '_installed_transaction') as receipt):
+            with jobs._admission('install'):
+                job = jobs._queue('install', self.sha, 'run_fixture')
+                jobs._save(job, state='passed', transaction='d' * 32, mail='sent', exit=0)
+            receipt.return_value = {'id': 'e' * 32}
+            self.assertFalse(jobs.start('install', self.sha, 'run_fixture')['ok'])
+            receipt.return_value = {'id': job['transaction']}
+            self.assertTrue(jobs.start('install', self.sha, 'run_fixture')['ok'])
+            submit.assert_not_called()
+
+    def test_detached_transaction_requires_the_installed_manifest(self):
+        import ce_release_jobs as jobs
+
+        self.installed.update(source_commit=self.sha, manifest_digest='a' * 64)
+        receipt = {'manifest_sha256': 'b' * 64}
+        with patch('ce_installed_release.completed_dev_release', return_value=receipt):
+            self.assertIsNone(jobs._installed_transaction(self.sha))
+            receipt['manifest_sha256'] = 'a' * 64
+            self.assertEqual(jobs._installed_transaction(self.sha), receipt)
+
+    def test_only_a_matching_active_unit_reports_starting_without_changing_the_queue(self):
+        import ce_release_jobs as jobs
+
+        job = {'id': self.sha + '-' + '1' * 32, 'state': 'queued'}
+        for active in (job['id'], self.sha + '-' + '2' * 32, None):
+            with self.subTest(active=active), patch.object(jobs, '_jobs', return_value=[job]), patch.object(
+                    jobs, '_active', return_value=active):
+                self.assertEqual(jobs.status()[0]['state'], 'starting' if active == job['id'] else 'queued')
+                self.assertEqual(job['state'], 'queued')
+
     def test_check_only_uses_the_registered_command_and_leaves_no_install_or_copy(self):
         with patch.object(cli, 'KIT', ce_kit.INSTALLED), patch('ce_manage.confirm') as confirm, \
                 patch.object(ce_release, 'apply') as apply:
             spec = registry.by_path(('host', 'update', 'apply'))
             self.assertFalse(registry.operation(spec, ['--check-only'])['mutates'])
-            with self.assertRaisesRegex(model.Refused, 'install by hand'):
+            with self.assertRaisesRegex(model.Refused, '--commit'):
                 cli.public_dispatch(spec, ['--tag', self.tag], model.Invocation(role='dev'))
             self.net.assert_not_called()
             self.assertEqual(cli.public_dispatch(spec, ['--check-only', '--tag', self.tag],

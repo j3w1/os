@@ -433,12 +433,13 @@ class UpdateCommandTests(unittest.TestCase):
                 with self.assertRaises(SystemExit), patch('sys.stderr', new_callable=io.StringIO):
                     ce_kit.update_parser().parse_args(argv)
 
-    def test_release_tag_is_advertised_only_for_check_only(self):
+    def test_release_tag_is_advertised_for_check_and_apply(self):
         path = ('host', 'update', 'apply')
         operations = cli.help_data(path, registry.by_path(path), DEV)['operations']
         flags = {op['when']['--check-only']: {o['name'].split()[0] for o in op['options']} for op in operations}
         self.assertEqual(flags['present'], {'--check-only', '--tag'})
-        self.assertTrue({'--check-only', '--tag'}.isdisjoint(flags['omitted']))
+        self.assertNotIn('--check-only', flags['omitted'])
+        self.assertIn('--tag', flags['omitted'])
         self.assertIn('--commit', flags['omitted'])
 
     def test_update_apply_is_declared_mutating_without_a_gate(self):

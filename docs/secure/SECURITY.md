@@ -1863,12 +1863,21 @@ the Cut workflow, hosted runner, main branch and tag commit. It treats the archi
 data, validates member types, paths and size limits, then checks the manifest and
 release identity. It removes the temporary files and grants no installation authority.
 
+The installed OS updater uses those same checks for each install. Only after they
+pass does root publish a fresh protected tree with its proof, manifest digest and
+starting release identity. The child rechecks the manifest and compares the starting
+identity under the transaction lock. A changed installation stops the attempt.
+Selecting an older release requires both the tag and the full commit, followed by
+typing the commit. A sealed card also requires the approved merge and the exact
+archive selected by its plan. Admission stages its temporary file under the existing
+administrator directory, where the confined verifier can read it by name.
+
 For a manual Cut install, root must already have a protected, separately verified copy.
 The updater checks the manifest first and compares the protected record's commit, tree
 and path to the unpacked release. The version in `RELEASE.json` must match `VERSION`.
 The record's state alone cannot establish provenance.
 
-Coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
+On legacy hosts, coding workers can write the canonical checkout on dev: its files, its refs and its `.git/config`.
 A planted `core.fsmonitor` makes `git status` call a changed tree clean, and `SHA256SUMS` sits in
 the same writable tree, so it proves nothing about that tree. So on dev,
 `sudo omctl host update apply` (and `plan`) never runs or installs the working tree:

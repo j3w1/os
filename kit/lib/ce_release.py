@@ -68,7 +68,6 @@ HERMES_RESTART = 'sudo omctl host hermes restart apply'
 RELAY_UNIT = relay_inputs.UNIT
 RELAY_RESTART_TIMEOUT = 90
 RELAY_RESTART = 'sudo systemctl restart ' + RELAY_UNIT
-RELAY_RETRY = 'sudo omctl host update apply --no-pull'
 OM_COMMS_UNIT = 'ce-om-comms.service'
 OM_COMMS_RESTART_TIMEOUT = 30
 OM_COMMS_RESTART = 'sudo systemctl try-restart ' + OM_COMMS_UNIT
@@ -341,7 +340,10 @@ def source_sha(root=None):
     protected = ce_kit.protected_identity(root or KIT.parent)
     if protected is not None:          # a protected copy (#62 F-1): its record names the commit
         return protected['commit'][:12]
-    rc, out = capture(as_owner(['git', '-C', str(root or KIT.parent), 'rev-parse', '--short=12', 'HEAD']))
+    folder = root or KIT.parent
+    if (folder / 'RELEASE.json').is_file() and not (folder / '.git').exists():
+        return ce_kit._archive_identity(folder)['commit'][:12]
+    rc, out = capture(as_owner(['git', '-C', str(folder), 'rev-parse', '--short=12', 'HEAD']))
     return out.strip() if rc == 0 and out.strip() else None
 
 
@@ -1462,6 +1464,16 @@ def _relay_startup(uid, invocation) -> str | None:
     return startup
 
 
+def relay_retry(tx):
+    """Retry the exact Cut even when another release has appeared."""
+    import ce_kit
+    if str(tx.to_version).startswith('0.'):
+        if ce_kit.RELEASE_TAG_RE.fullmatch('v' + tx.to_version) and ce_kit.SHA1.fullmatch(str(tx.source_commit)):
+            return f'sudo omctl host update apply --tag v{tx.to_version} --commit {tx.source_commit}'
+        return 'omctl host update status to identify the release before retrying'
+    return 'sudo omctl host update apply --no-pull'
+
+
 def restart_relay(tx) -> dict:
     """Compare verified installed inputs with those observed by the active invocation at startup."""
     from ce_redact import sanitize
@@ -1515,7 +1527,7 @@ def restart_relay(tx) -> dict:
             raise ValueError('the new relay invocation has no matching startup evidence yet')
         return {'state': 'restarted', 'detail': why}
     except Exception as error:          # A relay problem never fails the release.
-        state, action = ('pending', RELAY_RETRY) if accepted else ('failed', RELAY_RESTART)
+        state, action = ('pending', relay_retry(tx)) if accepted else ('failed', RELAY_RESTART)
         return {'state': state, 'detail': sanitize(str(error)[:160] + '; run ' + action)[0]}
 
 
@@ -2511,7 +2523,7 @@ def _report(p, tx, maint_requested):
         lines += ['', warn + ' TELEGRAM RELAY RESTART PENDING', '', tx.relay['detail'], '']
         if tx.relay['state'] == 'pending':
             lines += ['Reapply the same reviewed release to verify the current invocation:',
-                      '  ' + RELAY_RETRY]
+                      '  ' + relay_retry(tx)]
         else:
             lines += ['Run:', '  ' + RELAY_RESTART]
     migrated = next((ph for ph in tx.phases if ph['name'] == 'admin-migrate'), None)
@@ -3033,7 +3045,10 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
     require_host(HOSTS[role])
     inst.owner_and_mount(role, maintenance=False)
     import ce_orca
+    import ce_kit
     with transaction_lock(role):
+        protected_source = ce_kit.protected_identity(KIT.parent)
+        ce_kit.require_release_base(protected_source)
         inst.require_docker_free_kit(KIT, role, required=True)
         orca_recovery = False
         retired_effect = None
@@ -3064,8 +3079,6 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
             echo('⚠ An Orca update is incomplete. This release leaves Orca\'s runtime policy as it is, so it installs '
                  'now; recover Orca afterwards: ask OM Hermes to update Orca, or sudo omctl host orca '
                  'update-recover apply.')
-        import ce_kit
-        protected_source = ce_kit.protected_identity(KIT.parent)
         tx_id = uuid.uuid4().hex
         fresh_service_inputs = _service_inputs(role, browser_changes(p.changes)) if resumed else None
         tx = Transaction(tx_id, role, iso_now().isoformat(), from_version=p.from_version,
@@ -3140,6 +3153,9 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
 
             if lane_prepared is not None:
                 lane.bind(lane_prepared)
+            if (protected_source and protected_source.get('origin') == 'github-release'
+                    and not ce_kit.release_matches(protected_source, ce_kit.installed_release())):
+                raise ValueError('Installed release differs from the verified archive.')
 
             tx.begin('reconcile-config')
             # The retired projects drop-in was generated from this registry, before
