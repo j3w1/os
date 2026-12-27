@@ -23,7 +23,7 @@ READS = """repo.view repo.list repo.clone repo.deploy-key.list issue.view issue.
     config.get config.list auth.status attestation.verify""".split()
 LOCAL = 'auth.login auth.setup-git auth.git-credential'.split()
 TEXT = """issue.create issue.comment issue.edit issue.close issue.reopen pr.create pr.edit pr.comment pr.review
-    pr.close pr.reopen pr.merge release.create release.edit repo.create repo.edit workflow.run run.rerun api""".split()
+    pr.close pr.reopen pr.merge pr.ready release.create release.edit repo.create repo.edit workflow.run run.rerun api""".split()
 FILES = {'--input', '--body-file', '--notes-file'}
 
 
@@ -312,6 +312,10 @@ def gh_args(gh, args, exec_env=None):
                     or (not words and '--job' not in flags)):
                 raise Refused(OPAQUE)
             allowed = {'--repo', '--failed', '--job'}
+        elif command == ['pr', 'ready']:
+            if words and not re.fullmatch(r'[0-9]+', words[0]):
+                raise Refused(OPAQUE)
+            allowed = {'--repo', '--undo'}
         elif command == ['release', 'edit'] and '--draft' in flags:
             if ('--draft', 'false') in pairs:
                 raise Refused('Publishing a draft release with --draft=false is not supported on public repositories.')
