@@ -41,6 +41,7 @@ DEVICE_DECISIONS = (*DECISIONS, 'no_prompt', 'number_differs', 'another_way')
 CONTROL_DECISIONS = (*DECISIONS, 'defer')
 MAX_EXPIRY = 900
 MAX_CODE = 256
+DEVICE_CANCEL_RETRY_S = 5
 #: Plain one-line text the relay accepts: no control, invisible joiner, line separator or bidi characters.
 LABEL = re.compile(r'[^\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+\Z')
 LABEL_LIMITS = {'task_label': 120, 'service_label': 80, 'account_label': 80}
@@ -352,11 +353,24 @@ class AuthWaits:
 
     def _cancel_at_relay(self, wait: Wait, reason: str | None = None):
         async def tell():
-            try:
-                await self.relay.request({'v': 1, 'op': 'auth.cancel', 'request_id': wait.request_id,
-                                          **({'reason': reason} if reason else {})})
-            except RelayUnavailable:
-                pass
+            payload = {'v': 1, 'op': 'auth.cancel', 'request_id': wait.request_id,
+                       **({'reason': reason} if reason else {})}
+            loop = asyncio.get_running_loop()
+            retry_until = loop.time() + (wait.expires - self.wall())
+            while True:
+                try:
+                    await self.relay.request(payload)
+                    return
+                except RelayUnavailable:
+                    if wait.factor != 'device_approval' or wait.state != 'cancelled':
+                        return
+                # The wait is already closed here. Once it expires, the relay retires the card itself.
+                if loop.time() + DEVICE_CANCEL_RETRY_S >= retry_until:
+                    break
+                await asyncio.sleep(DEVICE_CANCEL_RETRY_S)
+                if loop.time() >= retry_until:
+                    break
+            self.journal(op='auth.cancel', request_id=wait.request_id, outcome='relay_unavailable')
         try:
             asyncio.get_running_loop().create_task(tell())
         except RuntimeError:
