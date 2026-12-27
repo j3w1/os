@@ -613,6 +613,148 @@ class HandCallerTests(analysts.AnalystDesk):
                 'id:' + self.rec['workspace_id'], self.rec['route'], repo='pod', task='topic',
                 scope=self.rec.get('analyst_scope', coord.DEFAULT_ANALYST_SCOPE), native=self.desk)
 
+    def test_claude_page_title_only_below_an_empty_box(self):
+        pane = dict(handle='term_lab', agentIdentity='claude')
+        rule = '─' * 40
+        prefix = '⏵⏵ bypass permissions on (shift+tab to cycle) · ⧉ '
+        title = prefix + 'Notes · 第一页 (draft)'
+
+        def gap(*lines, footer=title, **extra):
+            return roles.composer_gap(dict(handle='term_lab', source='screen', limited=False, truncated=False,
+                                           tail=[rule, *lines, rule, footer], **extra), pane)
+
+        self.assertIsNone(gap('❯'))
+        self.assertIsNone(gap('❯', footer=prefix + 'x' * 8000))
+        for lines in [('❯ draft',), ('❯ ' + title,), ('❯', title), ('❯ one', 'two')]:
+            self.assertEqual(gap(*lines), 'unsent_composer_text')
+        for footer in (title[3:], '⧉ Notes', prefix, title + '\nmore'):
+            self.assertIsNotNone(gap('❯', footer=footer))
+        self.assertIsNotNone(gap('❯', tailRows=[{}, {}, {}, {'wrapped': True}]))
+        self.assertIsNotNone(gap('❯', draft=title))
+
+    def test_unreadable_processes_hold_before_exit_or_close_and_name_the_next_step(self):
+        for sleeping in (True, False):
+            with self.subTest(sleeping=sleeping):
+                self.setUp()
+                (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+                if sleeping:
+                    asleep(self.desk.panes['term_lab'])
+                for pid, name in ((301, 'systemd'), (302, '(sd-pam)'), (303, 'sshd-session')):
+                    path = self.alive(pid, name)
+                    (path / 'comm').write_text(name + '\n')
+                    (path / 'fd').touch()   # cannot enumerate this process's descriptors
+                with (patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
+                      patch.object(roles, '_pane_turn_idle', return_value=True), patch.object(roles, 'require_empty_composer'),
+                      self.assertRaises(coord.Refused) as refused):
+                    self.resume()
+                self.assertEqual(refused.exception.code, 'analyst_session_live')
+                for word in ('systemd', '(sd-pam)', 'sshd-session', '303', 'end the SSH login', 'repeat'):
+                    self.assertIn(word, refused.exception.detail)
+                self.assertEqual(self.effects(), [])
+                self.assertFalse(self.attempt.exists())
+
+    def test_owner_check_also_runs_inside_the_new_tab(self):
+        asleep(self.desk.panes['term_lab'])
+
+        def start(words):
+            path = self.alive(304, 'sshd-session')
+            (path / 'comm').write_text('sshd-session')
+            (path / 'fd').touch()
+            return self.create(words)
+
+        self.desk.before['terminal', 'create'] = start
+        item = self.recover()
+        self.assertEqual(item['code'], 'analyst_session_live')
+        self.assertIn('sshd-session', item['message'])
+        self.assertIn('end the SSH login', item['message'])
+        self.assertEqual(json.loads(self.attempt.read_bytes())['stage'], 'launching')
+
+    def test_resume_keeps_the_real_composer_refusal(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        with (patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
+              patch.object(roles, '_pane_turn_idle', return_value=True),
+              patch.object(roles, 'require_empty_composer', side_effect=roles.RoleProblem(
+                  'held', 'unsent_composer_text', 'The pane has a draft.')), self.assertRaises(coord.Refused) as refused):
+            self.resume()
+        self.assertEqual(refused.exception.code, 'unsent_composer_text')
+        self.assertIn('The pane has a draft.', refused.exception.detail)
+        self.assertIn('repeat', refused.exception.detail)
+        self.assertFalse(self.effects())
+
+    def test_hand_resume_explains_busy_then_pending_and_rechecks_a_failed_child(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        self.desk.panes['term_lab']['agentWait'] = {'state': 'working'}
+        with (patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
+              self.assertRaises(coord.Refused) as busy):
+            self.resume()
+        self.assertEqual(busy.exception.code, 'seat_mid_turn')
+        self.assertIn('when the turn ends', busy.exception.detail)
+        self.assertFalse(self.effects())
+
+        def created(words):
+            if blocked:
+                path = self.alive(305, 'sshd-session')
+                (path / 'comm').write_text('sshd-session')
+                (path / 'fd').touch()
+            return self.desk.reply(terminal=dict(handle='term_new'))
+
+        for blocked in (False, True):
+            with self.subTest(blocked=blocked):
+                self.setUp()
+                (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+                asleep(self.desk.panes['term_lab'])
+                self.desk.before['terminal', 'create'] = created
+                with self.assertRaises(coord.Refused) as held:
+                    self.resume()
+                self.assertEqual(held.exception.code, 'analyst_session_live' if blocked else 'analyst_attempt_pending')
+                self.assertIn('sshd-session' if blocked else 'start or exit', held.exception.detail)
+                self.assertIn('repeat the command', held.exception.detail)
+                self.assertEqual(self.effects(), ['close', 'create'])
+
+    def test_close_identifies_a_sleeping_spare_before_any_effect(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        asleep(self.desk.pane('term_sleeping', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                              tabId='extra', leafId='shell', title='zsh'))
+        self.desk.before['worktree', 'list'] = lambda _: self.desk.reply(
+            worktrees=[dict(id=self.rec['workspace_id'])], totalCount=1, truncated=False,
+            hostScope=dict(hostIds=['local'], omittedHostIds=[]))
+        drop = Mock()
+        with (patch.object(coord, '_verified_director_caller'),
+              patch.object(coord, '_validate_analysts_root_dir', return_value=pathlib.Path(ANALYST_ROOT)),
+              patch.object(coord, 'verify_analysts_project', return_value=dict(repo_id=self.rec['analysts_project_id'])),
+              patch.object(coord, 'analyst_folder_placement', return_value=self.base.fp),
+              self.assertRaises(coord.Refused) as held):
+            coord.close_analyst(self.rec['workspace_selector'], 'Close this finished plan.',
+                                native=lambda *args: self.desk.orca(*args)['result'], pod_runner=drop)
+        self.assertEqual(held.exception.code, 'analyst_terminal_unknown')
+        self.assertIn('term_sleeping', held.exception.detail)
+        self.assertIn('close it first', held.exception.detail)
+        self.assertFalse(self.effects() or self.words('worktree', 'rm'))
+        drop.assert_not_called()
+
+    def test_root_recovery_checks_as_the_owner_and_holds_on_an_unreadable_reply(self):
+        with (patch('os.geteuid', return_value=0), patch('ce_core.uidgid', return_value=(1234, 2345)),
+              patch('subprocess.run') as run):
+            run.return_value.stdout = b'["sshd-session (303)"]'
+            with self.assertRaises(coord.Refused) as held:
+                coord._require_analyst_process_access(self.base.proc)
+            self.assertIn('sshd-session', held.exception.detail)
+            self.assertEqual([run.call_args.kwargs[k] for k in ('user', 'group', 'extra_groups')], [1234, 2345, ()])
+            run.return_value.stdout = b'{}'
+            with self.assertRaisesRegex(coord.Refused, 'analyst_session_live'):
+                coord._require_analyst_process_access(self.base.proc)
+
+    def test_close_names_the_spare_that_workspace_removal_would_destroy(self):
+        spare = self.desk.pane('term_spare', ANALYST_ROOT, worktreeId=self.rec['workspace_id'], tabId='extra',
+                               leafId='shell', agentIdentity=None)
+        with (patch.object(coord, 'read_folder_analyst_seat', return_value=(self.rec, None)),
+              patch.object(coord, '_prove_close_analyst_run'), patch.object(coord, '_close_designer_receipt', return_value=None),
+              patch.object(coord, '_close_challenger_dispatches', return_value=[]), self.assertRaises(coord.Refused) as held):
+            coord._prove_analyst_close_terminals(None, [self.desk.panes['term_lab'], spare], self.rec, None)
+        self.assertEqual(held.exception.code, 'analyst_close_helper_unproved')
+        self.assertIn('term_spare', held.exception.detail)
+        self.assertIn('close it first', held.exception.detail)
+
     def test_every_caller_finds_the_same_analyst_with_both_proofs(self):
         for name in ('own pane', 'bind a Designer', 'resume'):
             with self.subTest(name):
