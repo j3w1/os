@@ -907,5 +907,51 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                     ex.DISPATCH.reset(tok)
 
 
+class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
+    """os#2 c1: gateway calls fail closed before any SSH/subprocess connection when no gateway is configured."""
+
+    def test_edge_call_and_preview_operations_refuse_before_connection_without_gateway(self):
+        import ce_core
+        import ce_preview
+
+        record = {
+            'hostname': 'demo.dev.example.com',
+            'port': 20001,
+            'owner': 'j3w1',
+            'expires_at': 2000000000,
+            'health_path': '/health',
+        }
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(ce_core, '_DEPLOY', deploy), \
+                    patch.object(ce_core, 'EDGE_HOST', edge_host), \
+                    patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
+                for call in (
+                    lambda: ce_core.edge_call('route.list', {}),
+                    lambda: ce_core.edge_routes(ce_core.edge_call),
+                    lambda: ce_core.close_preview(ce_core.edge_call, record['hostname']),
+                    lambda: ce_preview.preview_plan(ce_core.edge_call, record),
+                ):
+                    with self.assertRaisesRegex(ValueError, 'No gateway is configured'):
+                        call()
+                popen.assert_not_called()
+
+    def test_edge_call_reaches_transport_identically_when_gateway_enabled(self):
+        import ce_core
+
+        class _TransportReached(RuntimeError):
+            pass
+
+        deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        with patch.object(ce_core, '_DEPLOY', deploy), \
+                patch.object(ce_core, 'EDGE_HOST', 'ce-edge'), \
+                patch.object(ce_core.subprocess, 'Popen', side_effect=_TransportReached) as popen:
+            with self.assertRaises(_TransportReached):
+                ce_core.edge_call('route.list', {})
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], ce_core.EDGE_SSH)
+
+
 if __name__ == '__main__':
     unittest.main()
