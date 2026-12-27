@@ -979,14 +979,63 @@ class SeatReportTests(unittest.TestCase):
         for unproved in (None, '7af88011-773e-4156-81aa-90d86e072799'):
             launch['session'] = unproved
             rc, complete, seat, source = report()
-            self.assertEqual((rc, complete, seat['status'], source['ok']), (1, False, 'UNKNOWN', False))
+            self.assertEqual((rc, complete, seat['status'], seat['launch_settings'], source['ok']),
+                             (1, False, 'BACK', 'unknown', False))
         launch['session'] = session
         launch['argv'][argv.index('--settings') + 1] = '/fixture/settings.json'
         rc, complete, seat, source = report()
-        self.assertEqual((rc, complete, seat['status'], seat['reason']), (1, False, 'UNKNOWN', 'claude_settings_unverified'))
+        self.assertEqual((rc, complete, seat['status'], seat['launch_settings'], seat['reason']),
+                         (1, False, 'BACK', 'unknown', 'claude_settings_unverified'))
         launch['scope'] = []
         rc, complete, seat, source = report()
         self.assertEqual((rc, complete, seat['status'], seat['detail']), (1, False, 'DRIFTED', 'role MCP fences differ'))
+
+    def test_unproven_launch_settings_say_back_not_proven_while_missing_and_doubled_stay_not_back(self):
+        import ce_admin
+
+        live_handle, live_run = 'term_lead_live', 'run_lead_live'
+        live_rec = _start_real_role(self.store, 'lead', 'os', handle=live_handle, inc='inc-live', run_id=live_run)
+        owed_rec = _start_real_role(self.store, 'lead', 'demo-app', handle='term_lead_old', inc='inc-old', run_id='run_lead_owed')
+        dup_winner, dup_extra, dup_run = 'term_dup_1', 'term_dup_2', 'run_lead_dup'
+        dup_rec = _start_real_role(self.store, 'lead', 'pod', handle=dup_winner, inc='inc-dup-1', run_id=dup_run)
+
+        self.registry.register(live_run, live_handle)
+        self.registry.register(dup_run, dup_winner)
+        self.role_process.return_value = None
+        self.claude_launches.return_value = {}
+        transport = MockTransport(
+            terminals=[
+                _term(live_handle, 'inc-live', live_rec['worktree']),
+                _term(dup_winner, 'inc-dup-1', dup_rec['worktree']),
+                _term(dup_extra, 'inc-dup-2', dup_rec['worktree']),
+            ],
+            runs={
+                live_run: _run_reply(live_run, live_handle),
+                'run_lead_owed': _run_reply('run_lead_owed', None),
+                dup_run: _run_reply(dup_run, dup_winner),
+            },
+        )
+        rc, stdout, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
+        data = json.loads(stdout)
+        by_seat = {seat['seat']: seat for seat in data['seats']}
+
+        self.assertEqual((rc, data['complete'], data['sources']['claude_launch_settings']['ok']), (1, False, False))
+        self.assertEqual((by_seat['lead:os']['status'], by_seat['lead:os']['launch_settings']), ('BACK', 'unknown'))
+        self.assertEqual(by_seat['lead:demo-app']['status'], 'OWED')
+        self.assertEqual(by_seat['lead:pod']['status'], 'DUPLICATE')
+
+        human = sr.format_report(data)
+        card = ce_admin.recover_card_html(data)
+        for text in (human, card):
+            live_lines = [line for line in text.splitlines() if by_seat['lead:os']['label'] in line]
+            self.assertEqual(len(live_lines), 1, text)
+            self.assertIn('back, launch settings not proven', live_lines[0])
+            self.assertNotIn('BACK', live_lines[0])
+            for seat_id in ('lead:demo-app', 'lead:pod'):
+                other_lines = [line for line in text.splitlines() if by_seat[seat_id]['label'] in line]
+                self.assertEqual(len(other_lines), 1, text)
+                self.assertNotIn('BACK', other_lines[0])
+                self.assertNotIn('back, launch settings not proven', other_lines[0])
 
     def test_reopened_held_claude_seat_without_session_proof_is_incomplete(self):
         run = 'run_oldlead'
@@ -3608,7 +3657,7 @@ class AnalystFence1167Tests(unittest.TestCase):
                 settings['statusLine']['refreshInterval'] = cadence
                 args[idx] = json.dumps(settings) if cadence else '{'
                 item = sr._check_claude_launch(seat, self.rec, lambda: {'term_lab': launch})
-                expected = ('UNKNOWN', 'unknown') if not cadence else (
+                expected = ('BACK', 'unknown') if not cadence else (
                     ('DRIFTED', 'drifted') if cadence == 42 else ('BACK', 'verified'))
                 self.assertEqual((item['status'], item['launch_settings']), expected)
 
