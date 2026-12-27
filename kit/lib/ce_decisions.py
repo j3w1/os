@@ -327,6 +327,14 @@ def confirm(value):
         if not isinstance(drain, dict):
             raise Refused('Malformed Orca drain session binding.')
         allowed = {'down', 'runtime', 'count', 'names', 'digest'} | ({'rows'} if 'rows' in drain else set())
+        if capability == 'dev.system.maintain' and 'inactive_seats' in drain:
+            allowed.add('inactive_seats')
+            seats = drain['inactive_seats']
+            if not isinstance(seats, list) or not 0 < len(seats) <= 1000:
+                raise Refused('Malformed inactive seat list.')
+            for seat in seats:
+                if not text(seat, 512) or not seat.isprintable():
+                    raise Refused('Malformed inactive seat name.')
         drain = exact(drain, allowed)
         if (type(drain['down']) is not bool or type(drain['count']) is not int
                 or not 0 <= drain['count'] <= 1000
@@ -448,6 +456,7 @@ def confirm_text(value):
             return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
                     + '\nLive sessions ending (' + str(len(live)) + '):' + sessions_text
                     + ('\nSleeping tabs without a terminal session (' + str(len(asleep)) + '):' + asleep_text if asleep else '')
+                    + ('\nNo running agent in ' + ', '.join(drain['inactive_seats']) + '.' if drain.get('inactive_seats') else '')
                     + '\nNote: a terminal opened in the last moment before the stop may also end.'
                     + '\nSession plan digest: ' + drain['digest']
                     + plan_line
