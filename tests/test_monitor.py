@@ -9851,6 +9851,36 @@ class WatchWakeTests(WatchCase):
 
 
 class WatchRecordTests(WatchCase):
+    def test_mixed_legacy_wait_keeps_overlap_receipt_through_failed_refresh(self):
+        from ce_release_waits import read_stale_entries
+
+        now, repo = self.clock(), 'j3w1/os'
+        release = dict(repository=repo, objective='task', reasons=['release'])
+        overlap = dict(repository=repo, objective='overlap-1', reasons=['overlap'], detail='Shared path')
+        duplicate = dict(repository=repo, objective='duplicate-1', reasons=['unbound_duplicate'], detail='Extra tab')
+        mark = st.digest([repo, overlap['objective'], overlap['reasons']])
+        report = dict(observed_at=now, epoch=self.epoch, notified=[mark], items=[
+            dict(release, reasons=['release', 'idle'], since=now - 3600),
+            dict(repository=repo, objective='other', reasons=['idle'], since=now - 3600),
+            overlap, duplicate])
+        path = self.store.root / 'watch.json'
+        st.write_atomic(path, st.canonical(dict(self.record(), stale_waits=report)))
+        expected = [release, overlap, duplicate]
+        self.assertEqual(read_stale_entries(self.record()['stale_waits'], now), expected)
+        watch = mon.watch_change(self.store, copy.deepcopy, now)
+        self.assertEqual(self.record()['stale_waits']['items'], expected)
+        native = Mock()
+        native.call.side_effect = TimeoutError('overlap refresh')
+        cached = self.monitor._overlap_wait_entries(native, watch, now + 300, repo)
+        self.assertEqual(cached, [overlap])
+        self.monitor._save_stale_waits_record(self.store, watch, now + 300, self.epoch, cached)
+        native.call.side_effect = None
+        native.call.return_value = (0, json.dumps([overlap]).encode(), b'')
+        current = self.monitor._overlap_wait_entries(native, watch, now + 600, repo)
+        marks, notified = self.monitor._save_stale_waits_record(self.store, watch, now + 600, self.epoch, current)
+        self.assertEqual(set(marks), {mark})
+        self.assertEqual(notified, {mark})
+
     """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
 
     def put(self, section, key, value):
@@ -13147,6 +13177,47 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 
 class WatchSweepTests(WatchCase):
+    def test_weekly_gap_survives_failed_watch_writes_and_restart_without_replaying_a_committed_pass(self):
+        import ce_delivery_admission as admission
+
+        sunday = 1_797_177_300.0
+        week = admission.china_iso_week(sunday)
+        start, _ = admission.china_week_bounds(week)
+        seeded = None
+        for hour in range(168):
+            seeded = admission.record_weekly_pass(seeded, now=start + hour * 3600)
+        seeded = admission.record_weekly_pass(seeded, now=sunday - 300)
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.clock.t = sunday
+                mon.watch_change(self.store, lambda w: w.update(weekly_counters=seeded), sunday)
+                self.monitor = self.make()
+                self.monitor._watch_upkeep = self.monitor.watch
+                write = st.write_atomic
+
+                def fail_watch(path, data, *args, **kwargs):
+                    if path == self.store.root / 'watch.json':
+                        if committed and json.loads(data)['weekly_counters']['weeks'][week]['last_pass_at'] == sunday:
+                            write(path, data, *args, **kwargs)
+                        raise OSError(errno.ENOSPC, 'disk full')
+                    return write(path, data, *args, **kwargs)
+
+                with patch.object(st, 'write_atomic', side_effect=fail_watch):
+                    self.monitor.sweep()
+                self.assertEqual(self.state()['watch']['status'], 'failed')
+                self.monitor = self.make()
+                with patch.object(self.monitor, '_watch_start_ready') as launch:
+                    self.sweep()
+                    self.sweep()
+                    launch.assert_not_called()
+                counters = self.record()['weekly_counters']
+                bucket = counters['weeks'][week]
+                self.assertEqual(bucket['gaps'], 1)
+                self.assertEqual(bucket['passes'], seeded['weeks'][week]['passes'] + 1)
+                view = admission.build_weekly_view(start_ready_counters=seeded, watch_counters=counters,
+                                                   now=self.clock(), num_weeks=2)
+                self.assertEqual(next(row for row in view['weeks'] if row['week'] == week)['coverage'], 'gap')
+
     def test_the_real_sweep_runs_watch_and_shows_its_result(self):
         self.monitor._watch_upkeep = self.monitor.watch
         self.operation()
