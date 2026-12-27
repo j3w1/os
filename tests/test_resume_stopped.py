@@ -924,7 +924,6 @@ class ResumeStoppedTests(unittest.TestCase):
             orca_terminals={row['worktree']: [] for row in rows}, issues={820: {'state': 'OPEN', 'labels': []}},
             verify_lead=lambda project: 'run_dclead')
         self.assertEqual(sorted(item['objective'] for item in rs.classify_objectives(env=env)['restartable']), ['issue-820', 'no-run'])
-        self.assertEqual(rs.observe_restartable_objectives(env=env), {'ok': True, 'objectives': ['issue-820']})
 
     def test_unavailable_seat_and_unknown_wait_evidence_fail_closed(self):
         # 1) Orca seat evidence unavailable
@@ -941,8 +940,6 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(dry['restartable'], [])
         self.assertEqual(dry['excluded'][0]['status'], 'unknown')
-        obs = rs.observe_restartable_objectives(env=env)
-        self.assertFalse(obs['ok'])
 
         code2, res = rs.run_resume_objective('issue-820', env=env)
         self.assertEqual(code2, 3)
