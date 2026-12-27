@@ -958,15 +958,28 @@ def browser_download_cap_blocks_restart() -> bool:
         return False
 
 
-def _browser_restart_command(units):
-    return 'sudo systemctl try-restart ' + ' '.join(units) if units else None
+def _browser_restart_units(units, instance=instances.MAIN) -> list:
+    # ce-browser.service Requires= display and session: restarting either propagates the restart to
+    # ce-browser.service, but `systemctl try-restart` returns as soon as the named units finish
+    # unless ce-browser.service is listed too — coming back before Chromium is ready. Listing it
+    # awaits a running browser until ready while try-restart still leaves a stopped browser stopped.
+    out = [unit for unit in units if unit != instance.slice]
+    if (_DISPLAY in out or _SESSION in out) and _BROWSER not in out:
+        out = [unit for unit in browser_units(instance) if unit in out or unit == _BROWSER]
+    return out
+
+
+def _browser_restart_command(units, instance=instances.MAIN):
+    expanded = _browser_restart_units(units, instance)
+    return 'sudo systemctl try-restart ' + ' '.join(expanded) if expanded else None
 
 
 def browser_restart(changed, instance=instances.MAIN) -> dict | None:
     """What a release that changes OM Browser's code leaves running: {'state': 'pending' | 'not-running' |
     'unknown', 'loaded', 'units', 'running', 'command', 'detail'}, or None when it changes none of it. The command
-    restarts exactly the units that loaded a changed path, and with try-restart only those that run, so a stopped
-    browser stays stopped. Never restarts anything itself."""
+    restarts the units that loaded a changed path (plus ce-browser.service when display or session is restarted so
+    try-restart waits until Chromium is ready), and with try-restart only those that run, so a stopped browser stays
+    stopped. Never restarts anything itself."""
     instance = instances.resolve(instance)
     loaded = browser_loaded(changed, instance)
     if not loaded:
@@ -976,14 +989,8 @@ def browser_restart(changed, instance=instances.MAIN) -> dict | None:
         running = browser_running()
     except Exception:                # a status problem never fails the release
         running = None
-    restart = [unit for unit in units if unit != instance.slice]
-    # ce-browser.service Requires= display and session: restarting either propagates the restart to
-    # ce-browser.service, but `systemctl try-restart` returns as soon as the named units finish
-    # unless ce-browser.service is listed too — coming back before Chromium is ready. Listing it
-    # awaits a running browser until ready while try-restart still leaves a stopped browser stopped.
-    if (_DISPLAY in restart or _SESSION in restart) and _BROWSER not in restart:
-        restart = [unit for unit in browser_units(instance) if unit in restart or unit == _BROWSER]
-    command = _browser_restart_command(restart)
+    restart = _browser_restart_units(units, instance)
+    command = _browser_restart_command(restart, instance)
     out = {'loaded': sorted(loaded), 'units': units, 'command': command,
            'running': None if running is None else [unit for unit in running if unit in units]}
     if out['running'] == []:
@@ -1342,7 +1349,7 @@ def activate_changed_services(tx, changes, resumed, *, only=None):
             if unit in download_cap.MAIN_BOUND_UNITS and browser_download_cap_blocks_restart():
                 detail = 'recover the download staging mount at a quiet point before activation'
             else:
-                detail = 'at a quiet point run sudo systemctl try-restart ' + unit
+                detail = 'at a quiet point run ' + _browser_restart_command([unit])
             result.update(state='manual', detail=detail)
             if observation.get('main_pid'):
                 result.setdefault('previous_pid', observation['main_pid'])
@@ -1368,7 +1375,7 @@ def _record_controller_activation(tx, *, only=None):
         if not browser or browser.get('state') not in ('pending', 'unknown'):
             continue
         remaining = [name for name in browser.get('restart_units', browser['units']) if name != unit]
-        browser.update(restart_units=remaining, command=_browser_restart_command(remaining))
+        browser.update(restart_units=remaining, command=_browser_restart_command(remaining, instance))
         if not set(remaining).intersection(browser['running'] if browser['running'] is not None else remaining):
             browser.update(state='restarted', detail='release verified a new controller process')
 

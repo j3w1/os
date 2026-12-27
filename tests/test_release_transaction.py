@@ -2095,6 +2095,25 @@ class BrowserRestartTests(unittest.TestCase):
         self.assertEqual(all_stopped['state'], 'not-running')
         self.assertEqual(all_stopped['command'], expected_cmd)
 
+    def test_controller_auto_restart_preserves_browser_in_remaining_display_session_command(self):
+        paths = ['templates/ce-browser-display.service', 'templates/ce-browser-session.service',
+                 'lib/ce_browser_ctl/server.py']
+        with patch.object(rel, 'browser_running', return_value=[
+            'ce-browser-display.service', 'ce-browser-session.service',
+            'ce-browser.service', 'ce-browser-controller.service',
+        ]):
+            report = rel.browser_restart(paths)
+        tx = rel.Transaction('tx-116', 'dev', '2026-12-27T00:00:00+00:00',
+                             from_version='0.6.631', to_version='0.6.632')
+        tx.browsers = {'main': report}
+        tx.services = {'ce-browser-controller.service': {'state': 'restarted'}}
+        rel._record_controller_activation(tx)
+        self.assertEqual(tx.browsers['main']['restart_units'],
+                         ['ce-browser-display.service', 'ce-browser-session.service'])
+        self.assertEqual(tx.browsers['main']['command'],
+                         'sudo systemctl try-restart ce-browser-display.service '
+                         'ce-browser-session.service ce-browser.service')
+
     def test_a_stopped_unit_or_an_unrelated_change_needs_nothing(self):
         with Harness(a_plan([CONTROLLER_CHANGE])) as h, \
                 patch.object(rel, 'browser_running', return_value=['ce-browser-controller.socket', 'ce-browser-ui.socket']):
