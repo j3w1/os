@@ -226,7 +226,7 @@ class InstallSplitInventoryTests(unittest.TestCase):
         import fnmatch
         policy = dict(runtime=inv.INSTALLED_RUNTIME_PATHS, exempt=inv.NONINSTALLED_PATHS,
                       structure=inv.INSTALL_STRUCTURE_EXACT, structure_globs=inv.INSTALL_STRUCTURE_GLOBS)
-        self.assertEqual(len(policy['exempt']), 357)
+        self.assertEqual(len(policy['exempt']), 356)
         self.assertGreaterEqual(len(policy['runtime']), 377)
         self.assertFalse(set(policy['runtime']) & set(policy['exempt']))
         for name in ('runtime', 'exempt'):
