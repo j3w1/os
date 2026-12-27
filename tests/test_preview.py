@@ -1,11 +1,15 @@
 """Public previews: local units, the edge route transaction and an unreachable edge."""
 import contextlib
+import hashlib
+import http.client
 import io
+import json
 import pathlib
+import ssl
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import support
 
@@ -139,6 +143,404 @@ class LocalListRefusalTests(unittest.TestCase):
                 ce_preview.local_list()
         self.assertIn('registry unreadable', err.getvalue())
         self.assertIn('exit 2', str(e.exception))
+
+
+# Exact answers printed in j3w1/ce-edge CONTRACT.md at commit 6b9de17.
+CONTRACT_HOST = 'web.example.com'
+CONTRACT_LIST_WIRE = (
+    b'{"api_version":"ce-edge/v1","ok":true,"result":{"routes":[{"id":"web.example.com",'
+    b'"hostname":"web.example.com","owner":"team","kind":"preview","visibility":"public",'
+    b'"target":"192.0.2.1:20000","health_path":"/ready","expires_at":1800007200,'
+    b'"certificate":"web.example.com","dns":{"mode":"external"}}],'
+    b'"last_verified":{"web.example.com":1800000000}}}'
+)
+CONTRACT_EMPTY_LIST_WIRE = b'{"api_version":"ce-edge/v1","ok":true,"result":{"routes":[],"last_verified":{}}}'
+CONTRACT_SET_WIRE = (
+    b'{"api_version":"ce-edge/v1","ok":true,"result":{"changed":"web.example.com",'
+    b'"tested":["nginx","gateway"],"undo":"route.undo","after":{"id":"web.example.com",'
+    b'"hostname":"web.example.com","owner":"team","kind":"preview","visibility":"public",'
+    b'"target":"192.0.2.1:20000","health_path":"/ready","expires_at":1800007200,'
+    b'"certificate":"web.example.com","dns":{"mode":"external"}}}}'
+)
+CONTRACT_CLOSE_WIRE = (
+    b'{"api_version":"ce-edge/v1","ok":true,"result":{"changed":"web.example.com",'
+    b'"tested":["nginx","gateway"],"undo":"route.undo","after":null}}'
+)
+CONTRACT_UNDO_WIRE = (
+    b'{"api_version":"ce-edge/v1","ok":true,"result":{"changed":"web.example.com",'
+    b'"tested":["nginx","gateway"],"undo":"route.undo","after":null}}'
+)
+
+
+def _route_digest(row):
+    raw = json.dumps(row, sort_keys=True, separators=(',', ':')).encode('utf-8') + b'\n'
+    return hashlib.sha256(raw).hexdigest()
+
+
+class GatewayContractAndRealAddressTests(unittest.TestCase):
+    """ce-edge/v1 contract at 6b9de17: nginx+gateway answers, after checks, real HTTPS probe and guarded undo."""
+
+    def setUp(self):
+        import ce_core
+        import ce_preview
+        self.core = ce_core
+        self.preview = ce_preview
+        self.record = {
+            'id': 'web',
+            'hostname': CONTRACT_HOST,
+            'port': 20000,
+            'ttl_minutes': 120,
+            'health_path': '/ready',
+        }
+        self.contract_route = json.loads(CONTRACT_SET_WIRE)['result']['after']
+
+    def _plan_result(self, *, expires_at=1800007195):
+        planned_after = dict(self.contract_route, expires_at=expires_at)
+        return {
+            'operation': 'route.preview.set',
+            'before': None,
+            'after': planned_after,
+            'undo': 'route.undo',
+        }
+
+    def _fake_https(self, *, status=200, header=None, error=None):
+        conn = MagicMock()
+        if error is not None:
+            conn.request.side_effect = error
+        else:
+            resp = MagicMock()
+            resp.status = status
+            resp.getheader.side_effect = lambda name: header if name.lower() == 'x-gateway-route' else None
+            conn.getresponse.return_value = resp
+        return conn
+
+    def test_contract_set_and_close_work_with_6b9de17_answers(self):
+        # Set: plan (check=True) + apply (exact CONTRACT.md 6b9de17 wire answer) + real HTTPS check.
+        calls = []
+
+        def set_call(op, params, *, check=False):
+            calls.append((op, dict(params), check))
+            if op == 'route.preview.set' and check:
+                return self._plan_result(expires_at=1800007195)
+            if op == 'route.preview.set' and not check:
+                return self.core.edge_reply(CONTRACT_SET_WIRE)
+            raise AssertionError(f'unexpected gateway call: {op} check={check}')
+
+        digest = _route_digest(self.contract_route)
+        conn = self._fake_https(status=200, header=digest)
+        with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                patch.object(http.client, 'HTTPSConnection', return_value=conn) as https_cls:
+            planned = self.preview.preview_plan(set_call, self.record)
+            self.preview.publish(set_call, self.record, planned)
+
+        expected_params = {
+            'hostname': CONTRACT_HOST,
+            'target': '192.0.2.1:20000',
+            'ttl_hours': 2,
+            'health_path': '/ready',
+        }
+        self.assertEqual(calls, [
+            ('route.preview.set', expected_params, True),
+            ('route.preview.set', expected_params, False),
+        ])
+        https_cls.assert_called_once()
+        self.assertEqual(https_cls.call_args.args[0], CONTRACT_HOST)
+        context = https_cls.call_args.kwargs.get('context')
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        conn.request.assert_called_once_with('GET', '/ready')
+        conn.close.assert_called_once_with()
+
+        # Close: exact CONTRACT.md 6b9de17 list + close answers.
+        close_calls = []
+        list_replies = [
+            self.core.edge_reply(CONTRACT_LIST_WIRE),
+            self.core.edge_reply(CONTRACT_EMPTY_LIST_WIRE),
+        ]
+
+        def close_call(op, params, *, check=False):
+            close_calls.append((op, dict(params), check))
+            if op == 'route.list':
+                return list_replies.pop(0)
+            if op == 'route.preview.close' and check:
+                return {
+                    'operation': 'route.preview.close',
+                    'before': dict(self.contract_route),
+                    'after': None,
+                    'undo': 'route.undo',
+                }
+            if op == 'route.preview.close' and not check:
+                return self.core.edge_reply(CONTRACT_CLOSE_WIRE)
+            raise AssertionError(f'unexpected gateway call: {op} check={check}')
+
+        self.assertTrue(self.core.close_preview(close_call, CONTRACT_HOST))
+        self.assertEqual(close_calls, [
+            ('route.list', {}, False),
+            ('route.preview.close', {'hostname': CONTRACT_HOST}, True),
+            ('route.preview.close', {'hostname': CONTRACT_HOST}, False),
+            ('route.list', {}, False),
+        ])
+
+    def test_old_answer_missing_or_different_after_and_wrong_name_are_refused(self):
+        planned = self.core.edge_route(self.contract_route)
+        good_set = self.core.edge_reply(CONTRACT_SET_WIRE)
+        good_close = self.core.edge_reply(CONTRACT_CLOSE_WIRE)
+
+        bad_closes = [
+            ('old tested', dict(good_close, tested=['nginx', 'outside'])),
+            ('old tested without after', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}),
+            ('only nginx', dict(good_close, tested=['nginx'])),
+            ('missing after', {k: v for k, v in good_close.items() if k != 'after'}),
+            ('non-null after route', dict(good_close, after=dict(self.contract_route))),
+            ('non-null after false', dict(good_close, after=False)),
+            ('wrong name', dict(good_close, changed='other.example.com')),
+            ('wrong undo', dict(good_close, undo=None)),
+        ]
+        for label, reply in bad_closes:
+            with self.subTest(kind='close', label=label):
+                with self.assertRaises(ValueError):
+                    self.core.changed_route(reply, CONTRACT_HOST)
+
+        bad_sets = [
+            ('old tested', dict(good_set, tested=['nginx', 'outside'])),
+            ('only nginx', dict(good_set, tested=['nginx'])),
+            ('missing after', {k: v for k, v in good_set.items() if k != 'after'}),
+            ('null after', dict(good_set, after=None)),
+            ('wrong name', dict(good_set, changed='other.example.com')),
+            ('wrong undo', dict(good_set, undo='other')),
+            ('different target', dict(good_set, after=dict(self.contract_route, target='192.0.2.1:20001'))),
+            ('different health_path', dict(good_set, after=dict(self.contract_route, health_path='/other'))),
+            ('different owner', dict(good_set, after=dict(self.contract_route, owner='other'))),
+            ('different hostname in after', dict(good_set, after=dict(
+                self.contract_route, id='other.example.com', hostname='other.example.com',
+                certificate='other.example.com'))),
+            ('different certificate', dict(good_set, after=dict(self.contract_route, certificate='other.example.com'))),
+            ('site kind', dict(good_set, after=dict(
+                self.contract_route, kind='site', target='192.0.2.1:8080', expires_at=None))),
+            ('missing expires_at', dict(good_set, after=dict(self.contract_route, expires_at=None))),
+            ('bool expires_at', dict(good_set, after=dict(self.contract_route, expires_at=True))),
+            ('missing dns', dict(good_set, after={k: v for k, v in self.contract_route.items() if k != 'dns'})),
+        ]
+        for label, reply in bad_sets:
+            with self.subTest(kind='set', label=label):
+                calls = []
+
+                def bad_set_call(op, params, *, check=False):
+                    calls.append(op)
+                    if op == 'route.preview.set':
+                        return reply
+                    raise AssertionError(f'should not call {op} after unconfirmed set')
+
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(http.client, 'HTTPSConnection') as https_cls:
+                    with self.assertRaises(ValueError):
+                        self.preview.publish(bad_set_call, self.record, planned)
+                self.assertEqual(calls, ['route.preview.set'])
+                https_cls.assert_not_called()
+
+    def test_failed_real_address_check_undoes_once_when_entry_is_unchanged(self):
+        planned = self.core.edge_route(self.contract_route)
+        failures = [
+            ('cert error', self._fake_https(error=ssl.SSLCertVerificationError('untrusted'))),
+            ('timeout', self._fake_https(error=TimeoutError('timed out'))),
+            ('http 502', self._fake_https(status=502, header=_route_digest(self.contract_route))),
+            ('redirect 302', self._fake_https(status=302, header=_route_digest(self.contract_route))),
+            ('missing header', self._fake_https(status=200, header=None)),
+            ('wrong digest', self._fake_https(status=200, header='0' * 64)),
+        ]
+        for label, conn in failures:
+            with self.subTest(label=label):
+                calls = []
+
+                def call(op, params, *, check=False):
+                    calls.append((op, dict(params), check))
+                    if op == 'route.preview.set':
+                        return self.core.edge_reply(CONTRACT_SET_WIRE)
+                    if op == 'route.list':
+                        return self.core.edge_reply(CONTRACT_LIST_WIRE)
+                    if op == 'route.undo':
+                        return self.core.edge_reply(CONTRACT_UNDO_WIRE)
+                    raise AssertionError(f'unexpected op {op}')
+
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(http.client, 'HTTPSConnection', return_value=conn):
+                    with self.assertRaises(ValueError) as err:
+                        self.preview.publish(call, self.record, planned)
+                self.assertEqual(calls, [
+                    ('route.preview.set', {
+                        'hostname': CONTRACT_HOST, 'target': '192.0.2.1:20000',
+                        'ttl_hours': 2, 'health_path': '/ready'}, False),
+                    ('route.list', {}, False),
+                    ('route.undo', {'hostname': CONTRACT_HOST}, False),
+                ])
+                self.assertIn('undone', str(err.exception).lower())
+
+        # Undo failure or unconfirmed undo reply: attempted exactly once, never retried, reported as unknown.
+        for label, undo_outcome in [
+            ('undo transport error', ValueError('Gateway outcome unknown. Read back routes before retrying.')),
+            ('undo old tested', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'outside'], 'undo': 'route.undo', 'after': None}),
+            ('undo missing after', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'gateway'], 'undo': 'route.undo'}),
+        ]:
+            with self.subTest(undo_outcome=label):
+                calls = []
+                conn = self._fake_https(error=TimeoutError('timed out'))
+
+                def call_unknown(op, params, *, check=False):
+                    calls.append(op)
+                    if op == 'route.preview.set':
+                        return self.core.edge_reply(CONTRACT_SET_WIRE)
+                    if op == 'route.list':
+                        return self.core.edge_reply(CONTRACT_LIST_WIRE)
+                    if op == 'route.undo':
+                        if isinstance(undo_outcome, BaseException):
+                            raise undo_outcome
+                        return undo_outcome
+                    raise AssertionError(f'unexpected op {op}')
+
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(http.client, 'HTTPSConnection', return_value=conn):
+                    with self.assertRaises(ValueError) as err:
+                        self.preview.publish(call_unknown, self.record, planned)
+                self.assertEqual(calls, ['route.preview.set', 'route.list', 'route.undo'])
+                self.assertIn('unknown', str(err.exception).lower())
+
+    def test_failed_real_address_check_skips_undo_when_changed_absent_or_unreadable(self):
+        planned = self.core.edge_route(self.contract_route)
+        changed_expiry = dict(self.contract_route, expires_at=1800007201)
+        changed_target = dict(self.contract_route, target='192.0.2.1:20001')
+        changed_path = dict(self.contract_route, health_path='/other')
+
+        cases = [
+            ('expiry changed', {'routes': [changed_expiry], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
+            ('target changed', {'routes': [changed_target], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
+            ('health_path changed', {'routes': [changed_path], 'last_verified': {CONTRACT_HOST: 1800000000}}, 'changed'),
+            ('absent from list', self.core.edge_reply(CONTRACT_EMPTY_LIST_WIRE), 'no longer present'),
+            ('list unreadable error', ValueError('Gateway outcome unknown.'), 'unknown'),
+            ('list malformed', {'routes': [self.contract_route], 'last_verified': {}}, 'unknown'),
+            ('list duplicate host', {
+                'routes': [self.contract_route, dict(self.contract_route)],
+                'last_verified': {CONTRACT_HOST: 1800000000},
+            }, 'unknown'),
+        ]
+        for label, list_outcome, expected_word in cases:
+            with self.subTest(label=label):
+                calls = []
+                conn = self._fake_https(status=200, header='stale')
+
+                def call(op, params, *, check=False):
+                    calls.append(op)
+                    if op == 'route.preview.set':
+                        return self.core.edge_reply(CONTRACT_SET_WIRE)
+                    if op == 'route.list':
+                        if isinstance(list_outcome, BaseException):
+                            raise list_outcome
+                        return list_outcome
+                    raise AssertionError(f'must not call {op} for case {label}')
+
+                with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                        patch.object(http.client, 'HTTPSConnection', return_value=conn):
+                    with self.assertRaises(ValueError) as err:
+                        self.preview.publish(call, self.record, planned)
+                self.assertEqual(calls, ['route.preview.set', 'route.list'])
+                self.assertIn('no undo', str(err.exception).lower())
+                self.assertIn(expected_word, str(err.exception).lower())
+
+    def test_unconfirmed_preview_is_never_reported_as_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            root = home / 'dev' / 'demo'
+            (root / '.ce').mkdir(parents=True)
+            manifest = root / '.ce' / 'deploy.yaml'
+            host = 'demo.dev.example.com'
+            manifest.write_text('\n'.join([
+                'schema_version: 1',
+                'project: demo',
+                'deployment:',
+                '  id: demo',
+                '  type: ephemeral',
+                f'  target: {self.core.DEV_HOST}',
+                f'  hostname: {host}',
+                '  port: 20001',
+                '  ttl_minutes: 120',
+                '  health_path: /ready',
+                '  working_directory: .',
+                '  command: [python, app.py]',
+                '  access: public',
+                '',
+            ]))
+            after_row = {
+                'id': host, 'hostname': host, 'owner': 'team', 'kind': 'preview',
+                'visibility': 'public', 'target': '192.0.2.1:20001', 'health_path': '/ready',
+                'expires_at': 1800007200, 'certificate': 'dev.example.com', 'dns': {'mode': 'external'},
+            }
+            plan_reply = {
+                'operation': 'route.preview.set', 'before': None,
+                'after': dict(after_row, expires_at=1800007195), 'undo': 'route.undo',
+            }
+            set_reply = {'changed': host, 'tested': ['nginx', 'gateway'], 'undo': 'route.undo', 'after': after_row}
+            undo_reply = {'changed': host, 'tested': ['nginx', 'gateway'], 'undo': 'route.undo', 'after': None}
+
+            for label, set_override, list_reply, https_conn, expected_ops in [
+                ('real address mismatch with undo',
+                 set_reply,
+                 {'routes': [after_row], 'last_verified': {host: 1800000000}},
+                 self._fake_https(status=200, header='wrong'),
+                 [('route.preview.set', True), ('route.preview.set', False), ('route.list', False), ('route.undo', False)]),
+                ('real address cert error and unreadable list',
+                 set_reply,
+                 ValueError('Gateway outcome unknown.'),
+                 self._fake_https(error=ssl.SSLCertVerificationError('bad cert')),
+                 [('route.preview.set', True), ('route.preview.set', False), ('route.list', False)]),
+                ('old gateway set answer refused before probe',
+                 dict(set_reply, tested=['nginx', 'outside']),
+                 None,
+                 self._fake_https(status=200, header=_route_digest(after_row)),
+                 [('route.preview.set', True), ('route.preview.set', False)]),
+            ]:
+                with self.subTest(label=label):
+                    edge_ops = []
+                    local_cmds = []
+
+                    def fake_edge(op, params, *, check=False):
+                        edge_ops.append((op, check))
+                        if op == 'route.preview.set' and check:
+                            return plan_reply
+                        if op == 'route.preview.set' and not check:
+                            return set_override
+                        if op == 'route.list':
+                            if isinstance(list_reply, BaseException):
+                                raise list_reply
+                            return list_reply
+                        if op == 'route.undo':
+                            return undo_reply
+                        raise AssertionError(f'unexpected op {op}')
+
+                    with patch.object(self.core, 'HOME', home), \
+                            patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                            patch.object(self.preview, 'config', return_value={'repos': ['demo']}), \
+                            patch.object(self.preview, 'require_host'), \
+                            patch('os.geteuid', return_value=1000):
+                        record = self.preview.load(str(manifest))
+
+                        def fake_run(args, **kw):
+                            local_cmds.append(list(args))
+                            if 'apply' in args:
+                                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(record))
+                            return subprocess.CompletedProcess(args, 0, stdout='')
+
+                        out, err = io.StringIO(), io.StringIO()
+                        with patch.object(self.preview, 'edge_call', side_effect=fake_edge), \
+                                patch.object(self.preview, 'run', side_effect=fake_run), \
+                                patch.object(http.client, 'HTTPSConnection', return_value=https_conn), \
+                                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                            with self.assertRaises(ValueError):
+                                self.preview.deploy_main(['apply', str(manifest)])
+
+                    self.assertEqual(edge_ops, expected_ops)
+                    self.assertEqual(out.getvalue(), '')
+                    self.assertIn('Publication did not complete', err.getvalue())
+                    self.assertTrue(any('remove' in cmd and 'demo' in cmd for cmd in local_cmds))
 
 
 if __name__ == '__main__':
