@@ -1816,7 +1816,7 @@ omctl tasks resolve-request REQUEST [OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--takeover` | Take over an orphaned answered ordinary question from a verified successor seat for the same role or open objective. |
-| `--reason <text>` | As the current verified Director, retire an orphaned answered ordinary question with fresh Orca census exit proof and this audit reason (exclusive with --takeover). |
+| `--reason <text>` | As the current verified Director, retire an orphaned ordinary answer or recorded AFK review with fresh Orca census exit proof and this audit reason (exclusive with --takeover). |
 | `--json` | Print the supported machine-readable result. |
 
 **Examples**
