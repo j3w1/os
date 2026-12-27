@@ -10817,7 +10817,7 @@ def _latest_objective_refusal(refusals, *, objective_id, run_id=None, handle=Non
 def _verify_coordinator_replacement(worktree, expected_binding, expected_route, *, native=None, deadline=None,
                                     parent_path=None, exception_card=None, expected_route_switch=None,
                                     expected_reserved_tier=None, poll_seconds=COORDINATOR_RECEIPT_POLL_SECONDS,
-                                    max_polls=COORDINATOR_RECEIPT_MAX_POLLS):
+                                    max_polls=COORDINATOR_RECEIPT_MAX_POLLS, effect_check=None):
     """Verify that a newly launched replacement pane is live and bound to a published matching launch receipt.
 
     A new Codex names its session only on its screen, so the receipt is completed from there before it is returned:
@@ -10886,7 +10886,8 @@ def _verify_coordinator_replacement(worktree, expected_binding, expected_route, 
     if 'boot_id' in receipt and receipt['boot_id'] != boot_id():
         return None, 'receipt_boot_mismatch'
     return _capture_and_persist_codex_coordinator_session(
-        worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline), None
+        worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline,
+        effect_check=effect_check), None
 
 
 def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=()):
@@ -11163,7 +11164,7 @@ def _send_coordinator_prompt(handle, prompt_text, *, agent=None, native=None, de
 
 
 def _capture_and_persist_codex_coordinator_session(worktree, binding, route, receipt, *,
-                                                   native=None, deadline=None, objective=None, run=None):
+                                                   native=None, deadline=None, objective=None, run=None, effect_check=None):
     """Return the launch receipt with the session a new Codex coordinator shows on its footer, saved on it as well.
 
     Codex names a session only once it runs. Without a complete footer for exactly this route the receipt stays as it
@@ -11185,6 +11186,7 @@ def _capture_and_persist_codex_coordinator_session(worktree, binding, route, rec
         return receipt
     return update_coordinator_launch_metadata(
         worktree, binding, provider_session=session, objective=objective, run=run, expected_nonce=receipt.get('nonce'),
+        effect_check=effect_check,
     ) or receipt
 
 
@@ -14962,7 +14964,8 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
              str(COORDINATOR_FENCE_WAIT_MS), timeout=COORDINATOR_FENCE_WAIT_MS / 1000 + 5)
     receipt, gap = _verify_coordinator_replacement(
         seat.worktree, binding, route, native=call, deadline=time.monotonic() + COORDINATOR_RECEIPT_TIMEOUT,
-        exception_card=card, expected_route_switch=switch, expected_reserved_tier=step_tier if selection else None)
+        exception_card=card, expected_route_switch=switch, expected_reserved_tier=step_tier if selection else None,
+        effect_check=effect_check)
     if receipt is None:
         raise _hold_seat('coordinator_relaunch_unverified', f'The fenced start has no verified receipt yet ({gap}).')
     pane = live_terminal(adapter, binding['handle'], seat.runtime) or {}
