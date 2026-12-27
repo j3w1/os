@@ -4352,6 +4352,32 @@ class WatchStandstillTests(WatchCase):
         self.assertEqual(len(self.notices()), 2)
         self.assertIn('loop', self.notices()[-1].lower())
 
+    def test_own_release_is_not_a_hold_even_at_the_end_of_a_chain(self):
+        from ce_pod_reads import Wait
+
+        self.dependency()
+        second = self.orca.objectives[1]
+        self.orca.objectives[1] = dataclasses.replace(
+            second, waits=(Wait('second', 'release', '#23', T0),))
+        self.watch(0)
+        self.assertFalse(self.notices())
+
+    def test_own_release_does_not_add_a_loop_to_a_real_card_hold(self):
+        from ce_pod_reads import Wait
+
+        second = self.dependency()
+        first = self.orca.objectives[0]
+        self.orca.objectives[0] = dataclasses.replace(
+            first, waits=(*first.waits, Wait('task', 'release', '#12', T0)))
+        card = dict(id='oq-' + 'a'*24, kind='decision', source={'answer_run': second.run},
+                    state='open', created_at=T0 - 200, epoch=self.epoch)
+        with patch('ce_owner_requests.Requests.rows', return_value=[card]):
+            self.watch(0)
+        body, = self.notices()
+        self.assertIn('PR 28 is held by PR 23', body)
+        self.assertIn('card since', body)
+        self.assertNotIn('(loop)', body)
+
     def test_project_quiet_once_until_real_progress_even_after_new_wait_or_mail(self):
         from ce_pod_reads import Wait
         self.logs[0]['last_at'] = self.stamp(T0 - 3599)
@@ -4563,6 +4589,24 @@ class WatchStandstillTests(WatchCase):
         self.watch(3601)
         self.assertEqual(len(self.notices()), 1)
         self.assertIn('Finished', self.notices()[0])
+
+    def test_only_finished_coordinator_seats_are_reported(self):
+        self.logs[0].update(closed=True, state='closed', last_at=self.stamp(T0 - 600))
+        self.orca.objectives.clear()
+        for role in ('lead', 'director'):
+            tree = self.FIXTURE + '/' + role
+            run = 'run_standing_' + role
+            if role == 'lead':
+                run = self.roles[1]['run']
+            else:
+                self.add_idle_pane(dict(run=run, terminal='term_standing_director', worktree=tree))
+            self.logs.append(dict(self.logs[0], objective='finished-' + role, run=run, worktree=tree))
+
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('Finished, still open — task', body)
+        self.assertNotIn('finished-lead', body)
+        self.assertNotIn('finished-director', body)
 
     def test_unknown_source_named_alongside_known_line(self):
         self.logs[0].update(closed=True, state='closed', last_at=self.stamp(T0 - 600))

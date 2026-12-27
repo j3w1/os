@@ -1,6 +1,6 @@
 name: Cut release
 # One-button release cut from main:
-# 1. Pick the newest main commit whose full Main Verification run is green, and
+# 1. Pick the newest main commit whose full Main run is green, and
 #    compare changed files since the previous release against the single installer
 #    file list in tools/build-release.py.
 # 2. Build deterministic os-0.6.N.tar.gz (first N = 630) via `git archive`, with
