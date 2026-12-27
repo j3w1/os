@@ -556,7 +556,7 @@ class TaskPropsTests(unittest.TestCase):
                     report['limitations'],
                 )
 
-    def test_settings_rejects_colons_in_configured_paths(self):
+    def test_settings_rejects_colons_in_home_and_allows_colon_device_paths(self):
         import ce_settings
 
         path_keys = {spec.full_key for spec in ce_settings.SETTINGS if spec.kind == 'path'}
@@ -564,13 +564,13 @@ class TaskPropsTests(unittest.TestCase):
 
         bad_home = ce_settings.fallback_values()
         bad_home['home'] = '/home/al:ex'
-        with self.assertRaisesRegex(ce_settings.SettingsError, 'home: must be an absolute path'):
+        with self.assertRaisesRegex(ce_settings.SettingsError, 'home: must not contain ":"'):
             ce_settings.validate(bad_home)
 
-        bad_dev = ce_settings.fallback_values()
-        bad_dev['disk']['home_device'] = '/dev/sd:b'
-        with self.assertRaisesRegex(ce_settings.SettingsError, 'disk.home_device: must be an absolute path'):
-            ce_settings.validate(bad_dev)
+        by_path_dev = ce_settings.fallback_values()
+        by_path_dev['disk']['home_device'] = '/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part2'
+        validated = ce_settings.validate(by_path_dev)
+        self.assertEqual(validated['disk']['home_device'], '/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part2')
 
 
 class TelegramTokenTests(unittest.TestCase):
