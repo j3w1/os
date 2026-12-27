@@ -629,6 +629,28 @@ class ClaudeCheckoutTrustTests(unittest.TestCase):
         self.assertIn(b'"new":  1.00', after)
         self.assertIs(json.loads(after)['projects'][self.key]['hasTrustDialogAccepted'], True)
 
+    def test_readback_respects_a_new_refusal_without_retrying(self):
+        refusal = json.dumps({'projects': {self.key: {'hasTrustDialogAccepted': False}}}).encode()
+        self.delay.side_effect = lambda _: self.file.write_bytes(refusal)
+        result = orca.repos_apply()
+        self.delay.assert_called_once()
+        self.assertEqual(self.file.read_bytes(), refusal)
+        self.assertIn(self.key, result['claude_notices'])
+
+    def test_settings_link_and_already_listed_repository_are_untouched(self):
+        outside = self.home / 'other.json'
+        self.file.rename(outside)
+        self.file.symlink_to(outside)
+        original = outside.read_bytes()
+        orca.repos_apply()
+        self.assertTrue(self.file.is_symlink())
+        self.assertEqual(outside.read_bytes(), original)
+        self.file.unlink()
+        outside.rename(self.file)
+        orca.repos_apply()
+        self.assertEqual(self.file.read_bytes(), original)
+        self.delay.assert_not_called()
+
     def test_lost_twice_reports_one_plain_sentence_on_create_and_direct_apply(self):
         import ce_admin_store
         lost = b'{"owner": "last save"}\n'

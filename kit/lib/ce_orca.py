@@ -953,15 +953,105 @@ def repos_plan():
     return {'add':add,'fix':fix,'not_cloned':not_cloned,'other_base':other,'worktree_base':base}
 
 
+def _claude_trust_edit(raw, checkout):
+    """Splice the first missing member, retaining every other byte. None means no grant."""
+    from ce_agent_questions import unique
+
+    def reject_constant(_):
+        raise ValueError('Invalid Claude settings.')
+
+    source = raw.decode('utf-8')
+    decoder = json.JSONDecoder(object_pairs_hook=unique, parse_constant=reject_constant)
+    obj = decoder.decode(source)
+    pos = len(source) - len(source.lstrip())
+    keys = ('projects', checkout, 'hasTrustDialogAccepted')
+    for index, key in enumerate(keys):
+        if not isinstance(obj, dict):
+            return None
+        pos += 1  # just inside this object's opening brace
+        if key not in obj:
+            value = True
+            for child in reversed(keys[index+1:]):
+                value = {child: value}
+            member = json.dumps({key: value}, separators=(',', ':'))[1:-1]
+            return (source[:pos] + member + (',' if obj else '') + source[pos:]).encode()
+        if index == len(keys) - 1:
+            return raw if obj[key] is True else None
+        # Skip whole JSON values so a quoted path or nested projects key cannot match.
+        for _ in obj:
+            name, end = decoder.raw_decode(source, json.decoder.WHITESPACE.match(source, pos).end())
+            pos = json.decoder.WHITESPACE.match(source, source.index(':', end) + 1).end()
+            if name == key:
+                obj = obj[key]
+                break
+            _, end = decoder.raw_decode(source, pos)
+            pos = source.index(',', end) + 1
+
+
+def _remember_claude_checkout(checkout):
+    """Only on an Orca addition. A later Claude save can still undo this preference."""
+    from ce_admin_store import write_atomic
+    from ce_manage import MAX_MANAGED_BYTES, read_regular_stable
+    from ce_project_create import owned_project_folder, root_of
+
+    path = HOME/'.local/state/claude/.claude.json'
+    folder = pathlib.Path(checkout)
+    if folder != root_of(folder.name) or str(folder) != checkout:
+        return False
+
+    def read():
+        return read_regular_stable(path, require_single_link=True)
+
+    def unchanged():
+        current, saved = read()
+        if (current is None or not os.path.samestat(current, original) or saved != raw
+                or current.st_ctime_ns != original.st_ctime_ns):
+            raise FileExistsError('Claude settings changed before replacement.')
+
+    for attempt in range(2):
+        try:
+            if not owned_project_folder(folder.name, folder):
+                return False
+            original, raw = read()
+            if not raw or original.st_uid != os.getuid() or original.st_mode & 0o022:
+                return False
+            updated = _claude_trust_edit(raw, checkout)
+            if updated is None or len(updated) > MAX_MANAGED_BYTES:
+                return False
+            if updated == raw:
+                return True
+            write_atomic(path, updated, mode=stat.S_IMODE(original.st_mode), before_replace=unchanged)
+            time.sleep(2)
+            _, latest = read()
+            if not latest:
+                return False
+            result = _claude_trust_edit(latest, checkout)
+            if result is None or result == latest:
+                return result == latest
+        except FileExistsError:
+            continue  # Read a fresh snapshot before the one permitted retry.
+        except (OSError, ValueError, RecursionError):
+            return False
+    return False
+
+
+CLAUDE_FIRST_START = 'Claude will ask once at the first start.'
+
+
 def repos_apply():
     """The one apply of `host orca repos`: add every cloned registered project Orca does not list, then set the
     never-set worktree bases. Shared by the command and by `projects clone`/`create` (#404); as j3w1 only."""
     if os.geteuid()==0:raise ValueError('Add repositories to Orca as j3w1, not root.')
     plan=repos_plan()
+    notices = {}
     for path in plan['add']:
         _orca_json(['repo','add','--path',path])
+        if not _remember_claude_checkout(path):
+            notices[path] = CLAUDE_FIRST_START
     # Setups exist only after the repositories were added; read them again.
     plan=dict(repos_plan(),added=plan['add'])
+    if notices:
+        plan['claude_notices'] = notices
     for fix in plan['fix']:
         _orca_json(['project','setup-update','--setup',fix['setup'],'--worktree-base-path',plan['worktree_base']])
     plan['fixed']=plan.pop('fix');plan['fix']=[]
@@ -973,7 +1063,10 @@ def repos(apply=False,as_json=False):
     plan=repos_apply() if apply else repos_plan()
     if as_json:print(json.dumps(plan,indent=2));return 0
     lines=[]
-    for path in plan.get('added',[]):lines.append('added to Orca: '+path)
+    for path in plan.get('added',[]):
+        lines.append('added to Orca: '+path)
+        if path in plan.get('claude_notices', {}):
+            lines.append(plan['claude_notices'][path])
     for fix in plan.get('fixed',[]):lines.append('worktree base set to '+plan['worktree_base']+': '+str(fix['path']))
     for path in plan['add']:lines.append('would add to Orca: '+path)
     for fix in plan['fix']:lines.append('would set the worktree base of '+str(fix['path'])+' to '+plan['worktree_base'])
