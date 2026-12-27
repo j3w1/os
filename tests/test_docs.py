@@ -806,6 +806,20 @@ class CommandReferenceTests(unittest.TestCase):
         self.assertEqual(REFERENCE.main.__module__ and REFERENCE.updated(REFERENCE.DOC.read_text()),
                          REFERENCE.DOC.read_text(), 'run tools/render-command-reference.py')
 
+    def test_reference_examples_do_not_follow_the_configured_domain(self):
+        import ce_core
+        from ce_dev import cli
+
+        domain = 'deployment.test'
+        committed = REFERENCE.DOC.read_bytes()
+        spec = registry.by_path(('tasks', 'add'))
+        with patch.object(ce_core, 'DOMAIN', domain):
+            generated = REFERENCE.updated(committed.decode('utf-8'))
+            runtime = cli.help_data(spec.path, spec, registry.DEV)
+        self.assertEqual(generated.encode('utf-8'), committed)
+        self.assertNotIn(domain, generated)
+        self.assertIn(f'omctl tasks add {domain} CE-0102', runtime['examples'])
+
     def test_the_block_is_derived_from_the_registry(self):
         block = REFERENCE.render()
         for spec in registry.REGISTRY:

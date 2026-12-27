@@ -339,7 +339,7 @@ def usage_for(spec) -> str:
     return usage
 
 
-def help_data(path, spec, role):
+def help_data(path, spec, role, *, example_domain=None):
     base = {'schema_version': 1, 'host_role': role}
     if not path:
         base.update(kind='catalog', commands=[_descriptor(s, role) for s in registry.REGISTRY
@@ -351,13 +351,13 @@ def help_data(path, spec, role):
                 continue
             base['groups'][group] = {
                 'summary': _group_summary(group),
-                'workflows': registry.workflows_for(group, role),
+                'workflows': registry.workflows_for(group, role, example_domain=example_domain),
                 'commands': [_descriptor(s, role) for s in registry.REGISTRY
                              if s.path[0] == group]}
         return base
     if spec is None:
         base.update(kind='group', path=list(path), summary=_group_summary(path[0]),
-                    workflows=registry.workflows_for(path[0], role),
+                    workflows=registry.workflows_for(path[0], role, example_domain=example_domain),
                     commands=[_descriptor(s, role) for s in registry.REGISTRY
                               if len(s.path) == len(path) + 1 and s.path[:len(path)] == path])
         return base
@@ -436,7 +436,8 @@ def help_data(path, spec, role):
             'put the word apply right after the verb to change anything.' if spec.path in registry.AGENT_LAUNCH
             else 'end the command with the word apply to change anything.'))
     base.update(kind='command', path=list(path), summary=spec.summary, usage=usage,
-                arguments=args, operations=variants, examples=list(registry.examples_for(spec, role)),
+                arguments=args, operations=variants,
+                examples=list(registry.examples_for(spec, role, example_domain=example_domain)),
                 warnings=([spec.warning] if spec.warning else [])
                     + list(registry.HELP_NOTES.get(spec.path, ())),
                 roles=list(spec.roles), available_here=role in spec.roles,

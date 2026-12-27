@@ -1856,20 +1856,22 @@ WORKFLOWS = {
 }
 
 
-def workflows_for(group, role):
+def workflows_for(group, role, *, example_domain=None):
     if group in WORKFLOWS:
         return [{'task': task, 'command': command} for task, command, roles in WORKFLOWS[group] if role in roles]
     # Every other group gets its first canonical example per public command.
-    return [{'task': spec.summary, 'command': examples_for(spec)[0]}
+    return [{'task': spec.summary, 'command': examples[0]}
             for spec in REGISTRY if spec.path[0] == group and role in spec.roles and not spec.internal
-            and examples_for(spec)]
+            and (examples := examples_for(spec, example_domain=example_domain))]
 
 
-def examples_for(spec: CommandSpec, role=None) -> tuple:
+def examples_for(spec: CommandSpec, role=None, *, example_domain=None) -> tuple:
     examples = EXAMPLES.get(spec.path, ())
     if any('{domain}' in example for example in examples):
-        from ce_core import DOMAIN
-        return tuple(example.replace('{domain}', DOMAIN) for example in examples)
+        if example_domain is None:
+            from ce_core import DOMAIN
+            example_domain = DOMAIN
+        return tuple(example.replace('{domain}', example_domain) for example in examples)
     return examples
 
 

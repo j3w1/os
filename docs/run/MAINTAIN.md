@@ -80,9 +80,7 @@ before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
 
-The installer requires a valid `/etc/ce-dev/settings.toml`. From a checkout, inspect the file against
-the machine before an install with `sudo python3 kit/lib/ce_settings.py check /etc/ce-dev/settings.toml --machine --strict-perms`.
-The check applies no settings.
+The installer requires a valid `/etc/ce-dev/settings.toml` and checks it before applying a release.
 
 ### Check an OS release
 
@@ -118,9 +116,11 @@ None may be writable by group or others. The existing record uses these fields.
 - The release version comes from `VERSION` and must match `RELEASE.json`. Do not add
   a version field to `source.json`.
 
-From the owner's SSH login, substitute the protected tree path for `NEW` in this command.
+From the owner's SSH login, substitute the verified protected tree path for `NEW`. Check the
+settings against the machine before applying the release. The check applies no settings.
 
 ```bash
+sudo python3 -I -B NEW/kit/lib/ce_settings.py check /etc/ce-dev/settings.toml --machine --strict-perms
 sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull
 ```
 
