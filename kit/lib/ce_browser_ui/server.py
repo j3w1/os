@@ -311,6 +311,7 @@ def render_drain_list_html(data: dict) -> str:
     count = int(data.get('count', len(names)))
     digest = str(data.get('digest') or '')
     items = '\n'.join(f'<li>{_html.escape(str(name))}</li>' for name in names)
+    idle = ''.join(f'<li>{_html.escape(name)}</li>' for name in data.get('inactive_seats', []))
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -318,7 +319,9 @@ def render_drain_list_html(data: dict) -> str:
         f'<style>{_DRAIN_LIST_CSS}</style></head>'
         f'<body><main><h1>All {count} sessions covered by DRAINED</h1>'
         '<p>Note: a terminal opened in the last moment before the stop may also end.</p>'
-        f'<p>Sealed digest: {_html.escape(digest)}</p><ol>{items}</ol></main></body></html>'
+        f'<p>Sealed digest: {_html.escape(digest)}</p><ol>{items}</ol>'
+        + (f'<h2>Seats with no running agent</h2><ul>{idle}</ul>' if idle else '')
+        + '</main></body></html>'
     )
 
 
