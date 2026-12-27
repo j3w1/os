@@ -5,7 +5,8 @@ The stand-in is called orca-serve.service, because stop() names that unit. It ta
 kit/templates/orca-serve.service, with a short time limit. It is never a real Orca: this refuses to run outside
 a GitHub runner, or where such a unit already exists.
 
-Real: systemd, systemctl and ce_orca_update.stop() with its command check, state reads, reset and final proof.
+Real: systemd, systemctl and the first stop of an update in ce_orca_update, with its command check, state reads,
+reset, final proof and refusal of a forced end.
 Replaced: the sealed Orca window around the stop, and the place of the profile database.
 """
 from __future__ import annotations
@@ -106,7 +107,12 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
     try:
         with (patch.object(ce_orca_window, 'unit', unit),
               patch.object(ce_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
-            update.stop()
+            token = update._STOP_ATTEMPT.set({'attempted': False})      # as the first stop of an update
+            try:
+                update.stop()
+                update._refuse_forced_end()
+            finally:
+                update._STOP_ATTEMPT.reset(token)
         seen['stop'] = 'accepted'
     except ValueError as error:
         seen['stop'] = 'refused: ' + str(error)
@@ -119,8 +125,7 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
 
 
 def problems(results: dict) -> list[str]:
-    """What differs from the facts OS relies on. What stop() makes of a forced end is printed, not required yet:
-    today it accepts it, which is the fault of #212."""
+    """What differs from the facts OS relies on. A forced end must refuse the update (#212)."""
     ended = {'stops': ('inactive', 'success'), 'hangs': ('failed', 'timeout')}
     found = []
     for mode, expected in ended.items():
@@ -134,6 +139,8 @@ def problems(results: dict) -> list[str]:
             found.append(mode + ': the agent did not survive')
     if results['stops']['stop'] != 'accepted':
         found.append('stops: a clean stop was refused')
+    if 'did not stop in time' not in results['hangs']['stop']:
+        found.append('hangs: an update would go on after a forced end')
     return found
 
 

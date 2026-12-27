@@ -509,7 +509,7 @@ def inventory(root):
 
 def service():
     required = ('ActiveState', 'MainPID', 'InvocationID', 'ControlGroup')
-    fields = [*required, 'KillMode']
+    fields = [*required, 'KillMode', 'Result']
     rc, out = _probe_capture(['systemctl', 'show', 'orca-serve.service', *['-p' + f for f in fields]])
     props = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
     if rc or any(f not in props for f in required):
@@ -1494,11 +1494,26 @@ def stop():
         runner = _run_checked if drain else checked_command
         effect = ce_orca_window.unit('stop', runner=runner, observe=service, timeout=90)
     props = service()
+    if effect is not None and props['ActiveState'] == 'failed' and props.get('Result') == 'timeout':
+        # Read before the reset, which clears it: `systemctl stop` itself reports success (#212).
+        attempt = _STOP_ATTEMPT.get()
+        if isinstance(attempt, dict):
+            attempt['forced'] = True
     if props['ActiveState'] == 'failed' and props['MainPID'] == '0' and not _live_processes(props):
         checked_command(['systemctl', 'reset-failed', 'orca-serve.service'], timeout=30)
     stopped()
     if effect is not None:
         ce_orca_window.prune_stopped_status(effect['window'])
+
+
+def _refuse_forced_end():
+    """An Orca that hung and was ended by force is no clean stop: the update goes back to the running release.
+
+    Only the update's first stop asks this. The way back, the final stop and recovery accept a forced end, or a
+    hanging new release could never be left again."""
+    attempt = _STOP_ATTEMPT.get()
+    if isinstance(attempt, dict) and attempt.get('forced') is True:
+        raise ValueError('Orca did not stop in time and systemd ended it by force; the update does not go on.')
 
 
 def profile_paths():
@@ -2130,6 +2145,7 @@ def _transaction(make_report, drained, allow_pending, boundary):
             save(j, 'stopping')
             saved = True
             stop()
+            _refuse_forced_end()
             with _effect('start'):
                 backup_profiles(j)
                 promote(j)
