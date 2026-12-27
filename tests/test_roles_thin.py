@@ -9202,12 +9202,17 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 created[0] = True
                 return native.reply(terminal=native.new)
 
-            def term_list(_words):
+            def term_list(words):
                 if created[0]:
                     list_after_create[0] += 1
                     on_list(native, list_after_create[0])
-                return native.reply(terminals=list(native.panes.values()), totalCount=len(native.panes),
-                                    truncated=False, hostScope={'hostIds': ['local'], 'omittedHostIds': []})
+                terminals = list(native.panes.values())
+                layouts = [{'worktreePath': row['worktreePath'],
+                            'root': {'type': 'group', 'tabs': [{'tabId': row['tabId']}]}}
+                           for row in terminals]
+                return native.reply(terminals=terminals, totalCount=len(terminals),
+                                    truncated=False, hostScope={'hostIds': ['local'], 'omittedHostIds': []},
+                                    **({'visualLayouts': layouts} if '--include-visual-layouts' in words else {}))
 
             native.overrides[('terminal', 'create')] = create
             native.overrides[('terminal', 'list')] = term_list

@@ -7908,10 +7908,14 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     else:
         draft['run'] = existing['run']
         if bring_back:
+            settle_deadline = time.monotonic() + BRING_BACK_SETTLE_S
+            if deadline is not None:
+                settle_deadline = min(settle_deadline, deadline)
             if recovery:
-                _wait_seat_ready(adapter, handle, deadline=deadline)
+                _wait_seat_ready(adapter, handle, deadline=settle_deadline)
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
-                                        vanished_exit=vanished_running, settle=True)
+                                        vanished_exit=vanished_running, settle=True,
+                                        settle_deadline=settle_deadline)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
                                             pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
@@ -7960,7 +7964,8 @@ def _brought_back_pane_waiting(rows, existing, draft, pending_pane, route) -> bo
 
 def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, allow_run_use,
                          vanished_exit=False, settle=False,
-                         settle_s=BRING_BACK_SETTLE_S, settle_poll_s=BRING_BACK_SETTLE_POLL_S):
+                         settle_s=BRING_BACK_SETTLE_S, settle_poll_s=BRING_BACK_SETTLE_POLL_S,
+                         settle_deadline=None):
     pending = attempt.saved['pending']
     runtime = pending['runtime']
     route = draft['requested_route']
@@ -7976,7 +7981,7 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
             pane, instance, process = _brought_back_provider(adapter, runtime, existing, draft, route,
                                                              exit_proof=pending_exit, vanished_exit=vanished_exit)
         else:
-            deadline = time.monotonic() + float(settle_s)
+            deadline = settle_deadline if settle_deadline is not None else time.monotonic() + float(settle_s)
             while True:
                 seen_rows = []
                 try:
