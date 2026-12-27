@@ -4611,8 +4611,15 @@ class Service:
                     claimed = claim_pod_drain_card(self.admin, self.requests, row, peer=peer)
                     return {'ok': True, 'request': _attach_restart_facts(claimed)}
                 import ce_orca_maintenance as om
-                if om.drain_names_need_workboard(row):
+                # Size the exact card we return. Attaching package facts after
+                # sizing can send the relay to a list we never published.
+                preview = _attach_restart_facts(row)
+                if om.drain_names_need_workboard(preview):
                     om.publish_drain_list(workboard_card_id(row['id']), row['decision']['binding'])
+                claimed = self.requests.claim_card(req['id'])
+                if 'restart_facts' in preview:
+                    claimed = dict(claimed, restart_facts=preview['restart_facts'])
+                return {'ok': True, 'request': claimed, 'send_failure_supported': ordinary_asked_card(claimed)}
             row = self.requests.claim_card(req['id'], use_html=req.get('html', False))
             return {'ok': True, 'request': _attach_restart_facts(row), 'send_failure_supported': ordinary_asked_card(row)}
         if op == 'owner.card.bind':
