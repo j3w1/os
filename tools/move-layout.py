@@ -468,7 +468,7 @@ def quiesce(state):
     triggers = [u for u in state['active'] if u.endswith(('.timer', '.path'))]
     if triggers:
         control('stop', triggers)
-    sweeps = [u for u in SWEEPS if u in dict(state['units'])]
+    sweeps = [u for u in SWEEPS if u in dict(state.get('units', ()))]
     if sweeps:
         # Order a single bounded barrier after the oneshots. Never start or interrupt them.
         try:

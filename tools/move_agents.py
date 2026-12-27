@@ -20,6 +20,7 @@ CLAUDE = '.local/state/claude/settings.json'
 FILES = (CLAUDE, '.local/state/claude/.claude.json', '.local/state/codex/config.toml',
          '.gemini/config/mcp_config.json')
 PLUGIN = '.gemini/config/plugins/ce-dev'
+ETC = Path('/etc/ce-dev')
 OLD_PATH = re.compile(r'/(?:usr/local/lib|etc|\.cache)/ce-dev(?:box)?/')
 MARKERS = (hooks.COMMAND_MARKER, hooks.PREVIOUS_MARKER)
 
@@ -50,8 +51,10 @@ def write(path, before, raw, text):
         os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
         os.fsync(parent)
     finally:
-        if os.path.exists(path.with_name(temp)):
+        try:
             os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
         os.close(parent)
 
 
@@ -146,6 +149,12 @@ def servers(doc, text, toml, fields, back, warn):
             remaining.remove(tag)
         else:
             fields.setdefault('servers', []).append(tag)
+    if back and remaining:
+        for name, entry in entries.items():
+            args = entry.get('args', []) if isinstance(entry, dict) else []
+            tag = 'main' if name == dst else hashlib.sha256(name.encode()).hexdigest()
+            if tag in remaining and isinstance(args, list) and args[:2] == ['-I', after]:
+                remaining.discard(tag)
     if remaining:
         warn('browser adapter')
     if toml and tomllib.loads(text) != doc:
@@ -180,9 +189,8 @@ def plugin(home, uid, fields, mode):
         raise ValueError('unknown plugin')
     if sorted(p.name for p in (path / 'rules').iterdir()) != ['AGENTS.md']:
         raise ValueError('unexpected plugin rules')
-    root = Path('/etc/ce-dev')
     manifest = install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
-    policy = (root / 'AGENTS.md').read_text().rstrip() + '\n\n' + (root / 'PROFILES.md').read_text()
+    policy = (ETC / 'AGENTS.md').read_text().rstrip() + '\n\n' + (ETC / 'PROFILES.md').read_text()
     for name, prior in (('plugin.json', manifest), ('rules/AGENTS.md', policy)):
         info, raw = read(path / name, uid)
         if mode == 'plan' and raw != prior.encode():

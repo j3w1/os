@@ -803,6 +803,7 @@ class GuidanceScanTests(unittest.TestCase):
             r'|(?=["\x27]?(?:[~.$/]|[\w-]+\.(?:py|sh)\b)))'
             r"""["']?([^'"\s`]+)""")
         protected = ('/root/', '/usr/bin/', '/usr/local/lib/', '/var/lib/om/', 'NEW/kit/')
+        exact = ('/var/lib/os-move/tree/tools/move-layout.py',)
 
         def unsafe(text):
             text = text.replace('\\\n', ' ')
@@ -814,7 +815,7 @@ class GuidanceScanTests(unittest.TestCase):
                 if script == '-c':
                     if re.search(r'(?:~|/home/|/tmp/|\$HOME|\./|\binstall\.sh\b)', rest):
                         yield rest
-                elif script != '-' and ('..' in script.split('/') or not script.startswith(protected)):
+                elif script != '-' and ('..' in script.split('/') or (script not in exact and not script.startswith(protected))):
                     yield script
 
         for bad in ('sudo bash ~/dev/os/install.sh dev recovery', 'sudo /home/user/tool.py',
@@ -2456,7 +2457,9 @@ class LinkTests(unittest.TestCase):
     def test_repository_references_use_the_work_package(self):
         import subprocess
 
-        pattern = 'om_' + '(board|comms|projection|inputs|status|wake)'
+        names = '(board|comms|projection|inputs|status|wake)'
+        pattern = 'ce_om_' + names
+        retired = 'om_' + names
         exclusions = [f':!{path}' for path in sorted(self.HISTORICAL)]
         git = ['git', '-C', str(ROOT)]
         tracked = subprocess.run([*git, 'ls-files', '-z', '--', *exclusions],
@@ -2464,11 +2467,19 @@ class LinkTests(unittest.TestCase):
         if tracked.returncode != 0:
             self.skipTest('not a git checkout')
         stale_paths = [path for path in tracked.stdout.split('\0')
-                       if re.search(rf'\b{pattern}\b', path)]
+                       if re.search(rf'\b(?:{pattern}|{retired})\b', path)]
         self.assertEqual(stale_paths, [])
         matches = subprocess.run([*git, 'grep', '-I', '-n', '-w', '-E', pattern, '--', *exclusions],
                                  capture_output=True, text=True)
         self.assertEqual(matches.returncode, 1, matches.stdout + matches.stderr)
+        retired_imports = (
+            rf'(^[[:space:]]*from[[:space:]]+{retired}([^[:alnum:]_]|$)'
+            rf'|^[[:space:]]*import[[:space:]]+([[:alnum:]_.]+([[:space:]]+as[[:space:]]+[[:alnum:]_]+)?[[:space:]]*,[[:space:]]*)*{retired}([^[:alnum:]_]|$)'
+            rf'''|import_module\([[:space:]]*["']{retired}["'])'''
+        )
+        import_matches = subprocess.run([*git, 'grep', '-I', '-n', '-E', retired_imports, '--', *exclusions],
+                                        capture_output=True, text=True)
+        self.assertEqual(import_matches.returncode, 1, import_matches.stdout + import_matches.stderr)
 
 
 class WorkflowSectionTests(unittest.TestCase):

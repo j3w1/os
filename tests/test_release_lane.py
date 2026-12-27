@@ -67,9 +67,9 @@ class LaneTests(unittest.TestCase):
         p(patch.object(os, 'geteuid', return_value=0))
         self.handoff = p(patch.object(lane, '_resume_from_runner',
                                      side_effect=lambda record, **kwargs: lane.recover(record['transaction_id'], pathlib.Path(record['restore']['runner_path']))))
-        p(patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@.service'}))
+        p(patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'zextra@.service'}))
         p(patch.object(lane, '_loaded_unit_names', return_value={
-            'extra@a.service', 'extra@z.service', 'extra@one.service', 'extra@instance.service'}))
+            'zextra@a.service', 'zextra@z.service', 'zextra@one.service', 'zextra@instance.service'}))
         self.unit_state = p(patch.object(lane, '_active_state', return_value='active'))
         p(patch.object(lane, '_unit_health', side_effect=lambda unit: (lane._active_state(unit), 'running', 0, 1)))
         p(patch.object(lane.time, 'sleep'))
@@ -1122,8 +1122,8 @@ class LaneTests(unittest.TestCase):
         self.tx.browsers = {'example': {'state': 'pending', 'units': [om_release.RELAY_UNIT]}}
         self.assertEqual(lane._restarted_kit_units(self.tx), set())
         self.assertIsNone(lane._irreversible(self.tx))
-        self.tx.phases.append({'name': 'example', 'restarted_units': ['extra@instance.service']})
-        self.assertEqual(lane._restarted_kit_units(self.tx), {'extra@instance.service'})
+        self.tx.phases.append({'name': 'example', 'restarted_units': ['zextra@instance.service']})
+        self.assertEqual(lane._restarted_kit_units(self.tx), {'zextra@instance.service'})
         self.assertIsNone(lane._irreversible(self.tx))
         documents = {'/etc/systemd/system/new.service': 'ExecStart=' + str(self.installed / 'bin/command'),
                      '/etc/systemd/system/package.service': 'ExecStart=/usr/bin/package'}
@@ -1832,12 +1832,12 @@ class LaneTests(unittest.TestCase):
         record = self.forward()
         self.tx.relay = {'state': 'failed'}
         self.tx.browser = {'state': 'restarted', 'restarted_units': [om_release.CERT_WINDOW_GUARD]}
-        self.tx.browsers = {'advice': {'state': 'pending', 'units': ['extra@advice.service']}}
-        self.tx.phases.append({'name': 'example', 'restarted_units': ['extra@z.service', 'package.service'],
-                               'effect': {'restarted_units': ['extra@a.service', 'extra@z.service', 'orca-serve.service']}})
+        self.tx.browsers = {'advice': {'state': 'pending', 'units': ['zextra@advice.service']}}
+        self.tx.phases.append({'name': 'example', 'restarted_units': ['zextra@z.service', 'package.service'],
+                               'effect': {'restarted_units': ['zextra@a.service', 'zextra@z.service', 'orca-serve.service']}})
         self.tx.save()
-        units = sorted([om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@a.service', 'extra@z.service'])
-        inventory = {om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@.service'}
+        units = sorted([om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'zextra@a.service', 'zextra@z.service'])
+        inventory = {om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'zextra@.service'}
         def forward_inventory():
             self.assertEqual(lane.identity(self.installed), record['candidate'])
             return inventory
@@ -1875,7 +1875,7 @@ class LaneTests(unittest.TestCase):
         swap.assert_called_once_with(self.installed, self.snapshot)
 
     def test_each_units_step_crash_resumes_at_first_unit_not_durably_done(self):
-        units = [om_release.RELAY_UNIT, 'extra@one.service']
+        units = [om_release.RELAY_UNIT, 'zextra@one.service']
         targets = [('checkpoint', None, after) for after in (False, True)]
         targets += [(stage, unit, after) for unit in units for stage in ('running', 'restart', 'done')
                     for after in (False, True)]
@@ -1942,7 +1942,7 @@ class LaneTests(unittest.TestCase):
     def test_unit_nonzero_timeout_and_errors_settle_failed_with_prior_live(self):
         failures = [7, lane.subprocess.TimeoutExpired('systemctl', 60), OSError('private exception'),
                     RuntimeError('private exception')]
-        units = [om_release.RELAY_UNIT, 'extra@a.service', 'extra@z.service']
+        units = [om_release.RELAY_UNIT, 'zextra@a.service', 'zextra@z.service']
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as directory, \
                     self.subfixture(pathlib.Path(directory)):
@@ -2100,7 +2100,7 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(facts['monotonic_us'], 1000000)
         self.assertEqual(set(facts['states']), set(lane._observed_units(lane._kit_backed_units())))
         self.assertEqual(facts['states'][om_release.CERT_WINDOW_GUARD], 'inactive')
-        self.assertIn('extra@instance.service', facts['states'])
+        self.assertIn('zextra@instance.service', facts['states'])
         self.assertLessEqual(len(facts['states']), lane.MAX_UNITS)
         self.exchange.assert_not_called()
 
@@ -2130,7 +2130,7 @@ class LaneTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_only_selected_preforward_active_units_restart_and_other_states_are_named(self):
-        inactive, failed, untouched = om_release.CERT_WINDOW_GUARD, 'extra@one.service', 'extra@a.service'
+        inactive, failed, untouched = om_release.CERT_WINDOW_GUARD, 'zextra@one.service', 'zextra@a.service'
         self.unit_state.side_effect = lambda unit: {inactive: 'inactive', failed: 'failed'}.get(unit, 'active')
         self.forward()
         self.tx.relay = {'state': 'failed'}  # Candidate failed a restart of a previously active relay.
@@ -2194,7 +2194,7 @@ class LaneTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_units_step_growth_bound_is_checked_before_exchange_probe_p2(self):
-        units = ['extra@' + str(i).zfill(3) + 'x' * 230 + '.service' for i in range(12)]
+        units = ['zextra@' + str(i).zfill(3) + 'x' * 230 + '.service' for i in range(12)]
         with patch.object(lane, '_loaded_unit_names', return_value=set(units)):
             record = self.forward()
             self.tx.phases.append({'name': 'example', 'restarted_units': units})
@@ -2414,7 +2414,7 @@ class LaneTests(unittest.TestCase):
                 self.actual_boot_id()
 
     def test_inventory_state_capture_has_a_unit_count_bound(self):
-        units = {'extra@' + str(i) + '.service' for i in range(lane.MAX_UNITS + 1)}
+        units = {'zextra@' + str(i) + '.service' for i in range(lane.MAX_UNITS + 1)}
         with patch.object(lane, '_loaded_unit_names', return_value=units):
             with self.assertRaisesRegex(lane.LaneHold, 'unit_state_unreadable'):
                 self.prepared()
@@ -2631,7 +2631,7 @@ class LaneTests(unittest.TestCase):
                     run.assert_not_called()
 
     def test_oversize_prepare_writes_durable_hold_with_unit_baseline_dropped(self):
-        units = {'extra@' + str(i).zfill(3) + 'x' * 230 + '.service' for i in range(124)}
+        units = {'zextra@' + str(i).zfill(3) + 'x' * 230 + '.service' for i in range(124)}
         rows = [{'id': str(i).zfill(160), 'level': 'FAIL' if i < lane.MAX_FAILURES else 'PASS'}
                 for i in range(lane.MAX_OBSERVED)]
         self.host.return_value = {'schema_version': 2, 'checks': rows}

@@ -125,7 +125,9 @@ class LegacyNames(unittest.TestCase):
                 allowed |= {'ce_release'}
             if rel.startswith('tests/'):
                 allowed |= PROBES
-            if rel in ('tests/test_docs.py', 'tests/test_protected_install.py'):
+            if rel == 'tests/test_docs.py':
+                allowed |= {'ce-dev', 'ce_om_'}
+            if rel == 'tests/test_protected_install.py':
                 allowed |= {'ce-dev'}
             if rel == 'tests/fixtures/orca-4.6.5/10-om-security.conf':
                 allowed |= {'ce-owner-pts'}  # Exact historical bytes pinned by the migration test.
@@ -289,8 +291,15 @@ class MoveTests(unittest.TestCase):
         self.assertIn(('ce-hermes.slice', 'om-hermes.slice'), list(m.unit_pairs(str(self.root))))
         with patch.object(m, 'control') as control, patch.object(m.os.path, 'ismount', return_value=True):
             with self.assertRaisesRegex(ValueError, 'did not unmount'):
-                m.quiesce(dict(active=['old.mount'], download_mount=['old', 'new']))
+                m.quiesce(dict(active=['old.mount'], units=[['old.mount', 'new.mount']], download_mount=['old', 'new']))
             control.assert_called_once_with('stop', ['old.mount'])
+        with patch.object(m, 'control') as control, patch.object(m.subprocess, 'run') as barrier, \
+                patch.object(m, 'run', return_value='active'):
+            with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ce-monitor.service'):
+                m.quiesce(dict(active=['ce-monitor.timer'], units=[['ce-monitor.service', 'om-monitor.service']]))
+            control.assert_called_once_with('stop', ['ce-monitor.timer'])
+            barrier.assert_called_once()
+            self.assertIn('After=ce-monitor.service', barrier.call_args.args[0])
 
 
 
@@ -400,6 +409,40 @@ class MoveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Agent fields') as error:
             a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
         self.assertNotIn('unknown', str(error.exception))
+
+    def test_agent_plugin_migrates_reverts_and_refuses_edits(self):
+        import os
+        a = self.move.move_agents
+        etc = self.root / 'etc'
+        etc.mkdir()
+        (etc / 'AGENTS.md').write_text('old orders\n')
+        (etc / 'PROFILES.md').write_text('old profiles\n')
+        old_dir = self.root / a.PLUGIN
+        new_dir = self.root / a.install.AGY_PLUGIN_DIR
+        (old_dir / 'rules').mkdir(parents=True)
+        old_manifest = a.install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
+        old_rules = 'old orders\n\nold profiles\n'
+        (old_dir / 'plugin.json').write_text(old_manifest)
+        (old_dir / 'rules/AGENTS.md').write_text(old_rules)
+        for p in (old_dir / 'plugin.json', old_dir / 'rules/AGENTS.md'):
+            p.chmod(0o600)
+        state = dict(home=str(self.root), uid=os.getuid())
+        with patch.object(a, 'ETC', etc):
+            a.main(state, 'plan')
+            self.assertEqual(state['agent_fields'][a.PLUGIN], {'plugin': True})
+            a.main(state, 'forward')
+            self.assertFalse(old_dir.exists())
+            self.assertTrue(new_dir.is_dir())
+            (new_dir / 'plugin.json').write_text(a.install.AGY_PLUGIN_MANIFEST_TEXT)
+            (new_dir / 'rules/AGENTS.md').write_text('new orders\n')
+            a.main(state, 'installed')
+            a.main(state, 'back')
+            self.assertFalse(new_dir.exists())
+            self.assertEqual((old_dir / 'plugin.json').read_text(), old_manifest)
+            self.assertEqual((old_dir / 'rules/AGENTS.md').read_text(), old_rules)
+            (old_dir / 'rules/AGENTS.md').write_text('custom owner edit\n')
+            with self.assertRaisesRegex(ValueError, 'Agent fields'):
+                a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
 
 
 if __name__ == '__main__':
