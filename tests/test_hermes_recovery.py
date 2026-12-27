@@ -450,9 +450,10 @@ class PlainTests(RecoveryRepoCase):
 
     def test_publish_refuses_a_reuse_claim_without_published_recipient_proof(self):
         self.assertEqual(self.preserve(), 0)
-        previous = pr.previous_manifest()
+        previous = pr.previous_manifest('j3w1/private-state', self.published())
         staging = pr.STAGING / 'reuse-claim'
-        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous())
+        result = st.capture(staging, self.settings['age_recipient'],
+                            pr.capture_previous('j3w1/private-state', self.published()))
         self.assertTrue(any(entry.get('reused') for entry in result['components'].values()))
         previous.pop('recipient_sha256')
         with patch.object(pr, 'previous_manifest', return_value=previous):

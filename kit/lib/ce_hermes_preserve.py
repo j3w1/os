@@ -294,13 +294,23 @@ def lfs_usage(repo, staged=None, folder=None) -> dict:
             'unreferenced_objects': len(unreferenced), 'total': sum(referenced.values()) + sum(unreferenced.values())}
 
 
+def require_lfs_headroom(repo, cap, objects):
+    usage = lfs_usage(repo, objects)
+    if usage['total'] > cap:
+        raise Refused('Publishing would bring LFS storage to ' + str(usage['total']) + ' bytes (' + str(usage['unreferenced'])
+                      + ' of them in uploads no commit names), over lfs_cap_bytes '
+                      + str(cap) + '. Nothing was pushed. GitHub never frees LFS storage, so review the budget '
+                      'before raising the cap.')
+    return usage
+
+
 # ---------- where preservation stops, and what it leaves ----------
 
 #: What a failure at each phase leaves, as the refusal says it. Each is resumable: the next
 #: preserve apply starts from it, and main never names a commit whose objects did not arrive.
 LEFT = {'unchanged': 'Nothing was committed or published; main is unchanged.',
-        'committed': 'The commit is kept locally and nothing new is on main; the next preserve apply publishes '
-                     'it first.',
+        'committed': 'The commit is kept locally and main is unchanged. The next preserve apply checks the '
+                     'recipient and storage budget before it retries.',
         'unverified': 'main holds the new commit, not yet read back; the next preserve apply reads it back first.'}
 DISK_FULL = re.compile(r'No space left on device|Disk quota exceeded', re.I)
 #: GitHub's answer when an upload would exceed the account's LFS storage or bandwidth.
@@ -367,10 +377,13 @@ def clear_pending():
         pending_path().unlink()
 
 
-def previous_manifest() -> dict:
+def previous_manifest(repo, head) -> dict:
+    """Read proof from the selected published tree, including after an interrupted first write."""
+    if not head or _tree_entry(repo, REPO_DIR, head, 'manifest.json') != ('100644', 'blob'):
+        return {}
     try:
-        manifest = json.loads((REPO_DIR / 'manifest.json').read_text())
-    except (OSError, ValueError):
+        manifest = json.loads(_blob(repo, REPO_DIR, head, 'manifest.json'))
+    except json.JSONDecodeError:
         return {}
     return manifest if isinstance(manifest, dict) else {}
 
@@ -488,7 +501,7 @@ def apply(settings, pre) -> int:
         if pending:
             resume(repo, head, pending['commit'], local)
         if local and local != head:
-            reconcile(repo, branch, local, head, settings['age_recipient'])
+            reconcile(repo, branch, local, head, settings['age_recipient'], settings['lfs_cap_bytes'])
             head = remote_head(repo, branch)
         if head:
             git(repo, REPO_DIR, 'checkout', '-q', '-B', branch, head)
@@ -501,7 +514,7 @@ def apply(settings, pre) -> int:
         staging = STAGING / ident
         try:
             with phase('capture', 'unchanged'):
-                result = capture(staging, settings['age_recipient'], capture_previous())
+                result = capture(staging, settings['age_recipient'], capture_previous(repo, head))
             return publish(repo, branch, head, staging, result, settings)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -612,10 +625,10 @@ def verify_reconstructible(entries, readable_paths) -> list:
                   key=lambda e: e['path'])
 
 
-def capture_previous() -> dict:
+def capture_previous(repo, head) -> dict:
     """Pass the published recipient fingerprint and component digests, and the skill files
     proved unmodified stock in the published preservation."""
-    prev = previous_manifest()
+    prev = previous_manifest(repo, head)
     entries = [e for key in ('reconstructible', 'stock_earlier') for e in
                (prev.get(key) if isinstance(prev.get(key), list) else [])]
     # Only a well-formed entry gives standing: a digest and a known source, never a gap to match.
@@ -626,10 +639,9 @@ def capture_previous() -> dict:
     return {'components': components, 'proven': proven, 'recipient_sha256': prev.get('recipient_sha256')}
 
 
-def verify_stock_earlier(entries, components, taken) -> list:
+def verify_stock_earlier(entries, components, taken, proven) -> list:
     """Skill files kept encrypted as earlier stock: each must be a path and digest the published
     preservation proved unmodified stock, and the component must hold exactly those paths."""
-    proven = capture_previous()['proven']
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise Refused('The capture sent a malformed earlier-stock list; nothing was published.')
     paths = []
@@ -694,6 +706,7 @@ def refusal_hint(rel) -> str:
 def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
+    previous = capture_previous(repo, head)
     readable, rows = {}, []
     for row in result['readable']:
         rel = safe_rel(row.get('path') if isinstance(row, dict) else None)
@@ -707,7 +720,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     result['reconstructible_verified'] = verify_reconstructible(result.get('reconstructible', []), set(readable))
     result['stock_earlier_verified'] = verify_stock_earlier(
         result.get('stock_earlier', []), result['components'],
-        set(readable) | {e['path'] for e in result['reconstructible_verified']})
+        set(readable) | {e['path'] for e in result['reconstructible_verified']}, previous['proven'])
     findings = secret_findings(readable)
     if findings:
         raise Refused('Readable output holds credential-shaped text in ' + str(len(findings)) + ' file(s): '
@@ -715,10 +728,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                       + '. Nothing was published. Remove it from Hermes memory or skills, or return an edited stock '
                       'skill to its release (omctl host hermes chat -- skills reset NAME --restore), and '
                       'preserve again.')
-    previous = previous_manifest()
-    old = previous.get('components')
+    old = previous['components']
     recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
-    payload, sizes = {}, {}
+    payload, sizes, reused = {}, {}, {}
     for name, c in result['components'].items():
         rel = safe_rel(c.get('file'))
         if (rel != 'payload/' + name + '.tar.zst.age' or not re.fullmatch(r'(?:tar|rows):[0-9a-f]{64}', str(c.get('digest')))
@@ -729,12 +741,15 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             if previous.get('recipient_sha256') != recipient_sha256:
                 raise Refused('Cannot reuse component ' + name
                               + ' without proof of its recovery recipient; nothing was published.')
-            prior = old.get(name) if isinstance(old, dict) else None
-            if not isinstance(prior, dict) or prior.get('digest') != c['digest'] or not (REPO_DIR / rel).is_file():
+            prior = old.get(name)
+            if not isinstance(prior, dict) or prior.get('digest') != c['digest'] or prior.get('file') != rel:
                 raise Refused('Component ' + name + ' was marked unchanged but the published copy is missing.')
-            # A reused component is an LFS pointer in a fresh clone, so its size comes from what
-            # was published; otherwise a new checkout would commit a manifest that only changed sizes.
-            sizes[name] = prior.get('bytes')
+            pointer = _blob(repo, REPO_DIR, head, rel)
+            match = POINTER.fullmatch(pointer)
+            if not match:
+                raise Refused('The published component ' + name + ' has no LFS pointer.')
+            sizes[name] = int(match[2])
+            reused[rel] = pointer
             continue
         payload[rel] = read_regular(staging / rel)
         sizes[name] = len(payload[rel])
@@ -761,6 +776,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             atomic(REPO_DIR / 'RESTORE.md', RESTORE_TEXT, 0o644)
             atomic(REPO_DIR / '.gitattributes', LFS_PATTERN, 0o644)
             git(repo, REPO_DIR, 'add', '-A')
+            for rel, pointer in reused.items():
+                if git(repo, REPO_DIR, 'show', ':' + rel).stdout != pointer:
+                    raise Refused('Reused component ' + rel + ' differs from the published LFS pointer.')
             if git(repo, REPO_DIR, 'diff', '--cached', '--quiet', check=False).returncode != 0:
                 staged_sizes = {}
                 for rel in payload:
@@ -769,12 +787,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                     if not m:
                         raise Refused('The encrypted component ' + rel + ' was not stored as an LFS pointer.')
                     staged_sizes[m[1]] = int(m[2])
-                usage = lfs_usage(repo, staged_sizes)
-                if usage['total'] > settings['lfs_cap_bytes']:
-                    raise Refused('Publishing would bring LFS storage to ' + str(usage['total']) + ' bytes (' + str(usage['unreferenced'])
-                                  + ' of them in uploads no commit names), over lfs_cap_bytes '
-                                  + str(settings['lfs_cap_bytes']) + '. Nothing was pushed; GitHub never frees LFS storage, so '
-                                  'review the budget before raising the cap.')
+                usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
                 message = ('Preserve OM Hermes state ' + iso_now().strftime('%Y-%m-%d %H:%M UTC') + '\n\n'
                            + str(len(readable)) + ' readable files; ' + str(len(result['reconstructible_verified']))
                            + ' unmodified skill files rebuilt from the releases, ' + str(len(result['stock_earlier_verified']))
@@ -860,7 +873,7 @@ def push(repo, branch, commit, expected):
                   'Nothing is reported as published. Rerun preserve apply: it reconciles this commit first.')
 
 
-def reconcile(repo, branch, local, remote, recipient):
+def reconcile(repo, branch, local, remote, recipient, cap):
     """A local commit the remote does not show: an earlier push that failed or lost its answer."""
     if remote == local:
         return
@@ -877,7 +890,9 @@ def reconcile(repo, branch, local, remote, recipient):
         manifest = None
     if not isinstance(manifest, dict) or manifest.get('recipient_sha256') != hp.recipient_sha256(recipient):
         raise Refused('Unpublished preservation ' + local[:12] + ' cannot be proved to use the configured recovery '
-                      'recipient. The local commit was kept and nothing was pushed. Inspect ' + str(REPO_DIR) + '.')
+                      'recipient. Nothing was pushed. Keep ' + str(REPO_DIR) + ' and any ' + str(pending_path())
+                      + ' together for inspection.')
+    require_lfs_headroom(repo, cap, commit_objects(repo, local))
     echo('Reconciling unpublished preservation commit ' + local[:12] + ' ...')
     deliver(repo, branch, local, remote, {'result': 'published', 'commit': local, 'repo': repo, 'reconciled': True})
 

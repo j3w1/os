@@ -1074,12 +1074,15 @@ next `preserve apply` continues from there. `main` never names an object GitHub 
 | Stopped at | What is left | The next preserve apply |
 |---|---|---|
 | `checkout`, `capture`, `write` | Nothing committed; after `write`, the checkout is reset | Starts again |
-| `lfs-push`, `push` | The commit, kept locally; `main` unchanged | Publishes it first |
+| `lfs-push`, `push` | The commit, kept locally; `main` unchanged | Retries publication only if the commit matches the configured recipient and fits the current LFS cap |
 | `readback`, `record` | `main` holds the commit, not yet read back (`/home/ce-hermes-preserve/publishing.json`) | Reads it back and records it first |
 
 An LFS quota answer stops at `lfs-push` with `lfs-quota` in the message; nothing is bought or
 cleaned up. Each stop is a `result: stopped` row in `/var/lib/ce-dev/hermes/preservations.jsonl`
 when the disk has room for it.
+If the pending commit lacks matching recipient proof, keep the checkout and any
+`publishing.json` together for inspection. Repeating the command cannot supply missing proof.
+Keep the private recovery identity on the owner's workstation.
 
 ### LFS accounting
 
