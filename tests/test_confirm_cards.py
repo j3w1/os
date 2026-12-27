@@ -3708,6 +3708,31 @@ class DrainCardTests(CardCase):
         self.assertNotIn('4243', msg)
         self.assertNotIn('4244', msg)
 
+        # 5. Sleeping tab with empty diagnostic pty_roots: still refuses, and never lists attributed awake tabs.
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+                'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
+                'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
+                'orphaned': False}
+        self.orca.terminals.append(desk)
+        real_orca = self.orca
+
+        def empty_diag_orca(*words):
+            if words[:2] == ('diagnostics', 'memory'):
+                return {'ok': True, '_meta': {'runtimeId': real_orca.runtime}, 'result': {'worktrees': []}}
+            return real_orca(*words)
+
+        try:
+            with patch.object(om, '_cgroup_session_census', return_value=cg_one):
+                with self.assertRaises(om.DrainCensusError) as ctx:
+                    om.drain_census(empty_diag_orca, store=self.store)
+        finally:
+            self.orca.terminals.pop()
+        msg = str(ctx.exception)
+        self.assertIn('more active terminal sessions (3) than Orca listed (2)', msg)
+        self.assertNotIn('Unattributed:', msg)
+        self.assertNotIn('4243', msg)
+        self.assertNotIn('4244', msg)
+
     def test_drain_census_settles_transient_helpers_and_refuses_persistent_detached_agents(self):
         import ce_orca_maintenance as om
 
@@ -5065,6 +5090,7 @@ class RecoverCardTests(CardCase):
         super().setUp()
         self.uid = 9000
         self.rec_mid = 500
+        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         # Real planners for recovery actions (replacing CardCase's stub planner).
         self.enterContext(patch.object(adm.families, 'planner', side_effect=real_planner))
         self.seat_report = {
