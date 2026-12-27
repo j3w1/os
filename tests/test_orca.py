@@ -552,7 +552,8 @@ class ClaudeCheckoutTrustTests(unittest.TestCase):
         self.enterContext(patch.object(orca, '_orca_json', side_effect=native))
         self.github = self.enterContext(patch.object(core, 'capture', return_value=(
             0, json.dumps({'nameWithOwner': remote}))))
-        self.delay = self.enterContext(patch.object(orca.time, 'sleep'))
+        # Only the Claude readback delay. Git's subprocess timeout uses the shared clock too.
+        self.delay = self.enterContext(patch.object(orca, 'time')).sleep
 
     def test_only_a_new_add_splices_one_member_and_preserves_other_bytes(self):
         before = ('{\r\n  "memo": "{projects}", "projects": {"elsewhere": {"count": 2}, ' +
