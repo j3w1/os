@@ -563,11 +563,12 @@ def writes_checked(adapter, effect_check):
         return adapter
     checked, orca = copy.copy(adapter), adapter.orca
 
-    def call(*words, write=False, **options):
+    def call(*words, write=False, launch=None, **options):
         if write:
             effect_check()
-        return orca(*words, write=write, **options)
+        return _role_dispatch(orca, words, launch, write=write, **options)
 
+    call.checks_writes = True
     checked.orca = call
     return checked
 
@@ -1578,16 +1579,28 @@ _ENDED_RUN_STATES = frozenset({'completed', 'cancelled', 'canceled', 'ended', 'f
 _ENDED_RUN_STAMPS = ('ended_at', 'endedAt', 'closed_at', 'closedAt', 'retired_at', 'retiredAt')
 
 
+def _role_dispatch(orca, words, launch, **options):
+    """Carry a pending launch through every write check. Only the last hop builds the grant."""
+    if launch is not None:
+        if getattr(orca, 'checks_writes', False) is True:
+            return orca(*words, launch=launch, **options)
+        trust = _lead_trust_args(launch)
+        if trust:
+            index = words.index('--command' if words[:2] == ('terminal', 'create') else '--text') + 1
+            command = words[index] + ' ' + shlex.join(trust)
+            words = (*words[:index], command, *words[index+1:])
+    return orca(*words, **options)
+
+
 def _local_role_call(adapter, *words, write=False, guard=None, launch=None):
     from ce_hermes_broker import Refusal as BrokerRefusal
     from ce_peer import Refusal as PeerRefusal
 
     timeout = 30 if write and not guard else 5
     with guard() if guard else contextlib.nullcontext():
-        if launch is not None:
-            words = _role_create_words(launch, words)
         try:
-            reply = adapter.orca(*words, '--environment', 'local', write=write, timeout=timeout)
+            reply = _role_dispatch(adapter.orca, (*words, '--environment', 'local'), launch,
+                                   write=write, timeout=timeout)
         except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired, BrokerRefusal, PeerRefusal):
             return {}
     return reply if isinstance(reply, dict) else {}
@@ -7445,7 +7458,7 @@ def _launch_first_role(role, project, records, adapter, draft, words, *, existin
         return False
 
     try:
-        created = adapter.orca(*_role_create_words(draft, words), write=True)
+        created = _role_dispatch(adapter.orca, words, draft, write=True)
     except (OSError, ValueError, st.StoreError, subprocess.TimeoutExpired):
         created = {}
     runtime = _reply_runtime(created)
@@ -7904,15 +7917,6 @@ def _role_launch_spec(action, role, existing, place, route, *, retained_session=
     draft = _role_launch_record(action, existing, place, route, session_id, uuid.uuid4().hex)
     return draft, ('terminal', 'create', '--worktree', 'path:' + place['worktree'],
                    '--title', launch_title(draft), '--command', _role_launch_command(draft, prepare=True))
-
-
-def _role_create_words(draft, words):
-    # A switch may spend minutes waiting for the previous provider to exit.
-    # Only grant trust after the last creation guard, immediately before dispatch.
-    trust = _lead_trust_args(draft)
-    if not trust:
-        return words
-    return (*words[:-1], words[-1] + ' ' + shlex.join(trust))
 
 
 def _role_launch_command(draft, *, environment=None, remove_env=(), prepare=False):
@@ -9166,9 +9170,9 @@ def fence_in_place_standing_role(records, adapter, record, *, effect_check, expe
                 raise _rebind_hold('shell_unverified', 'The login shell changed during recovery.')
             remember(fresh, 'launching', create_sent=time.time())
             draft = _role_launch_record('bring-back', record, place, route, session, pending['status_nonce'])
-            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',))
+            command = 'exec ' + _role_launch_command(draft, remove_env=('CE_DEV_OWNER_SESSION',), prepare=True)
             _local_role_call(checked, 'terminal', 'send', '--terminal', pane['handle'], '--text', command, '--enter',
-                             write=True)
+                             write=True, launch=draft)
         return finish()
 
     # The tab disappeared. Settle the old attempt only on positive absence and use guarded bring-back.

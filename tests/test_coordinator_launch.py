@@ -273,6 +273,7 @@ class CodexFolderTrustTests(unittest.TestCase):
 
     def test_wrapped_lead_create_reads_trust_after_each_write_check(self):
         from types import SimpleNamespace
+        from ce_admin import Refusal
         roles = self.roles
         native = Mock(return_value={})
         events = []
@@ -292,10 +293,18 @@ class CodexFolderTrustTests(unittest.TestCase):
             command = shlex.split(args[args.index('--command') + 1])
             self.assertFalse(self.grants(command))
             self.assertIn('mcp_servers.ce-browser.enabled=false', command)
-            denied = roles.writes_checked(inner, Mock(side_effect=PermissionError('stopped')))
-            with self.assertRaises(PermissionError):
+            # ce_orca_resume._effect_check raises ce_admin.Refusal when boot recovery loses authority.
+            denied = roles.writes_checked(inner, Mock(side_effect=Refusal('stopped', 'Boot resume fenced.')))
+            self.github.reset_mock()
+            before = self.source.read_bytes()
+            with self.assertRaises(Refusal):
                 roles._local_role_call(denied, *words, write=True, launch=draft)
             native.assert_called_once()
+            failed = roles.writes_checked(inner, Mock(side_effect=OSError('unavailable')))
+            self.assertEqual(roles._local_role_call(failed, *words, write=True, launch=draft), {})
+            native.assert_called_once()
+            self.github.assert_not_called()
+            self.assertEqual(self.source.read_bytes(), before)
 
     def test_recovered_lead_shell_honors_refusal_during_last_write_check(self):
         from types import SimpleNamespace
