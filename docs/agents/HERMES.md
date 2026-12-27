@@ -928,6 +928,13 @@ nothing whitelisted. It commits without force, uploads the encrypted objects and
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
 
+- **Encrypted component reuse.** Preservation records a SHA-256 fingerprint of the public
+  recovery recipient. It reuses a component only when the fingerprint and the component
+  digest both match. A missing or different fingerprint requires a fresh encrypted copy of
+  every component in the new snapshot. Budget for the sum of those new encrypted sizes
+  in addition to the stored history. If there is insufficient headroom, the last published
+  snapshot stays available. Existing snapshots open with the identities used to encrypt
+  them. An unpublished retry without matching recipient proof is kept locally for inspection.
 - **First contact with GitHub.** The plan writes `/home/ce-hermes-preserve/known_hosts` itself
   (root-only, 0600, exactly the reviewed key in `ce_hermes_paths.GITHUB_HOST_KEY`) before any remote
   command, with strict host checking. A symlink or a file not owned by root is refused; a different
@@ -1067,12 +1074,15 @@ next `preserve apply` continues from there. `main` never names an object GitHub 
 | Stopped at | What is left | The next preserve apply |
 |---|---|---|
 | `checkout`, `capture`, `write` | Nothing committed; after `write`, the checkout is reset | Starts again |
-| `lfs-push`, `push` | The commit, kept locally; `main` unchanged | Publishes it first |
+| `lfs-push`, `push` | The commit, kept locally; `main` unchanged | Retries publication only if the commit matches the configured recipient and fits the current LFS cap |
 | `readback`, `record` | `main` holds the commit, not yet read back (`/home/ce-hermes-preserve/publishing.json`) | Reads it back and records it first |
 
 An LFS quota answer stops at `lfs-push` with `lfs-quota` in the message; nothing is bought or
 cleaned up. Each stop is a `result: stopped` row in `/var/lib/ce-dev/hermes/preservations.jsonl`
 when the disk has room for it.
+If the pending commit lacks matching recipient proof, keep the checkout and any
+`publishing.json` together for inspection. Repeating the command cannot supply missing proof.
+Keep the private recovery identity on the owner's workstation.
 
 ### LFS accounting
 
