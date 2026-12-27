@@ -1118,7 +1118,8 @@ export function mountPasswords(target, props = {}) {
             text: 'Local store' + (source.generation !== undefined ? ', generation ' + source.generation : '')
                 + ', read ' + when(tree.fetched_at)
                 + (typeof backup.pending_changes === 'number' && backup.pending_changes > 0
-                    ? '. ' + backup.pending_changes + ' change' + (backup.pending_changes === 1 ? '' : 's') + ' not backed up yet.' : '.'),
+                    ? '. ' + backup.pending_changes + ' change' + (backup.pending_changes === 1 ? '' : 's') + ' not backed up yet.' : '.')
+                + (backup.backup_warning ? ' ' + backup.backup_warning : ''),
         }));
     }
 
