@@ -965,6 +965,25 @@ class ApplyCase(PreserveRepoCase):
 
 
 class DestinationTests(ApplyCase):
+    def test_preservation_identifies_the_configured_host(self):
+        keys = self.base / 'keys'
+        key = keys / 'deploy_key'
+        with patch.object(hp, 'KEYS', keys), patch.object(hp, 'DEPLOY_KEY', key), \
+                patch.object(pr, 'DEV_HOST', 'lab-host'), patch.object(pr, 'echo') as echo, \
+                patch.object(pr, 'run', side_effect=lambda *a, **kw: key.touch()) as keygen:
+            pr.create_deploy_key(self.settings)
+            self.assertIn('ce-hermes-preserve@lab-host', keygen.call_args.args[0])
+            self.assertIn('ce-hermes@lab-host-', echo.call_args.args[0])
+            self.assertIn('user.email=ce-hermes@lab-host.invalid', pr.lfs_config(self.settings['state_repo']))
+
+    def test_an_unknown_pending_destination_is_kept_for_inspection(self):
+        for marker in ({'commit': 'a' * 40}, {'repo': self.settings['state_repo'], 'branch': 'other', 'commit': 'b' * 40}):
+            pr.pending_path().write_text(json.dumps(marker))
+            with self.assertRaisesRegex(pr.Refused, 'inspect'):
+                self.apply()
+            self.assertEqual(json.loads(pr.pending_path().read_text()), marker)
+            self.assertFalse(pr.REPO_DIR.exists())
+
     def test_a_different_push_url_stops_before_capture(self):
         self.assertEqual(self.apply(), 0)
         before = self.head()
@@ -1647,9 +1666,9 @@ class LatestPreservationTests(unittest.TestCase):
             if args[:1] == ('lfs',):
                 raise AssertionError('LFS fetched before the shape check')
             return real(repo, cwd, *args, **kw)
-        self_settings = dict(hp.SETTINGS_DEFAULT, state_repo='j3w1/private-state')
+        settings = dict(hp.SETTINGS_DEFAULT, state_repo='j3w1/private-state')
         with patch.object(pr, 'git', side_effect=record), patch.object(hp, 'read_settings',
-                                                                      return_value=self_settings), \
+                                                                      return_value=settings), \
              patch.object(hp, 'DEPLOY_KEY', pathlib.Path(self.t.name) / 'seed/README.md'), \
              patch('getpass.getpass', side_effect=AssertionError('prompted')), \
              self.assertRaisesRegex(pr.Refused, 'not an OM Hermes preservation'):

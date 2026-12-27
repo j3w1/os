@@ -778,6 +778,15 @@ class Reads(Harness):
         self.assertIn('Nothing removed', out)
         self.assertEqual(self.main('search', 'password-manager', 'x' * 201)[0], 3)
 
+    def test_tree_explains_an_unbound_backup(self):
+        reply = self.broker.op_tree({'alias': 'password-manager'})
+        reply['backup'] = {'generation': 7, 'backed_up_generation': None, 'pending_changes': None,
+                           'backup_warning': 'The last backup is not bound to the current destination.'}
+        with patch.object(self.broker, 'op_tree', return_value=reply):
+            code, out, _ = self.main('tree', 'password-manager')
+        self.assertEqual(code, 0)
+        self.assertIn(reply['backup']['backup_warning'], out)
+
     def test_tree_human_shows_entries_sync_proposals_and_backup(self):
         self.broker.accounts[DEMO_ID]['default_confirmed'] = False
         self.broker.accounts[DEMO_ID]['sync'] = {'marked': True, 'state': 'pending', 'last': None}

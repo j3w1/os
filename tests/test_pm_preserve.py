@@ -388,6 +388,16 @@ class RefusalTests(unittest.TestCase):
         self.assertIn('age_recipient', str(e.exception))
         self.assertIn('never only in this Password Manager', str(e.exception))
 
+    def test_no_destination_refuses_before_any_store_or_transport_change(self):
+        self.m.settings['state_repo'] = ''
+        with patch.object(X, 'store') as store, patch.object(X, 'destroy_transport') as destroy:
+            for args in (('apply',), ('restore',), ('restore', '--import-prepare'),
+                         ('restore', '--import', 'file', '--target', 'live', 'apply')):
+                with self.subTest(args=args), self.assertRaisesRegex(X.Refused, 'state_repo'):
+                    run_main(*args)
+        store.assert_not_called()
+        destroy.assert_not_called()
+
 
 HOOK = browser_tests.HOOK.replace('refs/heads/ce-browser', 'refs/heads/ce-password-manager')
 
@@ -597,6 +607,18 @@ class RepositoryTests(hermes_tests.ApplyCase):
                 self.publish()
         self.assertEqual(X.pending_path().read_bytes(), pending)
         self.assertIsNone(self.ref(X.BRANCH))
+
+    def test_a_commit_on_another_branch_is_not_a_current_backup(self):
+        self.assertEqual(self.publish()[0], 0)
+        old = self.ref(X.BRANCH)
+        self.remote('update-ref', 'refs/heads/other', old)
+        self.remote('update-ref', '-d', 'refs/heads/' + X.BRANCH)
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            self.assertNotIn('apply publishes nothing', run_main()[1])
+            self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), old)
+        self.assertEqual(self.ref('other'), old)
+        self.assertEqual(self.remote('rev-list', '--count', X.BRANCH).strip(), '1')
 
     def test_nothing_changed_publishes_nothing(self):
         self.assertEqual(self.publish()[0], 0)

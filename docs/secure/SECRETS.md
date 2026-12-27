@@ -1282,10 +1282,12 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   `lfs_cap_bytes`) as ✕ lines.
 - **What it does.** Under the broker's write lock it takes a snapshot of `store.json` and streams it from memory
   through `zstd` and `age`, encrypted to that recipient; nothing unencrypted reaches the disk. The payload goes to
-  the private `j3w1/private-state` repository, branch `ce-password-manager` (no history), as
+  the private repository configured in `state_repo`, branch `ce-password-manager` (no history), as
   `ce-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
   key, its pinned host key and the shared LFS cap. It counts only after a fresh clone reads it back; then
-  `backup.json` records the store id and generation it holds. A generation already backed up publishes nothing.
+  `backup.json` records the repository, branch, store id and generation. A backup skips publication only
+  when the current branch still contains the verified backup for this generation and recipient.
+  [Configure the destination](../agents/HERMES.md#preservation-and-restore) before backup or restore.
 - **What it refuses.** A store that is not adopted, missing, corrupt or from a newer release; an unresolved 4.4
   write in the broker's journal; no recovery recipient; and a payload over the LFS cap. The lane has no reserved
   share of that cap, so OM Browser backups can fill it first, and a Password Manager backup is then refused with
@@ -1293,7 +1295,8 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
 - **Not in it:** the audit trail. The backup holds the store, and a restore keeps the live audit.
 - **The count.** `secrets tree password-manager` prints the changes not backed up yet, and the JSON of `pm.tree` and `pm.status`
   carries `backup` (`generation`, `backed_up_generation`, `pending_changes`); `pending_changes` is null when this
-  store was never backed up.
+  store has no verified backup for this destination. A receipt from an earlier release without a repository
+  or branch gives a warning. Reading status leaves it untouched. The next successful backup replaces it.
 
 **Restore** works like OM Browser's ([BROWSER.md](../site/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
 identity never comes to dev.
@@ -1351,7 +1354,7 @@ These are facts of the owner's decisions, not reasons to refuse anything.
   TOTP seed, synced or not, except the Default, which needs the owner's confirmation (OD4, OD5). That includes code
   that runs there incidentally, such as a dependency's install script.
 - A value that reaches Hermes or a coding agent stays in that agent's session history, the old and new values of a
-  Default proposal included. Hermes's history is preserved, age-encrypted, in `j3w1/private-state`; Claude and
+  Default proposal included. Hermes's history is preserved, age-encrypted, in the configured state repository; Claude and
   Codex keep transcripts on dev; the model provider keeps its own records.
 - Telegram messages, reveals and Default proposals included, are ordinary cloud messages: OS cannot erase what
   Telegram or a device keeps.

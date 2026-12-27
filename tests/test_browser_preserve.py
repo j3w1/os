@@ -1029,6 +1029,16 @@ class RepositoryTests(hermes_tests.ApplyCase):
         with self.assertRaisesRegex(P.Refused, 'No OM Browser backup'):
             run_main('restore')
 
+    def test_absent_destination_refuses_before_browser_or_transport_changes(self):
+        self.m.settings['state_repo'] = ''
+        with patch.object(P, 'destroy_transport') as destroy:
+            for args in (('backup', 'apply'), ('backup', '/mnt/example.age', 'apply'),
+                         ('restore', '--import-prepare'), ('restore', '--import', 'file', '--target', 'live', 'apply')):
+                with self.subTest(args=args), self.assertRaisesRegex(P.Refused, 'state_repo'):
+                    run_main(*args)
+        destroy.assert_not_called()
+        self.assertEqual(self.m.events, [])
+
     def test_the_plan_names_the_branch_and_the_cost_and_changes_nothing(self):
         code, out = run_main('backup')
         self.assertEqual(code, 0)
