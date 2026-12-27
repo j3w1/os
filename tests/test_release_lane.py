@@ -2247,8 +2247,8 @@ class LaneTests(unittest.TestCase):
         self.assertLessEqual(len(lane.RECORD.read_bytes()), lane.MAX_RECORD_BYTES)
 
     def test_bad_restart_names_hold_before_exchange_probe_p1(self):
-        for unit in ('extra@.service', 'extra@bad!.service', 'extra@a@b.service',
-                     'extra@bad\\escape.service', 'extra@' + 'x' * 250 + '.service'):
+        for unit in ('zextra@.service', 'zextra@bad!.service', 'zextra@a@b.service',
+                     'zextra@bad\\escape.service', 'zextra@' + 'x' * 250 + '.service'):
             with self.subTest(unit=unit), tempfile.TemporaryDirectory() as directory, self.subfixture(pathlib.Path(directory)):
                 record = self.forward()
                 self.tx.phases = [{'name': 'admin-migrate', 'status': 'skipped',
