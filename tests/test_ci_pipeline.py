@@ -51,6 +51,15 @@ class HostedGroupsTests(unittest.TestCase):
         self.assertLess(text.index('test_skip.T.test_y'), text.index('test_time.T.test_10'))
         self.assertEqual(text.count('test_time.T.'), 10)
         self.assertNotIn('test_time.T.test_0', text)
+        names = ['test_bad.T.test_%\r\n::notice::'] + [f'test_bad.T.test_{i}' for i in range(12)]
+        row.update(failed_units=['test_bad'], failed_tests={'test_bad': names},
+                   failure_sites={names[0]: 'AssertionError at test_bad.py line 7'})
+        with patch('sys.stdout', new_callable=io.StringIO) as annotations:
+            self.ci.summary(row, io.StringIO())
+        lines = annotations.getvalue().splitlines()
+        self.assertEqual(len(lines), 10)
+        self.assertIn('%25%0D%0A::notice:: — AssertionError at test_bad.py line 7', lines[0])
+        self.assertIn('and 3 more', lines[-1])
 
     def test_every_module_has_exactly_one_home(self):
         self.ci.check_groups(self.ci.GROUPS, RT.modules())
@@ -645,6 +654,7 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertGreater(len([u for u in measured['units'] if u.startswith('test_set[')]), 1)
         self.assertEqual(measured['ran'], 8 + 3, 'every test ran exactly once across the parts')
         self.assertEqual((code, len(measured['failed_units'])), (1, 1), 'the failing test ran and failed its part')
+        self.assertEqual(measured['failure_sites'], {'test_set.T.test_fails': 'AssertionError at test_set.py line 10'})
 
     def test_the_shards_run_every_test_once_and_measure_it(self):
         for name in ('test_b', 'test_c'):

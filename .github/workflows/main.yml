@@ -94,7 +94,7 @@ jobs:
           PY
       - name: Show failures, skips and the ten slowest tests
         if: ${{ !cancelled() }}
-        run: python3 tools/ci-groups.py "$RUNNER_TEMP/tests-${{ matrix.part }}.json" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/ci-groups.py "$RUNNER_TEMP/tests-${{ matrix.part }}.json"
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         id: timings

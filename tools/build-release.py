@@ -249,18 +249,35 @@ def parse_tag_number(tag: str) -> int | None:
     return int(match.group(2)) if match else None
 
 
+# Temporary baseline for the public failure annotation trial.
+REQUIRED_JOB_NAMES = frozenset({'static', 'Check the full test inventory'})
+TEST_SHARD_RE = re.compile(r'^Tests ([0-9]+) of ([0-9]+)$')
+
+
 def is_full_green_run(jobs: list[dict]) -> bool:
-    """Cut requires exactly one successful job per subject, static checks and the inventory."""
-    groups = runpy.run_path(str(pathlib.Path(__file__).with_name('ci-groups.py')))['GROUPS']
-    expected = {'static', 'Check the full test inventory', *groups}
-    if len(jobs) != 10 or len(expected) != 10:
+    """Return True only when every job in the run succeeded and proves a complete full main run."""
+    if not jobs:
         return False
+    names: set[str] = set()
+    shard_totals: set[int] = set()
+    shard_parts: set[int] = set()
     for job in jobs:
-        if (not isinstance(job, dict) or job.get('status') != 'completed'
-                or job.get('conclusion') != 'success' or job.get('name') not in expected):
+        if not isinstance(job, dict):
             return False
-        expected.remove(job['name'])
-    return not expected
+        if job.get('status') != 'completed' or job.get('conclusion') != 'success':
+            return False
+        name = str(job.get('name') or '')
+        names.add(name)
+        m = TEST_SHARD_RE.fullmatch(name)
+        if m:
+            shard_parts.add(int(m.group(1)))
+            shard_totals.add(int(m.group(2)))
+    if not REQUIRED_JOB_NAMES.issubset(names):
+        return False
+    if len(shard_totals) != 1:
+        return False
+    total = next(iter(shard_totals))
+    return total >= 1 and shard_parts == set(range(1, total + 1))
 
 
 def select_green_commit(

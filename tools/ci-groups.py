@@ -2,6 +2,7 @@
 """Hosted test groups and reports."""
 import html
 import json
+import os
 import pathlib
 import sys
 from collections import Counter
@@ -105,20 +106,28 @@ def reports(root, run, sha, groups):
         yield row
 
 
-def summary(row):
+def summary(row, output=None):
     """Keep the test names visible even if the runner returned a failure."""
     failures = [test for unit in row['failed_units'] for test in row['failed_tests'].get(unit) or [unit]]
+    sites = row.get('failure_sites', {})
+    lines = [f"{test} — {sites.get(test, 'Failed')}" for test in failures[:10]]
+    if len(failures) > 10:
+        lines[-1] += f' (and {len(failures) - 10} more)'
+    for line in lines:
+        escaped = line.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print(f'::error::{escaped}')
     skips = [f"{item['id']} — {item['reason']}" for item in row['skipped_tests']]
     times = sorted(row['tests'].items(), key=lambda pair: (-pair[1], pair[0]))[:10]
     slow = [f'{seconds:.3f}s  {test}' for test, seconds in times]
-    for heading, lines in [('Failures', failures), ('Skipped', skips), ('Slowest tests', slow)]:
-        if lines:
-            print(f'### {heading}\n')
-            print('<pre>' + html.escape('\n'.join(lines)) + '</pre>\n')
+    for heading, items in [('Failures', lines), ('Skipped', skips), ('Slowest tests', slow)]:
+        if items:
+            print(f'### {heading}\n', file=output)
+            print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)
 
 
 def main():
-    summary(json.loads(pathlib.Path(sys.argv[1]).read_text()))
+    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+        summary(json.loads(pathlib.Path(sys.argv[1]).read_text()), out)
 
 
 if __name__ == '__main__':
