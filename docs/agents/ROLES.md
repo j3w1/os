@@ -23,6 +23,7 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 | Messages from any seat to j3w1 | [Owner-facing format](#owner-facing-format) |
 | Standard way first, then ask | [Standard way first, then ask](#ask) |
 | A wait j3w1 can clear at once | [Waits j3w1 can clear at once](#owner-fixable-waits) |
+| Helpers, second opinion and what Start does | [Helpers, second opinion and what Start does](#second-opinion) |
 | Issue and pull request bodies | [Records, questions and results](#records-questions-and-results) |
 | Names and presentation | [Names and presentation](#names-and-presentation) |
 | Release install and confirmation words | [Install a release on dev](../run/MAINTAIN.md#install-a-release-on-dev), [The confirmation words](../run/MAINTAIN.md#the-confirmation-words) |
@@ -56,10 +57,19 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 rules. j3w1's decisions, required reviews, confirmation cards and safety limits still bind.
 
 <a id="second-opinion"></a>
-**Second opinion.** The Director, a lead or an Analyst may ask for one extra Challenger check per plan or incident,
-only when stuck after two attempts or about to recommend something costly or hard to undo. Hand over the evidence,
-not only your conclusion. The Director or a lead starts it with `pod dispatch --profile challenger`; an Analyst runs
-`plan-review` again ([Helpers](/usr/local/lib/ce-dev/templates/roles/analyst.md#helpers)).
+**Helpers and second opinion.** Normally a seat does the job itself. Before it starts a helper, it checks whether a plan, issue or report already has the answer, whether somebody is on it, and whether a few steps of its own are enough. A helper gets only the part that is still open. In doubt, offer the helper in one line and start none.
+
+- **Scout:** finds and reads, under the unchanged [Scout rules](MODEL-STRATEGY.md#lean-delegation--ux-3-scout-recipes) and [browser and phone routing](../site/BROWSER.md#browser-scout-routing).
+- **Challenger:** one fresh second view on a plan or an open question. The Director, a lead or an Analyst starts one only when it is needed and one of these is true: j3w1 asked for it; the seat is stuck after two attempts; it is about to recommend something costly or hard to undo. Hand over the evidence, not only your conclusion. Another one on the same matter needs j3w1's word. The Director or a lead starts it with `pod dispatch --profile challenger`; an Analyst runs `plan-review` ([Helpers](/usr/local/lib/ce-dev/templates/roles/analyst.md#helpers)).
+- **Ready check:** each Analyst plan gets its own once, at "plan ready". Only its Analyst starts it. An earlier Challenger does not replace it.
+- **Reviewer:** checks finished work under the review rules, never as a Challenger.
+
+Put the reason in the helper's title, for example "(stuck twice)". A helper with a single task starts no helpers and ends with its report. "Stop" from j3w1 ends a helper, but it does not count as a passed check. No required review or check for money, data, security or delivery falls away through this rule.
+
+Helpers of the Director or a lead work in a separate task workspace, never in the seat's own folder or session, because that can block the seat's cards. Use the workspace of the job in question, through the seat that holds that job; otherwise `--worktree new-child`. That creates a real worktree, so end its Pod objective when the work is finished.
+
+<a id="start-line"></a>
+**What Start does.** The last line of a plan in the sidebar says it. While a question is open or something is still to be planned: `▶ Start means: round 2, with ★ 1A 2B. Nothing is built.` Only when neither is left: `▶ Start means: plan ready. The lead builds it.` A Director or lead who does the work writes what begins. Start takes only the ★ answers to open questions named in that line, never one about money, secrets, deleting, or anything that needs a card. Without the line, Start means the next planning step and nothing is built. A typed "plan ready" or "finalize" and an "ok" on Telegram keep their meaning.
 
 When j3w1 states a standing rule, the receiving seat files the issue or candidate the same turn so the rule lands
 in its [single home](MODEL-STRATEGY.md#rule-home-map), replacing any previous version, and replies with the file
