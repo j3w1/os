@@ -1,5 +1,6 @@
 """Public previews: local units, the edge route transaction and an unreachable edge."""
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -664,16 +665,13 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                 previous = {}
                 events = []
                 publish_listed = threading.Event()
+                close_started = threading.Event()
                 publish_errors = []
                 close_results = []
                 close_errors = []
 
                 def stateful_gateway(actor):
                     def call(op, params, *, check=False):
-                        if actor == 'publish' and op == 'route.list':
-                            publish_listed.set()
-                            # Hold the list->undo window open; without shared locking, close sneaks in here.
-                            threading.Event().wait(0.15)
                         with gate_lock:
                             events.append((actor, op, check))
                             if op == 'route.preview.set' and not check:
@@ -684,18 +682,18 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                                     'undo': 'route.undo', 'after': dict(route),
                                 }
                             if op == 'route.list':
-                                return {
+                                snapshot = {
                                     'routes': [dict(v) for v in routes.values()],
                                     'last_verified': {k: 1800000000 for k in routes},
                                 }
-                            if op == 'route.preview.close' and check:
+                            elif op == 'route.preview.close' and check:
                                 if host not in routes:
                                     raise ValueError('no route')
                                 return {
                                     'operation': 'route.preview.close', 'before': dict(routes[host]),
                                     'after': None, 'undo': 'route.undo',
                                 }
-                            if op == 'route.preview.close' and not check:
+                            elif op == 'route.preview.close' and not check:
                                 if host not in routes:
                                     raise ValueError('no route')
                                 previous[host] = routes.pop(host)
@@ -703,7 +701,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                                     'changed': host, 'tested': ['nginx', 'gateway'],
                                     'undo': 'route.undo', 'after': None,
                                 }
-                            if op == 'route.undo' and not check:
+                            elif op == 'route.undo' and not check:
                                 # Exact 6b9de17 single-slot undo: reverses whatever wrote most recently.
                                 prior = previous.get(host)
                                 previous[host] = routes.get(host)
@@ -715,7 +713,14 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                                     'changed': host, 'tested': ['nginx', 'gateway'],
                                     'undo': 'route.undo', 'after': None if prior is None else dict(prior),
                                 }
-                            raise AssertionError(f'unexpected gateway call: {actor} {op} check={check}')
+                            else:
+                                raise AssertionError(f'unexpected gateway call: {actor} {op} check={check}')
+                        if actor == 'publish' and op == 'route.list':
+                            # Snapshot was taken first; now wake the closer and wait until it contends on the lock.
+                            publish_listed.set()
+                            close_started.wait(timeout=5)
+                            threading.Event().wait(0.05)
+                        return snapshot
                     return call
 
                 conn = self._fake_https(error=socket.gaierror(socket.EAI_NONAME, 'dns failed'))
@@ -728,6 +733,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
 
                 def run_close():
                     self.assertTrue(publish_listed.wait(timeout=5))
+                    close_started.set()
                     try:
                         if closer_kind == 'close_preview':
                             close_results.append(self.core.close_preview(stateful_gateway('close'), host))
@@ -813,6 +819,79 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
 
         tmpfiles = (support.ROOT / 'kit/templates/ce-admin.tmpfiles').read_text()
         self.assertIn('f /run/ce-preview-edge.lock 0644 root root -\n', tmpfiles)
+
+    def test_admin_edge_preview_remove_admits_under_read_only_run_and_executes_read_only_lock(self):
+        import ce_admin as adm
+        import ce_admin_credential as cred
+        import ce_admin_exec as ex
+        import ce_admin_store as st
+        from test_admin import Clock, OWNER_TG, REGISTERED, Relay, Runner, SERVED_BASE
+        from test_admin_edge import EDGE, FakeSsh, KEY, MESSAGE, OWNER, SMOKE, removal_answers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            store = st.Store(base / 'admin', base / 'anchor/instance')
+            store.init()
+            store.update_state(lambda s: s.update(setup={'at': '2026-10-05T00:00:00+00:00', 'by': 'owner',
+                                                         'journal': 'j-test', 'release': '4.0.0'}, mode='normal'))
+            policy_path = base / 'admin.json'
+            policy_path.write_text(json.dumps({'owner': OWNER, 'edge': EDGE}))
+            clock, inner_relay, runner = Clock(), Relay(), Runner()
+
+            def relay(req):
+                reply = inner_relay(req)
+                return {'ok': True, 'message': dict(MESSAGE)} if req.get('op') == 'ingress.get' else reply
+
+            lock_path = self.core.ensure_edge_preview_lock(base / 'ce-preview-edge.lock')
+            real_open = os.open
+
+            def read_only_lock_open(path, flags, *args, **kwargs):
+                if os.fspath(path) == str(lock_path) and (flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
+                    raise OSError(errno.EROFS, 'Read-only file system', os.fspath(path))
+                return real_open(path, flags, *args, **kwargs)
+
+            import ce_telegram_relay as telegram
+            with patch.object(adm, 'POLICY', policy_path), \
+                    patch.object(adm.c, 'config', return_value={'repos': REGISTERED}), \
+                    patch.object(st, 'boottime_ns', side_effect=clock), \
+                    patch.object(adm, 'owner_telegram_id', return_value=OWNER_TG), \
+                    patch.object(telegram, 'SERVED_BASE', SERVED_BASE, create=True), \
+                    patch.object(st, 'boot_id', return_value='boot-1'), \
+                    patch.object(adm, 'PACMAN_LOCK', base / 'db.lck'), \
+                    patch.object(self.core, 'EDGE_PREVIEW_LOCK', lock_path), \
+                    patch.object(os, 'open', side_effect=read_only_lock_open):
+                admin = adm.Admin(store, registered=list(REGISTERED), relay=relay, runner=runner,
+                                  now_ns=clock, wall=lambda: 1790003600)
+                admin.ctx['store'] = store
+                who = {'kind': 'admission', 'peer': 'owner', 'unit': None, 'scope': None}
+                req = support.named({'v': 3, 'capability': 'edge.preview.remove', 'args': {'id': SMOKE},
+                                     'source': {'kind': 'telegram'}})
+                reply = admin.request(req, who)
+                op = store.read(reply['op']['id'])
+                self.assertEqual(op['state'], 'running')
+                self.assertTrue(any(a[0] == 'systemd-run' for a in runner.argvs))
+
+                unit, n = op['steps'][-1]['unit'], op['steps'][-1]['n']
+                instructions = json.loads(cred.deliver(unit, 'step', store))
+                fake = FakeSsh(removal_answers())
+                with tempfile.TemporaryDirectory() as step_tmp, fake.installed(step_tmp):
+                    result = ex.run_step(instructions, lambda name: KEY if name == 'gateway-key' else self.fail(name))
+                self.assertEqual(result['verdict'], 'Preview removed.')
+
+                # If the lock file is missing on a read-only mount, the executor fails closed before dispatch.
+                lock_path.unlink()
+                intent = {'dispatched': False}
+                tok = ex.DISPATCH.set(intent)
+                try:
+                    fake_missing = FakeSsh(removal_answers())
+                    with tempfile.TemporaryDirectory() as step_tmp, fake_missing.installed(step_tmp):
+                        with self.assertRaises(ex.StepError) as err:
+                            ex.run_step(instructions, lambda name: KEY if name == 'gateway-key' else self.fail(name))
+                    self.assertEqual(err.exception.code, 'gateway')
+                    self.assertFalse(intent['dispatched'])
+                    self.assertEqual(fake_missing.calls, [])
+                finally:
+                    ex.DISPATCH.reset(tok)
 
 
 if __name__ == '__main__':

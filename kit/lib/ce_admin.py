@@ -1864,11 +1864,6 @@ class Admin:
         if kind is None and cap.profile == 'govx':
             from ce_privacy import policy_names
             extra = (*extra, *policy_names(cap.id))
-        if cap.id == 'edge.preview.remove':
-            try:
-                c.ensure_edge_preview_lock()
-            except (OSError, ValueError) as error:
-                raise Refusal('lock', str(error)) from None
         step = {'n': n, 'unit': unit, 'credentials': list(cap.audience) + list(extra), 'delivered': [], 'state': 'starting',
                 'started_at': c.iso_now().isoformat()}
         if kind is not None:
