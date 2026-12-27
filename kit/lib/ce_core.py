@@ -462,23 +462,70 @@ def edge_route(row):
                                       'visibility', 'expires_at', 'certificate')}
 
 
-def edge_routes(call):
+def edge_route_bytes(row) -> bytes:
+    """Canonical compact JSON encoding of a gateway route object (matches ce-edge digest input)."""
+    return json.dumps(row, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8') + b'\n'
+
+
+def edge_route_digest(row) -> str:
+    """Lowercase SHA-256 hex digest matching the gateway's X-Gateway-Route header."""
+    import hashlib
+    return hashlib.sha256(edge_route_bytes(row)).hexdigest()
+
+
+def _edge_routes_validated(call):
     listing = call('route.list', {})
+    if not isinstance(listing, dict):
+        raise ValueError('Incomplete route listing.')
     routes, verified = listing.get('routes'), listing.get('last_verified')
     if not isinstance(routes, list) or not isinstance(verified, dict):
         raise ValueError('Incomplete route listing.')
-    entries = [edge_route(row) for row in routes]
-    hosts = {row['hostname'] for row in entries}
-    if (len(hosts) != len(entries) or hosts != verified.keys()
+    by_host = {}
+    for raw in routes:
+        checked = edge_route(raw)
+        host = checked['hostname']
+        if host in by_host:
+            raise ValueError('Inconsistent route listing.')
+        by_host[host] = (checked, raw)
+    if (by_host.keys() != verified.keys()
             or any(v is not None and (type(v) is not int or v <= 0) for v in verified.values())):
         raise ValueError('Inconsistent route listing.')
-    return {row['hostname']: row for row in entries}
+    return by_host
 
 
-def changed_route(result, host):
-    if (result.get('changed') != host or result.get('tested') != ['nginx', 'outside']
-            or result.get('undo') != 'route.undo'):
+def edge_raw_routes(call):
+    return {host: raw for host, (_, raw) in _edge_routes_validated(call).items()}
+
+
+def edge_routes(call):
+    return {host: checked for host, (checked, _) in _edge_routes_validated(call).items()}
+
+
+_PREVIEW_PLAN_KEYS = ('id', 'hostname', 'owner', 'kind', 'visibility', 'target', 'health_path', 'certificate')
+
+
+def changed_route(result, host, planned=None):
+    if (not isinstance(result, dict) or not isinstance(host, str) or not host
+            or result.get('changed') != host or result.get('tested') != ['nginx', 'gateway']
+            or result.get('undo') != 'route.undo' or 'after' not in result):
         raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    raw_after = result['after']
+    if planned is None:
+        if raw_after is not None:
+            raise ValueError('Route change unconfirmed. Check routes before retrying.')
+        return None
+    if not isinstance(planned, dict):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    try:
+        after = edge_route(raw_after)
+        edge_route_bytes(raw_after)
+    except (ValueError, TypeError):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.') from None
+    if (after['kind'] != 'preview' or after['hostname'] != host
+            or any(after[k] != planned.get(k) for k in _PREVIEW_PLAN_KEYS)):
+        raise ValueError('Route change unconfirmed. Check routes before retrying.')
+    import copy
+    return copy.deepcopy(raw_after)
 
 
 def close_preview(call, host, *, dispatch=None):

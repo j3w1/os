@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import pathlib
 import ssl
 import subprocess
@@ -252,6 +253,14 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
         conn.request.assert_called_once_with('GET', '/ready')
         conn.close.assert_called_once_with()
 
+        # Extra future fields on after stay intact for X-Gateway-Route digest and route.list matching.
+        future_route = dict(self.contract_route, note='v2-extra')
+        future_set = dict(self.core.edge_reply(CONTRACT_SET_WIRE), after=future_route)
+        future_conn = self._fake_https(status=204, header=_route_digest(future_route))
+        with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                patch.object(http.client, 'HTTPSConnection', return_value=future_conn):
+            self.preview.publish(lambda op, params, *, check=False: future_set, self.record, planned)
+
         # Close: exact CONTRACT.md 6b9de17 list + close answers.
         close_calls = []
         list_replies = [
@@ -376,11 +385,35 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                 ])
                 self.assertIn('undone', str(err.exception).lower())
 
+        # Undo restoring a prior route reports restoration clearly and still refuses publication.
+        prior_route = dict(self.contract_route, target='192.0.2.1:20001', expires_at=1800003600)
+        restored_calls = []
+
+        def call_restored(op, params, *, check=False):
+            restored_calls.append(op)
+            if op == 'route.preview.set':
+                return self.core.edge_reply(CONTRACT_SET_WIRE)
+            if op == 'route.list':
+                return self.core.edge_reply(CONTRACT_LIST_WIRE)
+            if op == 'route.undo':
+                return {'changed': CONTRACT_HOST, 'tested': ['nginx', 'gateway'],
+                        'undo': 'route.undo', 'after': prior_route}
+            raise AssertionError(f'unexpected op {op}')
+
+        with patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
+                patch.object(http.client, 'HTTPSConnection', return_value=self._fake_https(status=503)):
+            with self.assertRaises(ValueError) as err:
+                self.preview.publish(call_restored, self.record, planned)
+        self.assertEqual(restored_calls, ['route.preview.set', 'route.list', 'route.undo'])
+        self.assertIn('restored the previous route', str(err.exception).lower())
+
         # Undo failure or unconfirmed undo reply: attempted exactly once, never retried, reported as unknown.
         for label, undo_outcome in [
             ('undo transport error', ValueError('Gateway outcome unknown. Read back routes before retrying.')),
             ('undo old tested', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'outside'], 'undo': 'route.undo', 'after': None}),
             ('undo missing after', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'gateway'], 'undo': 'route.undo'}),
+            ('undo unchanged after', {'changed': CONTRACT_HOST, 'tested': ['nginx', 'gateway'],
+                                      'undo': 'route.undo', 'after': dict(self.contract_route)}),
         ]:
             with self.subTest(undo_outcome=label):
                 calls = []
@@ -520,7 +553,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                             patch.object(self.preview, 'DEV_LAN', '192.0.2.1'), \
                             patch.object(self.preview, 'config', return_value={'repos': ['demo']}), \
                             patch.object(self.preview, 'require_host'), \
-                            patch('os.geteuid', return_value=1000):
+                            patch('os.geteuid', return_value=os.getuid()):
                         record = self.preview.load(str(manifest))
 
                         def fake_run(args, **kw):

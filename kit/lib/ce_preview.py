@@ -9,19 +9,24 @@ without touching a worktree.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import pathlib
+import ssl
 import subprocess
 import sys
 import time
 
-from ce_core import (DEV_HOST, DEV_LAN, close_preview, gateway_health_path, edge_call, edge_routes, edge_route, changed_route, ENTRY as ENTRY_PATH, INSTALLED, LOCAL_REG, LOCKS, atomic,
+from ce_core import (DEV_HOST, DEV_LAN, close_preview, gateway_health_path, edge_call, edge_raw_routes,
+                     edge_routes, edge_route, edge_route_bytes, edge_route_digest, changed_route,
+                     ENTRY as ENTRY_PATH, INSTALLED, LOCAL_REG, LOCKS, atomic,
                      capture, config, inspectable, iso_now, lock, name, records, require_host, run,
                      user_dir, utc_parse, validate_manifest)
 
 UNIT_DIR = pathlib.Path('/etc/systemd/system')
 APP_HOMES = LOCAL_REG / 'homes'
 ENTRY = str(ENTRY_PATH)
+PROBE_TIMEOUT = 5
 EDGE_UNREACHABLE = 'Gateway request failed. Check the restricted connection and route grants. '
 EDGE_UNAVAILABLE = 'EDGE-UNAVAILABLE gateway list could not be verified'
 
@@ -46,14 +51,97 @@ def preview_plan(call, record):
     return after
 
 
+def _check_real_address(after, *, timeout=PROBE_TIMEOUT) -> str | None:
+    """Open the real public HTTPS preview URL and require trusted cert, 2xx and X-Gateway-Route."""
+    host = after['hostname']
+    path = after['health_path']
+    expected = edge_route_digest(after)
+    client = None
+    try:
+        context = ssl.create_default_context()
+        client = http.client.HTTPSConnection(host, timeout=timeout, context=context)
+        client.request('GET', path)
+        response = client.getresponse()
+        status = response.status
+        header = response.getheader('X-Gateway-Route')
+    except (OSError, http.client.HTTPException) as error:
+        return f'{type(error).__name__}: {error}' if str(error) else type(error).__name__
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except OSError:
+                pass
+    if type(status) is not int or not 200 <= status < 300:
+        return f'HTTP {status}'
+    if header is None:
+        return 'missing X-Gateway-Route header'
+    if header != expected:
+        return 'X-Gateway-Route mismatch'
+    return None
+
+
+def _confirm_undo(result, host, broken_after) -> str | None:
+    """Return a clear disposition when route.undo is confirmed, else None (unknown)."""
+    if (not isinstance(result, dict) or result.get('changed') != host
+            or result.get('tested') != ['nginx', 'gateway']
+            or result.get('undo') != 'route.undo' or 'after' not in result):
+        return None
+    after = result['after']
+    if after is None:
+        return 'gateway route was undone'
+    try:
+        restored = edge_route(after)
+        if restored['hostname'] == host and edge_route_bytes(after) != edge_route_bytes(broken_after):
+            return 'gateway restored the previous route via route.undo'
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
 def publish(call, record, planned):
     params = preview_params(record)
     host = params['hostname']
-    changed_route(call('route.preview.set', params), host)
-    live = edge_routes(call).get(host)
-    if (not live or live['expires_at'] <= time.time()
-            or any(live[k] != planned[k] for k in ('hostname', 'owner', 'kind', 'target', 'health_path', 'certificate'))):
-        raise ValueError('Published preview could not be confirmed. Check routes before retrying.')
+    after = changed_route(call('route.preview.set', params), host, planned=planned)
+    failure = _check_real_address(after)
+    if failure is None:
+        return after
+    try:
+        listed = edge_raw_routes(call)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError(
+            f'Preview {host} failed real-address check ({failure}); could not read gateway routes ({error}), '
+            'so no undo was sent. Gateway state is unknown; check routes before retrying.'
+        ) from None
+    current = listed.get(host)
+    if current is None:
+        raise ValueError(
+            f'Preview {host} failed real-address check ({failure}); route is no longer present on the gateway, '
+            'so no undo was sent.'
+        )
+    try:
+        unchanged = edge_route_bytes(current) == edge_route_bytes(after)
+    except (ValueError, TypeError):
+        unchanged = False
+    if not unchanged:
+        raise ValueError(
+            f'Preview {host} failed real-address check ({failure}); gateway route changed after set, '
+            'so no undo was sent. Check routes before retrying.'
+        )
+    try:
+        undo_reply = call('route.undo', {'hostname': host})
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError(
+            f'Preview {host} failed real-address check ({failure}); route.undo did not confirm ({error}). '
+            'Gateway state is unknown; check routes before retrying.'
+        ) from None
+    disposition = _confirm_undo(undo_reply, host, after)
+    if disposition is None:
+        raise ValueError(
+            f'Preview {host} failed real-address check ({failure}); route.undo returned an unconfirmed reply. '
+            'Gateway state is unknown; check routes before retrying.'
+        )
+    raise ValueError(f'Preview {host} failed real-address check ({failure}); {disposition}.')
 
 
 def edge_unreachable(consequence):
@@ -242,7 +330,7 @@ def deploy_main(argv=None) -> int:
                 raise ValueError('Local record changed after planning.')
             publish(edge_call, live, planned)
         except Exception:
-            print('Publication did not complete; stopping local app. An uncertain edge route '
+            print('Publication did not complete; stopping local app. Any remaining edge route '
                   'will expire independently.', file=sys.stderr)
             cleanup = run(['sudo', '-n', ENTRY, 'preview', 'local', 'remove', live['id']],
                           check=False, timeout=150)

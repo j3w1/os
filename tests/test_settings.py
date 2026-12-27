@@ -547,7 +547,8 @@ class CoreIntegrationTests(unittest.TestCase):
                         return {'operation': 'route.preview.close', 'undo': 'route.undo', 'before': old_row, 'after': None}
                     if op == 'route.preview.close' and not check:
                         closed = True
-                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'outside'], 'undo': 'route.undo'}
+                        return {'changed': 'demo.dev.example.com', 'tested': ['nginx', 'gateway'],
+                                'undo': 'route.undo', 'after': None}
                     raise AssertionError(f'unexpected gateway op {op}')
 
                 self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))
