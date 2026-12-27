@@ -1497,6 +1497,14 @@ For Complex work, j3w1 named Astra at step 2 in #1241 (Coordinator tier routing)
 and raised it to high in #1288 (Accepted model tables).
 See the [coordinator model routes](../agents/MODEL-STRATEGY.md#locked-option-a-standing--disposable-routes).
 
+OS skips Antigravity for coordinator starts and automatic resumes in both tiers.
+Its private namespace hides root ownership, which prevents the coordinator from using
+`git push` and `omctl`. OS reports the reason and tries Codex at step 2, then Opus
+at step 3. If neither is available the job stays on hold. An explicit Antigravity
+start or switch stops before opening a tab or closing the old one. Watch also holds
+an Antigravity tab prepared by an earlier version before sending it new work.
+Analysts, workers and reviewers do not use this coordinator namespace.
+
 Direct coordinator start and resume verify that the task checkout is under its own project's lead
 in Orca. The launcher repairs a missing or different parent through Orca metadata and reports the
 change. If it cannot verify the lead worktree or the resulting parent, the launch stops.
@@ -1518,7 +1526,7 @@ omctl tasks coordinators resume-all
 # Read-only route selection preview
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch select
 
-# Explicit route launch (codex, antigravity, or claude; no owner card required)
+# Explicit coordinator launch using codex or claude
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --worktree WT AGENT MODEL EFFORT
 ```
 
@@ -1627,7 +1635,12 @@ a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and
-starts the same conversation with its settings. Finished rows with `places: []` and no connected pane remain in the diagnostic
+starts the same conversation with its settings for Codex and Claude. For an earlier Antigravity
+coordinator, OS first selects an eligible replacement in its reserved tier. It verifies that
+the old process is gone, opens a fresh conversation in the same worktree and verifies its
+receipt and session before binding the same Run and sending `pod resume`. If no route is
+available, OS reports the reasons and leaves the sleeping tab alone.
+Finished rows with `places: []` and no connected pane remain in the diagnostic
 output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca command that can remove a
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
@@ -1660,7 +1673,8 @@ another coordinator, issue or route is always refused.
 `<b>Route switch: TASK</b>`, then `<b>TL;DR:</b> switch the TASK coordinator to AGENT/MODEL/EFFORT.` Nothing may follow
 that sentence, because an explanation could change what a `Yes` means; send it as a separate message. An answer such as
 `Yes` or `Approve agy-opus` passes; `agy-opus`, `agy-sonnet` and `agy-gemini` stand for the Antigravity route the card
-names. Recommend the approving option, type it `owner` and the other one `hold` (`--option-types`), and pass
+names. Approval cannot override the Antigravity coordinator namespace restriction.
+Recommend the approving option, type it `owner` and the other one `hold` (`--option-types`), and pass
 `--afk-exclusions none`, so AFK mode leaves the card to j3w1; an answer AFK mode gave never approves a switch. Before sending, run the same `omctl tasks ask` with `--check`: it names the answers that approve the switch, or
 says that none does. The lead who runs the switch must send the card; the check cannot see who sends it.
 
@@ -1686,8 +1700,8 @@ never displaced, and per-pane deduplication and the per-objective handoff cap pr
 
 **Provider enforcement.**
 - **Codex**: disables `ce-browser` via `--config mcp_servers.<name>.enabled=false` and sets `CE_BROWSER_SCOPE=none`.
-- **Antigravity (`gemini-4-neon/medium`)**: runs with zero MCP and zero browser tools in a PID-preserving private Linux
-  user+mount namespace that bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
+- **Antigravity** (existing seats only). The MCP and browser restrictions use a PID-preserving private Linux
+  user and mount namespace. The launcher bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
   / `inheritMcp: false` allowlisted agent definition, and safe non-MCP OS rules/Orca hooks) over `~/.gemini/config`
   without modifying global configuration, shadows any workspace `mcp_config.json`, refuses workspace `plugins.json` and
   symlinked plugin directories, passes session-only `--settings` denying `mcp(*)`, `read_url(*)`, and `execute_url(*)`
