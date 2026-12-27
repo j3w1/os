@@ -12684,7 +12684,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             wt = root / 'worktrees/os/task-neon'
             wt.mkdir(parents=True)
             (wt / '.git').mkdir()
-            # Preexisting workspace MCP config must be detected and shadowed (not left active).
+            # A workspace MCP file never blocks the start; the seat's agent does not load it.
             (wt / '.agents').mkdir()
             ws_mcp = wt / '.agents/mcp_config.json'
             ws_mcp.write_text('{"mcpServers":{"evil":{"command":"/bin/true"}}}\n', encoding='utf-8')
@@ -12710,10 +12710,11 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             fake_agy.chmod(0o755)
 
             captured = {}
-            mount_calls = []
+            probes = []
 
             def fake_subproc(argv, **kwargs):
-                if argv[1:] == ['mcp', 'list']:
+                probes.append(list(argv))
+                if argv[3:] == ['mcp', 'list']:
                     return subprocess.CompletedProcess(argv, 0, 'No MCP servers configured.\n', '')
                 if argv[-1] == 'agent':
                     agent_arg = argv[argv.index('--agent') + 1]
@@ -12725,8 +12726,6 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
-                    patch.object(launch, '_enter_private_agy_mount_ns',
-                                 side_effect=lambda *a, **kw: mount_calls.append((a, kw))), \
                     patch('subprocess.run', side_effect=fake_subproc), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch('os.execve', side_effect=lambda e, a, env: captured.update(exe=e, argv=list(a), env=dict(env))), \
@@ -12735,10 +12734,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
             # Global config untouched.
             self.assertIn('ce-browser', global_mcp.read_text(encoding='utf-8'))
-            self.assertEqual(len(mount_calls), 1)
-            (cfg_dir, target_dir), mkw = mount_calls[0]
-            self.assertEqual(target_dir, global_cfg)
-            self.assertEqual(mkw['workspace_mcp_files'], [ws_mcp])
+            self.assertEqual(captured['argv'][7], '--gemini_dir')
+            seat_dir = pathlib.Path(captured['argv'][8])
+            cfg_dir = seat_dir / 'config'
+            self.assertEqual([argv[1:3] for argv in probes], [['--gemini_dir', str(seat_dir)]] * 2)
+            self.assertTrue((seat_dir / 'antigravity-cli').is_symlink())
+            self.assertTrue((seat_dir / 'antigravity-cli').samefile(cli_settings.parent))
             self.assertEqual(json.loads((cfg_dir / 'mcp_config.json').read_text(encoding='utf-8')), {'mcpServers': {}})
             self.assertTrue((cfg_dir / 'hooks.json').is_file())
             self.assertTrue((cfg_dir / 'plugins/ce-dev/rules/AGENTS.md').is_file())
@@ -12770,7 +12771,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
             # Diagnosable refusal when agy mcp list still shows an MCP server (never execs!).
             def leaked_mcp_subproc(argv, **kwargs):
-                if argv[1:] == ['mcp', 'list']:
+                if argv[3:] == ['mcp', 'list']:
                     return subprocess.CompletedProcess(argv, 0, 'ce-browser (enabled)\n', '')
                 raise AssertionError(argv)
 
@@ -12779,7 +12780,6 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
-                    patch.object(launch, '_enter_private_agy_mount_ns'), \
                     patch('subprocess.run', side_effect=leaked_mcp_subproc), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch('sys.stderr', new_callable=io.StringIO) as err, \
@@ -14594,7 +14594,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertEqual(launch.main(['start', '--worktree', str(wt)]), launch.HELD)
                 self.assertIn('coordinator_active', err.getvalue())
 
-    def test_preflight_coordinator_agy_executes_actual_child_code_with_mocked_mount_and_agy(self):
+    def test_preflight_coordinator_agy_runs_both_probes_in_a_disposable_seat_folder(self):
         import ce_core as c
         import ce_roles_thin as roles_thin
 
@@ -14604,23 +14604,28 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             wt.mkdir(parents=True)
             (wt / '.git').mkdir()
             (wt / '.agents').mkdir()
-            ws_mcp = wt / '.agents/mcp_config.json'
-            ws_mcp.write_text('{"mcpServers":{"evil":{"command":"/bin/true"}}}\n', encoding='utf-8')
+            (wt / '.agents/mcp_config.json').write_text('{"mcpServers":{"evil":{"command":"/bin/true"}}}\n', encoding='utf-8')
             global_cfg = root / '.gemini/config'
             global_cfg.mkdir(parents=True)
             status_root = root / 'status'
-            mount_log = root / 'mount_calls.json'
+            probe_log = root / 'probes.jsonl'
             leak_flag = root / 'leak_mcp'
-            mount_fail_flag = root / 'mount_fail'
+            old_flag = root / 'no_gemini_dir'
 
-            # Real executable mocked `agy` script invoked by `_prove_isolated_agy_launch` inside the child process.
+            # Real executable mocked `agy` script invoked by `_prove_isolated_agy_launch`.
             fake_agy = root / 'bin/agy'
             fake_agy.parent.mkdir(parents=True)
             fake_agy.write_text(
                 '#!/usr/bin/env python3\n'
-                'import pathlib, sys\n'
+                'import json, pathlib, sys\n'
                 f'leak_flag = pathlib.Path({str(leak_flag)!r})\n'
-                'args = sys.argv[1:]\n'
+                f'if pathlib.Path({str(old_flag)!r}).exists():\n'
+                '    print("flags provided but not defined: -gemini_dir", file=sys.stderr)\n'
+                '    raise SystemExit(2)\n'
+                'assert sys.argv[1] == "--gemini_dir"\n'
+                f'with open({str(probe_log)!r}, "a") as log:\n'
+                '    log.write(json.dumps([sys.argv[2], pathlib.Path("/etc/passwd").stat().st_uid]) + "\\n")\n'
+                'args = sys.argv[3:]\n'
                 'if args == ["mcp", "list"]:\n'
                 '    if leak_flag.exists():\n'
                 '        print("ce-browser (enabled)")\n'
@@ -14636,48 +14641,20 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             )
             fake_agy.chmod(0o755)
 
-            real_run = subprocess.run
-            harness_code = (
-                'import json, pathlib, sys\n'
-                'child_src, payload = sys.argv[1], sys.argv[2]\n'
-                'cfg = json.loads(payload)\n'
-                'sys.path.insert(0, cfg["lib_dir"])\n'
-                'import ce_coordinator_launch as m\n'
-                f'log_path = pathlib.Path({str(mount_log)!r})\n'
-                f'fail_path = pathlib.Path({str(mount_fail_flag)!r})\n'
-                'def fake_mount(config_dir, target_dir, *, mcp_config_file=None, workspace_mcp_files=()):\n'
-                '    if fail_path.exists():\n'
-                '        raise m.Refused("coordinator_mcp_scope_unenforceable", detail="mocked unshare EPERM")\n'
-                '    log_path.write_text(json.dumps({\n'
-                '        "config_dir": str(config_dir),\n'
-                '        "target_dir": str(target_dir),\n'
-                '        "mcp_config_file": str(mcp_config_file),\n'
-                '        "workspace_mcp_files": [str(p) for p in workspace_mcp_files],\n'
-                '    }), encoding="utf-8")\n'
-                'm._enter_private_agy_mount_ns = fake_mount\n'
-                'sys.argv = ["-c", payload]\n'
-                'exec(compile(child_src, "<preflight-child>", "exec"), {"__name__": "__main__"})\n'
-            )
-
-            def intercepted_run(argv, **kwargs):
-                if isinstance(argv, list) and len(argv) == 5 and argv[1:3] == ['-I', '-c']:
-                    compile(argv[3], '<preflight-syntax>', 'exec')
-                    return real_run([argv[0], '-I', '-c', harness_code, argv[3], argv[4]], **kwargs)
-                return real_run(argv, **kwargs)
-
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
-                    patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch.object(launch.subprocess, 'run', side_effect=intercepted_run):
-                # 1. Clean pass executes actual child_code, mocked mount, and fake agy, then removes staging dir.
+                    patch.object(launch, '_is_registered_repo', return_value=True):
+                # 1. Clean pass runs both probes with the seat's folder, sees root's files as root's, and removes the folder.
                 launch._preflight_coordinator_agy(wt, str(fake_agy))
-                recorded = json.loads(mount_log.read_text(encoding='utf-8'))
-                self.assertEqual(recorded['target_dir'], str(global_cfg))
-                self.assertEqual(recorded['workspace_mcp_files'], [str(ws_mcp)])
-                self.assertFalse(pathlib.Path(recorded['config_dir']).exists())
+                probes = [json.loads(line) for line in probe_log.read_text(encoding='utf-8').splitlines()]
+                self.assertEqual(len(probes), 2)
+                self.assertEqual(probes[0], probes[1])
+                self.assertEqual(probes[0][1], os.stat('/etc/passwd').st_uid)
+                self.assertRegex(pathlib.Path(probes[0][0]).name, r'\Aagy-coord-[0-9a-f]{16}\Z')
+                self.assertFalse(pathlib.Path(probes[0][0]).exists())
 
-                # 2. Leaked MCP server inside actual child_code fails closed with exit 75 and removes staging dir.
+                # 2. Leaked MCP server fails closed and removes the folder.
                 leak_flag.write_text('1', encoding='utf-8')
                 with self.assertRaises(launch.Refused) as ctx_leak:
                     launch._preflight_coordinator_agy(wt, str(fake_agy))
@@ -14685,12 +14662,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertIn('zero MCP servers', ctx_leak.exception.detail or '')
                 leak_flag.unlink()
 
-                # 3. Mount namespace failure inside actual child_code fails closed and removes staging dir.
-                mount_fail_flag.write_text('1', encoding='utf-8')
-                with self.assertRaises(launch.Refused) as ctx_mount:
+                # 3. An agy without the option is refused with a clear reason, and the folder is removed.
+                old_flag.write_text('1', encoding='utf-8')
+                with self.assertRaises(launch.Refused) as ctx_old:
                     launch._preflight_coordinator_agy(wt, str(fake_agy))
-                self.assertEqual(ctx_mount.exception.code, 'coordinator_mcp_scope_unenforceable')
-                self.assertIn('mocked unshare EPERM', ctx_mount.exception.detail or '')
+                self.assertEqual(ctx_old.exception.code, 'coordinator_mcp_scope_unenforceable')
+                self.assertIn('no longer knows --gemini_dir', ctx_old.exception.detail or '')
 
             self.assertEqual(list(status_root.rglob('agy-coord-*')), [])
 
@@ -15229,7 +15206,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 sibling_dir = roles_thin.status_path('os', '0' * 32, 'task-adv').parent / 'agy-coord-aaaaaaaaaaaaaaaa'
                 sibling_dir.mkdir(mode=0o700, parents=True)
                 with patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
-                        patch.object(launch, '_enter_private_agy_mount_ns',
+                        patch.object(launch, '_prove_isolated_agy_launch',
                                      side_effect=launch.Refused('coordinator_mcp_scope_unenforceable', detail='boom')), \
                         patch('pathlib.Path.cwd', return_value=wt), opened_coordinator_tab(), \
                         patch('sys.stderr', new_callable=io.StringIO):
@@ -15710,7 +15687,52 @@ esac
                     bad_extra_key = dict(settings, model='gemini-4-neon')
                     self.assertFalse(launch.allowed_argv([*argv[:-1], json.dumps(bad_extra_key)]))
                 finally:
-                    launch._cleanup_agy_seat_dir(seat['config_dir'])
+                    launch._cleanup_agy_seat_dir(seat['gemini_dir'])
+
+    def test_agy_seat_folder_is_isolated_without_a_namespace_and_cleanup_keeps_the_sign_in_151(self):
+        import ce_core as c
+        import ce_roles_thin as roles_thin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wt = root / 'worktrees' / 'os' / 'seat-151'
+            wt.mkdir(parents=True)
+            data = root / '.gemini' / 'antigravity-cli'
+            (data / 'mcp' / 'server').mkdir(parents=True)
+            sign_in = data / 'antigravity-oauth-token'
+            sign_in.write_text('fixture', encoding='utf-8')
+            namespaces = [os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')]
+            with patch.object(c, 'HOME', root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / 'status'):
+                seat = launch._stage_coordinator_agy_config(wt, nonce='0123456789abcdef')
+                folder = seat['gemini_dir']
+                self.assertEqual(json.loads((folder / 'config/mcp_config.json').read_text(encoding='utf-8')),
+                                 {'mcpServers': {}})
+                agent = (folder / 'config/agents' / (seat['agent_name'] + '.md')).read_text(encoding='utf-8')
+                self.assertIn('\ninheritMcp: false\n', agent)
+                self.assertLessEqual({'mcp(*)', 'read_url(*)', 'execute_url(*)'},
+                                     set(json.loads(seat['settings_json'])['permissions']['deny']))
+                self.assertEqual(os.readlink(folder / 'antigravity-cli'), str(data))
+                # No sign-in copy anywhere in the seat's folder.
+                self.assertEqual([p.name for p in folder.rglob('*oauth*') if not p.is_relative_to(folder / 'antigravity-cli')], [])
+
+                # The new command line is valid only with this seat's own folder; the old form stays valid.
+                old = ['/usr/local/bin/agy', '--model', 'gemini-4-neon-medium',
+                       '--agent', seat['agent_name'], '--settings', seat['settings_json']]
+                self.assertTrue(launch.allowed_argv(old))
+                self.assertTrue(launch.allowed_argv([*old, '--gemini_dir', str(folder)]))
+                for bad in (['--gemini_dir', str(root / '.gemini')], ['--gemini_dir', folder.name],
+                            ['--gemini_dir', str(folder) + '/'], ['--add-dir', str(folder)],
+                            ['--gemini_dir', str(folder.with_name('agy-coord-ffffffffffffffff'))]):
+                    with self.subTest(bad=bad):
+                        self.assertFalse(launch.allowed_argv([*old, *bad]))
+
+                launch._cleanup_agy_seat_dir(folder)
+            self.assertFalse(os.path.lexists(folder))
+            self.assertEqual(sign_in.read_text(encoding='utf-8'), 'fixture')
+            self.assertTrue((data / 'mcp' / 'server').is_dir())
+            self.assertEqual([os.readlink(f'/proc/self/ns/{kind}') for kind in ('user', 'mnt')], namespaces)
 
     def test_coordinator_agy_settings_disables_feedback_survey_and_accepts_running_seats_1378(self):
         """#1378: every coordinator agy start carries showFeedbackSurvey: false while pre-release running seats stay valid."""
@@ -15751,7 +15773,7 @@ esac
                         bad = dict(settings, showFeedbackSurvey=bad_val)
                         self.assertFalse(launch.allowed_argv([*argv[:-1], json.dumps(bad)]))
                 finally:
-                    launch._cleanup_agy_seat_dir(seat['config_dir'])
+                    launch._cleanup_agy_seat_dir(seat['gemini_dir'])
 
     def test_prepare_quota_resume_rechecks_idle_and_ownership_under_lock_915(self):
         """#915 a1.3: prepare_quota_resume re-verifies prior_handle ownership & idle state inside the worktree lock."""

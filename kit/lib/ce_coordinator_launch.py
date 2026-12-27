@@ -457,8 +457,13 @@ def allowed_argv(argv, *, worktree=None):
                     and argv[6].startswith('tui.status_line=') and json.loads(argv[6].split('=', 1)[1]) == FOOTER)
         except (ValueError, TypeError, RecursionError):
             return False
-    if agent == 'agy' and len(argv) == 7 and argv[3] == '--agent' and argv[5] == '--settings':
+    if agent == 'agy' and len(argv) in (7, 9) and argv[3] == '--agent' and argv[5] == '--settings':
         if COORDINATOR_AGY_AGENT_RE.fullmatch(argv[4]) is None:
+            return False
+        # Seats started before --gemini_dir have no such option: their settings folder was a private mount.
+        if len(argv) == 9 and (argv[7] != '--gemini_dir' or not os.path.isabs(argv[8])
+                               or os.path.normpath(argv[8]) != argv[8]
+                               or pathlib.Path(argv[8]).name != _agy_seat_name(argv[4])):
             return False
         try:
             settings = json.loads(argv[6])
@@ -8692,12 +8697,11 @@ def _safe_copy_regular_file(src, dst, *, owner_uid, max_bytes=COORDINATOR_AGY_MI
 
 
 def _scan_workspace_agy_configs(worktree, agent_name):
-    """Find workspace MCP configs to shadow and refuse symlinks or colliding workspace agent definitions."""
+    """Refuse workspace plugin lists, symlinks and colliding agent definitions. Regular MCP files are fine: the seat agent never loads them."""
     import ce_core as c
 
     root = pathlib.Path(worktree)
     wt_boundary = c.HOME / 'worktrees'
-    mcp_files = []
     cur = root
     for _ in range(8):
         for dirname in COORDINATOR_AGY_CUSTOMIZATION_DIRS:
@@ -8744,7 +8748,6 @@ def _scan_workspace_agy_configs(worktree, agent_name):
                         'coordinator_mcp_scope_unenforceable',
                         detail=f'Workspace {dirname}/mcp_config.json must be a regular file.',
                     )
-                mcp_files.append(mcp_path)
             pdir = cdir / 'plugins'
             if os.path.lexists(pdir):
                 pinfo = os.lstat(pdir)
@@ -8771,11 +8774,9 @@ def _scan_workspace_agy_configs(worktree, agent_name):
                                 'coordinator_mcp_scope_unenforceable',
                                 detail=f'Workspace plugin {entry}/mcp_config.json must be a regular file.',
                             )
-                        mcp_files.append(sub_mcp)
         if os.path.lexists(cur / '.git') or cur == cur.parent or cur == wt_boundary:
             break
         cur = cur.parent
-    return sorted(set(mcp_files))
 
 
 def _ensure_owner_dir(path, *, owner_uid):
@@ -8787,18 +8788,30 @@ def _ensure_owner_dir(path, *, owner_uid):
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid:
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
-            detail=f'Antigravity config mount target is unsafe: {target.name}',
+            detail=f'Antigravity folder is unsafe: {target.name}',
         )
     return target
 
 
+def _agy_seat_name(agent_name):
+    return 'agy-coord-' + agent_name.removeprefix(COORDINATOR_AGY_AGENT_PREFIX)
+
+
+def _agy_seat_dir(worktree, agent_name):
+    from ce_roles_thin import status_path
+
+    project, task = direct_worktree(worktree)
+    return status_path(project, '0' * 32, task).parent / _agy_seat_name(agent_name)
+
+
 def _stage_coordinator_agy_config(worktree, *, nonce=None):
-    """Stage a private per-seat Antigravity config directory with empty mcp_config.json and restricted agent."""
+    """Stage the seat's own Antigravity folder: config/ with no MCP servers and the restricted agent, and a link to the
+    existing antigravity-cli folder. The sign-in is used through that link and never copied."""
     import ce_core as c
-    from ce_roles_thin import status_directory, status_path
+    from ce_roles_thin import status_directory
 
     try:
-        project, task = direct_worktree(worktree)
+        direct_worktree(worktree)
     except (ValueError, KeyError, TypeError):
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
@@ -8806,34 +8819,37 @@ def _stage_coordinator_agy_config(worktree, *, nonce=None):
         ) from None
     token = nonce if isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{16}', nonce) else secrets.token_hex(8)
     agent_name = COORDINATOR_AGY_AGENT_PREFIX + token
-    workspace_mcp_files = _scan_workspace_agy_configs(worktree, agent_name)
+    _scan_workspace_agy_configs(worktree, agent_name)
     owner_uid = c.uidgid()[0]
-    base_dir = status_path(project, '0' * 32, task).parent
-    seat_dir = base_dir / f'agy-coord-{token}'
+    seat_dir = _agy_seat_dir(worktree, agent_name)
+    config_dir = seat_dir / 'config'
     try:
-        dir_fd = status_directory(base_dir, create=True)
+        dir_fd = status_directory(seat_dir.parent, create=True)
         os.close(dir_fd)
         seat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(seat_dir, 0o700)
-        agents_dir = seat_dir / 'agents'
+        config_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(config_dir, 0o700)
+        agents_dir = config_dir / 'agents'
         agents_dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(agents_dir, 0o700)
-        mcp_file = seat_dir / 'mcp_config.json'
         for rel_path, content in (
-            (mcp_file, '{"mcpServers":{}}\n'),
-            (seat_dir / 'config.json', '{"plugins":{"swarm":{"enabled":false}}}\n'),
+            (config_dir / 'mcp_config.json', '{"mcpServers":{}}\n'),
+            (config_dir / 'config.json', '{"plugins":{"swarm":{"enabled":false}}}\n'),
             (agents_dir / f'{agent_name}.md', _coordinator_agy_agent_markdown(agent_name)),
         ):
             fd = os.open(rel_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8') as out:
                 out.write(content)
                 out.flush()
+        data_dir = _ensure_owner_dir(c.HOME / '.gemini' / 'antigravity-cli', owner_uid=owner_uid)
+        (seat_dir / data_dir.name).symlink_to(data_dir)
         global_cfg = _ensure_owner_dir(c.HOME / '.gemini' / 'config', owner_uid=owner_uid)
-        _safe_copy_regular_file(global_cfg / 'hooks.json', seat_dir / 'hooks.json', owner_uid=owner_uid)
+        _safe_copy_regular_file(global_cfg / 'hooks.json', config_dir / 'hooks.json', owner_uid=owner_uid)
         import ce_install
         agy_plugin_name = pathlib.Path(ce_install.AGY_PLUGIN_DIR).name
         ce_plugin_src = global_cfg / 'plugins' / agy_plugin_name
-        ce_plugin_dst = seat_dir / 'plugins' / agy_plugin_name
+        ce_plugin_dst = config_dir / 'plugins' / agy_plugin_name
         if _safe_copy_regular_file(ce_plugin_src / 'plugin.json', ce_plugin_dst / 'plugin.json', owner_uid=owner_uid):
             _safe_copy_regular_file(
                 ce_plugin_src / 'rules' / 'AGENTS.md',
@@ -8851,81 +8867,36 @@ def _stage_coordinator_agy_config(worktree, *, nonce=None):
         ) from None
     return {
         'agent_name': agent_name,
-        'config_dir': seat_dir,
-        'mcp_config_file': mcp_file,
-        'target_dir': global_cfg,
-        'workspace_mcp_files': workspace_mcp_files,
+        'gemini_dir': seat_dir,
         'settings_json': _coordinator_agy_settings_json(worktree),
     }
 
 
-def _enter_private_agy_mount_ns(config_dir, target_dir, *, mcp_config_file=None, workspace_mcp_files=()):
-    """Enter a PID-preserving private Linux user+mount namespace shadowing ~/.gemini/config and workspace MCP files."""
-    import ctypes
-    import ctypes.util
-
-    libc_name = ctypes.util.find_library('c')
-    if not libc_name:
-        raise Refused('coordinator_mcp_scope_unenforceable', detail='libc unavailable for private mount namespace.')
-    libc = ctypes.CDLL(libc_name, use_errno=True)
-    clone_newuser = 0x10000000
-    clone_newns = 0x00020000
-    ms_bind = 4096
-    ms_rec = 16384
-    ms_private = 1 << 18
-    uid, gid = os.getuid(), os.getgid()
-    if libc.unshare(clone_newuser | clone_newns) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'unshare(CLONE_NEWUSER|CLONE_NEWNS) failed (errno={err}).',
-        )
-    try:
-        pathlib.Path('/proc/self/setgroups').write_text('deny\n', encoding='utf-8')
-        pathlib.Path('/proc/self/uid_map').write_text(f'{uid} {uid} 1\n', encoding='utf-8')
-        pathlib.Path('/proc/self/gid_map').write_text(f'{gid} {gid} 1\n', encoding='utf-8')
-    except OSError as exc:
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to map user namespace uid/gid: {type(exc).__name__}',
-        ) from None
-    if libc.mount(None, b'/', None, ms_rec | ms_private, None) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to mark mount propagation private (errno={err}).',
-        )
-    if libc.mount(os.fsencode(str(config_dir)), os.fsencode(str(target_dir)), None, ms_bind, None) != 0:
-        err = ctypes.get_errno()
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Failed to bind-mount private Antigravity config (errno={err}).',
-        )
-    for ws_file in workspace_mcp_files or ():
-        if mcp_config_file is None:
-            raise Refused('coordinator_mcp_scope_unenforceable', detail='Missing empty mcp_config.json for workspace shadow.')
-        if libc.mount(os.fsencode(str(mcp_config_file)), os.fsencode(str(ws_file)), None, ms_bind, None) != 0:
-            err = ctypes.get_errno()
-            raise Refused(
-                'coordinator_mcp_scope_unenforceable',
-                detail=f'Failed to shadow workspace MCP config {ws_file.name} (errno={err}).',
-            )
-
-
-def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, *, env,
+def _prove_isolated_agy_launch(executable, seat, worktree, *, env,
                                timeout=COORDINATOR_AGY_PROBE_TIMEOUT):
-    """Prove inside the isolated view that zero MCP servers exist and the restricted seat agent is discovered."""
+    """Prove with the seat's own folder that zero MCP servers exist and the restricted seat agent is discovered."""
+    import ce_core as c
+
+    folder = ['--gemini_dir', str(seat['gemini_dir'])]
+    agent_name = seat['agent_name']
     try:
         mcp_proc = subprocess.run(
-            [executable, 'mcp', 'list'],
+            [executable, *folder, 'mcp', 'list'],
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            c.note_unanswered('agy check')
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
             detail=f'agy mcp list probe failed: {type(exc).__name__}',
         ) from None
+    if mcp_proc.returncode != 0 and 'not defined: -gemini_dir' in (mcp_proc.stderr or '') + (mcp_proc.stdout or ''):
+        raise Refused(
+            'coordinator_mcp_scope_unenforceable',
+            detail='This agy version no longer knows --gemini_dir, which gives the seat its own settings folder.',
+        )
     mcp_lines = [line.strip() for line in (mcp_proc.stdout or '').splitlines() if line.strip()]
     if (mcp_proc.returncode != 0
             or len(mcp_lines) != 1
@@ -8936,11 +8907,13 @@ def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, 
         )
     try:
         agent_proc = subprocess.run(
-            [executable, '--settings', settings_json, '--agent', agent_name, 'agent'],
+            [executable, *folder, '--settings', seat['settings_json'], '--agent', agent_name, 'agent'],
             cwd=str(worktree), env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            c.note_unanswered('agy check')
         raise Refused(
             'coordinator_mcp_scope_unenforceable',
             detail=f'agy agent probe failed: {type(exc).__name__}',
@@ -8954,7 +8927,7 @@ def _prove_isolated_agy_launch(executable, agent_name, settings_json, worktree, 
 
 
 def _cleanup_agy_seat_dir(seat_dir):
-    """Best-effort scoped removal of one disposable agy-coord-<token> staging directory."""
+    """Best-effort scoped removal of one agy-coord-<token> folder; its antigravity-cli link is removed, never followed."""
     import shutil
     target = pathlib.Path(seat_dir)
     if not re.fullmatch(r'agy-coord-[0-9a-f]{16}\Z', target.name):
@@ -8966,8 +8939,7 @@ def _cleanup_agy_seat_dir(seat_dir):
 
 
 def _preflight_coordinator_agy(worktree, executable, *, env=None):
-    """Verify Antigravity isolation in a disposable child process without mutating the caller's mount namespace."""
-    import ce_core as c
+    """Verify Antigravity isolation with a disposable seat folder."""
     from ce_toolchain import AGY_NO_UPDATE
 
     seat = _stage_coordinator_agy_config(worktree)
@@ -8975,63 +8947,10 @@ def _preflight_coordinator_agy(worktree, executable, *, env=None):
     probe_env.update(role_browser_env('coordinator'))
     k, v = AGY_NO_UPDATE.split('=', 1)
     probe_env[k] = v
-    lib_dir = str(pathlib.Path(__file__).resolve().parent)
-    payload = json.dumps({
-        'lib_dir': lib_dir,
-        'config_dir': str(seat['config_dir']),
-        'target_dir': str(seat['target_dir']),
-        'mcp_config_file': str(seat['mcp_config_file']),
-        'workspace_mcp_files': [str(p) for p in seat['workspace_mcp_files']],
-        'executable': str(executable),
-        'agent_name': seat['agent_name'],
-        'settings_json': seat['settings_json'],
-        'worktree': str(worktree),
-    })
-    child_code = (
-        'import json, os, pathlib, sys\n'
-        'cfg = json.loads(sys.argv[1])\n'
-        'sys.path.insert(0, cfg["lib_dir"])\n'
-        'import ce_coordinator_launch as m\n'
-        'try:\n'
-        '    m._enter_private_agy_mount_ns(\n'
-        '        pathlib.Path(cfg["config_dir"]),\n'
-        '        pathlib.Path(cfg["target_dir"]),\n'
-        '        mcp_config_file=pathlib.Path(cfg["mcp_config_file"]),\n'
-        '        workspace_mcp_files=[pathlib.Path(p) for p in cfg["workspace_mcp_files"]],\n'
-        '    )\n'
-        '    m._prove_isolated_agy_launch(\n'
-        '        cfg["executable"],\n'
-        '        cfg["agent_name"],\n'
-        '        cfg["settings_json"],\n'
-        '        pathlib.Path(cfg["worktree"]),\n'
-        '        env=dict(os.environ),\n'
-        '    )\n'
-        'except m.Refused as exc:\n'
-        '    print(exc.detail or exc.code, file=sys.stderr)\n'
-        '    raise SystemExit(75)\n'
-    )
     try:
-        proc = subprocess.run(
-            [sys.executable, '-I', '-c', child_code, payload],
-            cwd=str(worktree), env=probe_env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=COORDINATOR_AGY_PROBE_TIMEOUT * 2 + 5,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        if isinstance(exc, subprocess.TimeoutExpired):
-            c.note_unanswered('agy check')
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=f'Antigravity isolation preflight failed: {type(exc).__name__}',
-        ) from None
+        _prove_isolated_agy_launch(str(executable), seat, worktree, env=probe_env)
     finally:
-        _cleanup_agy_seat_dir(seat['config_dir'])
-    if proc.returncode != 0:
-        msg = ' '.join((proc.stderr or '').split())[:240]
-        raise Refused(
-            'coordinator_mcp_scope_unenforceable',
-            detail=msg or f'Antigravity isolation preflight exited {proc.returncode}.',
-        )
+        _cleanup_agy_seat_dir(seat['gemini_dir'])
 
 
 @contextlib.contextmanager
@@ -14581,10 +14500,10 @@ class CoordinatorSeat:
 
 
 def _prove_agy_coordinator_process(adapter, seat, pane, *, proc):
-    """Prove the live fresh launch from its bound receipt, native executable, and private config mount."""
+    """Prove the live fresh launch from its bound receipt, native executable, and own settings folder."""
     import ce_agents
     import ce_core as c
-    from ce_roles_thin import live_terminal, read_status_file, status_path
+    from ce_roles_thin import live_terminal, read_status_file
     from ce_toolchain import agy_version_path
 
     hold = 'The pane does not prove a guarded Antigravity launch for this objective and Run.'
@@ -14613,15 +14532,18 @@ def _prove_agy_coordinator_process(adapter, seat, pane, *, proc):
         argv = process_arguments(pdir)
         expected, _ = profile_launch_argv('antigravity', str(executable), seat.route['model'],
                                            seat.route['effort'], role='coordinator')
-        if len(argv) != 7 or argv[1:3] != expected[1:] or argv[3] != '--agent' or argv[5] != '--settings':
+        if len(argv) not in (7, 9) or argv[1:3] != expected[1:] or argv[3] != '--agent' or argv[5] != '--settings':
             raise ValueError(hold)
         token = argv[4].removeprefix(COORDINATOR_AGY_AGENT_PREFIX)
         if argv[4] == token or not re.fullmatch(r'[0-9a-f]{16}', token):
             raise ValueError(hold)
-        project, task = direct_worktree(seat.worktree)
-        config = status_path(project, '0' * 32, task).parent / f'agy-coord-{token}'
+        folder = _agy_seat_dir(seat.worktree, argv[4])
         settings = json.loads(argv[6])
-        if (not os.path.samefile(pdir / 'root' / c.HOME.relative_to('/') / '.gemini/config', config)
+        if len(argv) == 9:
+            isolated = argv[7:] == ['--gemini_dir', str(folder)] and (folder / 'config').is_dir()
+        else:   # started by a release that mounted the folder over ~/.gemini/config
+            isolated = os.path.samefile(pdir / 'root' / c.HOME.relative_to('/') / '.gemini/config', folder)
+        if (not isolated
                 or settings.get('trustedWorkspaces') != [str(seat.worktree)]
                 or not set(COORDINATOR_AGY_DENY_RULES) <= set(settings['permissions']['deny'])):
             raise ValueError(hold)
@@ -16458,7 +16380,8 @@ def start(args):
             env.update(agy_env)
             if seat == 'coordinator':
                 agy_seat = _stage_coordinator_agy_config(worktree)
-                argv += ['--agent', agy_seat['agent_name'], '--settings', agy_seat['settings_json']]
+                argv += ['--agent', agy_seat['agent_name'], '--settings', agy_seat['settings_json'],
+                         '--gemini_dir', str(agy_seat['gemini_dir'])]
             elif analyst:
                 argv += _analyst_agy_settings(worktree)
         else:
@@ -16471,7 +16394,6 @@ def start(args):
         env = ce_send_guard.seat_env(env)
         if not analyst:
             import ce_core as c
-            from ce_roles_thin import status_directory
             fail_code = ('coordinator_exception_receipt_unproved'
                          if exception_card is not None else 'coordinator_launch_unproved')
             handle = os.environ.get('ORCA_TERMINAL_HANDLE')
@@ -16510,7 +16432,6 @@ def start(args):
                 else:
                     raise Refused(fail_code)
             receipt = None
-            receipt_dir_fd = None
             try:
                 receipt = record_coordinator_launch(
                     worktree, route, executable=executable, exception_card=exception_card,
@@ -16534,15 +16455,7 @@ def start(args):
                 if title is None:
                     raise Refused(fail_code)
                 if agy_seat is not None:
-                    receipt_dir_fd = status_directory(receipt[0].parent)
-                    _enter_private_agy_mount_ns(
-                        agy_seat['config_dir'], agy_seat['target_dir'],
-                        mcp_config_file=agy_seat['mcp_config_file'],
-                        workspace_mcp_files=agy_seat['workspace_mcp_files'],
-                    )
-                    _prove_isolated_agy_launch(
-                        executable, agy_seat['agent_name'], agy_seat['settings_json'], worktree, env=env,
-                    )
+                    _prove_isolated_agy_launch(executable, agy_seat, worktree, env=env)
                 if agent == 'codex':
                     # Receipt publication and the title update can outlive a settings change.
                     from ce_roles_thin import codex_folder_trust
@@ -16550,21 +16463,13 @@ def start(args):
                 os.execve(executable, argv, env)
             except BaseException:
                 if receipt is not None:
-                    if receipt_dir_fd is not None:
-                        with contextlib.suppress(OSError):
-                            fcntl.flock(receipt_dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            _unlink_matching_status_entry(receipt_dir_fd, receipt[0].name, receipt[1])
-                    else:
-                        _remove_coordinator_launch(receipt[0], expected_payload=receipt[1])
+                    _remove_coordinator_launch(receipt[0], expected_payload=receipt[1])
                 raise
-            finally:
-                if receipt_dir_fd is not None:
-                    os.close(receipt_dir_fd)
             return None
         _exec_analyst_provider(executable, argv, env)
     except BaseException as exc:
         if agy_seat is not None:
-            _cleanup_agy_seat_dir(agy_seat['config_dir'])
+            _cleanup_agy_seat_dir(agy_seat['gemini_dir'])
         if isinstance(exc, Refused):
             role = 'Analyst' if analyst else 'coordinator'
             detail = exc.detail

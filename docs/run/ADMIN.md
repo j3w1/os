@@ -1686,16 +1686,20 @@ never displaced, and per-pane deduplication and the per-objective handoff cap pr
 
 **Provider enforcement.**
 - **Codex**: disables `ce-browser` via `--config mcp_servers.<name>.enabled=false` and sets `CE_BROWSER_SCOPE=none`.
-- **Antigravity (`gemini-4-neon/medium`)**: runs with zero MCP and zero browser tools in a PID-preserving private Linux
-  user+mount namespace that bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
-  / `inheritMcp: false` allowlisted agent definition, and safe non-MCP OS rules/Orca hooks) over `~/.gemini/config`
-  without modifying global configuration, shadows any workspace `mcp_config.json`, refuses workspace `plugins.json` and
-  symlinked plugin directories, passes session-only `--settings` denying `mcp(*)`, `read_url(*)`, and `execute_url(*)`
-  and pre-trusting only that exact task worktree via `trustedWorkspaces` (so a fresh worktree reaches a verified receipt
-  without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`), sets `CE_BROWSER_SCOPE=none`,
-  cleans up its scoped staging directory on
-  launch failure, and proves zero configured MCP servers (`agy mcp list`) and seat-agent discovery (`agy agent`) before
-  `os.execve` (refusing fail-closed with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved).
+- **Antigravity (`gemini-4-neon/medium`)**: runs with zero MCP and zero browser tools from its own settings folder,
+  passed as `--gemini_dir`. Its `config` holds `mcpServers:{}`, a seat-scoped `mainAgent: true` / `inheritMcp: false`
+  allowlisted agent definition, and the safe non-MCP OS rules and Orca hooks; global configuration is not modified. Its
+  `antigravity-cli` is a link to `~/.gemini/antigravity-cli`, so the sign-in and conversations are used in place and never
+  copied. The seat runs in no namespace, so files of root show as root's and `git push`, `gh` and `omctl` work. A
+  repository's own `mcp_config.json` does not block the start: the seat's agent does not load it. Workspace `plugins.json`
+  and symlinked plugin directories are refused. Session-only `--settings` deny `mcp(*)`, `read_url(*)`, and
+  `execute_url(*)` and pre-trust only that exact task worktree via `trustedWorkspaces` (so a fresh worktree reaches a
+  verified receipt without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`). The launcher sets
+  `CE_BROWSER_SCOPE=none`, cleans up the seat's folder on launch failure without following the link, and proves zero
+  configured MCP servers (`agy mcp list`) and seat-agent discovery (`agy agent`) before `os.execve` (refusing fail-closed
+  with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved). `--gemini_dir` is missing from `agy --help`;
+  if a later `agy` drops it, the start is refused and the reason names the option. A second `agy` that a seat starts by
+  hand in its shell uses the normal settings, not the seat's.
 - **Claude (`claude-opus-5-6/medium`)**: launches directly with no owner card (`exception_card: null`, no `⚑` badge),
   a fresh session ID, prompt suggestions disabled, `--strict-mcp-config`, `--mcp-config '{"mcpServers":{}}'`,
   `--disallowed-tools`, and `CE_BROWSER_SCOPE=none`. Legacy launch receipts carrying an earlier approved `exception_card`

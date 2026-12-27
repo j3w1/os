@@ -1305,6 +1305,19 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                         mounted.rmdir()
                         mounted.symlink_to(config)
 
+            # A seat started with its own folder option needs exactly that folder and no private mount (#151).
+            (process / 'exe').unlink()
+            (process / 'exe').symlink_to(binary)
+            mounted.unlink()
+            argv.extend(['--gemini_dir', str(config)])
+            with self.assertRaisesRegex(roles.RoleProblem, 'guarded Antigravity launch'):
+                cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc)
+            (config / 'config').mkdir()
+            self.assertEqual(cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc), receipt['process'])
+            argv[-1] = str(config.with_name('agy-coord-ffffffffffffffff'))
+            with self.assertRaisesRegex(roles.RoleProblem, 'guarded Antigravity launch'):
+                cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc)
+
     def test_an_idle_old_shell_does_not_start_beside_a_sleeping_agent(self):
         desk = self.desk
         old = desk.pane(OLD, str(self.worktree), agentIdentity=None)
