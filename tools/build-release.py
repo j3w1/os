@@ -462,6 +462,8 @@ def _classify_target_runs(
         newest = matching[0]
         if newest.get('conclusion') == 'cancelled':
             return 'cancelled', newest
+        if newest.get('status') == 'completed' and newest.get('conclusion') == 'success':
+            return 'incomplete', newest
         return 'red', newest
     return 'missing', None
 
@@ -520,6 +522,7 @@ def resolve_cut_commit(
 
     deadline = monotonic() + max(0, wait_seconds)
     missing_deadline = monotonic() + min(60, max(0, wait_seconds))
+    runs: list[dict] = []
     last_run: dict | None = None
     last_state = 'missing'
 
@@ -608,6 +611,13 @@ def resolve_cut_commit(
                 f'Main run for {target_sha[:12]} was cancelled without a newer push{suffix}; nothing published.'
             )
 
+        if state == 'incomplete':
+            run_url = str(run.get('html_url') or '') if isinstance(run, dict) else ''
+            suffix = f' ({run_url})' if run_url else ''
+            raise ReleaseError(
+                f'Main checks for {target_sha[:12]} did not contain all ten passing jobs{suffix}; nothing published.'
+            )
+
         if state == 'red':
             run_url = str(run.get('html_url') or '') if isinstance(run, dict) else ''
             conclusion = str(run.get('conclusion') or 'failed') if isinstance(run, dict) else 'failed'
@@ -649,6 +659,25 @@ def resolve_cut_commit(
             break
         sleep(min(poll_interval, remaining))
 
+    if dry_run:
+        selected = select_green_commit(
+            main_commits=main_commits,
+            runs=runs,
+            jobs_for_run=jobs_for_run,
+            existing_tags=existing_tags,
+            existing_releases=existing_releases,
+            is_ancestor=is_ancestor,
+            tree_for_commit=tree_for_commit,
+            branch=branch,
+            first_number=first_number,
+        )
+        return {
+            'outcome': 'cut',
+            'nothing_new': 'false',
+            'reason': f"Dry run selected newest green commit {selected['sha'][:12]}.",
+            **selected,
+        }
+
     run_url = str(last_run.get('html_url') or '') if isinstance(last_run, dict) else ''
     suffix = f' ({run_url})' if run_url else ''
     raise ReleaseError(
@@ -667,7 +696,7 @@ def build_cut_preview(
     main_status: str,
     main_run_url: str,
     merged_commits: list[tuple[str, str]],
-    open_prs: list[dict],
+    open_prs: list[dict] | None,
     schedule: str = PLANNED_CUT_SCHEDULE,
 ) -> str:
     """Render a plain-word pre-Cut summary: what is in, what is open, and planned Cut time."""
@@ -686,7 +715,9 @@ def build_cut_preview(
     else:
         lines.append('- Nothing new merged since the last release.')
     lines.extend(['', '### Still open pull requests', ''])
-    if open_prs:
+    if open_prs is None:
+        lines.append('- Open pull requests unavailable.')
+    elif open_prs:
         for pr in sorted(open_prs, key=lambda item: int(item.get('number') or 0)):
             num = pr.get('number')
             title = ' '.join(str(pr.get('title') or '').strip().split())
@@ -1550,8 +1581,9 @@ def run_trial(
             packages.extend(['e2fsprogs', 'sudo', 'git', 'git-lfs', 'php', 'npm'])
         dexec(['pacman', '-Sy', '--noconfirm', '--needed', *packages], timeout=300)
         if upgrading:
-            # Mount a sparse 620-GiB ext4 /home and stage host-hardware stub units so the real
-            # updater (`omctl host update apply --no-pull --yes`) runs unmodified inside the container.
+            # Mount a sparse 620-GiB ext4 /home, stage host-hardware stub units, and place a stub
+            # /opt/orca/current/AppRun so the real updater (`omctl host update apply --no-pull --yes`)
+            # and Orca policy staging run unmodified inside the container.
             dexec([
                 'bash', '-ec',
                 'truncate -s 620G /var/tmp/trial-home.img && '
@@ -1564,6 +1596,10 @@ def run_trial(
                 'for name in ("NetworkManager.service", "vmtoolsd.service", "tailscaled.service", "sshd.service", "fstrim.service"):\n'
                 '    (root / name).write_text("[Unit]\\nDescription=Trial stub\\n[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\nRemainAfterExit=yes\\n[Install]\\nWantedBy=multi-user.target\\n")\n'
                 '(root / "fstrim.timer").write_text("[Unit]\\nDescription=Trial stub timer\\n[Timer]\\nOnCalendar=weekly\\n[Install]\\nWantedBy=timers.target\\n")\n'
+                'orca = pathlib.Path("/opt/orca/current/AppRun")\n'
+                'orca.parent.mkdir(parents=True, exist_ok=True)\n'
+                'orca.write_text("#!/bin/sh\\nexit 0\\n")\n'
+                'orca.chmod(0o755)\n'
             )
             dexec(['python3', '-c', stub_script])
             dexec(['systemctl', 'daemon-reload'])
@@ -1877,11 +1913,19 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
                 'installed_tree_intact': True,
             },
             'govx_trial': govx_trial,
-            'does_not_prove': [
-                'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
-                'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
-                'Does not test server-side release download and build-provenance verification (covered in Part B).',
-            ],
+            'does_not_prove': (
+                [
+                    'Update in a container does not prove a full foundation Arch package install (pacman -Syu) or real host hardware services.',
+                    'Runs dev_configure() with stubbed host units and Orca AppRun; does not prove Orca, Hermes, or OM Browser runtime activation.',
+                    'Does not test server-side release download and build-provenance verification (covered in Part B).',
+                ]
+                if upgrading
+                else [
+                    'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
+                    'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
+                    'Does not test server-side release download and build-provenance verification (covered in Part B).',
+                ]
+            ),
         }
     finally:
         _run(['docker', 'rm', '-f', container], timeout=60)
@@ -2753,11 +2797,11 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
     except ReleaseError:
         main_status = 'unavailable'
 
-    open_prs: list[dict] = []
+    open_prs: list[dict] | None = None
     try:
         open_prs = _gh_paginated_list(f'repos/{args.repo}/pulls?state=open&per_page=100', max_pages=2)
     except ReleaseError:
-        open_prs = []
+        open_prs = None
 
     text = build_cut_preview(
         repo=args.repo,

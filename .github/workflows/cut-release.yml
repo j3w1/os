@@ -1,26 +1,30 @@
 name: Cut release
-# One-button release cut from main:
-# 1. Pick the newest main commit whose full Main run is green, and
-#    compare changed files since the previous release against the single installer
-#    file list in tools/build-release.py.
+# Scheduled evening (19:05 China) or manual release cut from main:
+# 1. Summarize pending changes and pick the commit to cut (`GITHUB_SHA` for real
+#    Cuts; quiet no-op when nothing new merged since the last tag, wait up to 8m
+#    for an in-progress Main run, or quiet superseded exit when a newer push
+#    replaced it), then compare changed files since the previous release against
+#    the single installer file list in tools/build-release.py.
 # 2. Build deterministic os-0.6.N.tar.gz (first N = 630) via `git archive`, with
-#    VERSION, RELEASE.json (full commit + tree), and regenerated SHA256SUMS.
-#    Nothing is committed to main.
-# 3. Run the throwaway Arch Linux + systemd PID 1 container trials (`install.sh dev recovery --yes`):
+#    VERSION, RELEASE.json (full commit + tree), and regenerated SHA256SUMS, and
+#    render plain-word release notes before tagging. Nothing is committed to main.
+# 3. Run the throwaway Arch Linux + systemd PID 1 container trials:
 #    - "Update in a container": runs on every release after the first (installs the
-#      previous release, then updates to the new archive).
-#    - "Recovery install in a container": runs on the first release, when installer
-#      files changed since the previous release, or when the changed-file list cannot
-#      be read (fail-closed).
+#      previous release with its settings.toml untouched, then runs the real
+#      `omctl host update apply --no-pull --yes` updater against a root-owned
+#      protected copy).
+#    - "Recovery install in a container": runs `install.sh dev recovery --yes` on
+#      the first release, when installer files changed since the previous release,
+#      or when the changed-file list cannot be read (fail-closed).
 #    Both jobs read back version, settings, integrity and systemd state, and run a
 #    negative control proving a tampered archive fails and leaves the installed tree intact.
-#    Neither job proves a full `foundation` installation on a real Arch host, full
-#    `dev_configure()` service enablement, Orca/Hermes/browser activation, or server-side
-#    download + attestation verification (full `foundation` comes after the move).
+#    Neither job proves a full `foundation` installation on a real Arch host, real host
+#    hardware services, Orca/Hermes/browser runtime activation, or server-side
+#    download + attestation verification; Recovery install does not run `dev_configure()`.
 # 4. Verify container trial results in a read-only gate job (`failure`, `cancelled`, or
 #    any wrongful `skipped` stops publishing), then attest build provenance and publish
-#    pre-release v0.6.N with one asset (os-0.6.N.tar.gz) on the exact tested commit.
-#    Never overwrites an existing tag or release.
+#    pre-release v0.6.N with one asset (os-0.6.N.tar.gz) and digest-verified release notes
+#    on the exact tested commit. Never overwrites an existing tag or release.
 
 on:
   schedule:

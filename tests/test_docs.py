@@ -1984,6 +1984,16 @@ class StandingOrdersTests(unittest.TestCase):
                     or triggers == ['workflow_dispatch']
                     or (isinstance(triggers, dict) and set(triggers) == {'workflow_dispatch'})
                 )
+                scheduled_cut = (
+                    path.name == 'cut-release.yml'
+                    and isinstance(triggers, dict)
+                    and set(triggers) == {'workflow_dispatch', 'schedule'}
+                )
+                if path.name == 'cut-release.yml':
+                    self.assertTrue(scheduled_cut, 'cut-release.yml must trigger only on workflow_dispatch and schedule')
+                    self.assertNotIn('push', triggers)
+                    self.assertNotIn('pull_request', triggers)
+                    self.assertEqual(triggers['schedule'], [{'cron': '5 11 * * *'}])
                 if path.name == 'pages.yml':
                     self.assertTrue(manual_only)
                     self.assertEqual(set(data['jobs']), {'build', 'deploy'})
@@ -1998,7 +2008,11 @@ class StandingOrdersTests(unittest.TestCase):
                         writes = {k: v for k, v in perms.items() if v not in ('read', 'none')}
                         if writes and (path.name, job_name) != ('pages.yml', 'deploy'):
                             self.assertIn(path.name, allowed_release, f'{path.name}:{job_name} write perms {writes}')
-                            self.assertTrue(manual_only, f'{path.name}:{job_name} write perms require workflow_dispatch only')
+                            self.assertTrue(
+                                manual_only or scheduled_cut,
+                                f'{path.name}:{job_name} write perms require workflow_dispatch only '
+                                '(or workflow_dispatch + schedule for cut-release.yml)',
+                            )
                     for step in job.get('steps') or ():
                         uses = step.get('uses')
                         if uses:
