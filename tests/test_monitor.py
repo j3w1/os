@@ -11132,6 +11132,188 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                            selector=selector, epoch=self.epoch, check=lambda item: None)
         return requests, row, window, select
 
+    def late_mail(self):
+        return [call for call in self.outcome.call_args_list if 'Pod AFK late' in call.args[2]]
+
+    def test_afk_escalates_each_late_step_once_and_preserves_selection(self):
+        requests, row, window, select = self.afk_review()
+        self.watch(0)
+        self.watch(599)
+        self.assertFalse(self.late_mail())
+        self.watch(1)
+        self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+        self.assertIsNone(select('term_coord'))
+        self.assertIsNone(select(revision='obsolete'))
+        self.assertIsNotNone(select())
+        self.assertIsNone(select('term_replacement'))
+        self.watch(0)
+        self.watch(599)
+        self.assertEqual(len(self.late_mail()), 1)
+        self.watch(1)
+        self.watch(60)
+        self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'] * 2)
+        for call in self.late_mail():
+            self.assertTrue(call.kwargs['wake'])
+            self.assertIn(row['id'], call.args[3])
+
+    def test_afk_late_clock_starts_after_question_pause(self):
+        from ce_owner_requests import AFK_QUESTION_DELAY
+
+        requests, row, window, select = self.afk_review()
+        requests.claim_card(row['id'])
+        fixed = dict(nonce=row['card']['nonce'], message_id=10, owner=501)
+        requests.bind_card(row['id'], destination_verified=True, **fixed)
+        for number in (1, 2):
+            if number == 2:
+                self.assertIsNotNone(select())
+            child = requests.record_discussion(
+                **fixed, answer='Why?', source=dict(kind='telegram', message_id=20 + number,
+                                                   update_id=30 + number, date=int(self.clock())))
+            requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
+                                                             'request_id': child['delivery']['retry_id']})
+            self.watch(AFK_QUESTION_DELAY)
+            self.watch(599)
+            self.assertEqual(len(self.late_mail()), number - 1)
+            self.watch(1)
+            self.assertEqual(len(self.late_mail()), number)
+
+    def test_unavailable_selector_alerts_director_without_self_selection(self):
+        self.afk_review()
+        with patch.object(self.monitor, '_pod_afk_lead_state', return_value=None):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        with patch.object(self.monitor, '_project_lead_run', return_value='run_coord'):
+            self.watch(1)
+        self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'])
+        self.assertFalse([s for _, s in self.mails() if 'Pod AFK select' in s])
+
+    def test_proved_absent_lead_still_escalates(self):
+        self.afk_review()
+        with patch.object(self.monitor, '_project_lead_run', return_value=None):
+            self.watch(600)
+            self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+
+    def test_issue_hold_added_before_afk_alert_blocks_only_director_mail(self):
+        self.afk_review()
+        deliver, call = self.monitor.watch_mail, self.orca.call
+        labels = []
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'Pod AFK late' in mail['subject']:
+                labels.append({'name': 'on-hold:j3w1'})
+            return deliver(native, key, mail, *args, **kwargs)
+
+        def read(argv, **kwargs):
+            if argv[:3] == ['gh', 'issue', 'view']:
+                return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
+            return call(argv, **kwargs)
+
+        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+              patch.object(self.orca, 'call', side_effect=read),
+              patch.object(self.monitor, 'watch_mail', side_effect=before_send)):
+            self.watch(600)
+        self.assertTrue(labels)
+        self.assertFalse(self.late_mail())
+        self.assertEqual([to for to, s in self.mails() if 'Pod AFK select' in s], ['run:run_lead'])
+
+    def test_hold_blocks_late_recording_until_lifted(self):
+        requests, row, window, select = self.afk_review()
+        self.assertIsNotNone(select())
+        with patch.object(self.monitor, '_release_wait_issue_unheld', return_value=False):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        self.assertEqual([to for to, s in self.mails() if 'Pod AFK claim' in s], ['run:run_coord'])
+        self.watch(60)
+        self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+
+    def test_late_wake_survives_final_read_timeout_then_temporary_hold(self):
+        self.afk_review()
+        self.watch(0)
+        call = self.orca.call
+        labels, timeouts = [], []
+
+        def read(argv, **kwargs):
+            if argv[:3] != ['gh', 'issue', 'view']:
+                return call(argv, **kwargs)
+            if not timeouts and any((mail.get('afk_meta') or {}).get('late') and mail.get('send')
+                                    for mail in self.record()['rows'].values()):
+                timeouts.append(True)
+                raise TimeoutError('final issue read')
+            return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
+
+        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+              patch.object(self.orca, 'call', side_effect=read),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=False)):
+            self.watch(600)
+            self.assertTrue(timeouts)
+            self.assertFalse(self.late_mail())
+            labels.append({'name': 'on-hold:j3w1'})
+            self.watch(60)
+            self.assertFalse(self.late_mail())
+            labels.clear()
+            self.watch(60)
+            self.watch(60)
+        self.assertEqual([call.args[1] for call in self.late_mail()], ['run:run_director'])
+
+    def test_late_wake_keeps_an_earlier_uncertain_send_on_deferral(self):
+        self.afk_review()
+        self.watch(0)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(600)
+        key, = [k for k, v in self.record()['rows'].items() if (v.get('afk_meta') or {}).get('late')]
+        sent = self.record()['rows'][key]['send']
+        with (patch.object(self.monitor, '_release_wait_issue_unheld', side_effect=[True, None]),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=None)):
+            self.watch(60)
+        self.assertEqual(self.record()['rows'][key]['send'], sent)
+        with (patch.object(self.monitor, '_release_wait_issue_unheld', return_value=False),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=True)):
+            self.watch(60)
+        self.assertIn(key, self.record()['seen'])
+        self.watch(60)
+        self.assertEqual(len(self.late_mail()), 1)
+
+    def test_afk_selection_between_scan_and_mail_cancels_escalation(self):
+        requests, row, window, select = self.afk_review()
+        self.watch(0)
+        deliver = self.monitor.watch_mail
+        selected = []
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'Pod AFK late' in mail['subject']:
+                selected.append(select())
+            return deliver(native, key, mail, *args, **kwargs)
+
+        with patch.object(self.monitor, 'watch_mail', side_effect=before_send):
+            self.watch(600)
+        self.assertTrue(any(selected))
+        self.assertFalse(self.late_mail())
+
+    def test_recording_before_late_mail_cancels_the_wake(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.watch(0)
+        deliver = self.monitor.watch_mail
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+
+        def before_send(native, key, mail, *args, **kwargs):
+            if 'Pod AFK late' in mail['subject']:
+                requests.claim_pod_afk(
+                    row['id'], project=card['project'], run=card['run'], claimant='term_coord',
+                    objective=card['objective'], action=card['kind'], scope=None,
+                    failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None)
+            return deliver(native, key, mail, *args, **kwargs)
+
+        with (patch.object(self.monitor, 'watch_mail', side_effect=before_send),
+              patch.object(self.orca, 'pod_objective', return_value=shown, create=True)):
+            self.watch(600)
+        self.assertFalse(self.late_mail())
+        self.assertEqual(requests.get(row['id'])['state'], 'closed')
+
     def test_only_matching_current_pod_review_decision_closes_card(self):
         requests, row, window, select = self.afk_review()
         card = select()
