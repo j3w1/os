@@ -5565,7 +5565,13 @@ def _release_catalog_rows(value, *, stale, issue_titles=None):
             continue
         entry = dict(row, **{host: None for host in RELEASE_HOSTS if stale and row.get(host) == 'now'})
         entry.pop('edge', None)
-        if entry.get('publication') != 'published':
+        if stale and 'prerelease' in entry:
+            # A retained snapshot cannot say which version is Latest or what main contains now.
+            for key in ('publication', 'prerelease', 'title', 'summary'):
+                entry.pop(key, None)
+        if entry.get('publication') != 'published' and not (
+                entry.get('publication') == 'prepared' and entry.get('product') == 'OS' and not stale
+                and entry.get('prerelease') is True):
             entry.pop('publication', None)
         if isinstance(entry.get('title'), str):
             clean_title = line(_text(entry['title']), 140)
@@ -7528,7 +7534,8 @@ def now_page(page, now):
         build['release_history'] = history
     if isinstance(build.get('release_rows'), list):
         catalog = build['release_rows']
-        base_fields = ('product', 'version', 'date', 'publication', 'dev')
+        # Expiry needs the GitHub marker even for a published release (prerelease=False).
+        base_fields = ('product', 'version', 'date', 'publication', 'prerelease', 'dev')
         detail_fields = ('at', 'title', 'issues', 'issue_names')
         detail_row_indices = _dashboard_detail_indices(catalog, ce_only=True, limit=5)
         projected_rows = []
