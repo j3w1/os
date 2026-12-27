@@ -15145,7 +15145,7 @@ class OwnerRequestTests(RelayCase):
             if len(attempts) == 1:
                 api(method, params)
                 raise r.Unreachable('private fixture payload')
-            raise r.ApiError(400, 'Bad Request: message is not modified')
+            return api(method, params)
 
         with patch.object(self.relay, '_api', side_effect=lose_response):
             self.relay.tick_owner_requests(deliver=False)
@@ -15172,6 +15172,7 @@ class OwnerRequestTests(RelayCase):
                 raise r.ApiError(400, 'Bad Request: message cannot be edited')
             if method == 'sendMessage':
                 attempts.append(method)
+                api(method, params)
                 raise r.Unreachable('private fixture payload')
             return api(method, params)
 

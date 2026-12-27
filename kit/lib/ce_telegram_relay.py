@@ -413,6 +413,7 @@ AGE_WARN = 20 * 3600
 ADMISSION_DELAYS = (2, 3, 5)       # three retries over ten seconds
 ADMISSION_TIMEOUT = 3
 OWNER_DELIVERY_TIMEOUT = 310      # admission's 300s lifetime, including native work and the delivery lock
+OWNER_REDRAW_DELAYS = (30, 60)    # seconds between attempts in the owner-card sweep
 #: The update types the relay asks for: the ones it may hand to Hermes or keep for CE.
 UPSTREAM_TYPES = ('message', 'edited_message', 'callback_query', 'message_reaction', 'my_chat_member')
 
@@ -2090,6 +2091,7 @@ class Relay:
         self._owner_unconfirmed_dates = {}    # update_id -> original Telegram message date, memory only (#658)
         self._work_inflight = set()   # reservations shared by the upstream poll and custody tick
         self._owner_checked_at = None
+        self._owner_redraw_retries = {}
         bot, client = BOT_TOKEN.fullmatch(bot_token or ''), CLIENT_TOKEN.fullmatch(client_token or '')
         if not bot or not client:
             raise ValueError('The bot token or the client token is not token-shaped.')
@@ -6595,6 +6597,7 @@ class Relay:
             self._owner_checked_at = now
             reply = self._owner_card_read('owner.cards')
             if isinstance(reply, dict) and reply.get('ok') is True:
+                previous_retries, self._owner_redraw_retries = self._owner_redraw_retries, {}
                 for row in reply.get('requests') or []:
                     if row.get('kind') not in ('question', 'decision'):
                         continue
@@ -6644,14 +6647,22 @@ class Relay:
                             if card_notice_run(bound['request'], self._clock()):
                                 self._spawn(lambda ident=row['id']: self._owner_deliver(ident))
                     elif card.get('message_id'):
-                        from ce_owner_requests import card_view
+                        from ce_owner_requests import CARD_REDRAW_UNCERTAIN, card_view
                         view = card_view(row, now=self._clock())
+                        redraw_only = row['state'] != 'open' and card.get('edit_status') in CARD_REDRAW_UNCERTAIN
                         if (row['state'] != 'open' or view is not None) and (
-                                card.get('edited_state') != row['state'] or card.get('edited_view') != view):
+                                redraw_only or card.get('edited_state') != row['state']
+                                or card.get('edited_view') != view):
+                            binding = (row['id'], card['message_id'], row['state'], tuple(view or ()))
+                            attempt, due = previous_retries.get(binding, (0, now))
                             try:
-                                self._edit_owner_card(row, view)
-                            except _Bad:
-                                self.log('owner card edit validation failed for ' + row['id'])
+                                if self._clock() < due:
+                                    self._owner_redraw_retries[binding] = (attempt, due)
+                                elif self._edit_owner_card(row, view, attempt=attempt, redraw_only=redraw_only):
+                                    self._owner_redraw_retries[binding] = (
+                                        attempt + 1, self._clock() + OWNER_REDRAW_DELAYS[attempt])
+                            except _Bad as error:
+                                self.log('owner card edit: ' + type(error).__name__)
                     if deliver and row.get('delivery_due') is True:
                         self._spawn(lambda ident=row['id']: self._owner_deliver(ident))
             if deliver:
@@ -6730,7 +6741,7 @@ class Relay:
                         except OSError as error:
                             self.log('work result notice ledger cleanup failed: ' + type(error).__name__)
 
-    def _edit_owner_card(self, row, view):
+    def _edit_owner_card(self, row, view, *, attempt=0, redraw_only=False):
         from ce_owner_requests import is_ship_confirm
         card = row['card']
         state, mid = row['state'], card['message_id']
@@ -6765,18 +6776,23 @@ class Relay:
             self._api('editMessageText', {'chat_id': self.owner, 'message_id': mid, 'text': parts[0][0],
                 'parse_mode': 'HTML', 'link_preview_options': {'is_disabled': True},
                 'reply_markup': {'inline_keyboard': self._owner_buttons(row) if state == 'open' else []}})
-        except ApiError as error:
-            desc = error.description.lower()
+        except (ApiError, Unreachable, OSError) as error:
+            desc = error.description.lower() if isinstance(error, ApiError) else ''
             if 'message is not modified' not in desc:
                 if is_restart_progress and 'message to edit not found' in desc:
                     # Recovery already deleted the progress message after sending the result; never resend 'Starting...'.
                     self._mark_progress(mid, False)
                     self._admission({**receipt, 'status': 'edited'})
                     return
+                self.log('owner card edit: ' + type(error).__name__)
                 if state == 'open':
                     return          # retry the edit, without creating a second reply target
-                if dynamic:
-                    edit_status = 'failed' if 400 <= error.status < 500 else 'unknown'
+                if not isinstance(error, ApiError) or not 400 <= error.status < 500:
+                    if attempt < len(OWNER_REDRAW_DELAYS):
+                        return True
+                    edit_status = 'failed'
+                elif dynamic or redraw_only or attempt:
+                    edit_status = 'failed'
                 else:
                     intent = self._admission({**receipt, 'status': 'correction_sending'})
                     if not intent or intent.get('ok') is not True:
@@ -6785,14 +6801,15 @@ class Relay:
                         self._send_ce_parts(parts, reply_to=mid, silent=True, owner_card=True)
                         edit_status = 'corrected'
                     except PartialSend as failure:
+                        self.log('owner card correction: ' + type(failure.error).__name__)
                         edit_status = 'unknown' if failure.uncertain else 'failed'
-        except (Unreachable, OSError):
-            if state == 'open':
-                return
-            edit_status = 'unknown'
         if edit_status == 'edited':
             is_progress = state != 'open' and self._is_progress_html(parts[0][0])
             self._mark_progress(mid, is_progress)
+            if redraw_only:
+                # Older receipts also cover uncertain sends. Only touch the original message.
+                self._admission({**receipt, 'status': 'edited'})
+                return
             part_key = f"owner-card-parts:{row['id']}"
             has_files = any(files for _, files in parts)
 
