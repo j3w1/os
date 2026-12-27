@@ -219,6 +219,29 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.assertIn('pod resume --objective job-two', json.dumps(self.desk.sent()))
         self.assertNotIn('pod resume --objective issue-1166', json.dumps(self.desk.sent()))
 
+    def test_recovery_resumes_the_job_matching_the_worktree_branch_and_keeps_the_other_open(self):
+        self.restored()
+        self.job('job-two')
+        real_orca = self.desk.orca
+
+        def on_second_branch(*words, **options):
+            reply = real_orca(*words, **options)
+            if words[:2] == ('worktree', 'list'):
+                for tree in (reply.get('result') or {}).get('worktrees') or ():
+                    tree['branch'] = 'refs/heads/orca/job-two'
+            elif words[:2] == ('worktree', 'show'):
+                tree = (reply.get('result') or {}).get('worktree')
+                if isinstance(tree, dict):
+                    tree['branch'] = 'refs/heads/orca/job-two'
+            return reply
+
+        self.desk.orca = on_second_branch
+        out, item = self.recover()
+        self.assertBackOnce(out, item, 'issue-1166')
+        self.assertEqual(item['objective'], 'job-two')
+        self.assertIn('pod resume --objective job-two', json.dumps(self.desk.sent()))
+        self.assertNotIn('pod resume --objective issue-1166', json.dumps(self.desk.sent()))
+
 
 if __name__ == '__main__':
     unittest.main()

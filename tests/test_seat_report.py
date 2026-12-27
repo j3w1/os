@@ -156,8 +156,8 @@ class MockTransport:
 
     def __init__(self, *, terminals=(), terminal_rt=RT1, terminal_ok=True, terminal_truncated=False,
                  terminal_omitted=(), worktrees=(), worktree_rt=RT1, worktree_ok=True,
-                 worktree_truncated=False, runs=None, worker_pages=None, objectives_payload=None,
-                 pod_runner=None, on_call=None):
+                 worktree_truncated=False, runs=None, worker_pages=None, worker_pages_by_state=None,
+                 objectives_payload=None, pod_runner=None, on_call=None):
         self.terminals = list(terminals)
         self.terminal_rt = terminal_rt
         self.terminal_ok = terminal_ok
@@ -174,6 +174,7 @@ class MockTransport:
                 'page': {'limit': 100, 'total': 0, 'hasMore': False, 'nextCursor': None},
             }, rt=RT1), b''),
         ]
+        self.worker_pages_by_state = {k: list(v) for k, v in (worker_pages_by_state or {}).items()}
         self.objectives_payload = objectives_payload
         self.pod_runner = pod_runner
         self.on_call = on_call
@@ -228,7 +229,9 @@ class MockTransport:
         if argv[1:3] == ['orchestration', 'worker-list']:
             cursor = argv[argv.index('--cursor') + 1] if '--cursor' in argv else None
             idx = 0 if cursor is None else int(cursor.removeprefix('page-'))
-            return self.worker_pages[idx]
+            state = argv[argv.index('--terminal-state') + 1] if '--terminal-state' in argv else 'active'
+            pages = self.worker_pages_by_state.get(state, self.worker_pages)
+            return pages[idx]
         raise AssertionError(f'Unexpected command: {argv}')
 
 
@@ -2749,6 +2752,117 @@ class SeatReportTests(unittest.TestCase):
             seats = report(rows=[*jobs, dict(_pod_row('no-run', 'j3w1/os', base + 'home', run), run=None)])
             self.assertEqual({name: (row['status'], row['reason']) for name, row in seats.items()},
                              {'started-for': ('BACK', None), 'no-run': ('UNKNOWN', 'missing_run')})
+
+    def test_coordinator_on_second_job_branch_is_back_and_unmatched_branch_is_unknown(self):
+        """#138: with several open jobs in one folder, prove the seat by the job matching the folder's live branch."""
+        base, run = '/home/j3w1/worktrees/os/', 'run_coord13801'
+        instance = '11111111-1111-4111-8111-111111110138'
+        wt_path = base + 'home-138'
+        jobs = [
+            _pod_row('job-long', 'j3w1/os', wt_path, run, branch='om/long'),
+            _pod_row('job-second', 'j3w1/os', wt_path, run, branch='om/second'),
+        ]
+
+        def report(branch):
+            tree = dict(_git_wt('repo-dev', wt_path, instance), branch='refs/heads/' + branch)
+            tab = _term('term_coord-138', 'inc-138', wt_path, agent='codex', worktree_id=tree['id'], pty_id='pty-138')
+            transport = MockTransport(
+                terminals=[tab], worktrees=[tree], runs={run: _run_reply(run, tab['handle'])},
+                objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs},
+            )
+            _, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
+            return json.loads(out)['seats']
+
+        with patch.object(sr.roles, 'CLAUDE_STATUS_DIR', self.tmp / 'status'), \
+                patch.object(coord, 'boot_id', return_value='boot-138'):
+            tree_init = dict(_git_wt('repo-dev', wt_path, instance), branch='refs/heads/om/long')
+            tab_init = _term('term_coord-138', 'inc-138', wt_path, agent='codex',
+                             worktree_id=tree_init['id'], pty_id='pty-138')
+            proc = {'pid': 1380, 'start_ticks': '100'}
+            coord.write_coordinator_launch(
+                coord.coordinator_status_path(pathlib.Path(wt_path), tab_init['handle']),
+                coord.coordinator_terminal_binding(tab_init), proc, proc,
+                {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}, [instance, None, None],
+                {'tty': 1, 'dev': 1, 'ino': 2, 'session': proc}, '/usr/bin/codex', objective='job-long')
+
+            # Folder checked out on second job's branch: seat is BACK for job-second, noting job-long.
+            seat, = report('om/second')
+            self.assertEqual((seat['objective'], seat['status'], seat['handle']),
+                             ('job-second', 'BACK', 'term_coord-138'), seat)
+            self.assertEqual(seat['detail'], 'also holds job-long')
+
+            # Folder checked out on a branch belonging to none of its jobs: still UNKNOWN.
+            seat, = report('om/unrelated')
+            self.assertEqual(seat['status'], 'UNKNOWN', seat)
+            self.assertEqual(seat['reason'], 'coordinator_association_unproved', seat)
+            self.assertIn('coordinator_workspace_unproved', seat['detail'])
+
+    def test_reclaimable_worker_tab_in_coordinator_folder_is_not_misclassified_as_unproved_launch(self):
+        """#138: a finished worker whose tab is still open (reclaimable) is counted as a worker, not a rogue coordinator."""
+        base, run = '/home/j3w1/worktrees/os/', 'run_coord13802'
+        instance = '22222222-2222-4222-8222-222222220138'
+        wt_path = base + 'home-138-w'
+        tree = dict(_git_wt('repo-dev', wt_path, instance), branch='refs/heads/om/work')
+        coord_tab = _term('term_coord-138w', 'inc-138w', wt_path, agent='codex',
+                          worktree_id=tree['id'], pty_id='pty-138w', tab_id='tab-c', leaf_id='leaf-c')
+        worker_tab = _term('term_worker-138w', 'inc-w-138', wt_path, agent='antigravity',
+                           worktree_id=tree['id'], pty_id='pty-w-138', tab_id='tab-w', leaf_id='leaf-w')
+        rogue_tab = _term('term_rogue-138w', 'inc-r-138', wt_path, agent='antigravity',
+                          worktree_id=tree['id'], pty_id='pty-r-138', tab_id='tab-r', leaf_id='leaf-r')
+        jobs = [_pod_row('job-138w', 'j3w1/os', wt_path, run, branch='om/work')]
+
+        active_page = (0, _envelope({
+            'workers': [], 'counts': {'reclaimable': 1, 'released': 3},
+            'scope': {'source': 'all'},
+            'page': {'limit': 100, 'total': 0, 'hasMore': False, 'nextCursor': None},
+        }, rt=RT1), b'')
+        reclaimable_page = (0, _envelope({
+            'workers': [{
+                'runId': run, 'terminalState': 'reclaimable', 'dispatchStatus': 'completed',
+                'workerState': 'succeeded', 'agentTerminalHandle': worker_tab['handle'],
+                'resource': {
+                    'terminalHandle': worker_tab['handle'], 'worktreeId': tree['id'],
+                    'endpointId': RT1, 'endpointIncarnation': f"{worker_tab['ptyId']}:{worker_tab['incarnationId']}",
+                },
+                'projection': {'workspace': {'id': tree['id']}},
+            }],
+            'scope': {'source': 'all'},
+            'page': {'limit': 100, 'total': 1, 'hasMore': False, 'nextCursor': None},
+        }, rt=RT1), b'')
+
+        with patch.object(sr.roles, 'CLAUDE_STATUS_DIR', self.tmp / 'status'), \
+                patch.object(coord, 'boot_id', return_value='boot-138'):
+            proc = {'pid': 1381, 'start_ticks': '100'}
+            coord.write_coordinator_launch(
+                coord.coordinator_status_path(pathlib.Path(wt_path), coord_tab['handle']),
+                coord.coordinator_terminal_binding(coord_tab), proc, proc,
+                {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}, [instance, None, None],
+                {'tty': 1, 'dev': 1, 'ino': 2, 'session': proc}, '/usr/bin/codex', objective='job-138w')
+
+            # Reclaimable worker tab beside coordinator: coordinator is BACK.
+            transport = MockTransport(
+                terminals=[coord_tab, worker_tab], worktrees=[tree],
+                runs={run: _run_reply(run, coord_tab['handle'])},
+                worker_pages_by_state={'active': [active_page], 'reclaimable': [reclaimable_page]},
+                objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs},
+            )
+            _, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
+            seat, = json.loads(out)['seats']
+            self.assertEqual((seat['objective'], seat['status'], seat['handle']),
+                             ('job-138w', 'BACK', coord_tab['handle']), seat)
+
+            # Unlisted agent tab beside coordinator still reports UNKNOWN with live_coordinator_launch_unproved.
+            transport_rogue = MockTransport(
+                terminals=[coord_tab, worker_tab, rogue_tab], worktrees=[tree],
+                runs={run: _run_reply(run, coord_tab['handle'])},
+                worker_pages_by_state={'active': [active_page], 'reclaimable': [reclaimable_page]},
+                objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs},
+            )
+            _, out_rogue, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport_rogue)
+            seat_rogue, = json.loads(out_rogue)['seats']
+            self.assertEqual(seat_rogue['status'], 'UNKNOWN', seat_rogue)
+            self.assertEqual(seat_rogue['detail'], 'live_coordinator_launch_unproved', seat_rogue)
+            self.assertEqual(seat_rogue['handles'], [rogue_tab['handle']], seat_rogue)
 
     def test_ambiguous_joins_report_exact_involved_records(self):
         """#964 c2: ambiguous worktree, run, and workspace joins name the exact records involved."""
