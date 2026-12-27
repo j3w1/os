@@ -2711,6 +2711,29 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertIn('not tested', acceptance)
         self.assertNotIn('FAILED', acceptance)
 
+    def test_gateway_checks_under_sudo_report_not_tested_and_name_unprivileged_command(self):
+        import ce_doctor as doctor
+        from ce_dev import net_probes as probes
+
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.object(probes, 'edge_call', side_effect=AssertionError('must not probe gateway as root')):
+            p = probes.edge_checks()
+        self.assertEqual(p.level, probes.NA)
+        self.assertIn('omctl net status', p.summary)
+        self.assertIn('without sudo', p.summary)
+
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.object(doctor, 'edge_call', side_effect=AssertionError('must not probe gateway as root')), \
+                patch.object(doctor, 'capture', return_value=(1, '')), \
+                patch.object(doctor, 'records', return_value=[]), \
+                patch.object(doctor.ce_projects, 'audit', return_value=[]):
+            rows = doctor.check_rows(edge=True)
+        edge_rows = [r for r in rows if r['check'] == 'edge:reachable']
+        self.assertEqual(len(edge_rows), 1)
+        self.assertEqual(edge_rows[0]['level'], 'NOT_TESTED')
+        self.assertIn('omctl host check --edge', edge_rows[0]['detail'])
+        self.assertIn('without sudo', edge_rows[0]['detail'])
+
 
 class TaskStateTests(unittest.TestCase):
     def test_tasks_carry_their_working_state(self):
