@@ -1,12 +1,14 @@
 """Tests for OS Watch reporting unread mail in replaced seat mailboxes (#176)."""
 from __future__ import annotations
 
+import copy
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
+import ce_admin_fam_pod as fam_pod
 import ce_admin_store as st
 import ce_monitor as mon
 from ce_roles_thin import RoleRecords
@@ -60,24 +62,34 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = pathlib.Path(self._tmp.name)
-        self.store = st.Store(self.tmp / 'admin')
+        self.store = st.Store(self.tmp / 'admin', self.tmp / 'anchor/instance')
+        self.store.init()
         self.monitor = mon.Monitor(root=self.tmp / 'monitor', store=self.store)
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _run_round(self, native: FakeNative, role_rows: list[dict], watch: dict, *,
-                   quiet: set[str] | None = None, director_run: str | None = 'run_dir_live0001') -> list[tuple[str, dict]]:
-        queued: list[tuple[str, dict]] = []
-
-        def save(bucket, key, row=None, mark=None):
-            if bucket == 'rows' and row is not None:
-                watch['rows'][key] = row
-                queued.append((key, row))
+    def _make_save(self, watch: dict, queued: list[tuple[str, dict]]):
+        def save(section, key, value=None, mark=None, stale_marks=(), *, before_replace=None):
+            previous = watch[section].pop(key, None)
+            if value is not None:
+                watch[section][key] = copy.deepcopy(value)
+                if section == 'rows':
+                    queued.append((key, watch[section][key]))
+            if previous and mark == key and key.startswith('replaced-mail:'):
+                for item in previous.get('replaced_mail_marks', ()):
+                    watch['seen'][item] = NOW
             mark_names = [mark] if isinstance(mark, str) else list(mark or ())
             for name in mark_names:
                 watch['seen'][name] = NOW
 
+        return save
+
+    def _run_round(self, native: FakeNative, role_rows: list[dict], watch: dict, *,
+                   quiet: set[str] | None = None,
+                   director_run: str | None = 'run_dir-live0001') -> list[tuple[str, dict]]:
+        queued: list[tuple[str, dict]] = []
+        save = self._make_save(watch, queued)
         with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': True, 'rows': role_rows}), \
              patch.object(self.monitor, '_director_mail_runs', return_value=(director_run, director_run)):
             self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, quiet or set(), now=NOW)
@@ -89,21 +101,21 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_new001',
-                'terminal': 'term_lead_new001',
+                'run': 'run_lead-new001',
+                'terminal': 'term_lead-new001',
                 'runtime_history': [
-                    {'prior': {'run': 'run_lead_old001', 'terminal': 'term_lead_old001'}, 'kind': 'bring-back'},
+                    {'prior': {'run': 'run_lead-old001', 'terminal': 'term_lead-old001'}, 'kind': 'bring-back'},
                 ],
             },
         ]
         native = FakeNative({
-            'run:run_lead_old001': {
+            'run:run_lead-old001': {
                 'ok': True,
                 'result': {
                     'messages': [
-                        _msg('msg_1', handled=False, created_at=NOW - 1800),
-                        _msg('msg_2', handled=False, created_at=NOW - 600),
-                        _msg('msg_3', handled=True, created_at=NOW - 3600),
+                        _msg('msg-1', handled=False, created_at=NOW - 1800),
+                        _msg('msg-2', handled=False, created_at=NOW - 600),
+                        _msg('msg-3', handled=True, created_at=NOW - 3600),
                     ],
                 },
             },
@@ -112,29 +124,115 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
 
         first = self._run_round(native, role_rows, watch)
         self.assertEqual(len(first), 1)
-        _key, mail = first[0]
-        self.assertEqual(mail['to'], 'run:run_lead_new001')
-        self.assertIn('run:run_lead_old001', mail['body'])
+        key, mail = first[0]
+        self.assertEqual(mail['to'], 'run:run_lead-new001')
+        self.assertEqual(mail['mark'], key)
+        self.assertIn('run:run_lead-old001', mail['body'])
         self.assertIn('2', mail['body'])
         self.assertIn('30m', mail['body'])
-        self.assertIn('orca orchestration inbox --terminal run:run_lead_old001', mail['body'])
+        self.assertIn('orca orchestration inbox --terminal run:run_lead-old001', mail['body'])
         for forbidden in ('TOP SECRET SUBJECT', 'PRIVATE BODY CONTENT', 'PRIVATE SENDER'):
             self.assertNotIn(forbidden, mail['body'])
             self.assertNotIn(forbidden, mail['subject'])
         self.assertTrue(all(call[:2] == ('orchestration', 'inbox') for call in native.calls))
 
-        # Second round with the same unread messages reports nothing again (c2).
+        # Second round while still queued reports nothing again (c2).
         second = self._run_round(native, role_rows, watch)
         self.assertEqual(second, [])
 
-        # Third round with one newly arrived unread message reports only that new message (c2).
-        native.responses['run:run_lead_old001']['result']['messages'].append(
-            _msg('msg_4', handled=False, created_at=NOW - 120)
-        )
+        # Confirm delivery through watch_mail -> marks batch and msg IDs in watch['seen'].
+        save = self._make_save(watch, [])
+        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified'}):
+            sent = self.monitor.watch_mail(native, key, mail, save, False, lambda _r: False)
+        self.assertTrue(sent)
+        self.assertNotIn(key, watch['rows'])
+        self.assertIn('replaced-mail:msg:run:run_lead-old001:msg-1', watch['seen'])
+        self.assertIn('replaced-mail:msg:run:run_lead-old001:msg-2', watch['seen'])
+
+        # Third round with the same unread messages reports nothing again after delivery (c2).
         third = self._run_round(native, role_rows, watch)
-        self.assertEqual(len(third), 1)
-        self.assertIn('1', third[0][1]['body'])
-        self.assertIn('2m', third[0][1]['body'])
+        self.assertEqual(third, [])
+
+        # Fourth round with one newly arrived unread message reports only that new message (c2).
+        native.responses['run:run_lead-old001']['result']['messages'].append(
+            _msg('msg-4', handled=False, created_at=NOW - 120)
+        )
+        fourth = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(fourth), 1)
+        self.assertIn('1', fourth[0][1]['body'])
+        self.assertIn('2m', fourth[0][1]['body'])
+
+    def test_a1_1_unreadable_alert_marks_on_delivery_and_never_resends(self):
+        role_rows = [
+            {
+                'role': 'lead',
+                'project': 'os',
+                'state': 'running',
+                'run': 'run_lead-unrdcur',
+                'terminal': 'term_lead-unrdcur',
+                'runtime_history': [
+                    {'prior': {'run': 'run_lead-unrdold'}},
+                ],
+            },
+        ]
+        native = FakeNative({
+            'run:run_lead-unrdold': {'ok': False, 'error': 'timeout'},
+        })
+        watch = {'rows': {}, 'seen': {}}
+
+        first = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(first), 1)
+        key, mail = first[0]
+        self.assertEqual(mail.get('mark'), key)
+        self.assertIn('could not be read', mail['body'])
+
+        save = self._make_save(watch, [])
+        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified'}):
+            sent = self.monitor.watch_mail(native, key, mail, save, False, lambda _r: False)
+        self.assertTrue(sent)
+        self.assertNotIn(key, watch['rows'])
+        self.assertIn(key, watch['seen'])
+
+        # Next pass must not re-queue the already-delivered unreadable alert.
+        second = self._run_round(native, role_rows, watch)
+        self.assertEqual(second, [])
+
+    def test_a1_2_dropped_batch_does_not_suppress_unread_messages(self):
+        role_rows = [
+            {
+                'role': 'lead',
+                'project': 'os',
+                'state': 'running',
+                'run': 'run_lead-dropcur',
+                'terminal': 'term_lead-dropcur',
+                'runtime_history': [
+                    {'prior': {'run': 'run_lead-dropold'}},
+                ],
+            },
+        ]
+        native = FakeNative({
+            'run:run_lead-dropold': {'ok': True, 'result': {'messages': [_msg('msg-drop-1', created_at=NOW - 900)]}},
+        })
+        watch = {'rows': {}, 'seen': {}}
+
+        first = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(first), 1)
+        key, mail = first[0]
+        # Queueing must NOT mark msg IDs in watch['seen'] before delivery.
+        self.assertNotIn('replaced-mail:msg:run:run_lead-dropold:msg-drop-1', watch['seen'])
+
+        # Dropping before delivery (e.g. recipient went quiet/stopped) must leave msg IDs unmarked.
+        save = self._make_save(watch, [])
+        sent = self.monitor.watch_mail(native, key, mail, save, True, lambda _r: True)
+        self.assertFalse(sent)
+        self.assertNotIn(key, watch['rows'])
+        self.assertNotIn(key, watch['seen'])
+        self.assertNotIn('replaced-mail:msg:run:run_lead-dropold:msg-drop-1', watch['seen'])
+
+        # Next pass re-queues the unread message so it is never silently lost.
+        second = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(second), 1)
+        self.assertIn('run:run_lead-dropold', second[0][1]['body'])
 
     def test_live_seat_moved_to_new_run_reports_old_run_never_live_terminal(self):
         role_rows = [
@@ -142,32 +240,32 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_new002',
-                'terminal': 'term_lead_same01',
+                'run': 'run_lead-new002',
+                'terminal': 'term_lead-same01',
                 'runtime_history': [
                     {
                         'kind': 'reestablish',
                         'reason': 'replaced_missing_run',
-                        'previous': {'run': 'run_lead_prev002', 'terminal': 'term_lead_same01'},
+                        'previous': {'run': 'run_lead-prev002', 'terminal': 'term_lead-same01'},
                     },
                 ],
             },
         ]
         native = FakeNative({
-            'run:run_lead_prev002': {'ok': True, 'result': {'messages': [_msg('msg_prev_1', created_at=NOW - 7200)]}},
-            'term_lead_same01': {'ok': True, 'result': {'messages': [_msg('msg_live_term', created_at=NOW - 300)]}},
-            'run:run_lead_new002': {'ok': True, 'result': {'messages': [_msg('msg_live_run', created_at=NOW - 300)]}},
+            'run:run_lead-prev002': {'ok': True, 'result': {'messages': [_msg('msg-prev-1', created_at=NOW - 7200)]}},
+            'term_lead-same01': {'ok': True, 'result': {'messages': [_msg('msg-live-term', created_at=NOW - 300)]}},
+            'run:run_lead-new002': {'ok': True, 'result': {'messages': [_msg('msg-live-run', created_at=NOW - 300)]}},
         })
         watch = {'rows': {}, 'seen': {}}
 
         queued = self._run_round(native, role_rows, watch)
         self.assertEqual(len(queued), 1)
-        self.assertEqual(queued[0][1]['to'], 'run:run_lead_new002')
-        self.assertIn('run:run_lead_prev002', queued[0][1]['body'])
+        self.assertEqual(queued[0][1]['to'], 'run:run_lead-new002')
+        self.assertIn('run:run_lead-prev002', queued[0][1]['body'])
         self.assertIn('2h', queued[0][1]['body'])
         queried = {call[3] for call in native.calls}
-        self.assertNotIn('term_lead_same01', queried)
-        self.assertNotIn('run:run_lead_new002', queried)
+        self.assertNotIn('term_lead-same01', queried)
+        self.assertNotIn('run:run_lead-new002', queried)
 
     def test_living_seat_mailbox_never_reported_even_if_in_another_history(self):
         role_rows = [
@@ -175,24 +273,24 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
                 'role': 'director',
                 'project': None,
                 'state': 'running',
-                'run': 'run_dir_live0001',
-                'terminal': 'term_dir_live0001',
+                'run': 'run_dir-live0001',
+                'terminal': 'term_dir-live0001',
                 'runtime_history': [],
             },
             {
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_live003',
-                'terminal': 'term_lead_live003',
+                'run': 'run_lead-live003',
+                'terminal': 'term_lead-live003',
                 'runtime_history': [
-                    {'prior': {'run': 'run_dir_live0001', 'terminal': 'term_dir_live0001'}},
+                    {'prior': {'run': 'run_dir-live0001', 'terminal': 'term_dir-live0001'}},
                 ],
             },
         ]
         native = FakeNative({
-            'run:run_dir_live0001': {'ok': True, 'result': {'messages': [_msg('msg_dir_1')]}},
-            'term_dir_live0001': {'ok': True, 'result': {'messages': [_msg('msg_dir_2')]}},
+            'run:run_dir-live0001': {'ok': True, 'result': {'messages': [_msg('msg-dir-1')]}},
+            'term_dir-live0001': {'ok': True, 'result': {'messages': [_msg('msg-dir-2')]}},
         })
         watch = {'rows': {}, 'seen': {}}
 
@@ -206,22 +304,22 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
                 'role': 'analyst',
                 'project': 'os',
                 'state': 'stopped',
-                'run': 'run_ana_old0001',
-                'terminal': 'term_ana_old0001',
+                'run': 'run_ana-old0001',
+                'terminal': 'term_ana-old0001',
                 'runtime_history': [
-                    {'prior': {'run': 'run_ana_prev001', 'terminal': 'term_ana_prev001'}},
+                    {'prior': {'run': 'run_ana-prev001', 'terminal': 'term_ana-prev001'}},
                 ],
             },
         ]
         native = FakeNative({
-            'run:run_ana_prev001': {'ok': True, 'result': {'messages': [_msg('msg_ana_1', created_at=NOW - 900)]}},
+            'run:run_ana-prev001': {'ok': True, 'result': {'messages': [_msg('msg-ana-1', created_at=NOW - 900)]}},
         })
         watch = {'rows': {}, 'seen': {}}
 
-        queued = self._run_round(native, role_rows, watch, director_run='run_dir_live0001')
+        queued = self._run_round(native, role_rows, watch, director_run='run_dir-live0001')
         self.assertEqual(len(queued), 1)
-        self.assertEqual(queued[0][1]['to'], 'run:run_dir_live0001')
-        self.assertIn('run:run_ana_prev001', queued[0][1]['body'])
+        self.assertEqual(queued[0][1]['to'], 'run:run_dir-live0001')
+        self.assertIn('run:run_ana-prev001', queued[0][1]['body'])
 
     def test_unreadable_mailbox_and_200_or_more_cap(self):
         role_rows = [
@@ -229,66 +327,65 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_new004',
-                'terminal': 'term_lead_new004',
+                'run': 'run_lead-new004',
+                'terminal': 'term_lead-new004',
                 'runtime_history': [
-                    {'prior': {'run': 'run_lead_unrd01'}},
-                    {'prior': {'run': 'run_lead_full01'}},
+                    {'prior': {'run': 'run_lead-unrd01'}},
+                    {'prior': {'run': 'run_lead-full01'}},
                 ],
             },
         ]
-        many = [_msg(f'msg_cap_{i}', handled=False, created_at=NOW - 3600) for i in range(200)]
+        many = [_msg(f'msg-cap-{i}', handled=False, created_at=NOW - 3600) for i in range(200)]
         native = FakeNative({
-            'run:run_lead_unrd01': {'ok': False, 'error': 'timeout'},
-            'run:run_lead_full01': {'ok': True, 'result': {'messages': many}},
+            'run:run_lead-unrd01': {'ok': False, 'error': 'timeout'},
+            'run:run_lead-full01': {'ok': True, 'result': {'messages': many}},
         })
         watch = {'rows': {}, 'seen': {}}
 
         first = self._run_round(native, role_rows, watch)
         self.assertEqual(len(first), 2)
         by_body = {mail['body']: mail for _, mail in first}
-        unrd = next(m for b, m in by_body.items() if 'run:run_lead_unrd01' in b)
-        full = next(m for b, m in by_body.items() if 'run:run_lead_full01' in b)
+        unrd = next(m for b, m in by_body.items() if 'run:run_lead-unrd01' in b)
+        full = next(m for b, m in by_body.items() if 'run:run_lead-full01' in b)
         self.assertIn('could not be read', unrd['body'])
         self.assertIn('200 or more', full['body'])
 
-        # Neither unreadable nor 200-cap mailbox repeats on the next round.
         second = self._run_round(native, role_rows, watch)
         self.assertEqual(second, [])
 
     def test_watch_json_preserves_replaced_mail_marks(self):
         def add_marks(watch):
-            watch['seen']['replaced-mail:msg:run:run_old001:msg_1'] = NOW
+            watch['seen']['replaced-mail:msg:run:run_old001:msg-1'] = NOW
             watch['seen']['replaced-mail:unreadable:run:run_old002'] = NOW
             watch['seen']['replaced-mail-dropped:run:run_old003:abc'] = NOW
 
         mon.watch_change(self.store, add_marks, NOW)
         seen = mon.watch_change(self.store, lambda w: dict(w['seen']), NOW)
-        self.assertIn('replaced-mail:msg:run:run_old001:msg_1', seen)
+        self.assertIn('replaced-mail:msg:run:run_old001:msg-1', seen)
         self.assertIn('replaced-mail:unreadable:run:run_old002', seen)
         self.assertIn('replaced-mail-dropped:run:run_old003:abc', seen)
 
     def test_rotation_reaches_last_mailbox_beyond_per_pass_limit(self):
-        # 18 replaced mailboxes (> READY_WAKE_LIST=15); newest-first order puts run_rot_0000 last.
-        history = [{'prior': {'run': f'run_rot_{i:04d}'}} for i in range(18)]
+        # 18 replaced mailboxes (> READY_WAKE_LIST=15); newest-first order puts run_rot-0000 last.
+        history = [{'prior': {'run': f'run_rot-{i:04d}'}} for i in range(18)]
         role_rows = [
             {
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_cur018',
-                'terminal': 'term_lead_cur018',
+                'run': 'run_lead-cur018',
+                'terminal': 'term_lead-cur018',
                 'runtime_history': history,
             },
         ]
         # Realistic `--full --json` shape with integer `read: 0` and ISO `created_at`.
         native = FakeNative({
-            'run:run_rot_0000': {
+            'run:run_rot-0000': {
                 'ok': True,
                 'result': {
                     'messages': [
                         {
-                            'id': 'msg_last_01',
+                            'id': 'msg-last-01',
                             'read': 0,
                             'created_at': '2026-12-27T19:00:00Z',
                             'subject': 'HIDDEN SUBJECT',
@@ -307,29 +404,28 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
 
         second = self._run_round(native, role_rows, watch)
         self.assertEqual(len(second), 1)
-        self.assertEqual(second[0][1]['to'], 'run:run_lead_cur018')
-        self.assertIn('run:run_rot_0000', second[0][1]['body'])
+        self.assertEqual(second[0][1]['to'], 'run:run_lead-cur018')
+        self.assertIn('run:run_rot-0000', second[0][1]['body'])
         self.assertNotIn('HIDDEN SUBJECT', second[0][1]['body'])
         self.assertNotIn('HIDDEN BODY', second[0][1]['body'])
 
     def test_total_budget_caps_pass_and_continues_on_next_round(self):
-        history = [{'prior': {'run': f'run_bud_{i:04d}'}} for i in range(4)]
+        history = [{'prior': {'run': f'run_bud-{i:04d}'}} for i in range(4)]
         role_rows = [
             {
                 'role': 'lead',
                 'project': 'os',
                 'state': 'running',
-                'run': 'run_lead_bud001',
-                'terminal': 'term_lead_bud001',
+                'run': 'run_lead-bud001',
+                'terminal': 'term_lead-bud001',
                 'runtime_history': history,
             },
         ]
         native = FakeNative({
-            'run:run_bud_0000': {'ok': True, 'result': {'messages': [_msg('msg_bud_last', created_at=NOW - 600)]}},
+            'run:run_bud-0000': {'ok': True, 'result': {'messages': [_msg('msg-bud-last', created_at=NOW - 600)]}},
         })
         watch = {'rows': {}, 'seen': {}}
 
-        # Fake monotonic clock: budget is 10s, each check costs 6s -> only 2 checks fit in pass 1.
         ticks = iter([0.0, 0.0, 6.0, 12.0, 12.0, 12.0, 18.0, 24.0])
         with patch.object(mon.time, 'monotonic', side_effect=lambda: next(ticks, 24.0)):
             first = self._run_round(native, role_rows, watch)
@@ -338,7 +434,7 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
 
             second = self._run_round(native, role_rows, watch)
             self.assertEqual(len(second), 1)
-            self.assertIn('run:run_bud_0000', second[0][1]['body'])
+            self.assertIn('run:run_bud-0000', second[0][1]['body'])
 
 
 if __name__ == '__main__':

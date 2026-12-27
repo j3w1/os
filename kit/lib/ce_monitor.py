@@ -486,7 +486,7 @@ def _sweep_mail_marks(key, mark):
     if key.startswith('afk-reask:'):
         return key, 'afk-reask-dropped:' + key[len('afk-reask:'):]
     if key.startswith('replaced-mail:'):
-        return key, 'replaced-mail-dropped:' + key[len('replaced-mail:'):]
+        return key, None
     return None, None
 
 
@@ -5242,6 +5242,9 @@ class Monitor:
                 if previous and mark == key and key.startswith('standstill:'):
                     for item in previous.get('standstill_marks', ()):
                         w['seen'][item] = now
+                if previous and mark == key and key.startswith('replaced-mail:'):
+                    for item in previous.get('replaced_mail_marks', ()):
+                        w['seen'][item] = now
                 for name in mark_names:
                     w['seen'][name] = now       # in the same write as the row it confirms (#649)
                 if stale_marks and previous and previous.get('epoch') == epoch:
@@ -6945,7 +6948,7 @@ class Monitor:
         Read-only: uses `orca orchestration inbox`, never moves, answers, deletes or marks mail read,
         never includes mail text, emits at most one report per mailbox, and skips living seat mailboxes.
         """
-        from ce_roles_thin import RUN, RecordError, RoleRecords
+        from ce_roles_thin import HANDLE, RUN, RecordError, RoleRecords
 
         now = time.time() if now is None else float(now)
         try:
@@ -6963,7 +6966,7 @@ class Monitor:
                 if isinstance(r_run, str) and RUN.fullmatch(r_run):
                     living_mailboxes.add('run:' + r_run)
                 r_term = row.get('terminal')
-                if isinstance(r_term, str) and r_term.startswith('term_'):
+                if isinstance(r_term, str) and HANDLE.fullmatch(r_term):
                     living_mailboxes.add(r_term)
 
         try:
@@ -6995,13 +6998,20 @@ class Monitor:
                         if mailbox not in living_mailboxes and mailbox not in candidates:
                             candidates[mailbox] = recipient
                     old_term = sub.get('terminal')
-                    if isinstance(old_term, str) and old_term.startswith('term_'):
+                    if isinstance(old_term, str) and HANDLE.fullmatch(old_term):
                         if old_term not in living_mailboxes and old_term not in candidates:
                             candidates[old_term] = recipient
 
         ordered = list(candidates.items())
         if not ordered:
             return
+        in_flight_marks: set[str] = set()
+        for queued_row in watch['rows'].values():
+            if isinstance(queued_row, dict):
+                for item in queued_row.get('replaced_mail_marks') or ():
+                    if isinstance(item, str):
+                        in_flight_marks.add(item)
+
         cursor = watch.get('replaced_mail_cursor')
         mailboxes = [mb for mb, _ in ordered]
         start_idx = (mailboxes.index(cursor) + 1) % len(ordered) if cursor in mailboxes else 0
@@ -7022,24 +7032,24 @@ class Monitor:
             parsed = _parse_replaced_inbox(reply)
             if parsed is None:
                 unrd_key = 'replaced-mail:unreadable:' + mailbox
-                marks = [m for m in _sweep_mail_marks(unrd_key, unrd_key) if m]
-                if unrd_key not in watch['rows'] and not any(m in watch['seen'] for m in marks):
+                if unrd_key not in watch['rows'] and unrd_key not in watch['seen']:
                     body = (
                         f'Replaced mailbox {mailbox} could not be read (unread count unknown). '
                         f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
                     )
-                    save(
-                        'rows',
-                        unrd_key,
+                    mail_row = dict(
                         letter(recipient, f'Replaced mailbox could not be read: {mailbox}', body,
                                ref=st.digest([unrd_key, recipient])[7:39]),
+                        mark=unrd_key,
                     )
+                    save('rows', unrd_key, mail_row)
                 continue
 
             unread, hit_cap = parsed
             new_unread = [
                 item for item in unread
-                if f"replaced-mail:msg:{mailbox}:{item['id']}" not in watch['seen']
+                if (f"replaced-mail:msg:{mailbox}:{item['id']}" not in watch['seen']
+                    and f"replaced-mail:msg:{mailbox}:{item['id']}" not in in_flight_marks)
             ]
             if not new_unread:
                 continue
@@ -7048,8 +7058,7 @@ class Monitor:
             count_text = '200 or more' if (hit_cap or len(unread) >= 200) else str(len(new_ids))
             age_text = _format_mail_age([item['ts'] for item in new_unread if item['ts'] is not None], now)
             batch_key = f"replaced-mail:{mailbox}:{st.digest([mailbox, *new_ids])[7:23]}"
-            marks = [m for m in _sweep_mail_marks(batch_key, batch_key) if m]
-            if batch_key in watch['rows'] or any(m in watch['seen'] for m in marks):
+            if batch_key in watch['rows'] or batch_key in watch['seen']:
                 continue
             msg_marks = [f'replaced-mail:msg:{mailbox}:{mid}' for mid in new_ids]
             body = (
@@ -7057,13 +7066,14 @@ class Monitor:
                 f'(oldest {age_text}). '
                 f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
             )
-            save(
-                'rows',
-                batch_key,
+            mail_row = dict(
                 letter(recipient, f'Unread mail in replaced mailbox {mailbox}', body,
                        ref=st.digest([batch_key, recipient])[7:39]),
-                mark=msg_marks,
+                mark=batch_key,
+                replaced_mail_marks=msg_marks,
             )
+            save('rows', batch_key, mail_row)
+            in_flight_marks.update(msg_marks)
 
         if last_checked is not None and last_checked != watch.get('replaced_mail_cursor'):
             watch_change(self.store, lambda w: w.__setitem__('replaced_mail_cursor', last_checked), now)
