@@ -376,7 +376,7 @@ def _has_memory_error(exc):
     return False
 
 class Result(unittest.TextTestResult):
-    def _exc_info_to_string(self, err, test):
+    def record_site(self, test, err):
         # Capture only the exception type and the last frame in this test's module.
         # Exception messages, parameters and captured output stay out of annotations.
         identity = result_identity(test)
@@ -388,13 +388,22 @@ class Result(unittest.TextTestResult):
                 site = f'{kind.__name__} at {module}.py line {tb.tb_lineno}'
             tb = tb.tb_next
         failure_sites[identity] = site
-        return super()._exc_info_to_string(err, test)
+
+    def addFailure(self, test, err):
+        self.record_site(test, err)
+        super().addFailure(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            self.record_site(subtest, err)
+        super().addSubTest(test, subtest, err)
 
     def startTest(self, test):
         started.append(test.id())
         super().startTest(test)
 
     def addError(self, test, err):
+        self.record_site(test, err)
         if _has_memory_error(err[1]):
             memory_errors.append(test.id())
         super().addError(test, err)
@@ -1149,6 +1158,18 @@ def main(argv=None) -> int:
                              for r in ordered_results},
             'modules': per_module, 'tests': keep, 'skips': dict(sorted(skips.items())),
         }
+        # A worker problem such as a memory error invalidates its result. Only for
+        # display, retain locations for known tests that actually started.
+        for r in failed:
+            if not r.get('failed_tests') and r.get('failure_sites'):
+                started = set(r.get('started') or ())
+                ids = []
+                for test in r['failure_sites']:
+                    parent, sep, digest = test.partition('@')
+                    if TEST_ID.fullmatch(parent) and parent in started and (not sep or re.fullmatch('[0-9a-f]{64}', digest)):
+                        ids.append(test)
+                if ids:
+                    timing.setdefault('diagnostic_tests', {})[r['label']] = ids
         lock_wait = os.environ.get('CE_DEV_SUITE_LOCK_WAIT_US', '')
         if re.fullmatch(r'[0-9]{1,15}', lock_wait):
             timing['suite_lock_wait_seconds'] = int(lock_wait) / 1_000_000

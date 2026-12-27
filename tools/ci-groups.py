@@ -109,7 +109,9 @@ def reports(root, run, sha, groups):
 
 def summary(row, output=None):
     """Keep the test names visible even if the runner returned a failure."""
-    failures = [test for unit in row['failed_units'] for test in row['failed_tests'].get(unit) or [unit]]
+    diagnostics = row.get('diagnostic_tests', {})
+    failures = [test for unit in row['failed_units']
+                for test in row['failed_tests'].get(unit) or diagnostics.get(unit) or [unit]]
     sites = row.get('failure_sites', {})
     lines = [f"{test} — {sites.get(test, 'Failed')}" for test in failures[:10]]
     if len(failures) > 10:
