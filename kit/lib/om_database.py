@@ -12,8 +12,8 @@ Description=CE native {engine} DEVELOPMENT database
 After=network.target
 RequiresMountsFor=/home
 [Service]
-User=j3w1
-Group=j3w1
+User={OWNER}
+Group={OWNER}
 Type=simple
 Slice=om-workloads.slice
 ExecStart={exe}
@@ -56,12 +56,13 @@ def main(argv=None):
         cfg=d/'data/postgresql.conf'
         with cfg.open('a') as f:f.write(f"\nlisten_addresses = '127.0.0.1'\nport = 5432\nunix_socket_directories = '{d}/socket'\nmax_connections = 100\nshared_buffers = '1GB'\n")
     else:
-        run(['mariadb-install-db','--user=j3w1','--basedir=/usr','--datadir='+str(d/'data'),'--auth-root-authentication-method=socket','--auth-root-socket-user=j3w1'],timeout=300)
+        run(['mariadb-install-db', '--user=' + OWNER, '--basedir=/usr', '--datadir=' + str(d/'data'),
+             '--auth-root-authentication-method=socket', '--auth-root-socket-user=' + OWNER], timeout=300)
         atomic(d/'my.cnf',f'[mariadbd]\ndatadir={d}/data\nsocket={d}/mariadb.sock\npid-file={d}/mariadb.pid\nbind-address=127.0.0.1\nport=3306\nskip-name-resolve\nmax_connections=100\ninnodb_buffer_pool_size=1G\nlog-error={d}/error.log\n',0o600)
         os.chown(d/'my.cnf',*uidgid())
     managed_write('/etc/systemd/system/'+service,unit(a.engine,d))
     run(['systemctl','daemon-reload']);run(['systemctl','enable','--now',service])
     echo('Initialized. Create separate per-project roles/databases; do not reuse production credentials. No database password has been generated or printed.')
-    if a.engine=='postgresql':echo(f'Owner terminal: psql -h {d}/socket -d postgres; use \\password j3w1 at the psql prompt when needed.')
+    if a.engine=='postgresql':echo(f'Owner terminal: psql -h {d}/socket -d postgres; use \\password {OWNER} at the psql prompt when needed.')
     else:echo(f'Owner terminal: mariadb --socket={d}/mariadb.sock -u root')
     return 0

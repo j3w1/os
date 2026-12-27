@@ -1488,6 +1488,43 @@ class FoundationTests(unittest.TestCase):
     def test_optional_db_defaults_to_plan(self):
         self.assertIn("if not a.apply:return 0",(ROOT/'kit/lib/om_database.py').read_text())
 
+    def test_native_database_units_use_the_configured_account(self):
+        import om_database
+
+        for engine in ('postgresql', 'mariadb'):
+            with self.subTest(engine=engine):
+                directory = pathlib.Path('/srv/om-db') / engine
+                default = om_database.unit(engine, directory)
+                with patch.object(om_database, 'OWNER', 'alex'):
+                    alternate = om_database.unit(engine, directory)
+                self.assertIn('User=j3w1\nGroup=j3w1\n', default)
+                self.assertIn('User=alex\nGroup=alex\n', alternate)
+                self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
+
+    def test_mariadb_initialization_uses_the_configured_account(self):
+        import om_database
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(om_database, 'BASE', pathlib.Path(tmp)), \
+                patch.object(om_database, 'OWNER', 'alex'), \
+                patch.object(om_database, 'require_host'), \
+                patch.object(om_database, 'capture', side_effect=[(1, 'inactive'), (0, '/home')]), \
+                patch.object(om_database.socket, 'socket'), \
+                patch.object(shutil, 'which', return_value='/usr/bin/mariadbd'), \
+                patch.object(om_database, 'confirm'), patch.object(om_database, 'user_dir'), \
+                patch.object(om_database, 'atomic'), patch.object(om_database.os, 'chown'), \
+                patch.object(om_database, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(om_database, 'managed_write') as install_unit, \
+                patch.object(om_database, 'run') as run:
+            self.assertEqual(om_database.main(['mariadb', 'setup', 'apply']), 0)
+
+        argv = run.call_args_list[0].args[0]
+        self.assertEqual(argv[0], 'mariadb-install-db')
+        self.assertIn('--user=alex', argv)
+        self.assertIn('--auth-root-authentication-method=socket', argv)
+        self.assertIn('--auth-root-socket-user=alex', argv)
+        self.assertIn('User=alex\nGroup=alex\n', install_unit.call_args.args[1])
+
 
 class QuietStepTests(unittest.TestCase):
     """visudo's "parsed OK", PHP's banner and "Git LFS initialized." ran through the

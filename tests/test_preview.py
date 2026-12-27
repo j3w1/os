@@ -18,6 +18,19 @@ import support
 import http.client
 
 
+class PreviewUnitTests(unittest.TestCase):
+    def test_unit_uses_the_configured_linux_account(self):
+        import om_preview
+
+        preview = {'id': 'demo', 'root': '/srv/projects/demo', 'writable_paths': ['cache']}
+        default = om_preview.unit(preview)
+        with patch.object(om_preview, 'OWNER', 'alex', create=True):
+            alternate = om_preview.unit(preview)
+        self.assertIn('User=j3w1\nGroup=j3w1\n', default)
+        self.assertIn('User=alex\nGroup=alex\n', alternate)
+        self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
+
+
 class PreviewCleanupTests(unittest.TestCase):
     def setUp(self):
         import om_preview;self.mod=om_preview;self.t=tempfile.TemporaryDirectory();self.reg=pathlib.Path(self.t.name)/'reg';self.reg.mkdir()
