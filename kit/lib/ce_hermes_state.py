@@ -1001,12 +1001,13 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     """Build the readable tree and one encrypted component per store into `staging`.
 
     Plaintext of the encrypted stores exists only in this unit's private /tmp. A component
-    whose logical digest is unchanged is not re-encrypted: root keeps the published blob.
+    is reused only when its logical digest and the published recipient fingerprint match.
 
-    `previous` holds the published components and `proven`: {path: [sha256, source]} for every
-    skill file the published preservation proved to be unmodified stock."""
-    proven = previous.get('proven', {}) if 'components' in previous else {}
-    previous = previous.get('components', {}) if 'components' in previous else previous
+    `previous` holds the published recipient fingerprint, components, and `proven`:
+    {path: [sha256, source]} for every skill file proved to be unmodified stock."""
+    proven = previous.get('proven', {})
+    reusable = (previous.get('components', {})
+                if previous.get('recipient_sha256') == hp.recipient_sha256(recipient) else {})
     inv = inventory()
     if inv['errors']:
         return {'complete': False, 'errors': inv['errors']}
@@ -1058,7 +1059,8 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             plain = tar_bytes(members)
             digest = 'tar:' + hashlib.sha256(plain).hexdigest()
         entry = {'digest': digest, 'paths': rels, 'file': 'payload/' + name + '.tar.zst.age'}
-        if previous.get(name, {}).get('digest') == digest:
+        before = reusable.get(name)
+        if isinstance(before, dict) and before.get('digest') == digest:
             entry['reused'] = True
         else:
             seal(plain if plain is not None else tar_bytes(members), recipient, staging / entry['file'])
