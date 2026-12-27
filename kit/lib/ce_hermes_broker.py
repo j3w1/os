@@ -608,7 +608,7 @@ def _exact_place(worktree, orca_pid):
             and pathlib.Path(worktree).is_absolute() and '\0' not in worktree)
 
 
-def role_provider_read(*, timeout=5, process=None, worktree=None, orca_pid=None, fork=None):
+def role_provider_read(*, timeout=5, process=None, worktree=None, orca_pid=None):
     """Fixed Claude inventory and kernel joins, in the host PID namespace.
 
     Keep the generic worker reader unchanged. This fixed read accepts no argv or
@@ -619,24 +619,13 @@ def role_provider_read(*, timeout=5, process=None, worktree=None, orca_pid=None,
     if type(timeout) not in (int, float) or not 0.001 <= timeout <= 5:
         raise ValueError('A role provider read needs a finite 0.001..5 second budget.')
     argv, stdin = [str(LAUNCHERS['claude']), 'agents', '--json'], None
-    if any(value is not None for value in (process, worktree, orca_pid, fork)):
+    if any(value is not None for value in (process, worktree, orca_pid)):
         if not _exact_process(process) or not _exact_place(worktree, orca_pid):
             raise ValueError('A provider kernel read needs an exact process, worktree and Orca PID.')
         bootstrap = ("import json, sys; sys.path.insert(0, '/usr/local/lib/ce-dev/lib'); "
                      "import ce_roles_thin as ce_roles; print(json.dumps({'reason': ce_roles.provider_kernel_check(*json.load(sys.stdin))}))")
         argv = ['/usr/bin/python3', '-I', '-c', bootstrap]
-        if fork is not None:
-            from ce_roles_thin import HANDLE, SESSION
-            if (not isinstance(fork, dict) or set(fork) != {'prior_process', 'prior_session', 'session', 'terminal', 'other_pids'}
-                    or not _exact_process(fork['prior_process']) or not all(isinstance(fork[k], str)
-                    and SESSION.fullmatch(fork[k]) for k in ('session', 'prior_session'))
-                    or not isinstance(fork['terminal'], dict) or set(fork['terminal']) != {'handle', 'tabId', 'leafId'}
-                    or not all(isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', v)
-                               for v in fork['terminal'].values()) or not HANDLE.fullmatch(fork['terminal']['handle'])
-                    or not isinstance(fork['other_pids'], list) or len(fork['other_pids']) > 256
-                    or not all(type(pid) is int and pid > 1 for pid in fork['other_pids'])):
-                raise ValueError('A fork read needs exact provider and terminal identities.')
-        stdin = json.dumps([process, worktree, orca_pid] + ([fork] if fork is not None else [])).encode()
+        stdin = json.dumps([process, worktree, orca_pid]).encode()
     return _role_provider_observation(argv, stdin, timeout)
 
 
