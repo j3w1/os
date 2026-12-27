@@ -704,6 +704,7 @@ async function checkRowLinks(browser) {
       assert.equal(await stepArticle.evaluate(n => document.activeElement === n), true);
       boardRead = {
         ...boardRead,
+        work: boardRead.work.filter(r => r.id !== 'os#758'),
         steps: [],
         build: [{
           ...boardRead.build[0],
