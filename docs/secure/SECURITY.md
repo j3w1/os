@@ -1299,8 +1299,10 @@ objects that hash to their ids.
 - The executor verifies the bundle in a private repository with no Git configuration, hooks,
   fsmonitor, filters or replace objects, allowing only https. It fetches the base from GitHub,
   checks the commit against the plan, runs fsck and checks for a fast-forward before it pushes. The
-  refspec has no `+`, and only `hermes/`, `orca/` and `agent/` branches are pushed. The plan names
-  the full commit, because a 12-digit prefix can be ground to match another commit.
+  refspec has no `+`. Push and pull request creation admit task branches under `om/`, `hermes/`,
+  `orca/` and `agent/` after rejecting `main`, `os/` branches, `orca/ce-lead` and
+  `orca/ce-director`. The plan names the full commit, because a 12-digit prefix can be ground to
+  match another commit.
 - A commit that changes `.github` since GitHub's base is refused (`workflow_change`) unless the
   request states its `consequence`, which the owner is told first: a pushed workflow runs on push
   with its own permissions, before anyone reviews it, and could land a change on `main`.

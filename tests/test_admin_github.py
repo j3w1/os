@@ -611,6 +611,31 @@ class IssueTests(Case):
 # ---------- pull requests ----------
 
 class PullRequestTests(Case):
+    def test_protected_create_accepts_an_om_head(self):
+        head = 'om/x'
+        args = caps.get('github.pr.create').validate(dict(positive('github.pr.create'), head=head), CTX)
+        github = GitHub(world('github.pr.create', {
+            ('GET', R + '/git/ref/heads/' + head): (200, {'ref': 'refs/heads/' + head,
+                                                        'object': {'sha': PUSHED, 'type': 'commit'}}),
+            ('GET', PULLS_FROM.replace('hermes', 'om')): (200, []),
+            ('POST', R + '/pulls'): (201, a_pull(9, sha=PUSHED, head=head, body=marked('b'))),
+        }))
+        out = run('github.pr.create', args, github)
+        self.assertEqual(github.writes()[0]['body']['head'], head)
+        self.assertEqual(out['native']['head_ref'], head)
+
+    def test_protected_create_refuses_standing_heads(self):
+        cap = caps.get('github.pr.create')
+        for head in ('main', 'os/task', 'os/director', 'os/demo-lead', 'orca/ce-lead',
+                     'orca/ce-director', 'other/task'):
+            with self.subTest(head=head):
+                args = dict(positive('github.pr.create'), head=head)
+                with self.assertRaises(caps.Invalid):
+                    cap.validate(args, CTX)
+                github = GitHub()
+                self.refused('head', 'github.pr.create', args, github)
+                self.assertEqual(github.seen, [])
+
     def test_a_pull_request_opens_from_a_pushed_task_branch_into_the_default_branch_with_the_marker(self):
         args = dict(positive('github.pr.create'), draft=True)
         github = GitHub(world('github.pr.create'))

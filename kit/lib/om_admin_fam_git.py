@@ -399,7 +399,7 @@ def _checked(step) -> tuple[str, str, str, str]:
     if step.get('capability') != 'git.push' or not isinstance(project, str) or not caps.PROJECT.fullmatch(project):
         raise StepError('args', 'The step does not name a project to push to.')
     if not isinstance(branch, str) or not caps.BRANCH.fullmatch(branch):
-        raise StepError('branch', 'Only hermes/, orca/ and agent/ branches are pushed by OS; never main.')
+        raise StepError('branch', 'OS pushes only allowed task branches.')
     if '..' in branch or branch.endswith('.lock'):
         raise StepError('branch', 'git refuses a branch named ' + branch[:80] + '.')
     if not isinstance(sha, str) or not SHA.fullmatch(sha):

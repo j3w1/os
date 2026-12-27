@@ -431,11 +431,11 @@ def github_issue_edit(step, token, *, open_=None):
 # ---------- pull requests ----------
 
 def github_pr_create(step, token, *, open_=None):
-    """POST /repos/{repo}/pulls from a hermes/, orca/ or agent/ branch that already exists on GitHub
+    """POST /repos/{repo}/pulls from an allowed task branch that already exists on GitHub
     into the repository's default branch, with the marked body. One open pull request per head."""
     args = _inputs(step, ('repo', 'head', 'base', 'title', 'body', 'draft'))
     if not BRANCH.fullmatch(str(args.get('head'))):
-        raise StepError('head', 'OS opens pull requests only from hermes/, orca/ and agent/ branches.')
+        raise StepError('head', 'OS opens pull requests only from allowed task branches.')
     want = {'title': args['title'], 'body': _marked(args['body'], step['op']), 'head': args['head'], 'base': args['base']}
     who = identity(token, step['owner'], open_=open_)
     metadata = _get(token, _route('/repos/{repo}', args), open_)
