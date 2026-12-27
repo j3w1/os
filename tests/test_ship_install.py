@@ -3672,7 +3672,8 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
         self.assertEqual(op['plan']['facts']['ship'], expected_binding)
 
         # 4. Credential delivery validates published-release ship_card and launcher proof.
-        instr = json.loads(cred.deliver(op['steps'][0]['unit'], 'step', self.store).decode())
+        raw_instr = cred.deliver(op['steps'][0]['unit'], 'step', self.store)
+        instr = json.loads(raw_instr.decode())
         self.assertEqual(instr['facts']['ship'], expected_binding)
 
         # 5. Root executor verifies release archive + attestation + manifest, claims verifying & dispatching, reaches _run.
@@ -3692,7 +3693,7 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
                                   manifest_digest=self.manifest_digest)
             return subprocess.CompletedProcess(argv, 0)
 
-        with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr), \
+        with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=raw_instr), \
                 patch.object(st, 'Store', return_value=self.store), \
                 patch.object(dev, '_run', side_effect=fake_apply), \
                 patch.object(dev, '_transaction', return_value=tx), \
@@ -3700,7 +3701,7 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder)}), \
                 contextlib.redirect_stdout(io.StringIO()):
             rc = executor.main([op_id, '1'])
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 0, (folder / 'result.json').read_text() if (folder / 'result.json').exists() else '')
         self.assertEqual(len(ran), 1)
 
         # 6. Second use of the same card: another SHA refuses card_changed; exact retry is read-only duplicate.
