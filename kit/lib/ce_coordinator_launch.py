@@ -15337,7 +15337,20 @@ def recorded_coordinator_homes(project, run_id, holder) -> dict:
     return found
 
 
-def _coordinator_home(jobs, run_id, holder):
+def _norm_branch(branch):
+    return branch.removeprefix('refs/heads/') if isinstance(branch, str) and branch else None
+
+
+def _worktree_live_branch(worktrees, home):
+    if not worktrees or not home:
+        return None
+    home_norm = os.path.normpath(home)
+    matched = [w for w in worktrees if w.get('host_id') == 'local' and not w.get('is_archived')
+               and os.path.normpath(w.get('path') or '') == home_norm]
+    return matched[0].get('branch') if len(matched) == 1 else None
+
+
+def _coordinator_home(jobs, run_id, holder, *, worktrees=None):
     """(the job this coordinator is brought back for, its folder). One Run is one coordinator, however many jobs it holds.
 
     The launch record of the exact tab that the Run names says where the coordinator lives: a job may name another folder.
@@ -15354,13 +15367,19 @@ def _coordinator_home(jobs, run_id, holder):
     if len(found) > 1:
         raise _hold_seat('coordinator_home_ambiguous', 'Launch records of this Run name several folders: ' + ', '.join(sorted(found)))
     home, started_for = next(iter(found.items()), (jobs[0].worktree, None))
-    return coordinator_first_job(jobs, home, started_for), home
+    return coordinator_first_job(jobs, home, started_for, branch=_worktree_live_branch(worktrees, home)), home
 
 
-def coordinator_first_job(jobs, home, started_for):
-    """The job a coordinator with several is named by: the one it was started for, else the one of its folder."""
-    return next((row for row in jobs if row.objective == started_for), None) or next(
-        (row for row in jobs if os.path.normpath(row.worktree or '') == home), jobs[0])
+def coordinator_first_job(jobs, home, started_for, *, branch=None):
+    """The job a coordinator with several is named by: the one matching its folder's live branch, else started_for, else one in its folder."""
+    home_norm = os.path.normpath(home) if home else None
+    in_home = [row for row in jobs if home_norm and os.path.normpath(row.worktree or '') == home_norm]
+    live_branch = _norm_branch(branch)
+    if live_branch and in_home:
+        on_branch = [row for row in in_home if _norm_branch(row.branch) == live_branch]
+        if on_branch:
+            return next((row for row in on_branch if row.objective == started_for), on_branch[0])
+    return next((row for row in jobs if row.objective == started_for), None) or (in_home[0] if in_home else jobs[0])
 
 
 def recover_restored_coordinators(native, *, effect_check=None, on_item=None, begun=(), note_begun=None,
@@ -15417,7 +15436,8 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
         if jobs[0].problem is None and jobs[0].run:
             try:
                 seat.run = sr._read_run(sr._NativeGuard(seat.native), jobs[0].run, runtime, {})
-                seat.row, seat.home = _coordinator_home(jobs, jobs[0].run, seat.run.get('coordinator_handle'))
+                seat.row, seat.home = _coordinator_home(
+                    jobs, jobs[0].run, seat.run.get('coordinator_handle'), worktrees=worktrees)
             except (RoleProblem, ce_admin.Refusal, Refused, OSError, ValueError, KeyError, TypeError,
                     subprocess.TimeoutExpired) as held:
                 seat.problem = held     # It holds this seat when its turn comes, never the others.
