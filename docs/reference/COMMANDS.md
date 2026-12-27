@@ -693,7 +693,7 @@ sudo omctl host update apply [OPTIONS]
 | `--pull` | Approve a fast-forward on a legacy checkout only. |
 | `--no-pull` | Skip the Git pull. Installed OS still verifies the published release. |
 | `--commit <sha>` | Install only the full commit you reviewed. Without this option, root asks you to type the commit. |
-| `--tag <v0.6.N>` | Select a published release. Installation also requires --commit and typing that full commit. Use --check-only to verify it without installing. |
+| `--tag <v0.6.N>` | Select a published release. Installation requires --commit and typing that full commit. Targets without the locked release check require manual installation. |
 | `--check-only` | Download and verify the release in temporary storage without installing or asking for confirmation. |
 | `--detach` | Start the installation in a transient unit and mail the result to the caller’s bound Orca Run. |
 | `--resume-job <job>` | With a detached dev install, resume pending checks or service activation for the exact job and installed commit. |
