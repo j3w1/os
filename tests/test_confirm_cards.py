@@ -4946,6 +4946,7 @@ class RecoverCardTests(CardCase):
         super().setUp()
         self.uid = 9000
         self.rec_mid = 500
+        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         # Real planners for recovery actions (replacing CardCase's stub planner).
         self.enterContext(patch.object(adm.families, 'planner', side_effect=real_planner))
         self.seat_report = {

@@ -5,6 +5,7 @@ import support  # noqa: F401  (the suite's guard comes before any kit module)
 import json
 import os
 import subprocess
+import unittest
 from unittest.mock import patch
 
 import ce_admin_exec as ex
@@ -170,3 +171,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         self.assertEqual((self.desk.sent(), self.desk.closed(), self.created()), ([], [], []))
         self.boot = AFTER                       # Only the end of that boot makes it count.
         self.assertEqual(len(resume._manifests(root)), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

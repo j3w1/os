@@ -1463,6 +1463,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
     """PoD#4 / R5: alert suppression during update/restart/reboot with <=20m cap and dead-run release."""
 
     def setUp(self):
+        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = pathlib.Path(self.tmp.name)
