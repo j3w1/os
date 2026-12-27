@@ -269,14 +269,7 @@ class SettingsInstallTests(unittest.TestCase):
             ('docs/site/BROWSER.md', 'laptop-1', 1, 'Pinned restore anchor'),
             ('kit/browser/guide.md', '000000000001', 1, 'Example password record UUID'),
             ('kit/browser/guide.md', 'com.example.metaapp', 2, 'Example phone commands'),
-            ('kit/lib/ce_browser_preserve.py', 'forge', 3, '#25'),
-            ('kit/lib/ce_browser_preserve.py', 'laptop-1', 1, '#25'),
-            ('kit/lib/ce_browser_preserve.py', 'laptop-2', 1, '#25'),
-            ('kit/lib/ce_hermes_preserve.py', 'forge', 5, '#25'),
             ('kit/lib/ce_network.py', 'example.com', 1, 'public control zone'),
-            ('kit/lib/ce_pm_preserve.py', 'forge', 3, '#25'),
-            ('kit/lib/ce_pm_preserve.py', 'laptop-1', 1, '#25'),
-            ('kit/lib/ce_pm_preserve.py', 'laptop-2', 1, '#25'),
             ('tools/check-command-guidance.py', 'forge', 1, 'Retired command name tracked by the guidance checker'),
         )
         expected = Counter({(path, name): count for path, name, count, _ in retained})

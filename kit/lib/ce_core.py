@@ -1050,9 +1050,14 @@ def preserve_ce_version():
 def preserve_state_settings(*, refused_cls) -> dict:
     import ce_hermes_paths as hp
     try:
-        return hp.read_settings()
+        settings = hp.read_settings()
     except (OSError, ValueError) as e:
         raise refused_cls(str(hp.SETTINGS) + ' cannot be read (' + type(e).__name__ + '); nothing was changed.') from None
+
+    if not settings.get('state_repo'):
+        raise refused_cls('Set state_repo in ' + str(hp.SETTINGS) + ' to your private GitHub repository '
+                          '(' + GITHUB_USER + '/REPO) before backup or restore. Nothing was changed.')
+    return settings
 
 
 def preserve_room_line(room, format_size, *, label: str = 'backups') -> str:

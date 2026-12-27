@@ -563,6 +563,7 @@ class TransportTests(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(patch.object(hp, 'STATE', self.state))
+        self.stack.enter_context(patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/test-state'}))
 
     def tearDown(self):
         self.stack.close()

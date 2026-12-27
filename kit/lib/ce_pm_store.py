@@ -55,6 +55,9 @@ PARTITION_OF = dict(s.PM_ALIASES)
 STATE = pathlib.Path('/var/lib/ce-secrets-broker')
 FOLDER = 'pm'
 STORE, MARKER, BACKUP = 'store.json', 'initialized', 'backup.json'
+BACKUP_BRANCH = 'ce-password-manager'
+BACKUP_WARNING = 'The last backup is not bound to the current destination. Make a fresh backup.'
+RESTORE_WARNING = 'Changes counted from restore. No verified backup at this destination.'
 AUDIT, AUDIT_OLD, AUDIT_FAILURES = 'audit.jsonl', 'audit.1.jsonl', 'audit.failures'
 #: The audit's streams and their (current, older) files, each bounded on its own (4.5.0 review F5).
 AUDIT_STREAMS = {'changes': (AUDIT, AUDIT_OLD), 'reads': ('audit-reads.jsonl', 'audit-reads.1.jsonl'),
@@ -1549,15 +1552,26 @@ class Store:
         """The backup count for pm.status and pm.tree. Only the backup lane writes backup.json (ce_pm_preserve,
         write_backed_up); one it wrote for another store (a re-adopted or restored one: another store_id), or one
         that names no store, means this store was never backed up (4.5.0 review F16)."""
-        backed = None
+        backed = baseline = None
+        warning = {}
         with contextlib.suppress(OSError, ValueError, s.Refusal):
             raw, _ = self._read_private(BACKUP, 4096)
             data = json.loads(raw)
             if (isinstance(data, dict) and type(data.get('generation')) is int and data['generation'] >= 1
                     and store_id is not None and data.get('store_id') == store_id):
-                backed = data['generation']
+                warning = {'backup_warning': BACKUP_WARNING}
+                from ce_core import preserve_state_settings
+                repo = preserve_state_settings(refused_cls=ValueError)['state_repo']
+                if data.get('repo') == repo and data.get('branch') == BACKUP_BRANCH:
+                    if (re.fullmatch('[0-9a-f]{40}', str(data.get('commit')))
+                            and re.fullmatch('[0-9a-f]{64}', str(data.get('sha256')))):
+                        backed = baseline = data['generation']
+                        warning = {}
+                    elif data.get('commit', '') is None and data.get('sha256', '') is None:
+                        baseline = data['generation']
+                        warning = {'backup_warning': RESTORE_WARNING}
         return {'generation': generation, 'backed_up_generation': backed,
-                'pending_changes': None if backed is None or generation is None else max(generation - backed, 0)}
+                'pending_changes': None if baseline is None or generation is None else max(generation - baseline, 0), **warning}
 
     # -- the audit (R9): never blocks, never fails the operation --
 
