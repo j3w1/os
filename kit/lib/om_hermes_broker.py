@@ -40,9 +40,8 @@ import uuid
 import om_core
 import om_hermes_paths as hp
 from om_settings import INVENTED_VALUES
-from om_core import HOME, INSTALLED, SLUG, REPO, env_values, iso_now, pod_bin
+from om_core import GITHUB_USER, HOME, INSTALLED, OWNER, SLUG, REPO, env_values, iso_now, pod_bin
 
-OWNER = 'j3w1'
 TASK_TIMEOUT = 900
 OWNER_UNIT_COLLECTION_SECONDS = 60
 
@@ -470,7 +469,7 @@ def _owner_uid():
 
 
 def _origin_name(url):
-    for prefix, suffix in (('https://github.com/' + OWNER + '/', ''), ('git@github.com:' + OWNER + '/', '.git')):
+    for prefix, suffix in ((f'https://github.com/{GITHUB_USER}/', ''), (f'git@github.com:{GITHUB_USER}/', '.git')):
         if url.startswith(prefix):
             name = url[len(prefix):]
             if name.endswith('.git'):
@@ -548,7 +547,7 @@ def _origin_from_config(text):
     if len(urls) != 1:
         return None
     name = _origin_name(urls[0])
-    return OWNER + '/' + name if name else None
+    return GITHUB_USER + '/' + name if name else None
 
 
 def pod_context_problem(report, project, *, run=None, objective=None, worktree=None):
@@ -579,7 +578,7 @@ def pod_context_problem(report, project, *, run=None, objective=None, worktree=N
             return 'pod_worktree_mismatch'
         # A repository renamed upstream before its CE rename (O34) also belongs to the project when
         # its own canonical checkout names it as origin; read only after the usual name fails.
-        if selected.get('repository') not in (None, 'j3w1/' + project) \
+        if selected.get('repository') not in (None, GITHUB_USER + '/' + project) \
                 and selected.get('repository') != canonical_origin_repository(project):
             return 'pod_repository_mismatch'
     return None
