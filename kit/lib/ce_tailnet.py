@@ -11,7 +11,13 @@ from ce_core import DEV_LAN, PUBLIC_IPV4, TAILSCALE_UDP, WORKSTATIONS, capture, 
 from ce_dev.style import echo
 from ce_firewall import table, violations
 
-INGRESS = f'{PUBLIC_IPV4}:{TAILSCALE_UDP}/udp -> {DEV_LAN}:{TAILSCALE_UDP}/udp'
+def expected_ingress():
+    if PUBLIC_IPV4:
+        return f'{PUBLIC_IPV4}:{TAILSCALE_UDP}/udp -> {DEV_LAN}:{TAILSCALE_UDP}/udp'
+    return 'none (no public IPv4 configured)'
+
+
+INGRESS = expected_ingress()
 
 
 def restricted_context():
@@ -133,7 +139,7 @@ def status(probe=False):
     if result is None:
         result = {'backend_state': 'NOT_TESTED' if restricted_context() or not inspectable(rc, out) else 'ERROR',
                   'self_ips': [], 'peers': {}}
-    result['expected_external_ingress'] = INGRESS
+    result['expected_external_ingress'] = expected_ingress()
     result['udm_configuration'] = 'NOT_TESTED'
     result['listener'] = listener()
     result['firewall'] = firewall()
@@ -189,7 +195,7 @@ def main(argv=None):
             echo(f"  {name}: {peer['path']} {peer['endpoint'] or peer['relay'] or ''}".rstrip())
         for key in ('listener', 'firewall'):
             echo(f"  {key}: {result[key]['status']} {result[key]['detail']}")
-        echo('  Expected external ingress: ' + INGRESS)
+        echo('  Expected external ingress: ' + expected_ingress())
         echo('  router configuration: NOT_TESTED externally')
         if args.probe:
             print('  Netcheck: ' + json.dumps(result.get('netcheck', {})))
