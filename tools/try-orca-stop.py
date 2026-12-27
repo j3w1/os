@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Try OS's Orca stop against real systemd with a stand-in service (#212). GitHub runners only.
+
+The stand-in is called orca-serve.service, because stop() names that unit. It takes its stop settings from
+kit/templates/orca-serve.service, with a short time limit. It is never a real Orca: this refuses to run outside
+a GitHub runner, or where such a unit already exists.
+
+Real: systemd, systemctl and ce_orca_update.stop() with its command check, state reads, reset and final proof.
+Replaced: the sealed Orca window around the stop, and the place of the profile database.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+UNIT = 'orca-serve.service'
+UNIT_FILE = pathlib.Path('/etc/systemd/system') / UNIT
+LIMIT_S = 5
+SETTINGS = ('Type', 'OOMPolicy', 'Restart', 'RestartPreventExitStatus', 'SuccessExitStatus', 'RestartSec', 'KillMode')
+#: A change to one of these runs the trial.
+PATHS = frozenset({
+    'kit/lib/ce_orca.py', 'kit/lib/ce_orca_maintenance.py', 'kit/lib/ce_orca_proc.py', 'kit/lib/ce_orca_update.py',
+    'kit/lib/ce_orca_window.py', 'kit/templates/orca-serve.service', 'tools/try-orca-stop.py',
+    '.github/workflows/pr.yml'})
+SERVER = '''import pathlib, signal, subprocess, sys, time
+mode, folder = sys.argv[1], pathlib.Path(sys.argv[2])
+if mode == 'hangs':
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+database = open(folder / 'profile-state.db', 'a')
+agent = subprocess.Popen(['sleep', '600'], start_new_session=True)
+(folder / 'agent').write_text(str(agent.pid))
+while True:
+    time.sleep(1)
+'''
+
+
+def needed(paths) -> bool:
+    """Skip the trial only for a known, nonempty change outside the files that stop Orca."""
+    return not paths or bool(PATHS & set(paths))
+
+
+def unit_text(template: str, mode: str, folder: pathlib.Path) -> str:
+    kept = [line for line in template.splitlines() if line.partition('=')[0] in SETTINGS]
+    missing = set(SETTINGS) - {line.partition('=')[0] for line in kept}
+    if missing:
+        raise SystemExit('The Orca service template lost: ' + ', '.join(sorted(missing)))
+    return '\n'.join(['[Service]', *kept, f'TimeoutStopSec={LIMIT_S}',
+                      f'ExecStart={sys.executable} {folder}/server.py {mode} {folder}', ''])
+
+
+def systemctl(*words) -> subprocess.CompletedProcess:
+    return subprocess.run(['systemctl', *words], capture_output=True, text=True, timeout=60)
+
+
+def facts() -> dict:
+    out = systemctl('show', UNIT, '-pActiveState', '-pSubState', '-pResult', '-pMainPID').stdout
+    return dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def trial(mode: str, folder: pathlib.Path) -> dict:
+    sys.path.insert(0, str(ROOT / 'kit/lib'))
+    from unittest.mock import patch
+    import ce_orca_proc
+    import ce_orca_update as update
+    import ce_orca_window
+
+    folder.mkdir()
+    (folder / 'server.py').write_text(SERVER)
+    UNIT_FILE.write_text(unit_text((ROOT / 'kit/templates/orca-serve.service').read_text(), mode, folder))
+    systemctl('daemon-reload')
+    systemctl('start', UNIT)
+    for _ in range(50):
+        if (folder / 'agent').exists() and (folder / 'agent').read_text():
+            break
+        time.sleep(0.1)
+    agent = int((folder / 'agent').read_text())
+    seen = {'before': facts()}
+
+    def unit(action, *, runner, timeout, **_kwargs):
+        started = time.monotonic()
+        try:
+            runner(['systemctl', action, UNIT], timeout=timeout)
+            seen['stop_command'] = 'accepted'
+        except ValueError as error:
+            seen['stop_command'] = 'refused: ' + str(error)
+            raise
+        finally:
+            seen['seconds'] = round(time.monotonic() - started, 1)
+            seen['after_stop_command'] = facts()
+        return {'changed': True, 'window': None}
+
+    try:
+        with (patch.object(ce_orca_window, 'unit', unit),
+              patch.object(ce_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
+            update.stop()
+        seen['stop'] = 'accepted'
+    except ValueError as error:
+        seen['stop'] = 'refused: ' + str(error)
+    seen.update(after=facts(), agent_alive=alive(agent))
+    if seen['agent_alive']:
+        os.kill(agent, signal.SIGKILL)
+    systemctl('kill', '--signal=KILL', UNIT)
+    systemctl('reset-failed', UNIT)
+    return seen
+
+
+def main() -> int:
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise SystemExit('Only a GitHub runner may try this; it would stop a real Orca elsewhere.')
+    if os.geteuid() != 0:
+        raise SystemExit('Run this as root.')
+    if systemctl('cat', UNIT).returncode == 0 or pathlib.Path('/opt/orca').exists():
+        raise SystemExit('This machine already has an Orca service. Nothing was changed.')
+    results = {}
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+            for mode in ('stops', 'hangs'):
+                results[mode] = trial(mode, pathlib.Path(directory) / mode)
+                for key, value in results[mode].items():
+                    print(f'{mode}: {key}: {value}', flush=True)
+    finally:
+        UNIT_FILE.unlink(missing_ok=True)
+        systemctl('daemon-reload')
+    problems = [mode + ': the stand-in never ran' for mode, seen in results.items()
+                if seen['before'].get('ActiveState') != 'active']
+    problems += [mode + ': the agent did not survive' for mode, seen in results.items() if not seen['agent_alive']]
+    if results['stops']['stop'] != 'accepted':
+        problems.append('stops: a clean stop was refused')
+    for problem in problems:
+        print('FAIL ' + problem)
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
