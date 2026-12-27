@@ -125,7 +125,7 @@
  "test_monitor": 26.2,
  "test_native_guard": 20.1,
  "test_neighbour": 0.6,
- "test_neighbour_restart": 1.0,
+ "test_neighbour_restart": 0.7,
  "test_network": 16.1,
  "test_om_board": 1.0,
  "test_om_comms": 0.3,
