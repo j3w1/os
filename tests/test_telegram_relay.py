@@ -15191,7 +15191,18 @@ class OwnerRequestTests(RelayCase):
         self.records.retire(row['id'], 'closed')
         self.admission.reply({'v': 1, 'op': 'owner.card.edited', 'id': row['id'],
                               'state': 'closed', 'status': 'unknown'})
-        with patch.object(self.relay, '_api', side_effect=r.ApiError(502, 'private fixture payload')) as api:
+        admission = self.relay._admission
+        terminal_receipts = []
+
+        def lose_first_receipt(req):
+            if req['op'] == 'owner.card.edited' and req.get('status') == 'failed':
+                terminal_receipts.append(req)
+                if len(terminal_receipts) == 1:
+                    return None
+            return admission(req)
+
+        with (patch.object(self.relay, '_api', side_effect=r.ApiError(502, 'private fixture payload')) as api,
+              patch.object(self.relay, '_admission', side_effect=lose_first_receipt)):
             self.relay.tick_owner_requests(deliver=False)
             self.clock.advance(29)
             self.relay.tick_owner_requests(deliver=False)
@@ -15205,7 +15216,9 @@ class OwnerRequestTests(RelayCase):
             self.relay.tick_owner_requests(deliver=False)
             self.clock.advance(600)
             self.relay.tick_owner_requests(deliver=False)
+            self.relay.tick_owner_requests(deliver=False)
         self.assertEqual([call.args[0] for call in api.call_args_list], ['editMessageText'] * 3)
+        self.assertEqual(len(terminal_receipts), 2)
         self.assertEqual(self.records.get(row['id'])['card']['edit_status'], 'failed')
         self.assertEqual(self.logs.count('owner card edit: ApiError'), 3)
         self.assertNotIn('private fixture payload', ' '.join(self.logs))

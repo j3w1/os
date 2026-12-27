@@ -6659,8 +6659,9 @@ class Relay:
                                 if self._clock() < due:
                                     self._owner_redraw_retries[binding] = (attempt, due)
                                 elif self._edit_owner_card(row, view, attempt=attempt, redraw_only=redraw_only):
+                                    delay = OWNER_REDRAW_DELAYS[min(attempt, len(OWNER_REDRAW_DELAYS) - 1)]
                                     self._owner_redraw_retries[binding] = (
-                                        attempt + 1, self._clock() + OWNER_REDRAW_DELAYS[attempt])
+                                        attempt + 1, self._clock() + delay)
                             except _Bad as error:
                                 self.log('owner card edit: ' + type(error).__name__)
                     if deliver and row.get('delivery_due') is True:
@@ -6747,6 +6748,10 @@ class Relay:
         state, mid = row['state'], card['message_id']
         receipt = {'v': 1, 'op': 'owner.card.edited', 'id': row['id'], 'state': state,
                    **({'view': view} if view is not None else {})}
+        if attempt > len(OWNER_REDRAW_DELAYS):
+            # Telegram's retry budget is spent. Retry only the receipt if admission was unavailable.
+            reply = self._admission({**receipt, 'status': 'failed'})
+            return not reply or reply.get('ok') is not True
         dynamic = is_ship_confirm(row)
         now = self._clock() if dynamic else None
         text = self._owner_text(row, now=now) if dynamic else self._owner_text(row)
@@ -6926,7 +6931,9 @@ class Relay:
                                     edit_status = 'unknown'
                             current_ids = current_ids[:len(parts)] + remaining_stale
                         _save_parts_record(current_ids, uncertain=part_uncertain)
-        self._admission({**receipt, 'status': edit_status})
+        reply = self._admission({**receipt, 'status': edit_status})
+        return (attempt == len(OWNER_REDRAW_DELAYS) and edit_status == 'failed'
+                and (not reply or reply.get('ok') is not True))
 
     def _owner_deliver(self, ident):
         with self._lock:
