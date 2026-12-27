@@ -188,6 +188,69 @@ class CodexFolderTrustTests(unittest.TestCase):
             with self.assertRaises(self.roles.RoleProblem):
                 self.roles._rebind_invocation('lead', 'codex', lead[:-2] + extra, worktree=str(self.lead))
 
+    def test_recovery_proves_fresh_and_resumed_coordinator_with_exact_trust_and_mcp(self):
+        from types import SimpleNamespace
+        session = '11111111-2222-3333-4444-555555555555'
+        seat = SimpleNamespace(worktree=self.task, session=session, route=self.route, runtime='runtime')
+        pane = dict(handle='term_fresh', worktreePath=str(self.task), agentIdentity='codex',
+                    tabId='tab', leafId='leaf', incarnationId='inc', worktreeId='wt', ptyId='pty',
+                    executionHostId='local', connected=True, orphaned=False)
+        adapter = Mock()
+        adapter.orca.return_value = dict(ok=True, _meta={'runtimeId': seat.runtime}, result={
+            'terminal': dict(handle=pane['handle'], tail=['›', 'gpt-6.2-sol medium · ' + session])})
+        process = {'pid': 123, 'start_ticks': '456'}
+        fresh = self.coordinator()
+        other = self.standing(self.lead)[-2:]
+        for argv in (fresh, [fresh[0], 'resume', session, *fresh[1:]]):
+            with self.subTest(argv=argv), patch.object(launch, '_live_coordinator_session', return_value=session), \
+                    patch.object(self.roles, '_reopened_provider') as reopened:
+                def prove(args):
+                    reopened.return_value = process, args
+                    return launch._prove_coordinator_process(adapter, seat, pane, fenced=True, proc=self.home)
+                self.assertEqual(prove(argv), process)
+                self.assertEqual(prove(argv[:-2]), process)
+                for bad in (argv[:-2] + other, argv + argv[-2:], argv[:-4] + argv[-2:]):
+                    with self.assertRaises(self.roles.RoleProblem):
+                        prove(bad)
+                    self.assertFalse(launch.allowed_argv(bad, worktree=self.task))
+
+    def test_no_grant_after_refusal_saved_while_publishing_launch_receipt(self):
+        for file in (self.runtime, self.source):
+            def save(*args, **kwargs):
+                file.write_text(f"[projects.'{self.task}']\ntrust_level='untrusted'\n")
+                return self.home / 'receipt', b'{}'
+
+            with self.subTest(file=file), patch('pathlib.Path.cwd', return_value=self.task), \
+                    opened_coordinator_tab(), patch.object(launch, 'record_coordinator_launch', side_effect=save), \
+                    patch.object(self.roles, 'agent_executable', return_value=self.exe), patch('os.execve') as execute:
+                self.assertIsNone(launch.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'medium']))
+                self.assertFalse(self.grants(execute.call_args.args[1]))
+                file.write_text('# restored\n')
+
+    def test_lead_checks_refusal_after_outgoing_seat_exits(self):
+        roles = self.roles
+        place = roles.placement('lead', 'os')
+        old = dict(place, host='local', terminal='term_old', run='run_saved', boot_id='prior',
+                   requested_route=self.route, effective_route=self.route)
+        adapter = Mock()
+        adapter.orca.return_value = {}  # Stop after capturing the requested create, without a live pane.
+
+        def exit_seat(*args, **kwargs):
+            self.source.write_text(f"[projects.'{self.lead}']\ntrust_level='untrusted'\n")
+            return {'kind': 'terminal_close'}
+
+        with patch.object(roles, '_retained_run', return_value=('runtime', ('term_old', 1))), \
+                patch.object(roles, '_RoleLaunch'), patch.object(roles, '_switch_exit', side_effect=exit_seat), \
+                patch.object(roles, 'agent_executable', return_value=self.exe):
+            with self.assertRaises(roles.RoleProblem) as held:
+                roles._launch_role('switch', 'lead', 'os', Mock(), adapter, old, place, self.route)
+            self.assertEqual(held.exception.code, 'role_create_unverified')
+        args = adapter.orca.call_args.args
+        self.assertEqual(args[:2], ('terminal', 'create'))
+        command = shlex.split(args[args.index('--command') + 1])
+        self.assertIn(self.exe, command)
+        self.assertFalse(self.grants(command))
+
 
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):
