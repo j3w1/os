@@ -1083,7 +1083,7 @@ def _held_work(rows, info, cards, now, repo, aliases, seen_loops=()):
         canonical = 'loop:' + st.digest(sorted(obj for n in cycle for obj in n['objectives']))
         if canonical in seen_loops or not seen_loops:
             return canonical
-        for combo in itertools.product(*(n['objectives'] for n in cycle)):
+        for combo in itertools.islice(itertools.product(*(n['objectives'] for n in cycle)), 1024):
             legacy = 'loop:' + st.digest(sorted(combo))
             if legacy in seen_loops:
                 return legacy
