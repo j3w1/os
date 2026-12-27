@@ -20,7 +20,8 @@ import socket
 
 import ce_projects
 from ce_agent import ACCEPTANCE, EXPECTED_TEST_CHECKS, source_hashes
-from ce_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH, gateway_configured, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
+from ce_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH,
+                     edge_ssh_unavailable_for_root, gateway_configured, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
                      iso_now, name, local_time, records, utc_parse)
 from ce_firewall import table as firewall_table, violations as firewall_violations
 from ce_tailnet import INGRESS
@@ -74,6 +75,9 @@ def edge_rows():
     """Gateway health rows for `omctl host check --edge`."""
     if not gateway_configured():
         return [('INFO', 'edge:reachable', 'not configured')]
+    reason = edge_ssh_unavailable_for_root('omctl host check --edge')
+    if reason:
+        return [('NOT_TESTED', 'edge:reachable', reason)]
     try:
         summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
     except (OSError, ValueError):

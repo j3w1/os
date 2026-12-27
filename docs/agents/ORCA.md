@@ -549,7 +549,7 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
    any maintenance, waits for the recovery. Through OM Hermes, "update Orca" recovers the
    interrupted update first: a stopped Orca has nothing busy in it, so nothing is waited for.
 7. After an Orca update is accepted, the lead goes through
-   #670 (Upstream Orca adoption checklist) and
+   #171 (Orca: what OS waits for, and what to check at every release) and
    starts every item the installed version covers.
 
 Reconnecting every registered workstation and phone is not tested by the command; check it yourself. The kit's pin moves only
