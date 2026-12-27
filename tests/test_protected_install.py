@@ -434,6 +434,117 @@ class ReleaseDownloadTests(unittest.TestCase):
     def check(self, *args):
         return ce_kit.update_main(['apply', '--check-only', *args], here=ce_kit.INSTALLED)
 
+    def test_admission_plans_with_only_admin_writable_and_archive_readable(self):
+        import ce_admin_fam_dev as admin
+
+        store = self.base / 'admin'
+        store.mkdir()
+        store.chmod(0o711)  # ce-admin.tmpfiles, with ProtectSystem=strict outside this subtree
+        self.base.chmod(0o555)
+        self.addCleanup(self.base.chmod, 0o700)
+
+        def confined(argv, data, timeout):
+            if '/usr/bin/gh' in argv:
+                archive = pathlib.Path(argv[argv.index('verify') + 1])
+                self.assertEqual(archive.parent.parent, store)
+                self.assertTrue(archive.parent.stat().st_mode & 0o001)
+                self.assertTrue(archive.stat().st_mode & 0o004)
+                self.assertIn('--property=ProtectSystem=strict', argv)
+            return self.read(argv, data, timeout)
+
+        self.net.side_effect = confined
+        with patch.object(inst, 'installed_manifest', return_value={}):
+            plan = admin.release_facts(self.sha)['plan']
+        self.assertEqual(plan['release']['archive_sha256'], self.asset['digest'][7:])
+        self.assertEqual(list(store.iterdir()), [])
+
+    def test_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
+        import ce_admin_fam_dev as admin
+
+        upstream, local = self.base / 'src', self.base / 'local'
+        git(self.base, 'clone', '-q', '--no-local', str(upstream), str(local))
+        base = git(upstream, 'rev-parse', 'HEAD^').stdout.strip()
+        head = self.sha
+        self.sha = git(upstream, 'commit-tree', self.tree, '-p', base, '-p', head, '-m', 'merge').stdout.strip()
+        git(upstream, 'update-ref', 'refs/heads/main', self.sha)
+        self.archive.unlink()
+        built = support.tool('build-release').build_archive(upstream, self.sha, '0.6.630', self.archive)
+        self.data = self.archive.read_bytes()
+        self.asset['digest'] = 'sha256:' + built['sha256']
+        self.proof['verificationResult']['statement']['subject'][0]['digest']['sha256'] = built['sha256']
+        self.ref['object']['sha'] = self.sha
+        binding = dict(repo=admin.REPO, base=base, candidate=head, answered_at=1, answer_date=1)
+        pr = dict(number=7, head_sha=head, merge_commit_sha=self.sha, merged_at='2026-01-01T00:00:00Z')
+        with (patch.object(ce_kit, 'source_root', return_value=local),
+              patch.object(ce_kit, '_reader_root', return_value=False),
+              patch.object(inst, 'installed_manifest', return_value={}),
+              patch.object(admin, 'commit_checks', return_value=dict(passed=1, pending=[], failing=[])),
+              patch.object(admin, 'merged_release_pr', return_value=pr),
+              patch.object(admin, 'fetch_main', side_effect=lambda repo: git(repo, 'fetch', 'origin', 'main')) as fetch):
+            facts = admin.plan_release_install({'sha': self.sha}, {'ship_binding': binding})
+            self.assertEqual(facts['ship']['head'], head)
+            with self.assertRaises(admin.PlanError) as refused:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': dict(binding, candidate='e' * 40)})
+            self.assertEqual(refused.exception.code, 'head_mismatch')
+            fetch.assert_called_once_with(local)
+
+    def test_newer_install_while_answering_stops_under_lock_before_effects(self):
+        self.installed['manifest_digest'] = 'c' * 64
+
+        def answer(question, expected):
+            self.assertEqual(expected, self.sha)
+            self.installed.update(version='0.6.631', source_commit='f' * 40)
+
+        with patch('ce_manage.confirm', side_effect=answer) as confirm, patch.object(cli, 'replace_process') as execute:
+            ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+        confirm.assert_called_once()
+        tree = execute.call_args.args[0].parents[2]
+        with (patch.object(ce_release, 'KIT', tree / 'kit'), patch.object(ce_release, 'require_host'),
+              patch.object(inst, 'owner_and_mount'), patch.object(ce_release, 'transaction_lock') as lock,
+              patch('ce_orca_update.incomplete', side_effect=AssertionError('entered lifecycle work'))):
+            with self.assertRaisesRegex(ValueError, 'installed release changed'):
+                ce_release.apply('dev')
+            lock.assert_called_once_with('dev')
+
+    def test_aged_maintenance_source_survives_concurrent_preparation(self):
+        import ce_admin_fam_dev as admin
+
+        with patch('time.time_ns', return_value=1), ce_kit.verified_release(persist=True) as old:
+            self.installed.update(version=old['version'], source_commit=self.sha, source_tree=self.tree,
+                                  manifest_digest=old['manifest_digest'])
+        for index in range(ce_kit.KEEP_TREES):
+            (ce_kit.PROTECTED / ('abcdefabcdef-' + str(index + 2))).mkdir()
+        record = admin._protected(self.sha, 'maintenance fixture', maintenance=True)
+        tree = pathlib.Path(record['path'])
+
+        def concurrent(*args, **kwargs):
+            with ce_kit.verified_release(persist=True):
+                self.assertTrue((tree / 'kit/bin/omctl').is_file())
+            return subprocess.CompletedProcess(args, 0)
+
+        with patch.object(admin, '_run', side_effect=concurrent):
+            rc, _ = admin._apply_from(record, {'op': 'fixture'}, ('PACKAGES',), ('--system',), 30,
+                                     selected={}, attempt='a' * 32)
+        self.assertEqual(rc, 0)
+        self.assertEqual(ce_kit.protected_identity(tree)['manifest_digest'], old['manifest_digest'])
+
+    def test_repeat_after_rollback_cannot_report_a_previous_detached_success(self):
+        import ce_release_jobs as jobs
+
+        with (patch.object(jobs.core, 'VAR', self.base),
+              patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+              patch('os.chown'), patch('os.geteuid', return_value=0),
+              patch.object(jobs, '_active', return_value=None), patch.object(jobs, '_submit') as submit):
+            with jobs._admission('install'):
+                job = jobs._queue('install', self.sha, 'run_fixture')
+                jobs._save(job, state='passed', transaction='d' * 32, mail='sent', exit=0)
+            self.assertNotEqual(self.installed['source_commit'], self.sha)
+            result = jobs.start('install', self.sha, 'run_fixture')
+            self.assertFalse(result['ok'])
+            self.assertNotEqual(result['job']['state'], 'passed')
+            submit.assert_not_called()
+            self.assertEqual(jobs._jobs('install'), [job])
+
     def test_check_only_uses_the_registered_command_and_leaves_no_install_or_copy(self):
         with patch.object(cli, 'KIT', ce_kit.INSTALLED), patch('ce_manage.confirm') as confirm, \
                 patch.object(ce_release, 'apply') as apply:
