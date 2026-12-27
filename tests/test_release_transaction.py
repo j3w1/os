@@ -503,8 +503,7 @@ class CoreInvariantTests(unittest.TestCase):
         spelled = sorted(str(p.relative_to(ROOT)) for p in sources
                          if 'uv sync' in p.read_text() or 'npm ci' in p.read_text())
         self.assertEqual(spelled, ['kit/bin/ce-hermes-build'])
-        # The source inventory (#260, FR-5) derives runtime paths from the tree: data, never a caller.
-        self.assertIn('kit/bin/ce-hermes-build', __import__('ce_inventory').INSTALLED_RUNTIME_PATHS)
+        self.assertIn('bin/ce-hermes-build', inst.source_files(ROOT / 'kit'))
         callers = sorted(p.name for p in (ROOT / 'kit/lib').glob('*.py')
                          if 'bin/ce-hermes-build' in p.read_text())
         self.assertEqual(callers, ['ce_hermes_update.py', 'ce_install.py'])

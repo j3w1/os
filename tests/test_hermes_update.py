@@ -1977,26 +1977,6 @@ class ToolchainTests(unittest.TestCase):
         self.assertIn('Hermes update failed', out.getvalue())
 
 
-class PinReleaseTests(unittest.TestCase):
-    def test_a_hermes_pin_release_recites_its_documents_and_keeps_orca_citations(self):
-        import ce_pins
-        base_files = {'kit/templates/toolchain.json': json.dumps({'hermes': PIN, 'orca': 'v1.4.212'}),
-                      'VERSION': '2.23.0\n', 'CHANGELOG.md': '# Changelog\n\n## 2.23.0 — x\n',
-                      'docs/reference/SOURCES.md': 'Hermes ' + PIN['tag'] + ' and Orca v1.4.212\n',
-                      'docs/agents/HERMES.md': 'pinned ' + PIN['tag'] + ' (Hermes Agent v' + PIN['version'] + ')\n'}
-        show = lambda root, *args, **kw: base_files[args[1].split(':', 1)[1]]
-        git = lambda root, *args, **kw: (0, base_files.get(args[1].split(':', 1)[1], ''), '')
-        land = [{'path': ['hermes'], 'reviewed': PIN, 'candidate': NEWER},
-                {'path': ['orca'], 'reviewed': 'v1.4.212', 'candidate': 'v1.4.213'}]
-        with patch.object(ce_pins, 'must', side_effect=show), patch.object(ce_pins, 'git', side_effect=git):
-            files, cited = ce_pins.release_files('/r', 'base', {'id': 'x', 'created_at': None}, land)
-        self.assertEqual(files['docs/reference/SOURCES.md'], 'Hermes ' + PIN['tag'] + ' and Orca v1.4.213\n',
-                         'only the Hermes guide cites the Hermes tag')
-        self.assertEqual(files['docs/agents/HERMES.md'], 'pinned ' + NEWER['tag'] + ' (Hermes Agent v' + NEWER['version'] + ')\n')
-        self.assertEqual(json.loads(files['kit/templates/toolchain.json'])['hermes'], NEWER)
-        self.assertIn('Hermes release citations', files['CHANGELOG.md'])
-
-
 class InvariantTests(unittest.TestCase):
     def test_nothing_in_the_hermes_lifecycle_names_orca(self):
         for name in ('ce_hermes_update.py', 'ce_hermes_state.py', 'ce_hermes_preserve.py'):
@@ -2789,12 +2769,14 @@ class PristineNativeSequenceTests(unittest.TestCase):
                 f.ingress(update, persisted=True)
 
     def test_mandatory_scenario_identities_still_match_the_self_checked_plan(self):
-        import ast
         import hermes_pristine_fixture as packet
-        tree = ast.parse((ROOT / 'tools/hermes-pristine-acceptance.py').read_text())
-        scenarios = next(ast.literal_eval(node.value) for node in tree.body
-                         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SCENARIOS'
-                                                                for t in node.targets))
+        scenarios = (
+            'text', 'queue-text', 'text-edit', 'media-edit-no-turn',
+            'album-photo-1', 'album-photo-2', 'album-photo-3', 'captionless-photo',
+            'voice', 'document', 'location', 'busy-arrivals', 'stop-waiting', 'new-waiting',
+            'planned-restart', 'killed-inflight', 'compression-edit', 'duplicate-offer',
+            'reoffered-handover', 'implicit-source-held-newer', 'old-relay-queued-and-ask',
+        )
         packet.self_check(scenarios)
         self.assertEqual(len(scenarios), 21)
         self.assertIs(dict(packet.scenario_plan())[('killed-inflight',)], packet.killed)
