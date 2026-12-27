@@ -1080,7 +1080,8 @@ class DetachedInstallTests(unittest.TestCase):
             self.assertEqual(job['transaction'], before['id'])
             self.assertEqual(job['controller_units'], [MAIN.unit('-controller')])
 
-        with (patch.object(self.jobs, '_installed_transaction', side_effect=[None, before, before, after, after]),
+        # Replaying the completed retry also reads back its pinned transaction.
+        with (patch.object(self.jobs, '_installed_transaction', side_effect=[None, before, before, after, after, after]),
               patch.object(self.jobs, '_execute', side_effect=execute),
               patch.object(self.jobs, '_check_projects', side_effect=projects),
               patch.object(self.jobs, '_retry_controllers', side_effect=restart) as controllers,
