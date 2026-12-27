@@ -2069,13 +2069,13 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertIn(name, result['message'])
 
     def test_watch_relaunch_keeps_profile_route_and_replaces_off_profile_effort(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER
+        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
-        neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
+        sol, neon, _ = COORDINATOR_DEFAULT_ROUTES
         for issue, recorded, expected in (
-            (1027, sol, sol),
-            (1028, dict(neon, effort='xhigh'), sol),
-            (1083, dict(neon, effort='high'), COORDINATOR_ROUTES_BY_TIER['complex'][1]),
+            (1027, neon, neon),
+            (1028, dict(sol, effort='xhigh'), sol),
+            (1083, dict(sol, effort='high'), dict(sol, effort='high')),
         ):
             with self.subTest(recorded=recorded):
                 objective = f'issue-{issue}'
