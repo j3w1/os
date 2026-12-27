@@ -95,19 +95,6 @@ jobs:
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
           sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
-      - name: Repeat the three intermittent tests and the procfs regression
-        if: ${{ github.head_ref == 'om/unsteady-tests' && matrix.part == 1 }}
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          for attempt in {1..20}; do
-            echo "Repetition $attempt of 20"
-            python3 tools/run-tests.py --jobs 3 \
-              --only test_browser_login.DeviceApprovalTests.test_a_changed_number_replaces_the_old_card_and_old_answers_are_refused \
-              --only test_om_comms.WakeWatcherAndDurableLatchTests.test_real_inotify_worker_start_route_stop_wake_and_message_only_ignored_end_to_end \
-              --only test_tools.ParallelSuiteTests.test_resident_memory_cap_kills_group_and_detached_children \
-              --only test_tools.ParallelSuiteTests.test_allocator_stat_when_process_exits_during_read
-          done
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
