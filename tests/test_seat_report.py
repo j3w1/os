@@ -4102,6 +4102,90 @@ class AnalystFence1167Tests(unittest.TestCase):
                     fenced = coord._analyst_provider(self.desk, RT1, self.rec, self.pane, proc=self.proc)[2]
                 self.assertEqual(fenced, same)
 
+    def test_extra_blocked_mcp_server_counts_as_verified_for_lead_and_analyst_while_missing_or_extra_allow_drifts(self):
+        """#109 point 4: blocking more MCP servers than required counts as verified and notes how many; missing blocks or extra allows drift."""
+        # 1. Analyst with 1 extra blocked MCP server -> verified + 'blocks 1 more than required'.
+        seat = dict(kind='analyst', status='BACK', project='pod', route=self.rec['route'], handle='term_lab')
+        args = coord._claude_seat_argv('claude', 'analyst', self.rec['route'], 'pod', self.rec['projection'],
+                                       self.session, topic=self.rec['topic'], resume=True)
+        index = args.index('--settings') + 1
+        settings = json.loads(args[index])
+        base_deny = list(settings['permissions']['deny'])
+
+        def check_analyst(new_perms):
+            live = [*args]
+            live[index] = json.dumps({**settings, 'permissions': new_perms})
+            launch = dict(argv=live, session=self.session, scope=['none'], terminal=self.pane,
+                          process=self.rec['process'])
+            with patch.object(coord, 'stopped_analyst_twins', return_value=[]):
+                return sr._check_claude_launch(seat, self.rec, lambda: {'term_lab': launch})
+
+        with self.subTest('analyst blocks 1 more than required'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, 'mcp__extra_server']})
+            self.assertEqual((out['status'], out['launch_settings']), ('BACK', 'verified'), out)
+            self.assertIn('blocks 1 more than required', out.get('detail') or '')
+
+        with self.subTest('analyst missing a required block still drifts'):
+            out = check_analyst({**settings['permissions'], 'deny': base_deny[:-1]})
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+        with self.subTest('analyst with extra allow rule still drifts'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, 'mcp__extra_server'],
+                                 'allow': ['Bash(*)']})
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+        # 2. Lead with 2 extra blocked MCP servers -> verified + 'blocks 2 more than required'; missing block -> drifts.
+        lead_route = roles.default_route('lead', 'os')
+        lead_rec = {'role': 'lead', 'project': 'os', 'provider_session': self.session,
+                    'effective_route': lead_route, 'status_nonce': self.rec['projection']['status_nonce']}
+        lead_seat = dict(kind='lead', status='BACK', project='os', route=lead_route, handle='term_lead')
+        lead_args = coord._claude_seat_argv('claude', 'lead', lead_route, 'os', lead_rec, self.session, resume=True)
+        lead_idx = lead_args.index('--settings') + 1
+        lead_settings = json.loads(lead_args[lead_idx])
+        lead_deny = list(lead_settings['permissions']['deny'])
+
+        def check_lead(deny_list):
+            live = [*lead_args]
+            live[lead_idx] = json.dumps({**lead_settings, 'permissions': {**lead_settings['permissions'], 'deny': deny_list}})
+            launch = dict(argv=live, session=self.session, scope=[roles.role_browser_env('lead')['CE_BROWSER_SCOPE']])
+            return sr._check_claude_launch(lead_seat, lead_rec, lambda: {'term_lead': launch})
+
+        with self.subTest('lead blocks 2 more than required'):
+            out = check_lead([*lead_deny, 'mcp__extra_one', 'mcp__extra_two'])
+            self.assertEqual((out['status'], out['launch_settings']), ('BACK', 'verified'), out)
+            self.assertIn('blocks 2 more than required', out.get('detail') or '')
+
+        with self.subTest('lead missing required block still drifts'):
+            out = check_lead(lead_deny[:-1])
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+    def test_operation_show_shortens_large_lists_without_dropping_state_or_error(self):
+        """#109 point 3: operation.show shortens long lists to fit the peer limit, preserving state/error/next_step."""
+        import ce_admin_callers as callers
+
+        small = {'id': 'op-small', 'state': 'succeeded', 'role_result': {'items': [1, 2]}}
+        self.assertEqual(callers._fit_operation_reply(small, 'op-small', limit=4096), small)
+
+        big = {
+            'id': 'op-big123',
+            'state': 'failed',
+            'error': 'seat_recovery_incomplete',
+            'message': 'One seat did not return.',
+            'next_step': 'Run reconcile apply.',
+            'maintenance': {
+                'coordinators': [{'label': f'coordinator os/issue-{i}', 'detail': 'x' * 80} for i in range(120)],
+            },
+        }
+        fitted = callers._fit_operation_reply(big, 'op-big123', limit=2048)
+        self.assertLessEqual(len((json.dumps({'ok': True, 'result': fitted}) + '\n').encode()), 2048)
+        self.assertEqual((fitted['state'], fitted['error'], fitted['message'], fitted['next_step']),
+                         ('failed', 'seat_recovery_incomplete', 'One seat did not return.', 'Run reconcile apply.'))
+        self.assertTrue(fitted['truncated'])
+        self.assertGreater(fitted['omitted_items'], 0)
+        self.assertEqual(fitted['truncated_lists'][0]['path'], 'maintenance.coordinators')
+        self.assertEqual(fitted['truncated_lists'][0]['total'], 120)
+        self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
+
 
 if __name__ == '__main__':
     unittest.main()
