@@ -1033,7 +1033,7 @@ source /root/archive
 
 # Confirm the resulting installed identity and run the updater's own acceptance and cleanup.
 python3 -IB - "$FULL_COMMIT" "$ARCHIVE" "$VERSION" <<'PY'
-import pathlib, sys, time
+import hashlib, json, pathlib, sys, time
 sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
 import ce_kit as kit, ce_protected_tree as pt
 commit, archive, version = sys.argv[1:]
@@ -1044,25 +1044,48 @@ assert record['origin'] == 'manual-archive' and record['commit'] == commit
 assert kit.release_matches(record, kit.installed_release())
 kit._require_protected_cut(tree, record)
 assert kit.verify_tree(tree)[0]
-# A later normal install leaves a verified Cut tree, then marks it installed.
+# Keep the current release, an older manual install and a verified but canceled update.
 now = time.time_ns()
-for i in range(kit.KEEP_TREES):
-    folder = kit.PROTECTED / (commit[:12] + '-' + str(now + i))
+for i, state in enumerate(('installed', 'installed', 'verified')):
+    sha = commit if not i else hashlib.sha1(str(i).encode()).hexdigest()
+    folder = kit.PROTECTED / (sha[:12] + '-' + str(now + i))
     folder.mkdir()
     target = folder / 'tree'
     pt.unpack_archive(pathlib.Path(archive), target, 'os-' + version)
     target.chmod(0o755)
+    meta = kit._archive_identity(target)
+    if i:
+        meta.update(commit=sha, version='0.6.630' if i == 1 else '0.6.9999', tree=sha[::-1])
+        (target/'VERSION').write_text(meta['version'] + '\n')
+        (target/'RELEASE.json').write_text(json.dumps(meta))
+        if i == 1:
+            # The first Cut tracked CLAUDE.md as a regular file.
+            (target/'CLAUDE.md').unlink()
+            (target/'CLAUDE.md').write_bytes((target/'AGENTS.md').read_bytes())
+        sums = target/'SHA256SUMS'
+        sums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' +
+                                p.relative_to(target).as_posix() + '\n' for p in sorted(target.rglob('*'))
+                                if p != sums and not p.is_symlink() and p.is_file()))
     count, digest = pt.verify_manifest_tree(target)
-    kit._save(folder, dict(record, origin='github-release', path=str(target), files=count,
-                           manifest_digest=digest, state='installed'))
+    saved = dict(record, origin='github-release', path=str(target), files=count, commit=sha,
+                 manifest_digest=digest, version=meta['version'], source_tree=meta['tree'], state=state)
+    if i == 1:
+        saved.update(origin='release')
+        for field in ('version', 'manifest_digest', 'archive_sha256'):
+            del saved[field]
+    kit._save(folder, saved)
 assert kit.prune(kit.PROTECTED, now_ns=now + kit.PRUNE_AFTER_S * 10**9 + 1) == [manual.name]
 PY
 
 break_command
 source /root/setup > /root/copies
-read -r FOLDER listed_version listed_commit state < /root/copies
-test "$listed_version $listed_commit $state" = "$VERSION $FULL_COMMIT installed"
+read -r FOLDER listed_version listed_commit state match < /root/copies
+test "$listed_version $listed_commit $state $match" = "$VERSION $FULL_COMMIT installed matches-receipt"
 copy=$base/$FOLDER
+read -r old old_version old_commit _ < <(sed -n '2p' /root/copies)
+read -r canceled _ _ canceled_state _ < <(sed -n '3p' /root/copies)
+test "$canceled_state" = verified
+FOLDER=$canceled refuse /root/saved 'Copy differs from reviewed commit'
 chmod g+w "$copy/tree"
 refuse /root/saved 'Unsafe owner'
 chmod g-w "$copy/tree"
@@ -1078,6 +1101,16 @@ record['commit'] = record['commit'][:12] + '0' * 28
 (folder/'source.json').write_text(json.dumps(record))
 PY
 refuse /root/saved 'Release identity mismatch'
+for field in version manifest_digest; do
+    python3 -ISB - "$copy" "$field" <<'PY'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+record = json.loads((folder/'original').read_bytes())
+del record[sys.argv[2]]
+(folder/'source.json').write_text(json.dumps(record))
+PY
+    refuse /root/saved 'Incomplete release record'
+done
 mv "$copy/original" "$copy/source.json"
 touch "$copy/tree/unlisted"
 refuse /root/saved 'Unexpected file list'
@@ -1087,6 +1120,39 @@ printf 'touch /root/ran-installer\n' > "$copy/tree/install.sh"
 refuse /root/saved 'sha256sum'
 mv "$copy/original" "$copy/tree/install.sh"
 source /root/saved
+"$entry" host update integrity | grep -F PASS
+
+# Recovery changes installed to verified. The matching receipt still wins next time.
+break_command
+source /root/setup > /root/copies
+read -r again _ _ state match < /root/copies
+test "$again $state $match" = "$FOLDER verified matches-receipt"
+source /root/saved
+
+# The SSH terminal must reach the conflict prompt even through the guide's here-document.
+break_command
+printf 'broken alias\n' > "$entry"
+python3 -ISB - "$FOLDER" "$FULL_COMMIT" <<'PY'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+os.write(master, b'cancel\n')
+result = subprocess.run(['bash', '-ec', 'source /root/setup; source /root/saved'],
+                        env=dict(os.environ, FOLDER=sys.argv[1], FULL_COMMIT=sys.argv[2]),
+                        stdin=slave, capture_output=True, text=True, timeout=90)
+assert result.returncode and 'Type REPLACE to continue' in result.stdout, (result.stdout, result.stderr)
+PY
+grep -Fx 'broken alias' "$entry"
+
+# Repair from the original manual record, then from an archive with that same older layout.
+break_command
+FULL_COMMIT=$old_commit FOLDER=$old VERSION=$old_version
+source /root/saved
+"$entry" host update integrity | grep -F PASS
+break_command
+ARCHIVE=/root/older.tar.gz
+tar -C "$base/$old" --transform="s,^tree,os-$VERSION," -czf "$ARCHIVE" tree
+SHA256=$(sha256sum "$ARCHIVE" | cut -d ' ' -f1)
+source /root/archive
 "$entry" host update integrity | grep -F PASS
 """
     dexec(['unshare', '--net', 'env', '-i', 'HOME=/root', 'PATH=/usr/bin:/usr/local/bin',

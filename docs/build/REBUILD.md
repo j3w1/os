@@ -22,7 +22,7 @@ archinstall                                                 # on the Arch ISO (s
 # Copy, fill in and validate settings.toml as shown in step 4 before running install.sh.
 sudo bash /root/ce-bootstrap/os/install.sh dev preflight         # the right machine? (step 4)
 sudo bash /root/ce-bootstrap/os/install.sh dev home /dev/sdb     # format /home, then reboot (step 5)
-sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes  # packages, kit, tools, Orca (step 6)
+(cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)  # packages, kit, tools, Orca (step 6)
 sudo omctl link access dev plan                          # key-only SSH, firewall (step 7)
 omctl host rebuild status                                # what is left, at any point
 ```
@@ -133,17 +133,26 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    $Archive = Join-Path $env:USERPROFILE "Downloads\os-$Commit.tar.gz"
    Get-FileHash -LiteralPath $Archive -Algorithm SHA256
    scp $Archive YOUR_MACHINE_NAME:/tmp/os-source.tar.gz
-   ssh YOUR_MACHINE_NAME 'sha256sum /tmp/os-source.tar.gz'
    ```
 
-   The two digests must match.
+   Keep the SHA-256 printed on the workstation for the next step.
 
-2. **SSH into dev**, unpack and verify the release, then copy the settings template:
+2. **SSH into dev**. Replace `WORKSTATION_SHA256` with those 64 digits. This must start
+   with a fresh directory. If it exists or any step fails, stop and inspect the failure.
 
    ```bash
-   sudo install -d -m 0700 /root/ce-bootstrap/os
-   sudo tar -xzf /tmp/os-source.tar.gz -C /root/ce-bootstrap/os --strip-components=1
-   sudo python3 /root/ce-bootstrap/os/tools/verify-release.py
+   sudo mkdir -m 0700 /root/ce-bootstrap &&
+   sudo install -m 0600 /tmp/os-source.tar.gz /root/ce-bootstrap/source.tar.gz &&
+   printf '%s  /root/ce-bootstrap/source.tar.gz\n' WORKSTATION_SHA256 | sudo sha256sum --strict -c - &&
+   sudo mkdir -m 0700 /root/ce-bootstrap/os &&
+   sudo tar -xzf /root/ce-bootstrap/source.tar.gz -C /root/ce-bootstrap/os --strip-components=1 &&
+   sudo python3 -IB /root/ce-bootstrap/os/tools/verify-release.py
+   ```
+
+   Expect `/root/ce-bootstrap/source.tar.gz: OK` followed by `PASS release manifest`.
+   Only then copy the settings template.
+
+   ```bash
    sudo install -m 0644 /root/ce-bootstrap/os/settings.example.toml /root/ce-bootstrap/settings.toml
    sudoedit /root/ce-bootstrap/settings.toml
    ```
@@ -200,10 +209,10 @@ Nothing else may be running.
 
 ## 6. Foundation: packages, the kit, the tools and Orca
 
-1. On **dev**:
+1. On **dev**, start from `/` so Python cannot import modules from the login directory.
 
    ```bash
-   sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes
+   (cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)
    ```
 
    `--yes` answers `INSTALL` and `PACKAGES`, so the full `pacman -Syu` runs unattended; a package

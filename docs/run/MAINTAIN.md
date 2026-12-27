@@ -101,8 +101,10 @@ omctl host update apply --check-only
 omctl host update apply --check-only --tag v0.6.630
 ```
 
-The check prints the tag, commit, Git tree and both SHA-256 digests. It deletes its
-temporary copy. It never installs a release or prepares a persistent copy for installation.
+The check prints the tag, commit, Git tree and both SHA-256 digests. For offline repair,
+save the verified tag, reviewed full commit and **Archive SHA-256** on a trusted device
+separate from the archive. The check deletes its temporary copy. It never installs a
+release or prepares a persistent copy for installation.
 A tag on its own cannot install a release.
 
 ### First switch and manual upgrades
@@ -720,8 +722,9 @@ from a writable checkout into a root shell. No network or working installation i
 ### Use a saved release first
 
 Open a clean root shell with `sudo /usr/bin/env -i HOME=/root PATH=/usr/bin:/usr/local/bin /usr/bin/bash --noprofile --norc`.
-Copy the whole block below once. It lists usable releases and defines `repair_os` for this
-shell only. It runs only system tools until it has checked the entire selected release.
+
+**1. List the saved copies.** Paste this first block once. It defines `repair_os` for
+this shell only. It uses system tools to check the files before running any saved code.
 
 <details>
 <summary>Copy this block to check the saved releases</summary>
@@ -729,7 +732,7 @@ shell only. It runs only system tools until it has checked the entire selected r
 ```bash
 cd / && umask 022
 repair_os() {
-  /usr/bin/python3 -ISB - "$@" <<'PY'
+  /usr/bin/python3 -ISB - "$@" 3<&0 <<'PY'
 import fcntl, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, time
 from pathlib import Path
 
@@ -744,6 +747,20 @@ def protected(path, kind=stat.S_ISDIR):
     st = path.lstat()
     require(kind(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
             f'Unsafe owner, permissions or type: {path}')
+
+def receipt():
+    path = Path('/usr/local/lib/ce-dev/release.json')
+    try:
+        for parent in reversed(path.parents):
+            protected(parent)
+        protected(path, stat.S_ISREG)
+        r = json.loads(path.read_bytes())
+        if type(r['schema_version']) is int and r['schema_version'] == 1:
+            return r['version'], r['source_commit'], r['source_tree'], r['manifest_digest']
+    except (OSError, KeyError, ValueError, TypeError):
+        return None
+
+installed = receipt()
 
 def check(tree, record):
     protected(tree)
@@ -762,10 +779,10 @@ def check(tree, record):
             protected(path, stat.S_ISREG)
             files.add(rel)
     require({'install.sh', 'SHA256SUMS', 'RELEASE.json', 'VERSION', 'AGENTS.md'} <= files
-            and (tree/'CLAUDE.md').is_symlink(), 'Incomplete release')
+            and ('CLAUDE.md' in files or (tree/'CLAUDE.md').is_symlink()), 'Incomplete release')
     raw = (tree/'SHA256SUMS').read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if record.get('origin') == 'github-release' or 'manifest_digest' in record:
+    if 'manifest_digest' in record:
         require(record.get('manifest_digest') == digest, 'Changed manifest')
     lines = raw.decode().splitlines()
     listed = {line[66:] for line in lines if re.fullmatch(r'[0-9a-f]{64}  .+', line)}
@@ -788,9 +805,13 @@ def saved(folder):
             and r['state'] in states and r['path'] == str(folder/'tree')
             and re.fullmatch('[0-9a-f]{40}', r['commit']) and folder.name.startswith(r['commit'][:12] + '-'),
             'Unusable release record')
-    version, _, _ = check(folder/'tree', r)
-    return (states.index(r['state']), -int(folder.name.split('-')[1]),
-            f"{folder.name}  {version}  {r['commit']}  {r['state']}")
+    if r['origin'] in ('github-release', 'manual-archive'):
+        require('version' in r and 'manifest_digest' in r, 'Incomplete release record')
+    version, digest, _ = check(folder/'tree', r)
+    match = installed == (version, r['commit'], r['source_tree'], digest)
+    label = 'matches-receipt' if match else 'check-release'
+    return (not match, states.index(r['state']), -int(folder.name.split('-')[1]),
+            f"{folder.name}  {version}  {r['commit']}  {r['state']}  {label}", r['commit'])
 
 for parent in reversed(base.parents):
     protected(parent)
@@ -806,8 +827,10 @@ if not args:
                 copies.append(saved(path))
             except Exception as error:
                 print('Skipped', path.name, error, file=sys.stderr)
-    for _, _, line in sorted(copies):
-        print(line)
+    for row in sorted(copies):
+        print(row[-2])
+    print('Compare the full commit with your saved release check or the reviewed merge.'
+          if copies else 'No usable copy. Use the archive instructions.', file=sys.stderr)
     sys.exit()
 if len(args) == 4:
     archive, sha, commit, version = args
@@ -831,13 +854,15 @@ if len(args) == 4:
     _, r['manifest_digest'], r['files'] = check(tree, r)
     (folder/'source.json').write_text(json.dumps(r) + '\n')
 else:
-    require(len(args) == 1 and re.fullmatch(pattern, args[0]), 'Expected a saved folder name')
-    folder = base/args[0]
+    require(len(args) == 2 and re.fullmatch(pattern, args[0]), 'Expected folder and reviewed commit')
+    folder, commit = base/args[0], args[1]
 protected(folder)
 lock = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-print(saved(folder)[2], flush=True)
-subprocess.run(['/usr/bin/bash', str(folder/'tree/install.sh'), 'dev', 'recovery', '--yes'], check=True)
+*_, line, actual = saved(folder)
+require(actual == commit, 'Copy differs from reviewed commit')
+print(line, flush=True)
+subprocess.run(['/usr/bin/bash', str(folder/'tree/install.sh'), 'dev', 'recovery', '--yes'], stdin=3, check=True)
 subprocess.run(['/usr/local/bin/omctl', 'host', 'update', 'integrity'], check=True)
 PY
 }
@@ -846,22 +871,33 @@ repair_os
 
 </details>
 
-The columns are folder name, version, full commit and state. Prefer the first good release.
-The list puts installed copies first, then verified copies, then installs with warnings,
-newest first in each group. If an update caused the break, choose the preceding known good
-release. Replace `FOLDER` with its first column. Running the next block approves replacing
-the kit source (`INSTALL`). It repeats the checks, repairs the command and checks integrity.
+Expect one line per usable copy with `FOLDER VERSION FULL_COMMIT STATE MATCH`.
+If there are none, use the archive instructions below. A match to the protected installed
+receipt comes first. Within each group the order is installed, verified, then installed with
+warnings, newest first. **Verified does not mean approved.** A canceled install can leave
+a verified copy. A repair can also change the state back to verified.
+
+**2. Choose the reviewed release.** Prefer a matching receipt unless that update caused the
+break. In that case choose the preceding known good release. Compare the third column with
+your saved release check or the reviewed merge on GitHub. Stop without a match. Replace
+`FOLDER` with the first column and `FULL_COMMIT` with the independently reviewed ID.
+This approves replacing the kit source (`INSTALL`). Only the owner can answer a separate
+`REPLACE` prompt after inspecting the conflict.
 
 ```bash
-repair_os FOLDER
+repair_os FOLDER FULL_COMMIT
 ```
+
+Expect `PASS installed source and managed configuration checked.` Then type `exit`.
 
 ### If no usable copy remains
 
 Cleanup can remove the installed copy. In the same shell, use a local Cut archive and the
 SHA-256 saved independently from the **attested build** for the reviewed tag and full commit.
-You can read the asset digest on the [release page](https://github.com/j3w1/os/releases)
-from another device after checking the build proof as in [manual upgrades](#first-switch-and-manual-upgrades).
+If you need to verify it on another trusted device, download the matching asset from the
+[release page](https://github.com/j3w1/os/releases). Replace the archive path and reviewed
+commit in `gh attestation verify ARCHIVE --repo j3w1/os --signer-workflow j3w1/os/.github/workflows/cut-release.yml --source-ref refs/heads/main --source-digest FULL_COMMIT --deny-self-hosted-runners`.
+After successful verification, compare that file's SHA-256 with the asset digest on the page.
 Stop if you cannot establish that match. A checksum beside the download is insufficient.
 
 Replace the four arguments with the absolute path to a regular archive, the 64 lowercase digest digits,
@@ -873,8 +909,10 @@ file checks. It leaves the protected copy and its manual archive record for futu
 repair_os /PATH/TO/ARCHIVE SHA256 FULL_COMMIT VERSION
 ```
 
-After either repair, require a passing integrity check and type `exit`. On failure, keep the
-evidence and stop. Recovery reports pending or unknown controller restarts. For a damaged
+Expect the same integrity pass and type `exit`.
+
+After either repair, stop and keep the evidence if any step failed.
+Recovery reports pending or unknown controller restarts. For a damaged
 lane journal return to its instructions now. Otherwise, once the machine is stable, use
 [ordinary release installation](#install-a-verified-release-on-os) for reconciliation.
 

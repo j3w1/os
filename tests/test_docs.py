@@ -787,19 +787,58 @@ class GuidanceScanTests(unittest.TestCase):
 
     def test_root_scripts_in_guides_use_protected_paths(self):
         command = re.compile(
-            r'\bsudo\s+(?:-\S+\s+)*(?:(?:/usr)?/bin/)?'
-            r'(?:(?:bash|sh|python3?|node|perl)\s+(?:-[IBEu]+\s+)*|(?=\S*install\.sh\b))'
+            r'\bsudo\s+(?:(?:-u\s+root|-\S+)\s+)*'
+            r'(?:(?:(?:/usr)?/bin/)?env\s+(?:(?:-\S+|\w+=\S+)\s+)*)?'
+            r'(?:(?:(?:/usr)?/bin/)?(?:bash|sh|python3?|node|perl)\s+(?:-[IBESu]+\s+)*'
+            r'|(?=["\x27]?(?:[~.$/]|[\w-]+\.(?:py|sh)\b)))'
             r"""["']?([^'"\s`]+)""")
-        protected = ('/root/', '/usr/local/lib/', '/var/lib/ce-dev/', 'NEW/kit/')
+        protected = ('/root/', '/usr/bin/', '/usr/local/lib/', '/var/lib/ce-dev/', 'NEW/kit/')
+
+        def unsafe(text):
+            text = text.replace('\\\n', ' ')
+            for match in command.finditer(text):
+                script = match[1]
+                rest = text[match.end():].partition('\n')[0]
+                if script == '--noprofile' and rest.partition('`')[0].strip() == '--norc':
+                    continue
+                if script == '-c':
+                    if re.search(r'(?:~|/home/|/tmp/|\$HOME|\./|\binstall\.sh\b)', rest):
+                        yield rest
+                elif script != '-' and ('..' in script.split('/') or not script.startswith(protected)):
+                    yield script
+
+        for bad in ('sudo bash ~/dev/os/install.sh dev recovery', 'sudo /home/user/tool.py',
+                    'sudo env -i bash ./install.sh', 'sudo sh -c "bash /tmp/task.sh"'):
+            self.assertTrue(list(unsafe(bad)), bad)
+        for good in ('sudo bash /root/ce-bootstrap/os/install.sh dev preflight',
+                     'sudo python3 -IB /usr/local/lib/ce-dev/bin/omctl'):
+            self.assertFalse(list(unsafe(good)), good)
         violations = []
         for path, rel in GUIDANCE.files():
             if not GUIDANCE.is_prose(rel):
                 continue
-            for match in command.finditer(path.read_text().replace('\\\n', ' ')):
-                script = match[1]
-                if script not in ('-', '-c') and ('..' in script.split('/') or not script.startswith(protected)):
-                    violations.append((rel, script))
+            violations.extend((rel, script) for script in unsafe(path.read_text()))
         self.assertEqual(violations, [])
+
+    def test_bootstrap_checks_the_protected_bytes_before_extraction(self):
+        guide = (ROOT / 'docs/build/REBUILD.md').read_text()
+        block = guide.split('## 4. Copy the kit', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
+        steps = [step.strip() for step in block.split('&&')]
+        archive = '/root/ce-bootstrap/source.tar.gz'
+        self.assertEqual(steps[:3], [
+            'sudo mkdir -m 0700 /root/ce-bootstrap',
+            f'sudo install -m 0600 /tmp/os-source.tar.gz {archive}',
+            f"printf '%s  {archive}\\n' WORKSTATION_SHA256 | sudo sha256sum --strict -c -",
+        ])
+        self.assertEqual(steps[3], 'sudo mkdir -m 0700 /root/ce-bootstrap/os')
+        self.assertEqual(steps[4], f'sudo tar -xzf {archive} -C /root/ce-bootstrap/os --strip-components=1')
+        self.assertEqual(steps[5], 'sudo python3 -IB /root/ce-bootstrap/os/tools/verify-release.py')
+
+    def test_foundation_imports_start_in_a_protected_working_directory(self):
+        guide = (ROOT / 'docs/build/REBUILD.md').read_text()
+        commands = [line.split('#')[0].strip() for line in guide.splitlines()
+                    if 'install.sh dev foundation' in line]
+        self.assertEqual(commands, ['(cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)'] * 2)
 
     def test_only_the_changelog_is_exempt(self):
         self.assertEqual(GUIDANCE.HISTORY, {'CHANGELOG.md'})
