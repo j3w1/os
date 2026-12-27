@@ -2909,18 +2909,18 @@ async function watchWithMouse(browser) {
     await drag(120, 250);
     await watchAgain();
     const beforeClick = desktop.length, beforeRequest = requests.length;
+    const clickButtons = () => desktop.slice(beforeClick).filter(m => m.type === 5).map(m => m.bytes[1]);
     const clickPending = new Promise(resolve => { holdAck = resolve; });
     await page.mouse.click(220, 280);
     const clickAck = await clickPending;
+    // Paint can finish while the click is still waiting for control on the presence socket.
     await pixels();
-    const confirmedClick = { requests: requests.slice(beforeRequest),
-      buttons: desktop.slice(beforeClick).filter(m => m.type === 5).map(m => m.bytes[1]) };
+    const beforeClickAck = desktop.slice(beforeClick);
     clickAck();
-    for (const until = performance.now() + 5000;
-      desktop.slice(beforeClick).filter(m => m.type === 5).length < 2 && performance.now() < until;) {
+    for (const until = performance.now() + 5000; clickButtons().length < 2 && performance.now() < until;) {
       await page.waitForTimeout(20);
     }
-    const afterClickAck = desktop.slice(beforeClick).filter(m => m.type === 5).map(m => m.bytes[1]);
+    const confirmedClick = { requests: requests.slice(beforeRequest), buttons: clickButtons() };
     await watchAgain();
     const beforeReconnect = requests.length;
     await page.mouse.move(220, 280);
@@ -2968,7 +2968,7 @@ async function watchWithMouse(browser) {
     await page.waitForFunction(() => document.querySelector('#screen canvas').width === 500);
     ack();
     await pixels();
-    return { watching, deliberate, watchOnly, owned, released, confirmedClick, afterClickAck, stalePress, beforeGrant, afterGrant,
+    return { watching, deliberate, watchOnly, owned, released, confirmedClick, beforeClickAck, stalePress, beforeGrant, afterGrant,
       beforeAck, afterAck: desktop.slice(mark), vncConnections, errors };
   } finally { await context.close(); overrideAnswer = null; }
 }
@@ -4153,8 +4153,8 @@ class ChromiumLayoutTests(unittest.TestCase):
 
     def test_watch_mouse_press_and_replay_are_bounded_by_presence_and_desktop(self):
         result = self.report['watch-mouse']
-        print('Mouse replay before and after releasing ACK:', result['confirmedClick'], result['afterClickAck'])
         self.assertEqual(result['watchOnly'], {'moved': True, 'inputs': [], 'requests': [], 'prompt': False})
+        self.assertEqual(result['beforeClickAck'], [])
         self.assertEqual(result['confirmedClick'], {'requests': ['input'], 'buttons': [1, 0]})
         with self.subTest(boundary='presence reconnect'):
             self.assertEqual(result['stalePress'], [])
