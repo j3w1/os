@@ -2430,6 +2430,8 @@ census, and never retire a live sender:
 - The current verified Director runs `omctl tasks resolve-request REQUEST --reason "…" --json` to retire
   it (`state = superseded`, `orphan_retirement` audit record with the fresh census exit proof and reason;
   returns a narrow retirement receipt without exposing the answer text or Telegram metadata).
+  The same command can retire an older open AFK review card with the same proof that the sender
+  has gone. OS checks the answer again in Pod. A selection, claim or old timestamp alone is insufficient.
 The monitor keeps the original send request while its outcome is uncertain and checks its receipt
 before sending to a replacement Director Run.
 
@@ -2722,11 +2724,16 @@ Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a
 2 minutes old and AFK is active, Watch sends the project's lead the exact
 `omctl tasks afk select` command for that card, revision and AFK window. The broker
 checks that the selecting seat is distinct from the asker. Watch then wakes the existing
-Pod Run holder with the exact command to record the delegated recommendation. The card leaves `needs-you` and the
-Workboard once Pod's own status shows that answer; a question or Other options from j3w1 brings it back.
+Pod Run holder with the exact command to record the delegated recommendation.
 
-The selection expires with its AFK window or if the card's revision, recommendation or Run
-changes. The current holder can consume it once (exact retries within the same active window
+Watch closes a review card when Pod shows the current delegated decision for that objective,
+Run, action and AFK window. An unreadable status, a different or superseded decision, or a
+new question from j3w1 leaves the card open. A confirmed scope card leaves `needs-you` and
+the Workboard but stays open for a later response.
+
+Once selected, a Pod card needs a new revision to change its choices. The selection expires
+with its AFK window or if the card's revision, recommendation or Run changes.
+The current holder can consume it once (exact retries within the same active window
 stay idempotent). Pod status still shows historical delegated park records.
 
 ## Pod objectives (`P`)

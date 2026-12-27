@@ -90,6 +90,7 @@ OUTBOX_MAX_AGE_S = 24 * 3600
 OUTBOX_RECOVERED_AGE_S = 3600
 LEGACY_NOTICE_INCIDENT = re.compile(r' · (inc-[0-9a-f]{8}) · sw-[0-9a-f]{8}</i>\Z')
 WATCH_TRIES = 3      # Watch: sweeps an unproved wake/op mail is read back before it is dropped
+AFK_LATE_SECONDS = 10 * 60
 WATCH_READ_S = 6     # Watch: seconds one GitHub read may take in a sweep
 POD_LIST_S = 10      # Watch: one `pod status --all`. The confined runner leaves the command itself less than half (#1292)
 WATCH_READS = 3      # Watch: such reads a hanging service can cost a sweep; mail never waits for more
@@ -9492,31 +9493,41 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None
         return final_checked is not False
 
-    def _confirm_pod_afk_records(self, native, requests, now, read_time):
-        """Mark each Pod card whose Delegated answer Pod itself shows. Only then does it leave the open list (#1292).
-
-        One read settles a card. A failed or empty read is tried again in later sweeps, WATCH_TRIES times in all.
-        """
+    def _read_pod_afk_record(self, native, claim, timeout):
         from ce_admin_fam_pod import Native
-        from ce_peer import Refusal
+        from ce_owner_requests import pod_afk_recorded
+
+        project = claim['card']['project']
+        return pod_afk_recorded(native if project == 'os' else Native(project, store=self.store), claim, timeout)
+
+    def _confirm_pod_afk_records(self, native, requests, now, read_time):
+        """Confirm against Pod, backing off after the first few reads if its write was delayed."""
+        from ce_owner_requests import recorded_afk_review
 
         for row in requests.rows():
             claim = row.get('afk_claim')
-            if not claim or row.get('afk_recorded_at') or row['state'] != 'open' or row.get('afk_record_reads', 0) >= WATCH_TRIES:
+            if (not claim or row.get('afk_recorded_at') or row['state'] != 'open'
+                    or row.get('afk_record_reads', 0) >= WATCH_TRIES
+                    and now - row.get('afk_record_checked_at', 0) < AFK_LATE_SECONDS):
                 continue
             if (timeout := read_time()) < 0.001:
                 return
-            card = claim['card']
-            observer = native if card['project'] == 'os' else Native(card['project'], store=self.store)
-            try:
-                shown = observer.pod_objective(card['objective'], timeout=timeout, local=True) or {}
-            except (Refusal, OSError, ValueError, TimeoutError):
-                shown = {}
-            recorded = shown.get('run') == card['run'] and any(
-                item['by'] == 'delegated' and item['kind'] == card['kind'] and item['window']['id'] == claim['window']
-                for item in shown.get('decisions', []))
-            requests.update(row['id'], lambda item: item.update(
-                {'afk_recorded_at': now} if recorded else {'afk_record_reads': item.get('afk_record_reads', 0) + 1}))
+            recorded = self._read_pod_afk_record(native, claim, timeout)
+
+            def confirm(item):
+                if item['state'] != 'open' or item.get('afk_claim') != claim or item.get('afk_recorded_at'):
+                    return
+                if not recorded:
+                    item.update(afk_record_reads=item.get('afk_record_reads', 0) + 1, afk_record_checked_at=now)
+                    return
+                control = self.store.state()
+                if control.get('mode') != 'normal' or control.get('epoch') != item.get('epoch'):
+                    return
+                item['afk_recorded_at'] = now
+                if recorded_afk_review(item, epoch=control['epoch'], now=self.clock(), rows=requests._rows):
+                    requests._retire(item, 'closed')
+
+            requests.update(row['id'], confirm, strict=True)
 
     def _wake_pod_afk_cards(self, native, watch, save, letter, now, epoch, requests, quiet, read_time, active=None):
         from shlex import join

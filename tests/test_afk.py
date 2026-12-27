@@ -1552,6 +1552,24 @@ class AfkCardTests(unittest.TestCase):
                 self.requests.update(row['id'], lambda item: item.update(afk_recorded_at=self.now))
                 self.assertEqual(self.listed(row), (bool(how), bool(how)))
 
+    def test_selected_review_card_cannot_be_restarred_by_appending_options(self):
+        row = self.card(self.ask('selected', ['One more round', 'Park'], ('progress', 'park'), pod=self.pod()))
+        self.start()
+        self.now += oq.POD_AFK_DELAY
+        with self.store.lock():
+            window = afk.delegated_window_locked(self.store, clock=lambda: self.now)
+        self.assertIsNotNone(self.requests.select_pod_afk(
+            row['id'], revision=row['revision'], window_id=window['id'], selector='term_lead',
+            epoch=1, check=lambda item: None))
+        self.touch(row, 'options', 200)
+        self.requests.other_options_delivery(row['id'], nonce=row['card']['nonce'], message_id=10,
+                                             owner=owner_fixtures.OWNER, tap_update_id=210)
+        with self.assertRaisesRegex(oq.Refused, 'selection'):
+            self.requests.append_options(
+                thread=row['thread'], source=row['source'], reference=row['reference'], question=row['question'],
+                options=['New A', 'New B'], recommend=0, tap_update_id=210, revision=row['revision'], epoch=1)
+        self.assertEqual(self.requests.get(row['id'])['options'], row['options'])
+
     def test_new_options_after_afk_answered_need_j3w1_again(self):
         from ce_telegram_relay import Relay
 
