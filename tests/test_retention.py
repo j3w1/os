@@ -1,5 +1,6 @@
 """Retention fixtures only: no live roots, updates, containers or deletions."""
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -2658,6 +2659,196 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
             crit = mon.collect_disk_usage(('/home',), statvfs=lambda p: fake_statvfs(96.0))
             self.assertEqual(crit['findings'][0]['level'], 'FAIL')
             self.assertEqual(crit['findings'][0]['key'], 'dev/disk:/home')
+
+
+class RollbackKernelThreadRetentionTests(unittest.TestCase):
+    """Real _process_paths() against fake /proc: kernel threads, exiting processes and unreadable live programs."""
+
+    NOW = RollbackRetentionTests.NOW
+    DAY = RollbackRetentionTests.DAY
+    KTHREAD_FLAGS = 2129984  # 0x00208040 (includes PF_KTHREAD = 0x00200000, as on Linux 6.18 /proc/2/stat)
+    NORMAL_FLAGS = 4194304   # 0x00400000 (PF_RANDOMIZE, no PF_KTHREAD)
+
+    stamp = RollbackRetentionTests.stamp
+    backup = RollbackRetentionTests.backup
+    remove = RollbackRetentionTests.remove
+    prune = RollbackRetentionTests.prune
+
+    def setUp(self):
+        real_process_paths = r._process_paths
+        RollbackRetentionTests.setUp(self)
+        self.proc = self.root / 'proc'
+        self.proc.mkdir()
+        self.dummy_target = self.root / 'dummy-target'
+        self.dummy_target.write_text('fixture')
+        proc_stack = contextlib.ExitStack()
+        self.addCleanup(proc_stack.close)
+        proc_stack.enter_context(patch.object(r, 'PROC', self.proc))
+        proc_stack.enter_context(patch.object(r, '_process_paths', side_effect=real_process_paths))
+
+    def _stat_line(self, pid, comm, *, state='S', flags=0, start_ticks=42):
+        return f'{pid} ({comm}) {state} 0 0 0 0 -1 {flags} ' + ' '.join(['0'] * 12) + f' {start_ticks}\n'
+
+    def _make_proc(self, pid, comm, *, state='S', flags=0, start_ticks=42, exe=True, fd_target=None):
+        p = self.proc / str(pid)
+        for name in ('fd', 'ns', 'net'):
+            (p / name).mkdir(parents=True, exist_ok=True)
+        (p / 'stat').write_text(self._stat_line(pid, comm, state=state, flags=flags, start_ticks=start_ticks))
+        (p / 'ns/net').write_text('ns')
+        (p / 'net/unix').write_text('Num RefCount Protocol Flags Type St Inode Path\n')
+        (p / 'maps').write_text('')
+        (p / 'cwd').symlink_to(self.dummy_target)
+        (p / 'root').symlink_to(self.dummy_target)
+        if exe:
+            (p / 'exe').symlink_to(self.dummy_target)
+        if fd_target is not None:
+            (p / 'fd/3').symlink_to(fd_target)
+        (p / 'environ').write_bytes(b'')
+        (p / 'cmdline').write_bytes(b'')
+        return p
+
+    def test_kernel_thread_environ_esrch_allows_rollback_cleanup(self):
+        kthread = self._make_proc(2, 'kthreadd', flags=self.KTHREAD_FLAGS, start_ticks=23, exe=False)
+        self._make_proc(123, 'normal', flags=self.NORMAL_FLAGS, start_ticks=100)
+        installed_copy = self.backup('kit', 2)
+        old_copy = self.backup('kit', 60)
+
+        original_read_bytes = pathlib.Path.read_bytes
+
+        def kthread_esrch(path, *args, **kwargs):
+            if path == kthread / 'environ':
+                raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+            return original_read_bytes(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'read_bytes', kthread_esrch):
+            result = self.prune()
+
+        self.assertEqual(result['blocked'], [])
+        self.assertEqual([row['path'] for row in result['removed']], [str(old_copy)])
+        self.assertFalse(old_copy.exists())
+        self.assertTrue(installed_copy.exists())
+
+        # PID identity change (e.g. kernel thread replaced by a normal process) still fails closed.
+        def spoof_after_environ(path, *args, **kwargs):
+            if path == kthread / 'environ':
+                (kthread / 'stat').write_text(self._stat_line(2, 'spoof', flags=self.NORMAL_FLAGS, start_ticks=999))
+                raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+            return original_read_bytes(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'read_bytes', spoof_after_environ), self.assertRaises(ValueError):
+            r._process_paths()
+
+    def test_exiting_process_esrch_does_not_hold_rollback_cleanup(self):
+        installed_copy = self.backup('kit', 2)
+        original_read_bytes = pathlib.Path.read_bytes
+        for mode in ('gone', 'zombie'):
+            with self.subTest(mode=mode):
+                exiting = self._make_proc(456, 'short-lived', flags=self.NORMAL_FLAGS, start_ticks=500)
+                old_copy = self.backup('kit', 60 if mode == 'gone' else 61)
+
+                def exit_mid_read(path, *args, **kwargs):
+                    if path == exiting / 'environ':
+                        if mode == 'gone':
+                            (exiting / 'stat').unlink(missing_ok=True)
+                        else:
+                            (exiting / 'stat').write_text(
+                                self._stat_line(456, 'short-lived', state='Z', flags=self.NORMAL_FLAGS, start_ticks=500)
+                            )
+                        raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+                    return original_read_bytes(path, *args, **kwargs)
+
+                with patch.object(pathlib.Path, 'read_bytes', exit_mid_read):
+                    result = self.prune()
+
+                self.assertEqual(result['blocked'], [])
+                self.assertIn(str(old_copy), {row['path'] for row in result['removed']})
+                self.assertFalse(old_copy.exists())
+                self.assertTrue(installed_copy.exists())
+                shutil.rmtree(exiting)
+
+    def test_unreadable_live_normal_process_holds_rollback_cleanup(self):
+        live = self._make_proc(789, 'normal-live', flags=self.NORMAL_FLAGS, start_ticks=800)
+        installed_copy = self.backup('kit', 2)
+        old_copy = self.backup('kit', 60)
+        original_read_bytes = pathlib.Path.read_bytes
+
+        for exc in (ProcessLookupError(errno.ESRCH, 'No such process', str(live / 'environ')),
+                    PermissionError(errno.EACCES, 'Permission denied', str(live / 'environ'))):
+            with self.subTest(error=type(exc).__name__):
+                def unreadable(path, *args, **kwargs):
+                    if path == live / 'environ':
+                        raise exc
+                    return original_read_bytes(path, *args, **kwargs)
+
+                with patch.object(pathlib.Path, 'read_bytes', unreadable):
+                    with self.assertRaises(ValueError):
+                        r._process_paths()
+                    result = self.prune()
+
+                self.assertTrue(result['blocked'])
+                self.assertEqual(result['removed'], [])
+                self.assertTrue(old_copy.exists())
+                self.assertTrue(installed_copy.exists())
+
+    def test_installed_release_backup_never_removed_during_kernel_thread_cleanup(self):
+        kthread = self._make_proc(2, 'kthreadd', flags=self.KTHREAD_FLAGS, start_ticks=23, exe=False)
+        installed_copy = self.backup('kit', 2)
+        old_copy = self.backup('kit', 60)
+        original_read_bytes = pathlib.Path.read_bytes
+
+        def kthread_esrch(path, *args, **kwargs):
+            if path == kthread / 'environ':
+                raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+            return original_read_bytes(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'read_bytes', kthread_esrch):
+            result = self.prune()
+
+        self.assertEqual(result['blocked'], [])
+        self.assertEqual([row['path'] for row in result['removed']], [str(old_copy)])
+        self.assertTrue(installed_copy.exists())
+        self.assertFalse(old_copy.exists())
+
+    def test_previous_release_backup_never_removed_during_kernel_thread_cleanup(self):
+        kthread = self._make_proc(2, 'kthreadd', flags=self.KTHREAD_FLAGS, start_ticks=23, exe=False)
+        previous_copy = self.backup('nginx', 50)
+        older_copy = self.backup('nginx', 60)
+        original_read_bytes = pathlib.Path.read_bytes
+
+        def kthread_esrch(path, *args, **kwargs):
+            if path == kthread / 'environ':
+                raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+            return original_read_bytes(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'read_bytes', kthread_esrch):
+            result = self.prune()
+
+        self.assertEqual(result['blocked'], [])
+        self.assertEqual([row['path'] for row in result['removed']], [str(older_copy)])
+        self.assertTrue(previous_copy.exists())
+        self.assertFalse(older_copy.exists())
+
+    def test_in_use_copy_never_removed_during_kernel_thread_cleanup(self):
+        kthread = self._make_proc(2, 'kthreadd', flags=self.KTHREAD_FLAGS, start_ticks=23, exe=False)
+        installed_copy = self.backup('kit', 2)
+        in_use_copy = self.backup('kit', 59)
+        old_copy = self.backup('kit', 60)
+        self._make_proc(123, 'holder', flags=self.NORMAL_FLAGS, start_ticks=100, fd_target=in_use_copy / 'old')
+        original_read_bytes = pathlib.Path.read_bytes
+
+        def kthread_esrch(path, *args, **kwargs):
+            if path == kthread / 'environ':
+                raise ProcessLookupError(errno.ESRCH, 'No such process', str(path))
+            return original_read_bytes(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, 'read_bytes', kthread_esrch):
+            result = self.prune()
+
+        self.assertEqual([row['path'] for row in result['removed']], [str(old_copy)])
+        self.assertFalse(old_copy.exists())
+        self.assertTrue(in_use_copy.exists())
+        self.assertTrue(installed_copy.exists())
+        self.assertIn(str(in_use_copy), {row['path'] for row in result['blocked']})
 
 
 if __name__ == '__main__':
