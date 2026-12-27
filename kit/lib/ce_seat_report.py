@@ -1020,7 +1020,7 @@ def _check_claude_launch(seat, record, launches):
     options = (restart.claude_launch_options(launch['argv']) if launch and session
                and launch.get('session') == session else None)
     if options is None:
-        return dict(seat, launch_settings='unknown', reason='claude_launch_unverified')
+        return dict(seat, status='UNKNOWN', launch_settings='unknown', reason='claude_launch_unverified')
     settings = restart.claude_inline_settings(options)
     problems = []
     if '--settings' not in options:
@@ -1056,9 +1056,7 @@ def _check_claude_launch(seat, record, launches):
     if fenced is False or launch['scope'] != [roles.role_browser_env(role)['CE_BROWSER_SCOPE']]:
         problems.append('role MCP fences differ')
     if analyst:
-        if settings is None:
-            return dict(seat, launch_settings='unknown', reason='claude_settings_unverified')
-        if not settings_unverified and not problems:
+        if settings is not None and not settings_unverified and not problems:
             expected = coord.claude_seat_settings(role, route, seat['project'], projection, topic=record['topic'])
             # The callback already matched above, including the previous supported refresh interval.
             if settings != dict(expected, statusLine=settings['statusLine']):
@@ -1124,11 +1122,12 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
     seat = _check_claude_launch(seat, record, lambda: {handle: launch})
     if seat['status'] != 'BACK':
         return seat
-    missing = roles.director_catalog_gaps(record, observed['argv']) if role == 'director' else []
-    if missing:
-        return dict(seat, status='HELD', launch_settings='drifted', reason='director_catalog_unverified',
-                    detail='missing ' + ', '.join(missing), command=None,
-                    next_step='Report to the authorized operator for guarded recovery.')
+    if role == 'director' and seat.get('launch_settings') != 'unknown':
+        missing = roles.director_catalog_gaps(record, observed['argv'])
+        if missing:
+            return dict(seat, status='HELD', launch_settings='drifted', reason='director_catalog_unverified',
+                        detail='missing ' + ', '.join(missing), command=None,
+                        next_step='Report to the authorized operator for guarded recovery.')
     if term_problem is not None:
         return dict(_unproved_seat(seat, record, 'terminal_unreadable'), detail=str(term_problem))
     if run['state'] == 'ended':
@@ -1232,8 +1231,11 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             seat = _classify_role(row, terminals, all_handles, term_problem, run_reader, registered_projects)
             seat = _check_claude_launch(seat, row, launch_census)
             if seat['status'] == 'BACK':
-                seat.update(status='HELD', reason='rebind_process_unverified',
-                            next_step='Inspect the provider. The role has no verified live OS process.')
+                if seat.get('launch_settings') == 'unknown':
+                    seat.update(status='UNKNOWN')
+                else:
+                    seat.update(status='HELD', reason='rebind_process_unverified',
+                                next_step='Inspect the provider. The role has no verified live OS process.')
         if for_card:
             seat['recorded_handle'] = row.get('terminal')
         seats.append(seat)

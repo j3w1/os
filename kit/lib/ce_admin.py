@@ -5207,6 +5207,7 @@ def recover_card_html(seat_report: dict, *, stopped: bool = False,
                       created_at: float | None = None, expires_at: float | None = None) -> str:
     """Render the single /ce_recover card HTML: read-only seat report first, post-boot report link, and actions."""
     from ce_owner_requests import expiry_words
+    from ce_seat_report import UNPROVEN_BACK_LABEL
     from ce_telegram_relay import WORKBOARD, telegram_card, telegram_link
 
     counts = seat_report.get('counts') or {}
@@ -5226,7 +5227,7 @@ def recover_card_html(seat_report: dict, *, stopped: bool = False,
     for idx, seat in enumerate(seats):
         label = esc(seat.get('label') or seat.get('seat') or 'seat', 80)
         unproven_back = seat.get('status') == 'BACK' and seat.get('launch_settings') == 'unknown'
-        st_name = 'back, launch settings not proven' if unproven_back else esc(seat.get('status') or 'UNKNOWN', 20)
+        st_name = UNPROVEN_BACK_LABEL if unproven_back else esc(seat.get('status') or 'UNKNOWN', 20)
         suffix = ''
         if seat.get('status') == 'BACK' and seat.get('handle'):
             suffix = ' · ' + esc(seat['handle'], 48)
