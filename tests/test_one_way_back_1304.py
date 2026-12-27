@@ -636,6 +636,7 @@ class HandCallerTests(analysts.AnalystDesk):
         for sleeping in (True, False):
             with self.subTest(sleeping=sleeping):
                 self.setUp()
+                (self.attempt.parent / 'seat.lock').touch(mode=0o600)
                 if sleeping:
                     asleep(self.desk.panes['term_lab'])
                 for pid, name in ((301, 'systemd'), (302, '(sd-pam)'), (303, 'sshd-session')):
@@ -669,6 +670,7 @@ class HandCallerTests(analysts.AnalystDesk):
         self.assertEqual(json.loads(self.attempt.read_bytes())['stage'], 'launching')
 
     def test_resume_keeps_the_real_composer_refusal(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
         with (patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
               patch.object(roles, '_pane_turn_idle', return_value=True),
               patch.object(roles, 'require_empty_composer', side_effect=roles.RoleProblem(
@@ -678,6 +680,18 @@ class HandCallerTests(analysts.AnalystDesk):
         self.assertIn('The pane has a draft.', refused.exception.detail)
         self.assertIn('repeat', refused.exception.detail)
         self.assertFalse(self.effects())
+
+    def test_root_recovery_checks_as_the_owner_and_holds_on_an_unreadable_reply(self):
+        with (patch('os.geteuid', return_value=0), patch('ce_core.uidgid', return_value=(1234, 2345)),
+              patch('subprocess.run') as run):
+            run.return_value.stdout = b'["sshd-session (303)"]'
+            with self.assertRaises(coord.Refused) as held:
+                coord._require_analyst_process_access(self.base.proc)
+            self.assertIn('sshd-session', held.exception.detail)
+            self.assertEqual([run.call_args.kwargs[k] for k in ('user', 'group', 'extra_groups')], [1234, 2345, ()])
+            run.return_value.stdout = b'{}'
+            with self.assertRaisesRegex(coord.Refused, 'analyst_session_live'):
+                coord._require_analyst_process_access(self.base.proc)
 
     def test_close_names_the_spare_that_workspace_removal_would_destroy(self):
         spare = self.desk.pane('term_spare', ANALYST_ROOT, worktreeId=self.rec['workspace_id'], tabId='extra',

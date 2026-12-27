@@ -1877,13 +1877,14 @@ def _local_call(native, *argv, timeout=None):
     return _call_local(native or orca, argv, timeout=timeout)
 
 
-def _startup_shell_process(terminal, pid):
+def _startup_shell_process(terminal, pid, *, owner_uid=None):
     """Check Orca's PTY root PID against the kernel and its inherited pane identity."""
     import pwd
 
-    shell = pathlib.Path(pwd.getpwuid(os.getuid()).pw_shell).resolve(strict=True)
+    owner_uid = os.getuid() if owner_uid is None else owner_uid
+    shell = pathlib.Path(pwd.getpwuid(owner_uid).pw_shell).resolve(strict=True)
     proc = PROC / str(pid)
-    process = _validated_live_stat(PROC, pid, os.getuid())
+    process = _validated_live_stat(PROC, pid, owner_uid)
     if ((proc / 'exe').resolve(strict=True) != shell or not analyst_pane_matches(proc, terminal, unique=True)
             or os.readlink(proc / 'cwd') != terminal['worktreePath']
             or process['state'] != 'S' or not process['tty_nr']
@@ -2946,6 +2947,34 @@ def _analyst_tabs(rec, *others, designers=()):
     return tabs
 
 
+def _prove_analyst_spare(adapter, runtime, row):
+    """Only a separate, idle owner shell can sit beside the Analyst without a helper receipt."""
+    import ce_core as c
+    import ce_roles_thin as roles
+
+    handle = row['handle']
+    try:
+        read = _orca_caller(adapter, runtime)
+        binding = analyst_terminal_binding(row)
+        shown = roles.live_terminal(adapter, handle, runtime)
+        if (not shown or analyst_terminal_binding(shown) != binding or not row.get('ptyId')
+                or shown.get('ptyId') != row['ptyId'] or shown.get('agentIdentity') not in (None, '', 'shell')
+                or shown.get('workerId') or shown.get('taskId') or row.get('workerId') or row.get('taskId')
+                or any(not isinstance(agent, dict) or agent.get('paneKey') == roles._RoleTabs.key(row)
+                       or agent.get('terminalHandle') == handle
+                       or agent.get('worktreeId') == row['worktreeId'] and not agent.get('paneKey')
+                       for agent in _listed_agents(adapter, runtime))
+                or _read_target_analyst_run(read, handle) is not None):
+            raise ValueError
+        roles.require_empty_composer(adapter, shown, runtime)
+        pid = _startup_pty_root(read, shown)
+        if not _startup_shell_process(binding, pid, owner_uid=c.uidgid()[0]):
+            raise ValueError
+    except (Refused, roles.RoleProblem, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise Refused('analyst_workspace_invalid', detail=f'Tab {handle} is not proved to be an idle shell '
+                      'without an agent or Run. Inspect it before retrying.') from None
+
+
 def _analyst_inventory(adapter, runtime, rec, tabs, *, reading=False):
     """Every tab, and those of this workspace that are not proved to be someone else's. A live Designer refuses.
 
@@ -2953,7 +2982,19 @@ def _analyst_inventory(adapter, runtime, rec, tabs, *, reading=False):
     from ce_roles_thin import recovery_inventory
 
     rows, _ = recovery_inventory(adapter, runtime)
-    beside = {row['handle'] for row in tabs.others(rows)}
+    # The shared role classifier remembers tabs by pane key. A spare shell needs fresh
+    # proof on each listing, even when its title already suggested a shell.
+    beside = {row['handle'] for row in tabs.others(rows)
+              if not row['connected'] or tabs.key(row) in tabs.foreign or tabs.saved(row)}
+    for row in rows:
+        if (row.get('worktreeId') == rec['workspace_id'] and row.get('connected') is True
+                and row.get('agentIdentity') in (None, '', 'shell') and not tabs.own(row)
+                and tabs.key(row) not in tabs.foreign):
+            if (not tabs.here(row) or tabs.problem or any(other is not row and other.get('tabId') == row['tabId']
+                                                         for other in rows)):
+                raise Refused('analyst_workspace_invalid', detail=f"Check the identity of tab {row['handle']} before retrying.")
+            _prove_analyst_spare(adapter, runtime, row)
+            beside.add(row['handle'])
     own = [row for row in rows if row.get('worktreeId') == rec['workspace_id'] and row['handle'] not in beside]
     if (any(row.get('worktreePath') != rec['terminal']['worktreePath'] or row.get('executionHostId') != 'local'
             or row.get('workerId') or row.get('taskId') for row in own)
@@ -3154,6 +3195,70 @@ def _prove_agy_analyst_process(adapter, runtime, rec, pane, *, proc):
     return process, argv, True
 
 
+def _analyst_process_gaps(proc):
+    """Check readability only. The provider may still be running before /exit."""
+    import ce_core as c
+    from ce_admin_fam_pod import LauncherScan
+    from ce_roles_thin import _MAX_SCAN_FDS, _rebind_live_process, is_phone_container_process
+
+    scan, owner = LauncherScan(), c.uidgid()[0]
+    blocked = []
+    for path in proc.iterdir():
+        scan.entry()
+        if not path.name.isdecimal() or int(path.name) <= 1:
+            continue
+        pid = int(path.name)
+        try:
+            row = scan.call(_rebind_live_process, pid, proc=proc)
+            if not row or row['uid'] != owner or is_phone_container_process(path, row, budget=scan):
+                continue
+            with scan.call((path / 'cmdline').open, 'rb') as stream:
+                if not scan.call(stream.read, 1):
+                    raise ValueError
+            for index, entry in enumerate(scan.call((path / 'fd').iterdir)):
+                if index >= _MAX_SCAN_FDS:
+                    raise ValueError
+                with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                    scan.call(os.readlink, entry)
+        except (OSError, ValueError):
+            if scan.call(_rebind_live_process, pid, proc=proc) is None:
+                continue
+            name = ''
+            with contextlib.suppress(OSError, UnicodeError):
+                name = scan.call((path / 'comm').read_text).strip()
+            blocked.append(f'{name} ({pid})' if re.fullmatch(r'[\w.()+-]{1,15}', name) else f'PID {pid}')
+    return blocked
+
+
+def _require_analyst_process_access(proc):
+    """Root recovery needs the view of the owner who will consume the ticket."""
+    import ce_core as c
+    from ce_roles_thin import RoleProblem
+
+    try:
+        if os.geteuid() == 0:
+            uid, gid = c.uidgid()
+            result = subprocess.run(
+                ['/usr/bin/python3', '-IB', '-c',
+                 'import json,pathlib,sys; sys.path.insert(0,sys.argv[1]); '
+                 'from ce_coordinator_launch import _analyst_process_gaps; '
+                 'print(json.dumps(_analyst_process_gaps(pathlib.Path(sys.argv[2]))))',
+                 str(pathlib.Path(__file__).parent), str(proc)],
+                user=uid, group=gid, extra_groups=(), env={'HOME': str(c.HOME), 'PATH': '/usr/bin'},
+                stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
+            blocked = json.loads(result.stdout)
+            if not isinstance(blocked, list) or not all(isinstance(name, str) for name in blocked):
+                raise ValueError
+        else:
+            blocked = _analyst_process_gaps(proc)
+    except (OSError, ValueError, RoleProblem, subprocess.SubprocessError):
+        raise Refused('analyst_session_live', detail='Could not check process access as the owner. '
+                      'Check the owner login and repeat the command.') from None
+    if blocked:
+        raise Refused('analyst_session_live', detail='The owner cannot read these processes: '
+                      + ', '.join(blocked) + '. Save any remote work, end the SSH login, then repeat the command.')
+
+
 def _consume_analyst_fence(fd, pending, ticket, fp, binding, process, route, dispatcher, scope, pod_state_home):
     """The in-pane launcher consumes one durable handoff under the same lock as normal admission."""
     import ce_agents
@@ -3181,8 +3286,10 @@ def _consume_analyst_fence(fd, pending, ticket, fp, binding, process, route, dis
             or own[0].get('agentIdentity') not in (None, '', 'shell')):
         raise Refused('analyst_workspace_invalid')
     if session is not None:
+        _require_analyst_process_access(PROC)
         if not _prove_coordinator_session_absent(binding['worktreePath'], session, proc=PROC):
-            raise Refused('analyst_workspace_invalid')
+            raise Refused('analyst_session_live', detail='The recorded conversation may still be live. '
+                          'Check the original tab before retrying.')
     else:
         if (pending.get('terminal') is not None
                 or binding['handle'] == rec['terminal']['handle']
@@ -3340,6 +3447,8 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
         if live_only:
             raise Refused('analyst_launch_unverified', detail='The Analyst does not run with its launch settings.')
         _listed_agents(adapter, runtime)
+        if session:
+            _require_analyst_process_access(proc)
 
     def provider(record, pane, pending):
         try:
@@ -3548,7 +3657,8 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
             prior = (roles._rebind_live_process(rec['process']['pid'], proc=proc) if rec['boot_id'] == boot else None)
             if ((prior and prior['start_ticks'] == rec['process']['start_ticks'])
                     or not _prove_coordinator_session_absent(old['worktreePath'], session, proc=proc)):
-                raise Refused('analyst_session_live')
+                raise Refused('analyst_session_live', detail='The recorded conversation may still be live. '
+                              'Check the original tab before retrying.')
         former = _analyst_former(rec, pending, expired)
         if pane:
             roles.require_idle_shell(adapter, current(target), runtime, proc=proc)
@@ -3600,6 +3710,8 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
         saved, pending = _locked_analyst(fd), _read_analyst_attempt(fd)
         if (not pending or pending.get('ticket') != ticket or pending.get('stage') != 'published'
                 or pending.get('successor_digest') != digest(saved) or saved['terminal']['handle'] != handle):
+            if session:
+                _require_analyst_process_access(proc)
             raise Refused('analyst_attempt_pending')
         pane = current(saved['terminal'])
         proof = provider(saved, pane, pending)
@@ -15873,6 +15985,18 @@ def _resume_live_analyst_pane(selector, route, *, repo, task, scope, native=None
     )
     result = _try_auto_relink_analyst(native, fp['workspace_instance_id'], expected_record=prior, live_only=False)
     if not result or result.get('ok') is not True or len(result.get('items', ())) != 1:
+        if result:
+            failures = [item for item in result.get('items', ()) if item.get('status') == 'held']
+            failures.extend(result.get('errors', ()))
+            if failures:
+                failure = failures[0]
+                code = failure.get('code') or 'analyst_workspace_invalid'
+                reason = failure.get('message') or failure.get('detail')
+                if not reason or reason == code:
+                    reason = REFUSAL_HINTS.get(code) or hold
+                if 'repeat the command' not in reason:
+                    reason += ' Check the Analyst tab and repeat the command when it is ready.'
+                raise Refused(code, detail=reason)
         raise Refused('analyst_workspace_invalid', detail=hold)
     item = result['items'][0]
     handle = item.get('handle')
@@ -16538,12 +16662,21 @@ def _close_challenger_assignment_matches(prove_objective, assignment):
             and proof['task'] == assignment['task'] and proof['dispatch'] == assignment['dispatch'])
 
 
+def _extra_analyst_tab(row, code='analyst_close_helper_unproved'):
+    handle = row.get('handle')
+    if not isinstance(handle, str) or not HANDLE.fullmatch(handle):
+        return Refused(code)
+    return Refused(code, detail=f'Tab {handle} would be removed with the workspace. Save its work and close it first.')
+
+
 def _prove_analyst_close_terminals(native, rows, record, prove_objective):
     """Prove the Analyst and each helper together before any terminal is closed."""
     if not rows:
         return []
     analyst = next((row for row in rows if row['handle'] == record['terminal']['handle']), None)
-    if analyst is None or analyst_terminal_binding(analyst) != record['terminal']:
+    if analyst is None:
+        raise _extra_analyst_tab(rows[0], 'analyst_close_record_unproved')
+    if analyst_terminal_binding(analyst) != record['terminal']:
         raise Refused('analyst_close_record_unproved')
     live_record, _ = read_folder_analyst_seat(analyst)
     if live_record != record:
@@ -16561,11 +16694,11 @@ def _prove_analyst_close_terminals(native, rows, record, prove_objective):
         if designer is not None:
             if designer['source'] == 'launched':
                 if not _close_worker_matches(native, binding, record, designer):
-                    raise Refused('analyst_close_helper_unproved')
+                    raise _extra_analyst_tab(row)
                 assignment = designer
         else:
             if folder_terminal_identity(row) is None:
-                raise Refused('analyst_close_helper_unproved')
+                raise _extra_analyst_tab(row)
             if assignments is None:
                 assignments = _close_challenger_dispatches(record)
             for candidate in assignments:
@@ -16574,7 +16707,7 @@ def _prove_analyst_close_terminals(native, rows, record, prove_objective):
                     assignment = candidate
                     break
             if assignment is None:
-                raise Refused('analyst_close_helper_unproved')
+                raise _extra_analyst_tab(row)
         helpers.append((binding, designer, assignment))
     return [*helpers, (record['terminal'], None, None)]
 
@@ -16781,7 +16914,11 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 if assignment is not None and not _close_worker_matches(native, binding, record, assignment):
                     raise Refused('analyst_close_helper_unproved')
                 if binding == record['terminal']:
-                    if [analyst_terminal_binding(row) for row in terminals()] != [binding]:
+                    remaining = [analyst_terminal_binding(row) for row in terminals()]
+                    for other in remaining:
+                        if other['handle'] != handle:
+                            raise _extra_analyst_tab(other, 'analyst_close_terminals_remain')
+                    if remaining != [binding]:
                         raise Refused('analyst_close_terminals_remain')
                     # Record the approved and verified attempt before closing the final handle.
                     # A retry can match this attempt even after the handle disappears.
@@ -16790,8 +16927,8 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 if reply['close'].get('handle') != handle:
                     raise Refused('analyst_close_unconfirmed')
             require_pending(close_hold)
-            if terminals():
-                raise Refused('analyst_close_terminals_remain')
+            if remaining := terminals():
+                raise _extra_analyst_tab(remaining[0], 'analyst_close_terminals_remain')
             _local_call(native, 'worktree', 'rm', '--worktree', selector, timeout=30)
             if workspace_present():
                 raise Refused('analyst_close_workspace_remains')

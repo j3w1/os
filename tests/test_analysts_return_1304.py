@@ -168,7 +168,7 @@ class OldAttemptTests(AnalystDesk):
                 self.desk.panes.clear()
                 self.save(stage, **changes)
                 if process:
-                    self.alive(*process)
+                    (self.alive(*process) / 'fd').mkdir()
                 before = self.attempt.read_bytes()
                 item = self.recover()
                 if back:
