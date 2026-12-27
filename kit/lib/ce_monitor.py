@@ -482,6 +482,8 @@ def _sweep_mail_marks(key, mark):
         return key, 'pod-afk-select-dropped:' + key[len('pod-afk-select:'):]
     if key.startswith('pod-afk-claim:'):
         return key, 'pod-afk-claim-dropped:' + key[len('pod-afk-claim:'):]
+    if key.startswith('pod-afk-wait:'):
+        return key, 'pod-afk-wait-dropped:' + key[len('pod-afk-wait:'):]
     if key.startswith('afk-reask:'):
         return key, 'afk-reask-dropped:' + key[len('afk-reask:'):]
     return None, None
@@ -700,6 +702,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              OWNER_WAIT_WAKE_PREFIX.rstrip(':'): (int, float),
              'pod-afk-select': (int, float), 'pod-afk-select-dropped': (int, float),
              'pod-afk-claim': (int, float), 'pod-afk-claim-dropped': (int, float),
+             'pod-afk-wait': (int, float), 'pod-afk-wait-dropped': (int, float),
              'afk-reask': (int, float), 'afk-reask-dropped': (int, float), 'afk-summary': (int, float),
              'afk-unreadable': (int, float)}
 
@@ -5655,6 +5658,7 @@ class Monitor:
                                       'seat-blocked:', 'seat-blocked-dropped:', 'limit-menu:', 'limit-menu-dropped:',
                                       'pod-afk-select:', 'pod-afk-select-dropped:',
                                       'pod-afk-claim:', 'pod-afk-claim-dropped:',
+                                      'pod-afk-wait:', 'pod-afk-wait-dropped:',
                                       'afk-reask:', 'afk-reask-dropped:', 'afk-summary:', 'waiting-issues:'))
                     and at <= now - 8 * 86400]:
             save('seen', key)
