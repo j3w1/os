@@ -135,6 +135,19 @@ class World:
 # ---------- the row, at validation ----------
 
 class ValidationTests(unittest.TestCase):
+    def test_protected_push_refuses_standing_branches(self):
+        cap = caps.get('git.push')
+        for branch in ('main', 'os/task', 'os/director', 'os/ce-china-lead', 'orca/ce-lead',
+                       'orca/ce-director', 'china/task'):
+            with self.subTest(branch=branch):
+                args = {'project': PROJECT, 'branch': branch, 'sha': 'a' * 40}
+                with self.assertRaises(caps.Invalid):
+                    cap.validate(args, CTX)
+                step = {'capability': 'git.push', 'owner': 'j3w1', 'args': args}
+                with self.assertRaises(ex.StepError) as error:
+                    fam.git_push(step, FAKE_GH.encode())
+                self.assertEqual(error.exception.code, 'branch')
+
     def test_a_branch_outside_the_three_prefixes_or_main_is_refused_at_validation(self):
         cap = caps.get('git.push')
         cap.validate({'project': PROJECT, 'branch': BRANCH, 'sha': 'a' * 40}, CTX)
@@ -389,6 +402,14 @@ class PushStepTests(World, unittest.TestCase):
         for before in ('fetch', 'verify', 'unbundle', 'fsck'):
             self.assertIn(before, ' '.join(' '.join(a) for a, _ in self.runner.calls[:-1]))
         self.assertEqual(self.seen[0][1], '/user')
+
+    def test_protected_push_accepts_an_om_branch(self):
+        branch = 'om/fix-footer'
+        args = caps.get('git.push').validate(self.args(branch=branch), CTX)
+        step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': 'j3w1',
+                'args': args, 'facts': fam.plan_push(args, CTX), 'plan_digest': 'sha256:x'}
+        self.push(step=step)
+        self.assertEqual(self.remote_tip(branch), self.sha)
 
     def test_a_commit_that_changes_workflows_is_pushed_only_with_its_consequence_stated(self):
         # A pushed workflow runs on push with its own permissions, before review, the self-hosted runner too.
