@@ -1203,7 +1203,7 @@ def provider_process(pid: int, *, proc=pathlib.Path('/proc')) -> dict | None:
     return {'pid': first['pid'], 'start_ticks': first['start_ticks']}
 
 
-def provider_kernel_check(process: dict, worktree: str, main_pid: int, fork=None) -> str | None:
+def provider_kernel_check(process: dict, worktree: str, main_pid: int) -> str | None:
     """Fixed installed host reader; verifies PID, PTY, exact Orca service cgroup, and worktree."""
     import ce_orca_proc
     reason = 'provider_process_unreadable'
