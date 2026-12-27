@@ -1823,7 +1823,12 @@ async function checkLifecycle(browser) {
       const holdRestore = new Promise(r => { releaseRestoreAnswers = r; });
       answersHandler = (_url, reply) => { holdRestore.then(() => reply()); };
       apiRequests.length = 0;
-      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      // The reauthorizing notice is already present from pagehide.
+      await Promise.all([
+        page.waitForResponse(response => response.url() === origin + '/api/om?view=board&fresh=1'
+          && response.request().method() === 'GET'),
+        page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))),
+      ]);
       await page.waitForFunction(() => document.querySelector('[data-recent-answers]')?.textContent.includes('Reauthorizing'));
       assert.doesNotMatch(await page.locator('body').textContent(), new RegExp(secretAnswer));
       assert.ok(apiRequests.includes('/api/om?view=board&fresh=1'), 'pageshow restore must request fresh=1');
