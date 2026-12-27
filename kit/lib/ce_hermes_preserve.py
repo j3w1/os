@@ -203,11 +203,20 @@ def checkout(repo, branch, folder=None) -> pathlib.Path:
     root-only working copy of the same repository (OM Browser's, for its own branch)."""
     folder = folder or REPO_DIR
     ensure_known_hosts()
-    if not (folder / '.git').is_dir():
+    existing = (folder / '.git').is_dir()
+    if not existing:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
         git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', remote_url(repo), str(folder), timeout=300)
     if not verify_origin(repo, folder):
+        if existing:
+            # An old checkout has no binding. Editing origin must not make local history
+            # eligible for reconciliation at a new destination, including on a later branch switch.
+            local = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/heads').stdout
+            remote = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
+            if not local or not set(local.splitlines()).issubset(remote.splitlines()):
+                raise Refused('Cannot match legacy checkout history to ' + repo + '. Please inspect '
+                              + str(folder) + ' and keep it aside before retrying.')
         git(repo, folder, 'config', '--local', 'preserve.destination', remote_url(repo))
     git(repo, folder, 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*', timeout=300)
     return folder

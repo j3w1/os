@@ -965,6 +965,15 @@ class ApplyCase(PreserveRepoCase):
 
 
 class DestinationTests(ApplyCase):
+    def test_an_unchanged_legacy_checkout_can_be_bound_without_republishing(self):
+        self.assertEqual(self.apply(), 0)
+        old = self.head()
+        pr.git('r', pr.REPO_DIR, 'config', '--unset', 'preserve.destination')
+        self.assertEqual(self.apply(), 0)
+        self.assertEqual(self.head(), old)
+        self.assertEqual(pr.git('r', pr.REPO_DIR, 'config', '--get', 'preserve.destination').stdout.strip(),
+                         self.bare.as_uri())
+
     def test_retargeted_legacy_cache_never_seeds_an_empty_destination(self):
         self.assertEqual(self.apply(), 0)
         old = self.head()

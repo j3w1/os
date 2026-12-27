@@ -1286,7 +1286,10 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   `ce-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
   key, its pinned host key and the shared LFS cap. It counts only after a fresh clone reads it back; then
   `backup.json` records the repository, branch, store id and generation. A backup skips publication only
-  when the current branch still contains the verified backup for this generation and recipient.
+  when the current branch still contains the payload and matching record for this exact snapshot
+  and recipient. A restore can reuse a generation number. To distinguish snapshots, the private
+  local commit record keeps a digest of the entire store. That digest stays out of Git, status,
+  the broker audit and the receipt. An older commit record without this proof requires a fresh backup.
   [Configure the destination](../agents/HERMES.md#preservation-and-restore) before backup or restore.
 - **What it refuses.** A store that is not adopted, missing, corrupt or from a newer release; an unresolved 4.4
   write in the broker's journal; no recovery recipient; and a payload over the LFS cap. The lane has no reserved
@@ -1294,9 +1297,10 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   the cap message.
 - **Not in it:** the audit trail. The backup holds the store, and a restore keeps the live audit.
 - **The count.** `secrets tree password-manager` prints the changes not backed up yet, and the JSON of `pm.tree` and `pm.status`
-  carries `backup` (`generation`, `backed_up_generation`, `pending_changes`); `pending_changes` is null when this
-  store has no verified backup for this destination. A receipt from an earlier release without a repository
-  or branch gives a warning. Reading status leaves it untouched. The next successful backup replaces it.
+  carries `backup` (`generation`, `backed_up_generation`, `pending_changes` and, when needed, `backup_warning`).
+  After a file restore with no verified publication here, `backed_up_generation` is null. The count starts
+  at the restored generation and the warning explains why. A receipt without a repository or branch gives
+  a warning and no count. Reading status leaves it untouched. The next successful backup replaces it.
 
 **Restore** works like OM Browser's ([BROWSER.md](../site/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
 identity never comes to dev.

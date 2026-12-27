@@ -904,6 +904,8 @@ If the command cannot match a checkout or pending upload to this destination, it
 names the path. Inspect it and keep the old checkout and its pending record together.
 Finish any outstanding upload against the original destination before setting the pair aside.
 Do not change the old checkout's remote. Retry with a fresh checkout for the new destination.
+Older checkouts without a recorded destination can be reused only when every local branch
+matches its published tip. Otherwise the checkout stays in place for inspection.
 
 ```bash
 sudo omctl host hermes preserve          # the plan, including LFS use against lfs_cap_bytes

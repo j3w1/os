@@ -688,6 +688,20 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(self.publish()[0], 0)
         self.assertEqual(len(self.payloads()), 2)
 
+    def test_restoring_an_earlier_snapshot_with_the_same_generation_selects_its_own_commit(self):
+        self.assertEqual(self.publish()[0], 0)
+        original = self.m.backed()['sha256']
+        self.m.change('Before restore')
+        self.assertEqual(self.publish()[0], 0)
+        first = self.m.backed()
+        self.restore_object(original)
+        self.m.change('After restore')
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(self.m.backed()['generation'], first['generation'])
+        self.assertNotEqual(self.m.backed()['commit'], first['commit'])
+        self.restore_object(first['sha256'])
+        self.assertEqual(self.m.backed()['commit'], first['commit'])
+
     def test_restored_file_counts_changes_without_claiming_a_destination_backup(self):
         self.assertEqual(self.publish()[0], 0)
         oid = self.oid(self.payloads()[0])
