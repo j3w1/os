@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import support  # noqa: F401
@@ -682,6 +683,59 @@ class ShipAndNotesTests(unittest.TestCase):
         self.assertLess(notes.index('## Fixes'), notes.index('## Pull requests'))
 
 
+class ShipReleaseTextTests(unittest.TestCase):
+    def test_render_notes_uses_multiline_release_text_from_environment(self):
+        release_text = 'New for users:\n\n- Faster starts\n- Literal `$(echo example)`\n\nFixes:\n\n- Clearer errors'
+        with tempfile.TemporaryDirectory() as tmp:
+            prs = pathlib.Path(tmp) / 'prs.json'
+            prs.write_text(json.dumps([{'number': 12, 'title': 'Add a feature', 'author': 'alex'}]))
+            stdout = io.StringIO()
+            with patch.dict(os.environ, {'OS_RELEASE_TEXT': release_text}), redirect_stdout(stdout):
+                status = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--prev-tag', 'v0.6.630',
+                    '--commit', SHA_B, '--headline', 'A shorter release page', '--prs-json', str(prs),
+                ])
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            stdout.getvalue().split('\n\n', 1)[1],
+            f'A shorter release page\n\n{release_text}\n\n## Pull requests\n\n'
+            '- Add a feature by @alex in #12\n',
+        )
+        self.assertIn('https://github.com/j3w1/os/releases/tag/v0.6.630', stdout.getvalue().splitlines()[0])
+
+    def test_oversized_text_is_rejected_before_looking_up_prs_or_writing_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = pathlib.Path(tmp) / 'release-notes.md'
+            outputs = pathlib.Path(tmp) / 'github-output'
+            stderr = io.StringIO()
+            with patch.dict(os.environ, {'OS_RELEASE_TEXT': 'é' * 3001}), redirect_stderr(stderr):
+                with patch.object(build_release, '_git') as git:
+                    status = build_release.main([
+                        'render-notes', '--tag', 'v0.6.631',
+                        '--out', str(notes), '--github-output', str(outputs),
+                    ])
+                git.assert_not_called()
+            self.assertEqual(status, 1)
+            self.assertIn('3000 characters', stderr.getvalue())
+            self.assertFalse(notes.exists())
+            self.assertFalse(outputs.exists())
+
+    def test_blank_text_uses_automatic_sections_without_no_change_entry_under_new(self):
+        prs = [
+            {'number': 12, 'title': 'Rename tests', 'author': 'alex',
+             'body': '## Release note\n\n- No user-facing change.\n'},
+            {'number': 13, 'title': 'Add a feature', 'author': 'alex'},
+            {'number': 14, 'title': 'Fix a crash', 'author': 'alex', 'labels': [{'name': 'fix'}]},
+        ]
+        notes = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.630', commit=SHA_A, prs=prs, release_text=' \n ',
+        )
+        self.assertTrue(notes.startswith('First public release'))
+        self.assertIn('## New\n\n- Add a feature (#13)\n\n## Fixes', notes)
+        self.assertIn('- Fix a crash (#14)', notes)
+        self.assertIn('## Pull requests\n\n- Rename tests by @alex in #12', notes)
+
+
 class ReleaseWorkflowPolicyTests(unittest.TestCase):
     def _load_workflow(self, name: str) -> dict:
         path = ROOT / '.github' / 'workflows' / name
@@ -833,6 +887,17 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('ASSET_SHA256', raw)
         self.assertIn('--prev-tag "$PREV_TAG"', raw)
         self.assertNotIn('isLatest', raw)
+
+    def test_ship_passes_optional_release_text_as_data_to_read_only_prepare(self):
+        wf = self._load_workflow('ship-release.yml')
+        inputs = self._on_block(wf)['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['release_text']['type'], 'string')
+        self.assertFalse(inputs['release_text']['required'])
+        steps = wf['jobs']['prepare']['steps']
+        render = next(step for step in steps if step.get('id') == 'notes')
+        self.assertIn('render-notes', render['run'])
+        self.assertEqual(render['env']['OS_RELEASE_TEXT'], '${{ inputs.release_text }}')
+        self.assertNotIn('inputs.release_text', render['run'])
 
 
 class PublishAndPromoteTests(unittest.TestCase):
