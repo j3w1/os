@@ -698,7 +698,8 @@ OPTION_HELP = {
                                 'j3w1: money, secrets, replace, drained, default-password, waiver, data-integrity.',
     '--plain-summary <text>': 'Required for review-cap: 2–4 short plain lines on what is wrong, with no file paths.',
     '--known-limit <text>': 'For review-cap, describe the limit j3w1 would have to waive to ship.',
-    '--second-cap': 'For review-cap, mark a repeated cap decision for the same issue.',
+    '--second-cap': 'For review-cap, mark a repeated cap decision for the same issue. With several findings, '
+                    'use QUESTION and --recommend N together to recommend an offered Split and retry or One more round.',
     '--no-split': 'For review-cap, omit Split and retry when the work cannot be split.',
     '--decision-option <label> <text>': 'Decision choice. Give each of two to four choices a label and use --recommend. '
                                        'Displayed decision buttons have a 30-character limit.',

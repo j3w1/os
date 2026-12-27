@@ -712,6 +712,60 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('publish-prerelease', raw)
         self.assertIn('--expected-commit "$PREV_SHA"', raw)
 
+    def test_every_trial_requires_a_swap_free_runner_before_docker(self):
+        cut = self._load_workflow('cut-release.yml')['jobs']
+        pr = self._load_workflow('pr.yml')['jobs']
+        guards = []
+        for job in (cut['trial_update'], cut['trial_recovery'], pr['recovery']):
+            scripts = [s.get('run', '') for s in job['steps']]
+            guard = next(s for s in scripts if 'sudo swapoff -a' in s)
+            trial = next(s for s in scripts if 'tools/build-release.py run-trial' in s)
+            self.assertLess(scripts.index(guard), scripts.index(trial))
+            guards.append(guard)
+        self.assertEqual(len(set(guards)), 1)
+        header = 'Filename Type Size Used Priority\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            swaps = pathlib.Path(tmp) / 'swaps'
+            for command, table, ok in [('true', header, True), ('false', header, False),
+                                       ('true', header + '/swapfile file 100 0 -2\n', False),
+                                       ('true', '', False), ('true', 'invalid\n', False)]:
+                with self.subTest(command=command, table=table):
+                    swaps.write_text(table)
+                    script = guards[0].replace('sudo swapoff -a', command).replace('/proc/swaps', 'swaps')
+                    result = subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, ok)
+                    self.assertIn('Filename' if ok else '::error::', result.stdout)
+
+    def test_pr_selects_recovery_on_installer_changes_and_unreadable_diff(self):
+        plan = self._load_workflow('pr.yml')['jobs']['plan']
+        script = next(s['run'] for s in plan['steps'] if s.get('id') == 'select')
+        self.assertIn("['pr_recovery_required'](paths)", script)
+        self.assertEqual(plan['outputs']['recovery'], '${{ steps.select.outputs.recovery }}')
+        self.assertFalse(build_release.pr_recovery_required({'README.md'}))
+        self.assertTrue(build_release.pr_recovery_required(None))
+        self.assertTrue(build_release.pr_recovery_required(set()))
+        for path in ('install.sh', 'settings.example.toml', 'kit/lib/ce_settings.py',
+                     'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
+            with self.subTest(path=path):
+                self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
+
+    def test_pr_gate_requires_the_selected_trial_and_existing_checks(self):
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertIn('recovery', jobs['verify']['needs'])
+        self.assertIn("needs.plan.outputs.recovery == 'true'", jobs['recovery']['if'])
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['TRIAL'], '${{ needs.recovery.result }}')
+        self.assertEqual(gate['env']['REQUIRED'], '${{ needs.plan.outputs.recovery }}')
+        for required in ('true', 'false', ''):
+            for trial in ('success', 'failure', 'cancelled', 'skipped', ''):
+                for plan, checks in [('success', 'success'), ('failure', 'success'), ('success', 'failure')]:
+                    env = dict(PLAN=plan, CHECKS=checks, REQUIRED=required, TRIAL=trial)
+                    with self.subTest(**env):
+                        result = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                        allowed = (plan == checks == 'success' and
+                                   (required, trial) in {('true', 'success'), ('false', 'skipped')})
+                        self.assertEqual(result.returncode == 0, allowed)
+
     def test_cut_only_publishes_the_commit_github_will_attest(self):
         steps = self._load_workflow('cut-release.yml')['jobs']['resolve']['steps']
         step = next(s for s in steps if s.get('id') == 'check_provenance')

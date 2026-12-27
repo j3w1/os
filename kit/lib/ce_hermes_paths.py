@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 
+from ce_core import GITHUB_USER
 from ce_roles_thin import browser_server_env
 
 USER = GROUP = 'ce-hermes'
@@ -143,7 +144,7 @@ SETTINGS_DEFAULT = {
     'effort': 'low',                # Concierge default
     'telegram_enabled': False,      # true once the bot token is stored (host hermes telegram apply)
     'telegram_user_id': '',         # the owner's numeric Telegram user ID: the only account answered
-    'state_repo': 'j3w1/private-state',
+    'state_repo': '',
     'branch': 'main',
     'age_recipient': '',
     'lfs_cap_bytes': None,          # set after confirming the account's LFS budget
@@ -217,7 +218,7 @@ MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}\Z')
 EFFORT = re.compile(r'(?:|minimal|low|medium|high|xhigh)\Z')
 TELEGRAM_USER = re.compile(r'[1-9]\d{4,15}\Z')
 TELEGRAM_TOKEN = re.compile(r'\d{5,15}:[A-Za-z0-9_-]{30,64}\Z')
-STATE_REPO = re.compile(r'j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
+STATE_REPO = re.compile(re.escape(GITHUB_USER) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z')
 AGE_RECIPIENT = re.compile(r'age1[02-9ac-hj-np-z]{58}\Z')
 
@@ -248,7 +249,7 @@ def validate_settings(data, repos=None) -> dict:
     if d['schema_version'] != 1:
         raise ValueError(str(SETTINGS) + ': schema_version must be 1.')
     for key, pattern, blank in (('model_id', MODEL_ID, True), ('effort', EFFORT, True),
-                                ('telegram_user_id', TELEGRAM_USER, True), ('state_repo', STATE_REPO, False),
+                                ('telegram_user_id', TELEGRAM_USER, True), ('state_repo', STATE_REPO, True),
                                 ('branch', BRANCH, False), ('age_recipient', AGE_RECIPIENT, True)):
         value = d[key]
         if not isinstance(value, str) or (value == '' and not blank) or (value and not pattern.fullmatch(value)):
@@ -423,13 +424,13 @@ def read_settings(repos=None) -> dict:
 
 
 def restore_repository_option(repo=None) -> str:
-    """Render the owner-side export option without advertising the built-in repository."""
+    """Render the owner-side export option with a placeholder when unavailable."""
     if not repo:
         try:
             repo = read_settings().get('state_repo')
         except (OSError, ValueError):
             repo = None
-    if repo and repo != SETTINGS_DEFAULT['state_repo']:
+    if repo:
         return ' -Repository ' + repo + ' -Apply\n'
     return (' -Repository "<your state repository>" -Apply\n'
             '  Replace the repository placeholder with state_repo from /etc/ce-dev/hermes.json.\n')

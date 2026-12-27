@@ -1601,6 +1601,8 @@ def render_tree(alias, found):
     if found.get('removed_count'):
         lines.append('removed items: ' + str(found['removed_count']) + ' (omctl secrets removed ' + alias + ')')
     backup = found.get('backup') or {}
+    if backup.get('backup_warning'):
+        lines.append(backup['backup_warning'])
     if backup.get('pending_changes'):
         lines.append('changes not backed up: ' + str(backup['pending_changes']))
     for item in found.get('foreign_keys') or ():

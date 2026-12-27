@@ -3210,6 +3210,12 @@ class EvidenceApiTests(Harness):
 # ---------- Password Manager ----------
 
 class PasswordTests(Harness):
+    def test_password_page_keeps_the_restore_warning_with_the_count(self):
+        warning = 'Changes counted from restore. No verified backup at this destination.'
+        tree = server.pm_tree_view({'backup': {'backed_up_generation': None, 'pending_changes': 2,
+                                               'backup_warning': warning}})
+        self.assertEqual(tree['backup'], {'pending_changes': 2, 'backup_warning': warning})
+
     async def test_the_tree_is_metadata_only(self):
         cookie, csrf = await self.session()
         status, headers, raw = await self.call('GET', '/api/pm/tree', cookie=cookie, csrf=csrf)

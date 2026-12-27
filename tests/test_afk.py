@@ -1562,8 +1562,10 @@ class AfkCardTests(unittest.TestCase):
             row['id'], revision=row['revision'], window_id=window['id'], selector='term_lead',
             epoch=1, check=lambda item: None))
         self.touch(row, 'options', 200)
-        self.requests.other_options_delivery(row['id'], nonce=row['card']['nonce'], message_id=10,
-                                             owner=owner_fixtures.OWNER, tap_update_id=210)
+        notice = self.requests.other_options_delivery(row['id'], nonce=row['card']['nonce'], message_id=10,
+                                                      owner=owner_fixtures.OWNER, tap_update_id=210)
+        self.assertIn('new --revision', notice['answer'])
+        self.assertNotIn('--append-options', notice['answer'])
         with self.assertRaisesRegex(oq.Refused, 'selection'):
             self.requests.append_options(
                 thread=row['thread'], source=row['source'], reference=row['reference'], question=row['question'],

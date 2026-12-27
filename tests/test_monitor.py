@@ -4111,6 +4111,32 @@ class WatchCheckoutNewerTests(WatchCase):
         )
         return doc
 
+    def test_github_release_needs_a_job_for_that_exact_commit_without_checkout_reads(self):
+        doc = self._checkout_doc()
+        doc['data']['release']['release_lookup'] = 'ok'
+        info = mon.update_status_findings(doc)['context']['release']
+        with patch.object(mon, '_git_is_ancestor', side_effect=AssertionError('no checkout ancestry')):
+            for commit in ('a' * 12, 'b' * 40, 'a' * 40):
+                job = dict(kind='install', state='running', commit=commit)
+                found, verified = mon._active_release_job(info, {}, [job])
+                self.assertTrue(verified)
+                self.assertEqual(bool(found), commit == 'a' * 40)
+
+    def test_release_source_survives_watch_storage_and_last_job_check(self):
+        doc = self._checkout_doc(installed='0.6.630', checkout='0.6.631')
+        doc['data']['release']['release_lookup'] = 'ok'
+        self.monitor.collectors = {'update-status': lambda: mon.update_status_findings(doc)}
+        self.monitor._release_job_reader = lambda: [dict(kind='install', state='running', commit='b' * 40)]
+        self.monitor._commit_is_ancestor = Mock(return_value=True)
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-release'}
+        with patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'):
+            self.monitor.sweep()
+            self.clock.t += mon.CHECKOUT_NEWER_HOLD_S + 1
+            self.monitor.sweep()
+        self.monitor._commit_is_ancestor.assert_not_called()
+        self.outcome.assert_called_once()
+        self.assertIn('GitHub release 0.6.631', self.outcome.call_args.args[3])
+
     def test_checkout_newer_during_active_cut_or_install_job_sends_nothing(self):
         checkout_commit = 'a' * 40
         cut_commit = 'b' * 40
@@ -11282,6 +11308,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                     requests.settle(child['id'], 'delivered', receipt={'stage': 'mailbox_delivered',
                                                                      'request_id': child['delivery']['retry_id']})
                 self.clock.advance(AFK_QUESTION_DELAY)
+                sweep_started = self.clock()
+                self.clock.advance(1)  # The holder responds to mail during this sweep.
                 self.assertIsNotNone(requests.claim_pod_afk(
                     row['id'], project=card['project'], run=card['run'], claimant='term_coord',
                     objective=card['objective'], action=card['kind'], scope=None,
@@ -11293,8 +11321,28 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
                 shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
                 with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
-                    self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+                    self.monitor._confirm_pod_afk_records(self.orca, requests, sweep_started, lambda: 15)
                 self.assertEqual(requests.get(row['id'])['state'], 'open' if action == 'newer' else 'closed')
+                self.assertEqual(requests.get(row['id'])['afk_recorded_at'], self.clock())
+
+    def test_watch_defers_confirmation_when_clock_precedes_claim(self):
+        requests, row, window, select = self.afk_review()
+        card = select()
+        self.clock.advance(10)
+        self.assertIsNotNone(requests.claim_pod_afk(
+            row['id'], project=card['project'], run=card['run'], claimant='term_coord', objective=card['objective'],
+            action=card['kind'], scope=None, failed_reviews=card['failed_reviews'], epoch=self.epoch, check=lambda: None))
+        decision = dict(by='delegated', kind=card['kind'], superseded=False, window=window)
+        shown = dict(objective=card['objective'], run=card['run'], decisions=[decision])
+        with patch.object(self.orca, 'pod_objective', return_value=shown, create=True):
+            self.clock.advance(-1)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            pending = requests.get(row['id'])
+            self.assertEqual(pending['state'], 'open')
+            self.assertNotIn('afk_recorded_at', pending)
+            self.clock.advance(2)
+            self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: 15)
+            self.assertEqual(requests.get(row['id'])['state'], 'closed')
 
     def test_watch_marks_a_claimed_card_only_when_pod_shows_that_answer(self):
         from ce_owner_requests import POD_AFK_DELAY, pod_afk_card

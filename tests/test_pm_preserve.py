@@ -144,7 +144,7 @@ class Machine:
         e(patch.object(X, 'ask_word', side_effect=self.ask_word))
         e(patch.object(X, 'is_root', return_value=True))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
-            self.settings, age_recipient=self.recipient or ''))))
+            {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
         def popen(args, *a, **kw):
@@ -388,6 +388,16 @@ class RefusalTests(unittest.TestCase):
         self.assertIn('age_recipient', str(e.exception))
         self.assertIn('never only in this Password Manager', str(e.exception))
 
+    def test_no_destination_refuses_before_any_store_or_transport_change(self):
+        self.m.settings['state_repo'] = ''
+        with patch.object(X, 'store') as store, patch.object(X, 'destroy_transport') as destroy:
+            for args in (('apply',), ('restore',), ('restore', '--import-prepare'),
+                         ('restore', '--import', 'file', '--target', 'live', 'apply')):
+                with self.subTest(args=args), self.assertRaisesRegex(X.Refused, 'state_repo'):
+                    run_main(*args)
+        store.assert_not_called()
+        destroy.assert_not_called()
+
 
 HOOK = browser_tests.HOOK.replace('refs/heads/ce-browser', 'refs/heads/ce-password-manager')
 
@@ -496,6 +506,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         # backup.json, written only after the read-back: the store counts no change.
         backed = self.m.backed()
         self.assertEqual(backed, {'schema_version': 1, 'store_id': self.m.store().load()['store_id'], 'generation': 1,
+                                  'repo': 'j3w1/private-state', 'branch': 'ce-password-manager',
                                   'at': backed['at'], 'commit': self.ref(X.BRANCH), 'sha256': oid})
         self.assertEqual(stat.S_IMODE((self.m.broker / 'pm/backup.json').stat().st_mode), 0o600)
         self.assertEqual(self.m.store().backup_state(1, self.m.store().load()['store_id'])['pending_changes'], 0)
@@ -541,6 +552,93 @@ class RepositoryTests(hermes_tests.ApplyCase):
             if os.path.isfile(path):
                 assert_clean(self, pathlib.Path(path).read_bytes(), path)
 
+    def switch_repository(self):
+        self.bare = self.base / 'second.git'
+        shutil.copytree(self._bare_template, self.bare)
+        self.m.settings['state_repo'] = 'j3w1/second'
+        url = self.bare.as_uri()
+        config = pr.lfs_config
+        self.stack.enter_context(patch.object(pr, 'remote_url', return_value=url))
+        self.stack.enter_context(patch.object(pr, 'lfs_config', side_effect=lambda repo: [
+            'lfs.url=' + url if arg.startswith('lfs.url=') else arg for arg in config(repo)]))
+
+    def test_switch_keeps_the_old_checkout_and_needs_a_first_backup(self):
+        self.assertEqual(self.publish()[0], 0)
+        old = self.ref(X.BRANCH)
+        self.switch_repository()
+        self.assertIsNone(X.status()['last_backup'])
+        self.assertIsNone(X.status()['backed_up'])
+        self.assertIsNone(self.m.store().backup_state(1, self.m.backed()['store_id'])['pending_changes'])
+        self.assertNotIn('apply publishes nothing', run_main()[1])
+        with self.assertRaisesRegex(X.Refused, 'inspect'):
+            run_main('restore')
+        with self.assertRaisesRegex(X.Refused, 'inspect'):
+            self.publish()
+        self.assertIsNone(self.ref(X.BRANCH))
+        self.assertEqual(P.local_head('r', X.repo_dir(), X.lane()), old)
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), old)
+        self.assertEqual(self.remote('rev-list', '--count', X.BRANCH).strip(), '1')
+        self.assertEqual(self.m.backed()['commit'], self.ref(X.BRANCH))
+
+    def test_an_unbound_receipt_is_explained_and_replaced_only_by_apply(self):
+        self.assertEqual(self.publish()[0], 0)
+        path = self.m.broker / 'pm/backup.json'
+        doc = self.m.backed()
+        for key in ('repo', 'branch'):
+            doc.pop(key, None)
+        path.write_text(json.dumps(doc))
+        self.assertIn('not bound', X.status()['backup_warning'])
+        self.assertIn('not bound', run_main()[1])
+        self.assertEqual(self.m.backed(), doc)
+        self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.m.backed()['commit'], doc['commit'])
+        self.assertIn('Nothing changed', self.publish()[1])
+
+    def test_pending_publish_cannot_follow_a_repository_switch(self):
+        self.hook()
+        with self.assertRaisesRegex(X.Refused, 'GH006'):
+            self.publish()
+        pending = X.pending_path().read_bytes()
+        self.switch_repository()
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            with self.assertRaisesRegex(X.Refused, 'inspect'):
+                self.publish()
+        self.assertEqual(X.pending_path().read_bytes(), pending)
+        self.assertIsNone(self.ref(X.BRANCH))
+
+    def test_a_partial_receipt_is_not_proof(self):
+        self.assertEqual(self.publish()[0], 0)
+        doc = self.m.backed()
+        path = self.m.broker / 'pm/backup.json'
+        for key in ('commit', 'sha256'):
+            path.write_text(json.dumps({k: v for k, v in doc.items() if k != key}))
+            self.assertNotIn('apply publishes nothing', run_main()[1])
+            self.assertIsNone(X.status()['backed_up'])
+
+    def test_a_pointer_without_its_record_cannot_skip_publication(self):
+        self.assertEqual(self.publish()[0], 0)
+        [payload] = self.payloads()
+        repo, folder = self.m.backed()['repo'], X.repo_dir()
+        pr.git(repo, folder, 'rm', payload.replace('.tar.zst.age', '.json'))
+        pr.git(repo, folder, 'commit', '-qm', 'Remove the record')
+        pr.git(repo, folder, 'push', 'origin', X.BRANCH)
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(len(self.payloads()), 2)
+
+    def test_a_commit_on_another_branch_is_not_a_current_backup(self):
+        self.assertEqual(self.publish()[0], 0)
+        old = self.ref(X.BRANCH)
+        self.remote('update-ref', 'refs/heads/other', old)
+        self.remote('update-ref', '-d', 'refs/heads/' + X.BRANCH)
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            self.assertNotIn('apply publishes nothing', run_main()[1])
+            self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), old)
+        self.assertEqual(self.ref('other'), old)
+        self.assertEqual(self.remote('rev-list', '--count', X.BRANCH).strip(), '1')
+
     def test_nothing_changed_publishes_nothing(self):
         self.assertEqual(self.publish()[0], 0)
         head = self.ref(X.BRANCH)
@@ -551,6 +649,79 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(code, 0)
         self.assertIn('Nothing changed since the last verified backup (generation 1)', out)
         self.assertEqual(self.ref(X.BRANCH), head)
+
+    def restore_object(self, oid):
+        run_main('restore', '--import-prepare')
+        path = self.m.workstation_probe(self.obj(oid), self.key, X.transport()['recipient'])
+        self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+
+    def test_retry_after_restore_does_not_skip_a_different_snapshot_of_the_same_generation(self):
+        self.assertEqual(self.publish()[0], 0)
+        original = self.oid(self.payloads()[0])
+        self.m.change('First change')
+        with patch.object(pr, 'readback', side_effect=pr.Refused('offline')), self.assertRaises(X.Unverified):
+            self.publish()
+        interrupted = self.ref(X.BRANCH)
+        self.restore_object(original)
+        self.m.change('Different change')
+        self.assertEqual(self.m.generation(), 2)
+        self.assertEqual(self.publish()[0], 0)
+        self.assertNotEqual(self.ref(X.BRANCH), interrupted)
+        latest = self.m.backed()['sha256']
+        self.assertEqual(members(self.obj(latest), self.key)[X.MEMBER], self.m.live())
+        self.assertIn('Nothing changed', self.publish()[1])
+
+    def test_snapshot_proof_stays_in_the_private_commit_record(self):
+        digest = hashlib.sha256(self.m.live()).hexdigest()
+        code, out = self.publish()
+        self.assertEqual(code, 0)
+        st = X.records().stat()
+        self.assertEqual((st.st_uid, stat.S_IMODE(st.st_mode)), (os.geteuid(), 0o600))
+        self.assertEqual(self.lane_rows('commit')[0]['store_sha256'], digest)
+        public = out + self.remote('log', '--format=%B', X.BRANCH)
+        public += ''.join(self.remote('show', X.BRANCH + ':' + path) for path in self.tree())
+        self.assertNotIn(digest, public + json.dumps([self.m.backed(), X.status(), list(self.m.store().audit_entries())]))
+        rows = X.rows()
+        for row in rows:
+            row.pop('store_sha256', None)
+        X.records().write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(len(self.payloads()), 2)
+
+    def test_restoring_an_earlier_snapshot_with_the_same_generation_selects_its_own_commit(self):
+        self.assertEqual(self.publish()[0], 0)
+        original = self.m.backed()['sha256']
+        self.m.change('Before restore')
+        self.assertEqual(self.publish()[0], 0)
+        first = self.m.backed()
+        self.restore_object(original)
+        self.m.change('After restore')
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(self.m.backed()['generation'], first['generation'])
+        self.assertNotEqual(self.m.backed()['commit'], first['commit'])
+        self.restore_object(first['sha256'])
+        self.assertEqual(self.m.backed()['commit'], first['commit'])
+
+    def test_restored_file_counts_changes_without_claiming_a_destination_backup(self):
+        self.assertEqual(self.publish()[0], 0)
+        oid = self.oid(self.payloads()[0])
+        original = self.obj(oid)
+        self.m.change()
+        self.switch_repository()
+        run_main('restore', '--import-prepare')
+        path = self.m.workstation_probe(original, self.key, X.transport()['recipient'])
+        self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+        self.m.change('After restore')
+        status = X.status()
+        self.assertIsNone(status['backed_up'])
+        self.assertEqual(status['pending_changes'], 1)
+        self.assertIn('No verified backup', status['backup_warning'])
+        plan = run_main()[1]
+        self.assertIn('No verified backup', plan)
+        self.assertNotIn('Last backup        generation', plan)
+        with patch.object(X, 'repo_dir', return_value=self.base / 'fresh'):
+            self.assertEqual(self.publish()[0], 0)
+        self.assertNotIn('backup_warning', X.status())
 
     def test_an_unverified_publish_does_not_count_and_the_next_backup_finishes_it(self):
         real = pr.readback
@@ -590,6 +761,9 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(len(self.payloads()), 2, 'the waiting generation 1, then generation 2')
         self.assertEqual((self.m.backed()['generation'], self.m.backed()['commit']), (2, self.ref(X.BRANCH)))
         self.assertEqual([r.get('reconciled') for r in self.lane_rows() if r['result'] == 'published'], [True, None])
+        audit = [entry for entry in self.m.store().audit_entries() if entry.get('op') == 'pm.backup']
+        self.assertEqual(sorted(entry['partition'] for entry in audit), ['dev', 'dev', 'prod', 'prod'])
+        self.assertTrue(all(entry['action'] == 'backup' and entry['outcome'] == 'ok' for entry in audit))
 
     def test_the_cap_is_shared_and_ce_hermes_keeps_its_reserve(self):
         self.assertEqual(self.apply(), 0)
@@ -991,7 +1165,8 @@ class StatusTests(unittest.TestCase):
             X.write_backed_up(st, st.load()['store_id'], 1, None, None)
             m.change()
             self.assertEqual(st.backup_state(2, st.load()['store_id']),
-                             {'generation': 2, 'backed_up_generation': 1, 'pending_changes': 1})
+                             {'generation': 2, 'backed_up_generation': None, 'pending_changes': 1,
+                              'backup_warning': 'Changes counted from restore. No verified backup at this destination.'})
             self.assertEqual(st.backup_state(2, 'another-store')['backed_up_generation'], None)
 
 

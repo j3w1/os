@@ -6,8 +6,8 @@ encrypted to the owner's recovery recipient, and publishes it off this machine o
     sudo omctl host browser backup [DEST]           the plan: what is captured, its size, the browser stop
     sudo omctl host browser backup [DEST] apply     stop the browser gracefully, stream, start it again
 
-Without DEST, the backup is published to the ce-browser branch of the private OM Hermes state repository
-(j3w1/private-state), the way OM Hermes preserve publishes; with DEST it is the one file DEST.
+Without DEST, the backup goes to the ce-browser branch of the configured private state repository.
+With DEST, it goes to a single file.
 
 The browser unit is stopped (Chromium closes over its pipe and saves the session) so the copy is
 consistent, and started again afterwards, after a failure too. The profile and the session's XDG
@@ -57,7 +57,7 @@ import ce_browser as browser
 import ce_browser_instances as instances
 import ce_browser_launch as launch
 from ce_browser_ui import settings as ui_settings
-from ce_core import (DEV_HOST, capture, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (DEV_HOST, OWNER, WORKSTATIONS, capture, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host, run, uidgid)
 from ce_dev import model
@@ -103,8 +103,9 @@ PREPARE = 'sudo omctl host browser restore --import-prepare'
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 NO_RECIPIENT = ('No recovery recipient is configured: put the public age1... line of your recovery identity into '
                 'age_recipient in /etc/ce-dev/hermes.json (sudo vim /etc/ce-dev/hermes.json; the same recipient '
-                'OM Hermes preservation uses). Make a classic X25519 recovery identity on laptop-1 or laptop-2 and keep it '
-                'off dev (docs/agents/HERMES.md, setup step 6). '
+                'OM Hermes preservation uses). Make a classic X25519 recovery identity on '
+                + (' or '.join(WORKSTATIONS) or 'your workstation') + ' and keep it off ' + DEV_HOST
+                + ' (docs/agents/HERMES.md, setup step 6). '
                 'Nothing was backed up.')
 
 
@@ -188,13 +189,9 @@ def installed_chromium():
 ce_version = preserve_ce_version
 
 
-def owner_recipient() -> str:
+def owner_recipient(settings) -> str:
     """The owner's recovery recipient: age_recipient in /etc/ce-dev/hermes.json (root-only)."""
     import ce_hermes_paths as hp
-    try:
-        settings = hp.read_settings()
-    except (OSError, ValueError) as e:
-        raise Refused(str(hp.SETTINGS) + ' cannot be read (' + type(e).__name__ + '); nothing was backed up.') from None
     recipient = settings.get('age_recipient') or ''
     if not hp.AGE_RECIPIENT.fullmatch(recipient):
         raise Refused(NO_RECIPIENT)
@@ -448,10 +445,11 @@ def current_facts() -> dict:
 
 def backup_main(dest, do_apply) -> int:
     """`backup [DEST]`: to the state repository's ce-browser branch, or to the file DEST."""
+    settings = state_settings()
     precheck()
-    recipient = owner_recipient()
+    recipient = owner_recipient(settings)
     if dest is None:
-        return publish_main(recipient, do_apply)
+        return publish_main(settings, recipient, do_apply)
     target = checked_dest(dest)
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     echo(render_backup_plan(target, recipient, facts, running))
@@ -463,7 +461,7 @@ def backup_main(dest, do_apply) -> int:
 
 def capture_lines(facts, recipient, running) -> list:
     left = [rule + ' ' + str(c['files']) for rule, c in facts['excluded'].items() if c['files']]
-    return ['  Captures           the j3w1 profile (' + str(launch.paths().PROFILE) + '), the session\'s keyrings, NSS database '
+    return [f'  Captures           the {OWNER} profile (' + str(launch.paths().PROFILE) + '), the session\'s keyrings, NSS database '
             'and configuration (' + str(launch.paths().SESSION) + '/data, /config), and the key store\'s unlock secret, '
             'decrypted by root from ' + str(browser.paths().CREDENTIAL_FILE) + ' into the encrypted stream only',
             '  Leaves out         ' + (', '.join(left) if left else 'nothing found to leave out') + ' (caches, locks, '
@@ -586,7 +584,7 @@ def restart_browser():
     return True
 
 
-# ---------- backup to the state repository: the ce-browser branch of j3w1/private-state ----------
+# ---------- backup to the ce-browser branch of the state repository ----------
 #
 # The owner's decision (#137, coordinator msg_43b4a54dc584): encrypted backups go to the private OM Hermes
 # preservation repository, published the way OM Hermes preserve publishes (deploy key, pinned host key,
@@ -605,14 +603,14 @@ HERMES_FLOOR = 256 * 1024 ** 2
 REJECTED = re.compile(r'\[remote rejected\]|GH0\d\d|protected branch|rule violations|denied to deploy key|marked as read '
                       r'only|Permission to \S+ denied|pre-receive hook declined|not allowed to push', re.I)
 NON_FAST_FORWARD = re.compile(r'non-fast-forward|fetch first|\[rejected\]')
-README = """# OM Browser backups
+README = f"""# OM Browser backups
 
 This branch of the OM Hermes preservation repository holds encrypted backups of OM Browser, the owner's
-Chromium workstation on forge. Only `sudo omctl host browser backup apply` writes it; it never
+Chromium workstation on {DEV_HOST}. Only `sudo omctl host browser backup apply` writes it; it never
 touches OM Hermes's branch.
 
 - `payload/<UTC time>.tar.zst.age` (Git LFS): one backup, age-encrypted to the owner's recovery recipient. It
-  holds the j3w1 profile, the browser session's keyrings, NSS database and configuration, and the key store's
+  holds the {OWNER} profile, the browser session's keyrings, NSS database and configuration, and the key store's
   unlock secret. Caches, locks, crash dumps and temporary files are left out.
 - `payload/<UTC time>.json`: what that backup holds, in numbers only (sizes, versions, exclusions) and the
   SHA-256 of the encrypted file, which is also its LFS object id.
@@ -621,7 +619,7 @@ Cost: GitHub meters Git LFS storage and bandwidth, and a history rewrite never f
 adds its whole encrypted size for good. A backup refuses when the repository would pass `lfs_cap_bytes` less
 a reserve kept for OM Hermes (twice its payload on its branch).
 
-Restore: the recovery identity never goes to forge (docs/site/BROWSER.md, "Preservation and restore"):
+Restore: the recovery identity never goes to {DEV_HOST} (docs/site/BROWSER.md, "Preservation and restore"):
 
     sudo omctl host browser restore --import-prepare        # a one-use transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient <age1...> -Identity <file> -Out <file> -Repository "<your state repository>" -Apply
@@ -644,7 +642,7 @@ def pending_path() -> pathlib.Path:
 class Lane:
     """One backup lane of the state repository: its branch (created with no history) and folder, its root-only
     checkout and pending-publish marker, and where its rows are recorded. The publish, resume and reconcile code
-    below takes one; OM Browser's is BROWSER, the Password Manager's is ce_pm_preserve.LANE. `verified(commit,
+    below takes one; OM Browser's is BROWSER, the Password Manager's is ce_pm_preserve.LANE. `verified(repo, commit,
     names)`, when given, runs once a publish is read back and recorded, before its marker goes."""
 
     def __init__(self, branch, folder, checkout, marker, record, verified=None):
@@ -722,10 +720,9 @@ def room_line(room) -> str:
     return preserve_room_line(room, launch.mib, label='browser backups')
 
 
-def publish_main(recipient, do_apply) -> int:
+def publish_main(settings, recipient, do_apply) -> int:
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
-    settings = state_settings()
     repo, folder = settings['state_repo'], repo_dir()
     facts, running = current_facts(), unit_running(browser.paths().BROWSER_UNIT)
     with hermes_refusals():
@@ -733,6 +730,7 @@ def publish_main(recipient, do_apply) -> int:
         room = None
         if (folder / '.git').is_dir():
             with contextlib.suppress(pr.Refused, OSError):
+                pr.verify_origin(repo, folder)
                 room = lfs_room(repo, settings, folder)
     lines = [instances.prose('OM Browser BACKUP PLAN (to ') + repo + ', branch ' + paths().BRANCH + ')', ''] + capture_lines(facts, recipient, running)
     lines += ['  Publishes          ' + paths().PAYLOADS + '/<UTC time>.tar.zst.age (Git LFS) and its record, on ' + paths().BRANCH + ' at '
@@ -790,7 +788,7 @@ def publish_apply(settings, recipient, running, facts) -> int:
             if made:
                 drop_object(folder, made['sha256'])
             with contextlib.suppress(OSError, Refused):
-                record({'kind': 'backup', 'target': 'repository', 'result': 'failed', 'reason': type(e).__name__})
+                record({'kind': 'backup', 'target': 'repository', 'repo': repo, 'branch': paths().BRANCH, 'result': 'failed', 'reason': type(e).__name__})
             raise
         finally:
             os.close(dir_fd)
@@ -801,7 +799,7 @@ def publish_apply(settings, recipient, running, facts) -> int:
                                                          'lfs_total_bytes': room['total']})
         except (Refused, Unverified) as e:
             with contextlib.suppress(OSError, Refused):
-                record({'kind': 'backup', 'target': 'repository', 'commit': commit, 'reason': str(e)[:300],
+                record({'kind': 'backup', 'target': 'repository', 'repo': repo, 'branch': paths().BRANCH, 'commit': commit, 'reason': str(e)[:300],
                         'result': 'unverified' if isinstance(e, Unverified) else 'not-published'})
             raise
     m = made['manifest']
@@ -857,7 +855,7 @@ def commit_backup(repo, settings, folder, name, made, sidecar) -> tuple:
     message = (instances.prose('Back up OM Browser ') + m['created_at'] + '\n\n' + str(m['files']) + ' files (' + launch.mib(m['bytes'])
                + '), ' + launch.mib(m['encrypted_bytes']) + ' encrypted; SHA-256 ' + m['sha256'] + instances.prose('.\n'
                'Written by omctl host browser backup apply.\n'))
-    pr.git(repo, folder, '-c', instances.prose('user.name=OM Browser backup'), '-c', 'user.email=ce-browser@forge.invalid',
+    pr.git(repo, folder, '-c', instances.prose('user.name=OM Browser backup'), '-c', f'user.email=ce-browser@{DEV_HOST}.invalid',
            'commit', '-q', '-F', '-', input=message)
     return pr.git(repo, folder, 'rev-parse', 'HEAD').stdout.strip(), room
 
@@ -920,7 +918,8 @@ def deliver(repo, folder, commit, expected, names, row, lane=None):
     until the read-back is recorded, so a failure in between is finished by the next backup apply."""
     lane = lane or browser_lane()
     from ce_core import atomic
-    atomic(lane.marker(), json.dumps({'commit': commit, 'payloads': names}) + '\n', 0o600)
+    marker = {'repo': repo, 'branch': lane.branch, 'commit': commit, 'payloads': names}
+    atomic(lane.marker(), json.dumps(marker) + '\n', 0o600)
     push(repo, folder, commit, expected, lane)
     verify_published(repo, folder, commit, names, row, lane)
 
@@ -934,9 +933,9 @@ def verify_published(repo, folder, commit, names, row, lane=None):
         raise Unverified(lane.branch + ' holds ' + commit[:12] + ', but reading it back failed (' + str(e)[:200] + '): it is '
                          'not reported as a verified backup. The next backup apply reads it back first.') from None
     lane.record(dict({'kind': 'backup', 'target': 'repository', 'result': 'published', 'commit': commit,
-                      'payloads': names}, **row))
+                      'repo': repo, 'branch': lane.branch, 'payloads': names}, **row))
     if lane.verified:
-        lane.verified(commit, names)
+        lane.verified(repo, commit, names)
     with contextlib.suppress(FileNotFoundError):
         lane.marker().unlink()
     drop_local(folder, names, lane)
@@ -978,7 +977,7 @@ def push(repo, folder, commit, expected, lane=None):
                           'The backup commit waits in ' + str(folder) + '.')
         raise Refused('git lfs push failed (' + text[-300:] + '); nothing is reported as published. The backup commit '
                       'waits in ' + str(folder) + '; the next backup apply publishes it first.')
-    p = pr.git(repo, folder, 'push', 'origin', 'HEAD:refs/heads/' + lane.branch, check=False, timeout=600)
+    p = pr.git(repo, folder, 'push', 'origin', commit + ':refs/heads/' + lane.branch, check=False, timeout=600)
     if p.returncode == 0:
         return
     text = p.stderr.strip()
@@ -1004,21 +1003,18 @@ def push(repo, folder, commit, expected, lane=None):
 def resume(repo, folder, head, lane=None):
     """Finish what an earlier backup apply left between its push and its record."""
     lane = lane or browser_lane()
-    try:
-        pending = json.loads(lane.marker().read_text())
-    except FileNotFoundError:
+    import ce_hermes_preserve as pr
+    pending = pr.read_pending(lane.marker(), repo, lane.branch)
+    if not pending:
         return
-    except (OSError, ValueError):
-        pending = {}
-    commit, names = pending.get('commit'), pending.get('payloads')
-    ok = isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) and isinstance(names, list) \
-        and all(isinstance(n, str) and PAYLOAD_NAME.fullmatch(n) for n in names)
-    if ok and head and (commit == head or is_ancestor(repo, folder, commit, head)):
+    commit, names = pending['commit'], pending.get('payloads')
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and PAYLOAD_NAME.fullmatch(n) for n in names):
+        raise Refused('Cannot identify pending payloads. Please inspect ' + str(lane.marker()) + '.')
+    if head and (commit == head or is_ancestor(repo, folder, commit, head)):
         echo('Reading back ' + commit[:12] + ', which an earlier backup published but did not read back ...')
         verify_published(repo, folder, commit, names, {'resumed': 'readback'}, lane)
-        return
-    with contextlib.suppress(FileNotFoundError):
-        lane.marker().unlink()
+    elif commit != local_head(repo, folder, lane):
+        raise Refused('Pending backup is absent from the branch. Please inspect ' + str(lane.marker()) + '.')
 
 
 def reconcile(repo, folder, local, remote, lane=None):
@@ -1030,6 +1026,8 @@ def reconcile(repo, folder, local, remote, lane=None):
     if remote and not is_ancestor(repo, folder, remote, local):
         raise Refused('The local backup commit ' + local[:12] + ' and ' + lane.branch + ' at ' + remote[:12] + ' diverged. '
                       'Inspect ' + str(lane.checkout()) + '; nothing is overwritten.')
+    if not lane.marker().exists():
+        raise Refused('Unpublished history has no pending backup. Please inspect ' + str(folder) + '.')
     names = added_payloads(repo, folder, remote, local, lane)
     echo('Publishing the backup an earlier backup apply committed but did not publish (' + local[:12] + ') ...')
     deliver(repo, folder, local, remote, names, {'reconciled': True}, lane)
@@ -1078,7 +1076,7 @@ def repository_restore(payload, do_apply) -> int:
     settings = state_settings()
     repo, folder = settings['state_repo'], repo_dir()
     if not hp.DEPLOY_KEY.is_file():
-        raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The your workstation step '
+        raise Refused('No preservation deploy key on this machine, so the branch cannot be listed here. The workstation step '
                       'reads the repository with your own GitHub login:\n' + export_steps(payload, repo=repo))
     with upd.management(), hermes_refusals():
         pr.checkout(repo, paths().BRANCH, folder)
@@ -1205,6 +1203,7 @@ def import_prepare() -> int:
     never printed, replacing any earlier one; only its recipient is shown. It is destroyed by the import
     apply that uses it, or when it expires."""
     import ce_hermes_paths as hp
+    repo = state_settings()['state_repo']
     folder = root_dir(transport_dir())
     if destroy_transport():
         echo('Destroyed the earlier transport key.')
@@ -1230,7 +1229,7 @@ def import_prepare() -> int:
          'or replace -Repository with -Backup FILE for a backup file):\n'
          '  pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient ' + recipient
          + ' -Identity <your recovery identity file> -Out <new file>'
-         + hp.restore_repository_option() + 'It prints a SHA-256; copy <new file> here, then:\n'
+         + hp.restore_repository_option(repo) + 'It prints a SHA-256; copy <new file> here, then:\n'
          '  sudo omctl host browser restore --import <file> --target scratch')
     return 0
 
@@ -1504,6 +1503,7 @@ def restore_import(path, target, do_apply) -> int:
     decrypted with the transport key, the key is destroyed, whatever follows."""
     if target not in ('scratch', 'live'):
         raise Refused('--target is scratch (a root-only scratch folder) or live (replaces the live profile).')
+    state_settings()
     problems = live_problems() if target == 'live' else []
     if problems and do_apply:
         raise Refused('The live profile cannot be replaced now: ' + '; '.join(problems) + '. Nothing was changed.')
@@ -1779,6 +1779,12 @@ def preservation_status() -> dict:
         out.update(last_backup='not-inspectable', transport_key='not-inspectable')
         return out
     last = last_record('backup')
+    if last and last.get('target') == 'repository':
+        try:
+            if last.get('repo') != state_settings()['state_repo'] or last.get('branch') != paths().BRANCH:
+                last = None
+        except Refused:
+            last = None
     out['last_backup'] = {k: last.get(k) for k in ('result', 'path', 'bytes', 'sha256', 'created_at', 'at')} if last else None
     try:
         out['transport_key'] = 'prepared' if (transport_dir() / 'transport.json').exists() else 'none'

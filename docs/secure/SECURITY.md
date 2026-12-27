@@ -460,7 +460,9 @@ move the overlay. Once `sudo omctl host admin setup apply` brings the administra
 - Residual: OS's preservation units, which run no Hermes code, see the real files, as they must to
   capture and restore them.
 
-**The state repository.** Preservation pushes as root with a repository-scoped deploy key in
+**The state repository.** Backup and restore require an explicit `state_repo` in `/etc/ce-dev/hermes.json`.
+Before reusing a checkout, preservation checks its fetch and push destinations. Pending uploads
+must match both the repository and branch. Preservation pushes as root with a repository-scoped deploy key in
 `/etc/ce-dev/hermes/deploy_key` (root-only, one repository, never printed). It pins GitHub's host
 key and fixes the LFS endpoint, with hooks off. The snapshot is built as `ce-hermes` with no network.
 History is encrypted to an `age` recipient whose identity never exists on this machine.
@@ -2045,7 +2047,7 @@ systemd starts that unit, the pinned peer), never from what a request says
 - Plain http on the LAN and its limits are under [OM Browser](#om-browser).
 - The store has the bootstrap's protection: whoever has root on dev reads it. Its backups, made only when the
   owner runs `sudo omctl secrets backup apply`, are age-encrypted to the owner's recovery recipient and
-  published to the `ce-password-manager` branch of `j3w1/private-state`; whoever holds the recovery identity
+  published to the `ce-password-manager` branch of the configured state repository; whoever holds the recovery identity
   reads every value in them, and the restore decrypts on dev only with a one-use transport key
   ([SECRETS.md](SECRETS.md#backups)).
 - Every value read, fill, write, proposal, confirmation and refusal is in the broker's audit, without values;

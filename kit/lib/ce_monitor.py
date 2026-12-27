@@ -3461,8 +3461,9 @@ def update_status_findings(envelope) -> dict:
           str(r.get('installed_detail') or r.get('installed_state'))),
         f('dev', 'release', 'PASS' if src == 'CURRENT' else 'WARN' if src == 'CHECKOUT_NEWER' else
           'UNKNOWN' if src in ('UNKNOWN', 'CHECKOUT_UNVERIFIED') else 'INFO',
-          str(src) + ' (installed ' + str(r.get('installed')) + ', checkout '
-          + str(r.get('checkout')) + ')'),
+          str(src) + ' (installed ' + str(r.get('installed'))
+          + (', GitHub release ' if 'release_lookup' in r else ', checkout ')
+          + str(r.get('checkout') or r.get('release_lookup')) + ')'),
         f('dev', 'config', {True: 'PASS', False: 'WARN'}.get(cfg.get('reconciled'), 'UNKNOWN'),
           ', '.join(cfg.get('drifted') or []) or 'reconciled ' + str(cfg.get('reconciled'))),
         # A tool that differs from its reviewed pin is the owner's decision (a pin release records it), as the host
@@ -3487,6 +3488,7 @@ def update_status_findings(envelope) -> dict:
         'source_state': src, 'installed': r.get('installed'), 'checkout': r.get('checkout'),
         'checkout_sha': r.get('checkout_sha'), 'checkout_commit': r.get('checkout_commit'),
         'installed_commit': r.get('installed_commit'),
+        **({'release_lookup': r['release_lookup']} if 'release_lookup' in r else {}),
     }}}
 
 
@@ -4454,6 +4456,11 @@ def _active_release_job(release_info, release_queue, install_jobs=None, *,
     check_ancestor = is_ancestor or _git_is_ancestor
     for job in candidates:
         commit = job['commit']
+        if 'release_lookup' in release_info:
+            # A different commit, even a descendant, is not the advertised release.
+            if len(commit) == 40 and commit == checkout_ref:
+                return job, True
+            continue
         if commit == checkout_ref or commit.startswith(checkout_ref) or checkout_ref.startswith(commit):
             return job, True
         try:
@@ -9560,8 +9567,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 control = self.store.state()
                 if control.get('mode') != 'normal' or control.get('epoch') != item.get('epoch'):
                     return
-                item['afk_recorded_at'] = now
-                if recorded_afk_review(item, epoch=control['epoch'], now=self.clock(), rows=requests._rows):
+                # A holder can claim in response to a wake sent earlier in this sweep.
+                confirmed = self.clock()
+                claimed = item.get('afk_claimed_at')
+                if claimed is not None and (type(claimed) not in (int, float) or not 0 < claimed <= confirmed):
+                    return
+                item['afk_recorded_at'] = confirmed
+                if recorded_afk_review(item, epoch=control['epoch'], now=confirmed, rows=requests._rows):
                     requests._retire(item, 'closed')
 
             requests.update(row['id'], confirm, strict=True)
@@ -11756,6 +11768,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     and prev.get('checkout') == checkout
                     and prev.get('checkout_sha') == checkout_sha
                     and prev.get('checkout_commit') == checkout_commit
+                    and prev.get('release_lookup') == rel_info.get('release_lookup')
                     and isinstance(prev.get('first_seen'), (int, float)))
             first_seen = prev['first_seen'] if same else now
             watch['checkout_newer'] = {
@@ -11763,6 +11776,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 'checkout': checkout,
                 'checkout_sha': checkout_sha,
                 'checkout_commit': checkout_commit,
+                **({'release_lookup': rel_info['release_lookup']} if 'release_lookup' in rel_info else {}),
                 'detail': detail,
                 'first_seen': first_seen,
                 'seen_at': now,
@@ -11853,8 +11867,9 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 save('rows', old_key)
 
         short_sha = f' ({str(sha)[:12]})' if sha else ''
-        subject = f'Checkout ahead of installed release ({installed} -> {checkout})'
-        body = (f'Installed release {installed} is behind checkout {checkout}{short_sha} '
+        source = 'GitHub release' if 'release_lookup' in rec else 'checkout'
+        subject = f'{source[0].upper() + source[1:]} ahead of installed release ({installed} -> {checkout})'
+        body = (f'Installed release {installed} is behind {source} {checkout}{short_sha} '
                 f'with no active install job. '
                 f'The os lead owns installing it with the next release.')
         prior_row = watch['rows'].get(current_key)

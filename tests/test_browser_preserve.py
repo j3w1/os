@@ -212,7 +212,7 @@ class Machine:
         e(patch.object(ui_settings, 'PATH', self.root / 'etc/ce-dev/browser-ui.json'))
         e(patch.object(ui_settings, 'OWNER_UID', os.getuid()))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
-            self.settings, age_recipient=self.recipient or ''))))
+            {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
         e(patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: self.events.append(('confirm', phrase))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
@@ -1022,6 +1022,22 @@ class RepositoryTests(hermes_tests.ApplyCase):
             hook.chmod(0o755)
         else:
             hook.unlink()
+
+    def test_deleted_branch_is_not_listed_from_the_checkout(self):
+        self.assertEqual(self.publish()[0], 0)
+        self.remote('update-ref', '-d', 'refs/heads/ce-browser')
+        with self.assertRaisesRegex(P.Refused, 'No OM Browser backup'):
+            run_main('restore')
+
+    def test_absent_destination_refuses_before_browser_or_transport_changes(self):
+        self.m.settings['state_repo'] = ''
+        with patch.object(P, 'destroy_transport') as destroy:
+            for args in (('backup', 'apply'), ('backup', '/mnt/example.age', 'apply'),
+                         ('restore', '--import-prepare'), ('restore', '--import', 'file', '--target', 'live', 'apply')):
+                with self.subTest(args=args), self.assertRaisesRegex(P.Refused, 'state_repo'):
+                    run_main(*args)
+        destroy.assert_not_called()
+        self.assertEqual(self.m.events, [])
 
     def test_the_plan_names_the_branch_and_the_cost_and_changes_nothing(self):
         code, out = run_main('backup')
