@@ -154,13 +154,6 @@ WATCH_DELIVERY_PRESSURE_CODE = (
     'else:\n'
     '    print(json.dumps({"ok": True, **result}))'
 )
-WATCH_READY_RESERVE_CODE = (
-    'import json, sys; sys.path.insert(0, sys.argv[1]); '
-    'from ce_start_ready import reserve_watch_issue; '
-    '_, result = reserve_watch_issue(int(sys.argv[2]), sys.argv[3]); '
-    'print(json.dumps(result if result["ok"] else {"ok": False, "code": result["code"]}))'
-)
-WATCH_READY_RESERVE_TIMEOUT = 60
 WATCH_LOOK_SECONDS = 60             # How long one step may go on looking at one more worktree with a stuck tab.
 WATCH_LOOK_AGAIN_SECONDS = 60       # Two looks at the same stuck tab are at least this far apart.
 WATCH_STUCK_SECONDS = 24 * 3600     # How long a job with a stuck tab is left out before it is looked for afresh.
@@ -5581,9 +5574,8 @@ class Monitor:
             self.scratch_round_watch(watch, save, letter, quiet, now)
         except Exception as error:
             done['problem'] = 'scratch round ' + type(error).__name__
-        lead_run, lead_asks = None, None
         try:
-            lead_run, lead_asks = self.lead_asks_watch(watch, save, letter, now, quiet)
+            self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
 
@@ -7640,23 +7632,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         """Return the recorded running lead's Run, or None on an unproved seat."""
         state = self._project_lead_state(project)
         return state if isinstance(state, str) else None
-
-    def _reserve_ready_issue(self, issue):
-        """Reserve a single issue in the fixed owner unit after proving the standing lead."""
-        if os.geteuid() != 0:
-            return {'ok': False, 'code': 'watch_required'}
-        if type(issue) is not int or not 1 <= issue <= 9_999_999:
-            return {'ok': False, 'code': 'invalid_issue'}
-        lead_run = self._dev_os_lead_run()
-        if lead_run is None:
-            return {'ok': False, 'code': 'lead_run_unknown'}
-
-        result = self._watch_ready_unit(WATCH_READY_RESERVE_CODE, str(issue), lead_run,
-                                        timeout=WATCH_READY_RESERVE_TIMEOUT)
-        expected = {'ok': True, 'issue': issue, 'state': 'reserved', 'lead_run': lead_run}
-        if result == expected and result['ok'] is True and type(result['issue']) is int:
-            return expected
-        return result if result.get('ok') is False else {'ok': False, 'code': 'reservation_unknown'}
 
     def _watch_ready_unit(self, code, *args, timeout, task_deadline_ns=None, native=None):
         from ce_admin_fam_pod import Native, pod_state_env
