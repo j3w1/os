@@ -3467,6 +3467,13 @@ healthy), **MAINTENANCE**, **PAUSED** and **DEFERRED**, marked ✅ ℹ️ ⚠️
 beside the words. If dev or its network is down, nothing on dev can report it: use the out-of-band
 routes in [SECURITY.md](../secure/SECURITY.md#remote-access).
 
+If the monitor cannot read its state because of an I/O or permission error, it keeps the file
+and pending notices intact, records a weekly gap and fails the sweep. The next sweep tries
+again. While ordinary monitor alerts are blocked, the monitor asks the relay to warn you
+directly. The relay suppresses repeats for 24 hours. Check the unit with
+`systemctl status ce-monitor.service`. A missing file still starts a fresh state and malformed
+content is still set aside for diagnosis.
+
 ## The boundary probe
 
 `sudo omctl host admin probe` shows what the executor confinement does on this machine, with

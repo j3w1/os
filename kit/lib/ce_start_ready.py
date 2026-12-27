@@ -1165,9 +1165,20 @@ def _classify_refusal_non_start(code: str | None) -> str:
 def _admission_attempt(env, source, candidate=None, *, count_pass=True, record_only=False, attempt_box=None):
     """Serialize decisions and journal their outcomes under the existing reservation lock."""
     attempt = AdmissionAttempt(candidate)
-    with _start_ready_lock(env) as dir_fd:
+    with contextlib.ExitStack() as stack:
         if attempt_box is not None:
-            attempt_box.append(attempt)  # Window refusals also run the weekly writer before returning.
+            attempt_box.append(attempt)
+        try:
+            dir_fd = stack.enter_context(_start_ready_lock(env))
+        except (StartReadyRefused, OSError) as error:
+            # No owner observation can be written without the lock. Date the refusal
+            # here, even if the monitor started its sweep in a different week.
+            if source == 'watch_start':
+                attempt.weekly_error = getattr(error, 'code', type(error).__name__)
+                attempt.weekly_error_at = env.current_time()
+            if source == 'watch_start' and isinstance(error, OSError):
+                raise StartReadyRefused('start_ready_state_unreadable', 'Cannot lock start-ready state.') from error
+            raise
         refusal = None
         try:
             if not record_only and source in ('watch_start', 'watch_restart'):
@@ -2880,8 +2891,9 @@ def record_watch_start_failure(issue, lead_run, code, *, env=None):
         code if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,48}', code)
         else 'watch_launch_unconfirmed'
     )
+    attempt_box = []
     try:
-        with _admission_attempt(env, 'watch_start', issue, record_only=True) as (_fd, attempt):
+        with _admission_attempt(env, 'watch_start', issue, record_only=True, attempt_box=attempt_box) as (_fd, attempt):
             attempt.eligible = {issue}
             attempt.proved_slots = True
             attempt.pass_state = _classify_refusal_non_start(safe_code)
@@ -2897,6 +2909,9 @@ def record_watch_start_failure(issue, lead_run, code, *, env=None):
             }
         return {'ok': True, 'issue': issue, 'recorded': safe_code}
     except (OSError, ValueError, TypeError, KeyError, StartReadyRefused):
+        if attempt_box and attempt_box[0].weekly_error:
+            fail.update(weekly_recorded=False, weekly_error=attempt_box[0].weekly_error,
+                        weekly_error_at=attempt_box[0].weekly_error_at)
         return fail
 
 

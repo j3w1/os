@@ -5093,8 +5093,8 @@ class Monitor:
                 raise ValueError('schema')
         except FileNotFoundError:
             state = {}
-        except (OSError, ValueError, st.StoreError):
-            # Keep the unreadable one beside it for diagnosis; start counting again.
+        except (ValueError, st.StoreError):
+            # Only malformed content is set aside. A failed read must leave pending notices in place.
             with contextlib.suppress(OSError):
                 os.replace(self.state_path, self.state_path.with_name('state.json.unreadable-' + str(int(self.clock()))))
             state = {}
@@ -10190,6 +10190,23 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except Exception:
             return False
 
+    def _load_sweep_state(self):
+        try:
+            return self.load()
+        except OSError:
+            # A persistent read failure prevents the normal failed-unit check and outbox flush.
+            # The relay keeps the same notice key for 24 hours, including across monitor restarts.
+            with contextlib.suppress(Exception):
+                self._record_watch_pass(self.clock(), gap=True)
+            with contextlib.suppress(Exception):
+                self.send('⚠️ <b>Watch cannot read its state file</b>\n\n'
+                          'Other monitor alerts must wait until Watch can read '
+                          f'<code>{html.escape(str(self.state_path))}</code> again.\n\n'
+                          'Check the service with <code>systemctl status ce-monitor.service</code>.\n'
+                          '<i>The monitor will retry on the next sweep.</i>',
+                          'ce-monitor:state-unreadable')
+            raise
+
     def sweep(self) -> dict:
         with self.exclusive() as mine:
             if not mine:
@@ -10197,7 +10214,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             try:
                 admin_state = self.store.state()
             except Exception:
-                state, now = self.load(), self.clock()
+                state, now = self._load_sweep_state(), self.clock()
                 pending = self._begin_watch_pass(state, now)
                 if self._finish_watch_pass(state, now, pending, True):
                     self.save(state)
@@ -10205,7 +10222,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             prof = profile(admin_state)
             if prof is None:
                 return {'skipped': 'monitoring is not active'}
-            state = self.load()
+            state = self._load_sweep_state()
             now = self.clock()
             sweep_id = 'sw-' + secrets.token_hex(4)
             try:            # seats come back in their own service (#1304); the sweep only starts it when some are owed
@@ -10225,7 +10242,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 steps.append(f'{name}={step_at - step_from:.0f}')
                 step_from = step_at
 
-            self.flush(state)                      # anything the last sweep could not deliver goes first
+            try:
+                self.flush(state)                  # anything the last sweep could not deliver goes first
+            except (OSError, st.StoreError):
+                self._record_watch_pass(now, gap=True)
+                raise  # Never send past a failed outbox migration fence.
             pending = self._begin_watch_pass(state, now)  # also saves the flushed outbox before Watch
             gap = None
             try:
