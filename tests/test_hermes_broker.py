@@ -164,7 +164,7 @@ class ObserveContractTests(unittest.TestCase):
             calls.append(args)
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
             return subprocess.CompletedProcess(args, 0, secret,
-                ('\nce-read-complete:' + unit + ':0\n').encode())
+                ('\nom-read-complete:' + unit + ':0\n').encode())
         log = io.StringIO()
         with st_mod.admission_budget(), contextlib.redirect_stderr(log), patch('subprocess.run', side_effect=run):
             result = b.owner_unit(b.pod_command('admission', '--batch', '--timeout', '18', '--json'),
@@ -386,7 +386,7 @@ class ObserveContractTests(unittest.TestCase):
                         },
                     }).encode()
                     return subprocess.CompletedProcess(
-                        argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                        argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
                 with (patch.object(c, 'HOME', home),
                       patch.object(b, 'HOME', home),
@@ -476,7 +476,7 @@ class ObserveContractTests(unittest.TestCase):
                         },
                     }).encode()
                     return subprocess.CompletedProcess(
-                        argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                        argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
                 with (patch.object(c, 'HOME', home),
                       patch.object(b, 'HOME', home),
@@ -538,7 +538,7 @@ class ObserveContractTests(unittest.TestCase):
                             },
                         }).encode()
                         return subprocess.CompletedProcess(
-                            argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                            argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
                     with (patch.object(c, 'HOME', home),
                           patch.object(b, 'HOME', home),
@@ -600,7 +600,7 @@ class ObserveContractTests(unittest.TestCase):
             def run(args, **kwargs):
                 unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
                 if wrong:unit = 'om-hermes-observe-' + 'f'*12
-                marker = ('\nce-read-complete:'+unit+':'+status+'\n').encode() if status is not None else b''
+                marker = ('\nom-read-complete:'+unit+':'+status+'\n').encode() if status is not None else b''
                 return subprocess.CompletedProcess(args,unit_rc,b'{"verified":true}',marker)
             with self.subTest(status=status,unit_rc=unit_rc,wrong=wrong), patch('subprocess.run',side_effect=run):
                 rc, raw, _ = b.owner_unit(['true'],b.observe_props(),timeout=1.3,bounded_read=True)
@@ -621,7 +621,7 @@ class ObserveContractTests(unittest.TestCase):
             if len(units) == 1:
                 raise subprocess.TimeoutExpired(args, kwargs['timeout'])
             return subprocess.CompletedProcess(args, 0, b'{"verified":true}',
-                                               ('\nce-read-complete:' + units[0] + ':0\n').encode())
+                                               ('\nom-read-complete:' + units[0] + ':0\n').encode())
         with patch.object(subprocess, 'run', side_effect=run), \
              patch.object(b.time, 'monotonic', return_value=100), patch.object(b, 'stop_bounded_read'):
             with self.assertRaises(subprocess.TimeoutExpired):
@@ -637,7 +637,7 @@ class ObserveContractTests(unittest.TestCase):
         for marker_status, unit_status in [(None, 1), ('expired', 0), ('-9', 0), ('0', 1)]:
             def run(args, **kwargs):
                 unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
-                marker = ('\nce-read-complete:' + unit + ':' + marker_status + '\n').encode() if marker_status else b''
+                marker = ('\nom-read-complete:' + unit + ':' + marker_status + '\n').encode() if marker_status else b''
                 return subprocess.CompletedProcess(args, unit_status, envelope, marker)
             with self.subTest(marker_status=marker_status, unit_status=unit_status), patch('subprocess.run', side_effect=run):
                 rc, output, err = b.owner_unit(['orca-ide', 'repo', 'list', '--json'], b.observe_props(),
@@ -657,7 +657,7 @@ class ObserveContractTests(unittest.TestCase):
             for status, unit_rc in (('expired', 0), ('-9', 0), (None, 124)):
                 def run(args, **kwargs):
                     unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
-                    marker = ('\nce-read-complete:' + unit + ':' + status + '\n').encode() if status is not None else b''
+                    marker = ('\nom-read-complete:' + unit + ':' + status + '\n').encode() if status is not None else b''
                     return subprocess.CompletedProcess(args, unit_rc, b'', marker)
 
                 with self.subTest(status=status, unit_rc=unit_rc), patch('subprocess.run', side_effect=run):
@@ -708,7 +708,7 @@ class ObserveContractTests(unittest.TestCase):
                 unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
                 return subprocess.CompletedProcess(
                     args, 0, b'{"ok":false,"error":{"code":"selector_not_found"}}',
-                    f'\nce-read-complete:{unit}:3\n'.encode(),
+                    f'\nom-read-complete:{unit}:3\n'.encode(),
                 )
 
             with patch('subprocess.run', side_effect=ordinary_quiet_read):
@@ -729,9 +729,9 @@ class ObserveContractTests(unittest.TestCase):
                     unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
                     banner = f'Running as unit: {unit}.service; invocation ID: 0123456789abcdef0123456789abcdef\n'
                     if banner_after:
-                        stderr = (f'child warning\n\nce-read-complete:{unit}:0\n' + banner + padded_success).encode()
+                        stderr = (f'child warning\n\nom-read-complete:{unit}:0\n' + banner + padded_success).encode()
                     else:
-                        stderr = (banner + f'child warning\n\nce-read-complete:{unit}:0\n' + padded_success).encode()
+                        stderr = (banner + f'child warning\n\nom-read-complete:{unit}:0\n' + padded_success).encode()
                     return subprocess.CompletedProcess(args, 0, json.dumps(proof).encode(), stderr)
 
                 with self.subTest(banner_after=banner_after), patch('subprocess.run', side_effect=normal_with_systemd_summary):
@@ -744,14 +744,14 @@ class ObserveContractTests(unittest.TestCase):
             # a5.1 / a5.2 / a6.1 / a6.2 / a6.3: malformed banner before or after marker, missing/banner-only table,
             # embedded banner inside table, unknown summary label, and duplicate/conflicting result rows are refused.
             for label, make_stderr in (
-                ('malformed_banner_before', lambda u: f'Running as unit: {u}.service; bad\n\nce-read-complete:{u}:0\n' + padded_success),
-                ('malformed_banner_after', lambda u: f'\nce-read-complete:{u}:0\nRunning as unit: {u}.service; bad\n' + padded_success),
-                ('missing_table', lambda u: f'\nce-read-complete:{u}:0\n'),
-                ('banner_only_table', lambda u: f'\nce-read-complete:{u}:0\nRunning as unit: {u}.service\n'),
-                ('embedded_banner', lambda u: f'\nce-read-complete:{u}:0\n           Finished with result: success\nRunning as unit: {u}.service\n               Service runtime: 12ms\n'),
-                ('unknown_label', lambda u: f'\nce-read-complete:{u}:0\n' + padded_success + '                Unexpected row: spoof\n'),
-                ('conflicting_result', lambda u: f'\nce-read-complete:{u}:0\n' + padded_success + '           Finished with result: timeout\n'),
-                ('duplicate_result', lambda u: f'\nce-read-complete:{u}:0\n' + padded_success + '           Finished with result: success\n'),
+                ('malformed_banner_before', lambda u: f'Running as unit: {u}.service; bad\n\nom-read-complete:{u}:0\n' + padded_success),
+                ('malformed_banner_after', lambda u: f'\nom-read-complete:{u}:0\nRunning as unit: {u}.service; bad\n' + padded_success),
+                ('missing_table', lambda u: f'\nom-read-complete:{u}:0\n'),
+                ('banner_only_table', lambda u: f'\nom-read-complete:{u}:0\nRunning as unit: {u}.service\n'),
+                ('embedded_banner', lambda u: f'\nom-read-complete:{u}:0\n           Finished with result: success\nRunning as unit: {u}.service\n               Service runtime: 12ms\n'),
+                ('unknown_label', lambda u: f'\nom-read-complete:{u}:0\n' + padded_success + '                Unexpected row: spoof\n'),
+                ('conflicting_result', lambda u: f'\nom-read-complete:{u}:0\n' + padded_success + '           Finished with result: timeout\n'),
+                ('duplicate_result', lambda u: f'\nom-read-complete:{u}:0\n' + padded_success + '           Finished with result: success\n'),
             ):
                 def bad_trailer(args, **kwargs):
                     unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
@@ -786,7 +786,7 @@ class ObserveContractTests(unittest.TestCase):
                     unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
                     prefix = (
                         f'Running as unit: {unit}.service\n'
-                        + (f'\nce-read-complete:{unit}:0\n' if with_marker else '')
+                        + (f'\nom-read-complete:{unit}:0\n' if with_marker else '')
                     ).encode()
                     return subprocess.CompletedProcess(args, 1, json.dumps(proof).encode(), prefix + pid1_err)
 
@@ -808,7 +808,7 @@ class ObserveContractTests(unittest.TestCase):
         envelope = b'{"ok":false,"error":{"code":"selector_not_found","message":"discovery pending"}}'
         def run(args, **kwargs):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
-            return subprocess.CompletedProcess(args, 0, envelope, ('\nce-read-complete:' + unit + ':3\n').encode())
+            return subprocess.CompletedProcess(args, 0, envelope, ('\nom-read-complete:' + unit + ':3\n').encode())
         import om_admin_fam_pod as pod
         with patch('subprocess.run', side_effect=run):
             reply = pod.Native('pod').orca('terminal', 'list', '--worktree', 'path:/w', bounded_read=True)
@@ -959,8 +959,8 @@ class ObserveContractTests(unittest.TestCase):
                 self.assertIn('systemd-run exit ' + str(rc), r['limitations'][0])
         for rc, status in ((100, 'ok'), (102, 'fail')):
             self.assertEqual(self.observe('observe.orca', lambda *a, rc=rc, **k: (rc, good, b''))['status'], status)
-        r = self.observe('observe.orca', lambda *a, **k: (103, b'', b'sh: omctl: not found\nce-observe: exited 127'))
-        self.assertIn('failed: sh: omctl: not found\nce-observe: exited 127', r['limitations'][0])
+        r = self.observe('observe.orca', lambda *a, **k: (103, b'', b'sh: omctl: not found\nom-observe: exited 127'))
+        self.assertIn('failed: sh: omctl: not found\nom-observe: exited 127', r['limitations'][0])
 
     def test_the_real_trailer_exits_100_plus_the_commands_own_status(self):
         # Review m4: the shell text itself, run by /bin/sh; the status travels as the exit code.
@@ -1190,7 +1190,7 @@ class ObserveContractTests(unittest.TestCase):
         response = json.dumps({'ok': True, 'result': {'terminals': []}}).encode()
         def complete(args, **kwargs):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
-            return subprocess.CompletedProcess(args, 0, response, ('\nce-read-complete:' + unit + ':0\n').encode())
+            return subprocess.CompletedProcess(args, 0, response, ('\nom-read-complete:' + unit + ':0\n').encode())
         with patch('subprocess.run', side_effect=complete) as sp:
             reply = pod.Native('pod').orca('terminal', 'list', '--worktree', 'path:/worktree',
                                             timeout=0.25, bounded_read=True)

@@ -409,7 +409,7 @@ export async function proof() {
         const res = await page.evaluate(() => {
           const S = window.CESite, hostile = '"><img src=x onerror="window.__pwn=1"><b>&', out = { faults: [] }, bad = m => out.faults.push(m);
           const throwsOn = (what, fn) => { try { fn(); bad(`${what}: a hostile value was accepted`); } catch (e) { if (!(e instanceof TypeError || e instanceof RangeError)) bad(`${what}: ${e}`); } };
-          const mounted = props => { const box = document.createElement('div'); document.body.append(box); const h = document.createElement('div'); h.dataset.ceMount = 'datePicker'; h.dataset.ceProps = JSON.stringify(props); box.append(h); S.mount(box); return box; };
+          const mounted = props => { const box = document.createElement('div'); document.body.append(box); const h = document.createElement('div'); h.dataset.omMount = 'datePicker'; h.dataset.omProps = JSON.stringify(props); box.append(h); S.mount(box); return box; };
           // datePicker: label, typed, invalid, help are escaped text; id, value, open, disabled are validated; nothing else is taken
           for (const [arg, pick] of [['label', b => b.querySelector('.t-date-label').textContent], ['typed', b => b.querySelector('.t-date-input').value],
             ['invalid', b => b.querySelector('.t-date-msg > span').textContent], ['help', b => b.querySelector('.t-date-help').textContent]]) {
@@ -557,8 +557,8 @@ export async function proof() {
             { id: 'kit-help-invalid', label: 'Invalid with help', help, typed: 'Foo 99', invalid: 'Use Mon D' },
           ]) {
             const slot = document.createElement('div');
-            slot.dataset.ceMount = 'datePicker';
-            slot.dataset.ceProps = JSON.stringify(props);
+            slot.dataset.omMount = 'datePicker';
+            slot.dataset.omProps = JSON.stringify(props);
             box.append(slot);
           }
           document.querySelector('.kit-pop-room').prepend(box);
@@ -591,8 +591,8 @@ export async function proof() {
           const box = document.createElement('div');
           box.id = 'kit-early-box';
           const slot = document.createElement('div');
-          slot.dataset.ceMount = 'datePicker';
-          slot.dataset.ceProps = JSON.stringify({ id: 'kit-early-0042', label: 'Booked through', value: '0042-03-15' });
+          slot.dataset.omMount = 'datePicker';
+          slot.dataset.omProps = JSON.stringify({ id: 'kit-early-0042', label: 'Booked through', value: '0042-03-15' });
           box.append(slot);
           document.querySelector('.kit-pop-room').prepend(box);
           window.CESite.mount(box);

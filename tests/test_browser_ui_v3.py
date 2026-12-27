@@ -43,15 +43,15 @@ EXACT_PINS = {
     'kit/browser/ui/static/om-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
     'kit/browser/ui/static/om-ui.js':
-        '0f2072e2c127817bfefaf9e5c1771f6caf7ef0bd975d5d2d398f37e7c0f36cc7',
+        'a98536acac9e5f79a1bf77aa7c31fa825dfaa63a06fa8018612cb7aef1b21172',
     'kit/browser/ui/static/om-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
     'kit/browser/ui/static/om-agent-map.js':
-        'd2ca8d253b2ccc4b77ffcc10c9c9a8806a0a9d3317a6812fe2260513ba365e95',
+        'd73f09656a4f6d50d8527f1d523d16053bc562ada4e19c1c7ca09f450c482238',
     'kit/browser/ui/static/fonts/SourceCodeVF-Upright.ttf.woff2':
         'd95dc751b4d82141259f5c00c9838addaadd3b4eac30dd7db4a0da4921d77792',
     'tests/fixtures/ui-v3/fixtures.json':
-        '528e78e8dadd587001017e05137dc4ea82792e08ecc580534ea5dd5fcc6e74f7',
+        '918563338f066b12e0c8f6d9be26166bfe7352e5e669b40831b27675bc616621',
     'tests/fixtures/ui-v3/index.json':
         '7583bed59d2ebba6aed28b9a2ec948d763125a7871d44adc65162e76b524da38',
 }
@@ -60,19 +60,19 @@ EXACT_PINS = {
 #: (v3.2.4 layout-check.mjs; v3.2.6 align-check.mjs; v3.2.1 escape-check.mjs, escape-calls.json).
 UPSTREAM_CHECKER_PINS = {
     'tests/ui/layout-check-v3.2.14.mjs':
-        'cedc19b7ae490da578e813e4959255023ce17f6280e77fe772c54690e993d908',
+        '63ca4bc8a50c902ce6b8a0d6c71b6328c99c906285a7796e1439947baa4f4bcc',
     'tests/ui/align-check-v3.2.14.mjs':
         'fe58221f84eed527731e1dbbb7ac6ca65adea2a471c0ad92e0eaf2a564c2dacc',
     'tests/ui/escape-check-v3.2.14.mjs':
-        '98069ea20551d30d30a5b0a10eba42735eb08fd13a82edf644470018e41bc706',
+        'dcd6b4b5b44b8558aedc00c558d859ddac10cd0d205dc95394b68057d655b183',
     'tests/ui/layout-check.mjs':
-        'd5d104f1565319f38425a3427920c373c241b8a5c3a29e701068a0bf6fe7d9b5',
+        'd1fa6c13703da16b7465651fe4cfb0c8721e0dc6a40505b5933019284ee4dcd2',
     'tests/ui/align-check.mjs':
         'd0ae007829f198ed8aa59e8ce06b0cfc9eb098db7fe002d5a47e332c4f2ad615',
     'tests/ui/escape-check.mjs':
         'f374f6f83500f511c5393429e91c1779d19ff2e1af2bab7130b1b8a547dad21e',
     'tests/ui/escape-calls.json':
-        '7bad85dc9fc984c039bdf38293c27a47822373327a899842c2ab39459e89e894',
+        'cf044515f97b1320ab301fb8c909a4b7ce25cae72bb97af641d1dc87c78b91e9',
 }
 
 #: #1340: align-check.mjs forces each state on all controls together; undoing exactly this gives the carried file.

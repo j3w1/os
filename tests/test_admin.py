@@ -6384,11 +6384,11 @@ class ContextAndInstallTests(unittest.TestCase):
 
     def test_governed_units_are_labelled_and_never_mistaken_for_admin_agents(self):
         cases = {'/om.slice/om-gov.slice/om-govx-0123456789ab-1.service': 'CE GOVERNED EXECUTOR',
-                 '/system.slice/system-ce\\x2dgov\\x2dadmission.slice/om-gov-admission@0-1-2.service':
+                 '/system.slice/system-om\\x2dgov\\x2dadmission.slice/om-gov-admission@0-1-2.service':
                      'CE ADMIN ADMISSION — ROOT, GOVERNED',
-                 '/system.slice/system-ce\\x2dgov\\x2dcredential.slice/om-gov-credential@0-1-2.service':
+                 '/system.slice/system-om\\x2dgov\\x2dcredential.slice/om-gov-credential@0-1-2.service':
                      'CE CREDENTIAL SERVICE — ROOT, NO NETWORK',
-                 '/system.slice/system-ce\\x2downer\\x2drequests.slice/om-owner-requests@0-1-2.service':
+                 '/system.slice/system-om\\x2downer\\x2drequests.slice/om-owner-requests@0-1-2.service':
                      'CE ADMIN ADMISSION — ROOT, GOVERNED',
                  '/system.slice/om-telegram-relay.service': 'CE TELEGRAM RELAY'}
         for cgroup, label in cases.items():

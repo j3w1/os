@@ -2454,7 +2454,7 @@ async function checkDashboardSurfaces(browser) {
       await assertDashboard(page, pageUrl + '&load=since-first-visit');
       assert.equal(await page.locator('[data-since]').count(), 0);
       const savedFirst = await page.evaluate(() => document.cookie);
-      assert.match(String(savedFirst || ''), /\bce_workboard_last_looked=\d{13}\b/);
+      assert.match(String(savedFirst || ''), /\bom_workboard_last_looked=\d{13}\b/);
 
       // Return visit after an earlier baseline: counts only events strictly after last_looked_ms.
       const baselineMs = (nowSec - 1800) * 1000;

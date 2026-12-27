@@ -359,7 +359,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
             self.proc, 4010, comm='codex', ppid=4000, pgrp=4010, session=4010, tty=34816, tpgid=4010,
             cgroup='0::/user.slice/user-1000.slice/orca.service\n', nspid='4010',
             cmdline=b'codex\0--no-daemon\0', cwd=str(self.worktree), exe=str(codex_bin),
-            env=b'ORCA_TERMINAL_HANDLE=term_1\0ORCA_PANE_KEY=tab1:leaf1\0CE_BROWSER_SCOPE=none\0',
+            env=b'ORCA_TERMINAL_HANDLE=term_1\0ORCA_PANE_KEY=tab1:leaf1\0OM_BROWSER_SCOPE=none\0',
         )
         with patch.object(roles, 'orca_service_group_before', return_value=(4000, '/user.slice/user-1000.slice/orca.service')), \
                 patch.object(roles, 'agent_executable', return_value=str(codex_bin)), \

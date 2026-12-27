@@ -139,7 +139,7 @@ class WeeklyQuotaTests(unittest.TestCase):
             self.assertEqual(codex_rows[0]['project'], 'os')
 
 
-class OM HermesTests(unittest.TestCase):
+class OMHermesTests(unittest.TestCase):
     def test_unexpected_concierge_failure_still_generates_the_board(self):
         from om_monitor import Monitor
         from om_work.board import page
@@ -2269,7 +2269,7 @@ class StatusTests(unittest.TestCase):
         def completed_unit(args, body, inner_rc=0):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
             return subprocess.CompletedProcess(
-                args, 0, body, (f'\nce-read-complete:{unit}:{inner_rc}\n').encode(),
+                args, 0, body, (f'\nom-read-complete:{unit}:{inner_rc}\n').encode(),
             )
 
         def ok_body(payload):
@@ -2966,14 +2966,14 @@ class AntigravityStatusTests(unittest.TestCase):
                     if '--version' in cmd:
                         return types.SimpleNamespace(
                             returncode=0, stdout=b'0.22.0\n',
-                            stderr=f'\nce-read-complete:{unit}:0\n'.encode())
+                            stderr=f'\nom-read-complete:{unit}:0\n'.encode())
                     if 'status' in cmd:
                         body = json.dumps({'ok': True, '_meta': {'runtimeId': 'rt-1'},
                                            'result': {'runtime': {'reachable': True, 'runtimeId': 'rt-1',
                                                                   'appVersion': 'v1.4.278'}}}).encode()
                         return types.SimpleNamespace(
                             returncode=0, stdout=body,
-                            stderr=f'\nce-read-complete:{unit}:0\n'.encode())
+                            stderr=f'\nom-read-complete:{unit}:0\n'.encode())
                     raise AssertionError(f'Unexpected subprocess.run call: {cmd!r}')
 
                 def fake_check_output(argv, *args, **kwargs):

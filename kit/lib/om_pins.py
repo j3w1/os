@@ -441,7 +441,7 @@ def run_gates(tree, log, target='main') -> None:
 def remove_attempt(root, tree, task, expected_oid: str) -> None:
     """Drop only this command's exact clean disposable worktree and branch at `expected_oid`."""
     import om_worktree
-    branch_ref = 'refs/heads/agent/' + task
+    branch_ref = 'refs/heads/om/' + task
     if not _SHA_RE.fullmatch(str(expected_oid)):
         raise ValueError('Refusing candidate cleanup without exact expected commit OID.')
     if git(root, 'symbolic-ref', '--quiet', branch_ref)[0] == 0:
@@ -602,11 +602,11 @@ def _prepare_candidate(root, attempt, approved=None):
     task = 'pins-' + str(record['id'])
     tree = HOME / 'worktrees' / REPO / task
     log = HOME / 'evidence' / REPO / task / ('gates-' + str(attempt + 1) + '.log')
-    if tree.exists() or git(root, 'show-ref', '--verify', '--quiet', 'refs/heads/agent/' + task)[0] == 0:
-        raise Refused('A previous run for this observation left ' + str(tree) + ' (branch agent/' + task + '). '
+    if tree.exists() or git(root, 'show-ref', '--verify', '--quiet', 'refs/heads/om/' + task)[0] == 0:
+        raise Refused('A previous run for this observation left ' + str(tree) + ' (branch om/' + task + '). '
                       'Its logs are under ' + str(log.parent) + '. Inspect its logs, then remove it with '
                       'omctl tasks remove ' + REPO + ' ' + task + ' apply and '
-                      'git -C ' + str(root) + ' branch -D agent/' + task + ', then rerun.')
+                      'git -C ' + str(root) + ' branch -D om/' + task + ', then rerun.')
     files, cited = release_files(root, base, record, land, target=target)
     if approved is not None:
         material = {p: text for p, text in files.items() if p != 'CHANGELOG.md'}
@@ -647,7 +647,7 @@ def _prepare_candidate(root, attempt, approved=None):
         raise GateTimeout(str(error) + '\n' + remove_unfinished(root, tree, task, base, expected_tree)) from error
     # Verify gates neither altered HEAD, moved the staged tree (including SHA256SUMS), nor left dirt.
     verify_repo_integrity(root)
-    if (must(tree, 'symbolic-ref', '--quiet', 'HEAD').strip() != 'refs/heads/agent/' + task
+    if (must(tree, 'symbolic-ref', '--quiet', 'HEAD').strip() != 'refs/heads/om/' + task
             or must(tree, 'rev-parse', '--verify', 'HEAD^{commit}').strip() != base):
         raise ValueError('The prepared commit in ' + str(tree) + ' is not exactly the pin release '
                          '(HEAD changed during gates). Nothing was pushed.')

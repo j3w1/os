@@ -370,7 +370,7 @@ CONTROL_CALLS = {
     'os.execv of a fake': "lambda: os.execv(str(d / 'pod'), ['pod'])",
     'os.system of a harmless command': "lambda: os.system('true')",
     'unix socket in a temporary folder': "lambda: unix().connect(str(d / 's.sock'))",
-    'abstract unix socket': "lambda: unix().connect('\\0ce-test')",
+    'abstract unix socket': "lambda: unix().connect('\\0om-test')",
     'tcp loopback ephemeral port': "lambda: socket.socket().connect(('127.0.0.1', 40000))",
     'a fake git with a network URL argument': "lambda: subprocess.run([str(d / 'git'), 'fetch', 'https://example.invalid/x'])",
     'printf of a literal program path': "lambda: subprocess.run(['/usr/bin/printf', '%s', '/usr/bin/systemctl'])",

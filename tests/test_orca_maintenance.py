@@ -1067,7 +1067,7 @@ class InventoryTests(Harness):
             pdir.mkdir(parents=True)
             stat_line = f'102 (sudo) S 101 102 102 34825 103 {zeros} 21 0 0\n'
             (pdir / 'stat').write_text(stat_line)
-            (pdir / 'cmdline').write_bytes(b'sudo\0ce-dev\0')
+            (pdir / 'cmdline').write_bytes(b'sudo\0omctl\0')
             row = om._parse(stat_line)
             real_stat = pathlib.Path.stat
 
@@ -4300,7 +4300,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
                         'soft_drained_agents': [], 'soft_drained_meta': {},
                     }},
                 }).encode()
-                stderr = (f'\nce-read-complete:{unit}:0\n'.encode()
+                stderr = (f'\nom-read-complete:{unit}:0\n'.encode()
                           if '--property=TimeoutStopFailureMode=kill' in argv else b'')
                 return types.SimpleNamespace(returncode=0, stdout=payload, stderr=stderr)
             return types.SimpleNamespace(returncode=0, stdout=b'Saved\n', stderr=b'')
@@ -7159,7 +7159,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                 },
             }).encode()
             return subprocess.CompletedProcess(
-                argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7256,7 +7256,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                 }},
             }).encode()
             return subprocess.CompletedProcess(
-                argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7297,7 +7297,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                     'soft_drained_agents': [], 'soft_drained_meta': {},
                 }},
             }).encode()
-            return subprocess.CompletedProcess(argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+            return subprocess.CompletedProcess(argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7357,7 +7357,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                     'soft_drained_agents': list(drained), 'soft_drained_meta': drained,
                 }},
             }).encode()
-            return subprocess.CompletedProcess(argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+            return subprocess.CompletedProcess(argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7422,7 +7422,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                             }},
                         }).encode()
                         return subprocess.CompletedProcess(
-                            argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                            argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
                     with (patch.object(c, 'HOME', home),
                           patch.object(hb, 'HOME', home),

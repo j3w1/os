@@ -577,7 +577,7 @@ export function adaptBoardToMap(payload, opts = {}) {
       issue: shortIssue && role !== 'director' && role !== 'lead' ? shortIssue : '',
       issueTitle,
       role: a.role === 'helper' && (!a.assigned_role || analystHelper) ? '' : knownDispatchRole(a.role),
-      isOM Hermes: rawRole === 'concierge',
+      isConcierge: rawRole === 'concierge',
       isService,
       run,
       dispatch,
@@ -803,7 +803,7 @@ export function adaptBoardToMap(payload, opts = {}) {
     indexUnique(byId, seenIds, meta.rawNode, node.id);
     if (node.role === 'lead' && meta.repoName) indexUnique(byId, seenIds, 'lead:' + meta.repoName, node.id);
     if (meta.gone) goneNodes.add(node.id);
-    if (!meta.parentUnknown && !meta.isOM Hermes) {
+    if (!meta.parentUnknown && !meta.isConcierge) {
       if (node.role === 'coordinator') indexUnique(byCoordinatorRun, seenCoordinatorRuns, meta.run, node.id);
       indexUnique(byDispatch, seenDispatches, meta.dispatch, node.id);
       indexUnique(byLogDispatch, seenLogDispatches, meta.logDispatch, node.id);
@@ -951,7 +951,7 @@ function bindCommsEndpoint(identity, lookup) {
   if (dispatch && (!fromDispatch || (exact && exact !== fromDispatch))) return null;
   const target = exact || fromDispatch;
   const meta = lookup.meta.get(target);
-  if (!meta || meta.parentUnknown || meta.isOM Hermes || meta.dispatch === null
+  if (!meta || meta.parentUnknown || meta.isConcierge || meta.dispatch === null
       || lookup.ambiguousNodes.has(target) || lookup.inertNodes.has(target)
       || (meta.dispatch && lookup.byDispatch.get(meta.dispatch) !== target)
       || (meta.dispatch && role && meta.role && meta.role !== role)
@@ -960,7 +960,7 @@ function bindCommsEndpoint(identity, lookup) {
 }
 
 function isLogEndpointDisallowed(meta) {
-  return !meta || meta.parentUnknown || meta.isOM Hermes || meta.dispatch === null
+  return !meta || meta.parentUnknown || meta.isConcierge || meta.dispatch === null
     || meta.residentUnproved || meta.rosterEnrichedOnly;
 }
 
@@ -1309,7 +1309,7 @@ export function buildDrawerMarkup(C, A, M, id, {
   const issueLabel = nodeIssue ? (cleanIssueDetail ? `${nodeIssue} (${cleanIssueDetail})` : nodeIssue) : '';
   const issueHref = dashboardIssueHref(C, repoName, nodeIssue);
   const last = (logRows || []).find(r => r[1] === id || (meta.rawNode && r[1] === meta.rawNode)) || null;
-  const roleLabel = meta.isOM Hermes ? 'OM Hermes' : meta.isService ? 'Service'
+  const roleLabel = meta.isConcierge ? 'OM Hermes' : meta.isService ? 'Service'
     : (A.AM_ROLES[n.role] || ['Worker'])[0];
   const stateLabel = A.amWord(n);
   const timeWord = A.amTimeWord(n);
@@ -1323,11 +1323,11 @@ export function buildDrawerMarkup(C, A, M, id, {
     : '';
   const focusPrefix = stableFocusKey('am-drw', id);
   const closeBtn = `<button type="button" class="btn ghost ibtn sm" data-am-close data-focus-id="${C.esc(focusPrefix)}:close" aria-label="Close agent detail">${C.ic('close', 'ic-xs')}</button>`;
-  const crumbs = (meta.parentUnknown || meta.isOM Hermes) ? 'not recorded' : chain.map(p =>
+  const crumbs = (meta.parentUnknown || meta.isConcierge) ? 'not recorded' : chain.map(p =>
     `<span class="kr ${amRcls(p, A)}${p.ln != null ? ` lane ln${p.ln}` : ''}"><span class="g" aria-hidden="true">${C.rm(amGlyph(p, A))}</span>${C.esc(p.title)}</span><span>→</span>`,
   ).join('') + `<b class="t-h">${C.esc(n.title)}</b>`;
 
-  const verifiedKids = kids.filter(k => !metaMap?.get(k.id)?.parentUnknown && !metaMap?.get(k.id)?.isOM Hermes);
+  const verifiedKids = kids.filter(k => !metaMap?.get(k.id)?.parentUnknown && !metaMap?.get(k.id)?.isConcierge);
   const directsRow = verifiedKids.length
     ? `<div class="am-directs t-m"><span>Directs ${C.esc(String(verifiedKids.length))}:</span>${verifiedKids.map(k =>
         `<span class="am-direct-item">${C.rm(amGlyph(k, A))}<span>${C.esc(k.title)}</span></span>`,
@@ -1379,7 +1379,7 @@ export function buildDrawerMarkup(C, A, M, id, {
     : '';
 
   return `<aside class="drw${sheet ? ' sheet am-sheet' : ''}" data-identity="agent-map" data-am-drawer data-agent-id="${C.esc(id)}" data-focus-id="${C.esc(focusPrefix)}:panel" tabindex="-1" aria-label="Agent detail">`
-    + `<div class="drw-hd"><div><h3><span class="kr ${amRcls(n, A)}${n.ln != null ? ` lane ln${n.ln}` : ''}">${meta.isOM Hermes ? '' : `<span class="g" aria-hidden="true">${C.rm(amGlyph(n, A))}</span>`}${C.esc(n.title)}</span></h3>`
+    + `<div class="drw-hd"><div><h3><span class="kr ${amRcls(n, A)}${n.ln != null ? ` lane ln${n.ln}` : ''}">${meta.isConcierge ? '' : `<span class="g" aria-hidden="true">${C.rm(amGlyph(n, A))}</span>`}${C.esc(n.title)}</span></h3>`
     + `<div class="sub"><span>${C.esc(roleLabel)}</span>${C.st(stToneOf(n.st), stateLabel)}${n.since ? `<span>${C.esc(timeWord)} ${C.esc(n.since)}</span>` : ''}</div></div>${closeBtn}</div>`
     + `<div class="drw-body">`
     + `<div class="drw-sec"><span class="eyebrow">Reports to</span><div class="am-crumbs">${crumbs}</div>${directsRow}</div>`
@@ -1581,7 +1581,7 @@ export function mountAgents(hostEl) {
       if (el.getAttribute('href') !== href) el.setAttribute('href', href);
       const meta = adapted?.meta?.get(id);
       const node = targetMap.M?.byId?.get(id);
-      if (meta?.parentUnknown || meta?.isOM Hermes) {
+      if (meta?.parentUnknown || meta?.isConcierge) {
         const correctTip = tip => tip.replace(/ · reports to .*?(?=\. \d+ agents folded, activate to unfold$|$)/i,
           meta.parentUnknown ? ' · parent unknown' : '');
         if (el.dataset.tip) el.dataset.tip = correctTip(el.dataset.tip);

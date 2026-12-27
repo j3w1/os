@@ -267,7 +267,7 @@ class PinsTests(unittest.TestCase):
         self.assertIn('- npm_packages.vercel: 59.25.4 -> 59.26.0', body)
         # An independent checkout of the prepared branch verifies on its own.
         fresh = self.base / 'fresh'
-        subprocess.run(['git', 'clone', '-q', '-b', 'agent/' + self.task, str(self.canonical), str(fresh)], check=True)
+        subprocess.run(['git', 'clone', '-q', '-b', 'om/' + self.task, str(self.canonical), str(fresh)], check=True)
         self.assertEqual(om_pins.must(fresh, 'rev-parse', 'HEAD').strip(), head)
 
 
@@ -277,7 +277,7 @@ class PinsTests(unittest.TestCase):
         self.assertEqual(support.git(self.canonical, 'rev-parse', 'HEAD', home=self.base).stdout.strip(), canonical_head)
         self.assertEqual(support.git(self.canonical, 'status', '--porcelain', home=self.base).stdout, '')
         self.assertEqual(tree, self.home / 'worktrees/os' / self.task)
-        self.assertIn('agent/' + self.task, support.git(self.canonical, 'branch', home=self.base).stdout)
+        self.assertIn('om/' + self.task, support.git(self.canonical, 'branch', home=self.base).stdout)
         self.assertFalse((self.home / 'evidence/os' / self.task / 'landed.json').exists())
 
     def test_main_moving_during_preparation_rebuilds_once_and_never_forces(self):
@@ -540,7 +540,7 @@ class PinsTests(unittest.TestCase):
         message, folder = self.stopped_suite()
         self.assertIn('The prepared worktree is removed', message)
         self.assertFalse(folder.exists())
-        self.assertNotIn('agent/' + self.task, support.git(self.canonical, 'branch', home=self.base).stdout)
+        self.assertNotIn('om/' + self.task, support.git(self.canonical, 'branch', home=self.base).stdout)
 
     def test_a_stopped_suite_keeps_a_folder_that_holds_something_else(self):
         message, folder = self.stopped_suite('echo changed >>VERSION\n')

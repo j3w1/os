@@ -162,7 +162,7 @@ READ_COMMAND = (
     'sys.exit(124) if end<=now else None;'
     'p=subprocess.run(["/usr/bin/timeout","--signal=KILL","--",str((end-now)/1000000000),*sys.argv[4:]]);'
     'status=str(p.returncode) if p.returncode>=0 and time.monotonic_ns()<end else "expired";'
-    'print("\\nce-read-complete:"+sys.argv[3]+":"+status,file=sys.stderr,flush=True);'
+    'print("\\nom-read-complete:"+sys.argv[3]+":"+status,file=sys.stderr,flush=True);'
     'sys.exit(0)')
 
 
@@ -384,7 +384,7 @@ def owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe'
     if bounded_read:
         # A tool may print valid JSON then hang. Only natural completion of the guarded read
         # and its unit can supply a usable reply; timeout/activation/teardown failure cannot.
-        prefix = ('\nce-read-complete:' + unit + ':').encode()
+        prefix = ('\nom-read-complete:' + unit + ':').encode()
         before, marker, after = p.stderr.rpartition(prefix)
         status_line, _, trailer_rest = after.partition(b'\n')
         status = status_line.strip()

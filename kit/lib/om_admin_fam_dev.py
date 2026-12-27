@@ -782,7 +782,7 @@ def _apply_from(record, step, words, extra, timeout, *, selected=None, attempt=N
             rc = _run(argv, timeout=timeout, env=env, stdout=out).returncode
         except StepError as e:
             rc = 124
-            out.write(b'\nce-admin: ' + str(e).encode() + b'\n')
+            out.write(b'\nom-admin: ' + str(e).encode() + b'\n')
     return rc, _tail(log.read_text(errors='replace'))
 
 

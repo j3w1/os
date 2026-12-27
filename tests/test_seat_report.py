@@ -2380,7 +2380,7 @@ class SeatReportTests(unittest.TestCase):
                         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
                     code, stdout, stderr = transport(argv, (), {})
                     return SimpleNamespace(returncode=0, stdout=stdout,
-                                           stderr=stderr + f'\nce-read-complete:{unit}:{code}\n'.encode())
+                                           stderr=stderr + f'\nom-read-complete:{unit}:{code}\n'.encode())
 
                 with patch.dict(os.environ, env, clear=True), patch.object(hb, 'HOME', self.tmp), \
                      patch.object(hb.subprocess, 'run', side_effect=systemd), \

@@ -80,7 +80,7 @@ function fixtureStateSince(since, st) {
   return since;
 }
 
-function flattenFixtureFleet(fleet, includeOM Hermes = false) {
+function flattenFixtureFleet(fleet, includeConcierge = false) {
   const rows = [];
   const walk = (n, parentId, repoName) => {
     const project = n.role === 'lead' ? n.title : repoName;
@@ -118,7 +118,7 @@ function flattenFixtureFleet(fleet, includeOM Hermes = false) {
     for (const k of n.kids || []) walk(k, n.id, project);
   };
   walk(fleet.director, '', '');
-  if (includeOM Hermes && fleet.concierge) walk(fleet.concierge, 'director', '');
+  if (includeConcierge && fleet.concierge) walk(fleet.concierge, 'director', '');
   for (const g of [fleet.analysts, fleet.scouts, fleet.leads]) {
     for (const n of g || []) walk(n, 'director', '');
   }
@@ -493,9 +493,9 @@ async function cmdSweep() {
   if (faults.length) process.exit(1);
 }
 
-function fixtureTab(fx, size, includeOM Hermes = false) {
+function fixtureTab(fx, size, includeConcierge = false) {
   return {
-    agents: flattenFixtureFleet(fx.agents[size], includeOM Hermes),
+    agents: flattenFixtureFleet(fx.agents[size], includeConcierge),
     work: [], issue_names: fx.issueNames, log: fx.agentLog,
     build: { snapshot_at: FIXTURE_CLOCK.iso, stale: false },
   };

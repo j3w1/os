@@ -16,7 +16,7 @@ def load_server():
     return module
 
 
-class OM HermesToolsTests(unittest.TestCase):
+class OMHermesToolsTests(unittest.TestCase):
     def setUp(self):
         self.server = load_server()
 

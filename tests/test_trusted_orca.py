@@ -25,19 +25,19 @@ import om_browser_ctl.peers as peers
 # All other boundaries retain their original pins; compare MAIN renders exactly.
 UNCHANGED_UNITS = {
     # #681 MAIN state-gated download-mount-check and mandatory bind (mount unit dependency moves to committed drop-ins, msg_cfc65b06041e).
-    'kit/templates/om-browser.service': '6e1fee352dddba922b75537887fbc71ea780e4bb403f560b0e303c203c2ac5f3',
+    'kit/templates/om-browser.service': '56c3f319af43a7678be30f85329e3f047710ac09edf1c3f69766510ed69706ba',
     # #787: Files Evidence adds one read-only reports bind to each controller's render.
-    'kit/templates/om-browser-controller.service': '54d7c149aad8025bce3caa72a5088c0dfaf24b2757c21d1a14c7423452395871',
-    'kit/templates/om-browser-display.service': 'd9bd2c1a636d0213c67971f5099018b8a94f4a0bf914fc83905fab6e5580bcf1',
-    'kit/templates/om-browser-session.service': '260b1276c8baf73accac329ac3a447e774e21dcdc19297cf5e71f45e7cba4d6a',
-    'kit/templates/om-secrets-broker@.service': '7363220d2ab803bcedc56fe53afb188e428a910bafd57ed98483c97ed53d2593',
+    'kit/templates/om-browser-controller.service': 'a9455ce34e02e921fa71fd7b77513b4c0ad3155a39c1dabd6d4f9a8ced52e7c4',
+    'kit/templates/om-browser-display.service': '9c13f799e61fd9bc58174cb2a45177c773f5e91a1947bf32bc2e8a337937d5a5',
+    'kit/templates/om-browser-session.service': '226773d97cd1738a98cfd922096014a4114d176bb8eaf051db4ade00cc47c1a5',
+    'kit/templates/om-secrets-broker@.service': '1d76c5ffb72a4b134f73a4c11d3432c1e780a0d5b32789730e7dc2e2b3e0aad2',
     # Reviewed round 5: ExecStopPost gets an isolated environment and the sealed home.
-    'kit/templates/om-hermes.service': '1e4419d386e2979b2c694862ca42cfc02807c86fc0b63c2b0688125756091cd9',
-    'kit/templates/om-hermes-broker@.service': '0d3666566adfb5a90d3a554bfcae2cf76ad3c02ec473b9610b4b94164d2b9da8',
-    'kit/templates/om-hermes-env.service': '360800d32c0de6c48497c41fdd59f143f9f3acf676fe68975dd4eb00c0b6ea56',
-    'kit/templates/om-gov-admission@.service': '06337b715933675c136d93bc5fa13959516d459dd806e118e0ab10fee19fa249',
-    'kit/templates/om-gov-credential@.service': 'c9e3d554ca09f3df13e247b79830a42d62d4dc16dc0f7bec59d3f4ffd6e85c74',
-    'kit/templates/om-telegram-relay.service': 'a97063658361b22ebfc54df96689fa05a3e9b383b771f3b086d983cbef5475bd',
+    'kit/templates/om-hermes.service': '17eafef74c5a66d5a02405bfa6bd7154097e637051602014ba54cdc5dc8c25cb',
+    'kit/templates/om-hermes-broker@.service': '25aaf18eb46675837314b71d47d368f50361c87aec0ab69a70a5e036ca188626',
+    'kit/templates/om-hermes-env.service': '4eb42a008de7bc9e7f34611e0d78c1d3385e06c80fef6bc4ba4126013d9c43e9',
+    'kit/templates/om-gov-admission@.service': '5fac12bf4753220a395f19a7fefaaa02ddee34ed0b00de919e5e0b75711e0d76',
+    'kit/templates/om-gov-credential@.service': '84e6e3a97349bd2b57dcd2fb165cf57cf460140e50ba84db49dcaf7ab97fd3a1',
+    'kit/templates/om-telegram-relay.service': 'f01f731ad6c143933acb4fd3a0556bd573143aa1f1f68b117f440ef347bad6dd',
 }
 
 

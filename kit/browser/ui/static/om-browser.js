@@ -19,7 +19,7 @@ const { ic } = C;
 const PROPS = [];
 function browserProps(element) {
     let props;
-    try { props = JSON.parse(element.dataset.ceProps || '{}'); } catch { throw new TypeError('the Browser mount props are not JSON'); }
+    try { props = JSON.parse(element.dataset.omProps || '{}'); } catch { throw new TypeError('the Browser mount props are not JSON'); }
     if (!props || typeof props !== 'object' || Array.isArray(props)) throw new TypeError('the Browser mount takes an object');
     for (const key of Object.keys(props)) if (!PROPS.includes(key)) throw new TypeError('the Browser mount has no prop ' + key);
     return props;

@@ -3867,7 +3867,7 @@ class VendorTests(unittest.TestCase):
                 self.assertEqual(patch['url'], 'https://github.com/novnc/noVNC/commit/' + patch['commit'])
         self.assertEqual(len(doc['local_patches']), 1)
         local = doc['local_patches'][0]
-        self.assertEqual(local['id'], 'OM-C3-touch-cancel')
+        self.assertEqual(local['id'], 'CE-C3-touch-cancel')
         self.assertEqual(set(local['files']), {'core/rfb.js', 'core/input/gesturehandler.js'})
         self.assertEqual(local['regression'], 'tests/test_browser_presence_corrections.py:TouchCorrections')
         self.assertTrue(local['summary'])

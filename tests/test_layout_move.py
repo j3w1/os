@@ -1,4 +1,5 @@
 """Layout compatibility tests. The full move runs in the isolated release rehearsal."""
+import support
 from support import ROOT, git, git_repo
 import pathlib
 import subprocess
@@ -110,7 +111,13 @@ class LegacyNames(unittest.TestCase):
                 allowed |= PROBES
             if rel in ('tests/test_docs.py', 'tests/test_protected_install.py'):
                 allowed |= {'ce-dev'}
-            if rel == 'kit/browser/ui/vendor/novnc/PROVENANCE.json':
+            if rel == 'tests/fixtures/orca-4.6.5/10-om-security.conf':
+                allowed |= {'ce-owner-pts'}  # Exact historical bytes pinned by the migration test.
+            if rel == 'tests/test_om_board.py':
+                allowed |= {'ce-work-board-v9'}  # Keep the backup name until this format is retired.
+            if rel == 'tests/test_browser_ui_identity.py':
+                allowed |= {'CE-EDGE'}  # Case-insensitive checks of the external gateway name.
+            if rel in ('kit/browser/ui/vendor/novnc/PROVENANCE.json', 'tests/test_browser_ui.py'):
                 allowed |= {'CE-C3-touch-cancel'}
             for name in sorted(set(pattern.findall(text)) - allowed):
                 errors.append((rel, name))
@@ -119,8 +126,7 @@ class LegacyNames(unittest.TestCase):
 
 class MoveTests(unittest.TestCase):
     def setUp(self):
-        from support import tool
-        self.move = tool('move-layout')
+        self.move = support.tool('move-layout')
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
@@ -243,3 +249,7 @@ class MoveTests(unittest.TestCase):
             m.forward(state, {})
             stop.assert_not_called()
             self.assertEqual(state['done'], ['backup', 'access'])
+
+
+if __name__ == '__main__':
+    unittest.main()

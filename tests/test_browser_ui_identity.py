@@ -192,7 +192,7 @@ class WhoisTests(Harness):
 
     async def test_the_kits_machines_by_any_of_their_names_and_tagged_or_other_users_nodes_are_refused(self):
         refused = {'100.64.0.24': {'name': 'ce-edge-1.tail0000.ts.net.', 'hostname': 'ce-edge'},   # re-enrolled
-                   '100.64.0.25': {'name': 'OM-EDGE.tail0000.ts.net.', 'hostname': 'renamed'},
+                   '100.64.0.25': {'name': 'CE-EDGE.tail0000.ts.net.', 'hostname': 'renamed'},
                    '100.64.0.26': {'name': 'forge.tail0000.ts.net.', 'hostname': 'renamed'},
                    '100.64.0.27': {'name': 'forge.tail0000.ts.net.', 'hostname': 'forge'},
                    '100.64.0.28': {'name': 'other.tail0000.ts.net.', 'hostname': 'forge'},
@@ -509,7 +509,7 @@ class TailscaleAddressTests(unittest.TestCase):
         self.assertNotIn(PHONE, found)
         self.assertNotIn('100.64.0.47', found, 'ce-edge-1 is not ce-edge')
         for peer in ({'HostName': 'ce-edge', 'DNSName': 'edge.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']},
-                     {'HostName': 'renamed', 'DNSName': 'OM-EDGE.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']}):
+                     {'HostName': 'renamed', 'DNSName': 'CE-EDGE.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']}):
             with self.subTest(peer=peer):
                 one = status_with_peers(edge_addresses=None)
                 one['Peer']['nodekey:x'] = peer
@@ -538,7 +538,7 @@ class SettingsTests(unittest.TestCase):
     def test_refused_peers_name_machines_and_hold_their_addresses(self):
         self.assertEqual(ui_settings.checked(SETTINGS)['refused_peers'], SETTINGS['refused_peers'])
         without = {k: v for k, v in SETTINGS.items() if k != 'refused_peers'}
-        for doc in (without, dict(SETTINGS, refused_peers=[]), dict(SETTINGS, refused_peers={'OM-EDGE': []}),
+        for doc in (without, dict(SETTINGS, refused_peers=[]), dict(SETTINGS, refused_peers={'CE-EDGE': []}),
                     dict(SETTINGS, refused_peers={'ce-edge.tail0000.ts.net': []}),
                     dict(SETTINGS, refused_peers={'ce-edge': '100.64.0.16'}),
                     dict(SETTINGS, refused_peers={'ce-edge': ['FD7A::2']}),

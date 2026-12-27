@@ -1451,7 +1451,7 @@ class QuotaHandoffTests(unittest.TestCase):
                     },
                 })
                 return types.SimpleNamespace(
-                    returncode=0, stdout=payload.encode(), stderr=f'\nce-read-complete:{unit}:0\n'.encode(),
+                    returncode=0, stdout=payload.encode(), stderr=f'\nom-read-complete:{unit}:0\n'.encode(),
                 )
             return types.SimpleNamespace(returncode=0, stdout=f'ok {fake_secret}\n'.encode(), stderr=b'')
 

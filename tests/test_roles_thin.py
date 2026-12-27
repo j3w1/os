@@ -4206,8 +4206,8 @@ class ReopenedProviderTests(unittest.TestCase):
         environ.write_bytes(pane_keys)
         self.assertEqual(self.prove(allow_missing_scope=True), ({'pid': 200, 'start_ticks': '550'}, self.args))
         for suffix in (b'OM_BROWSER_SCOPE=\0', b'OM_BROWSER_SCOPE=full\0', b'OM_OWNER_SESSION=1\0',
-                       b'OM_BROWSER_SCOPE=none\0CE_BROWSER_SCOPE=none\0',
-                       b'OM_OWNER_SESSION=0\0CE_DEV_OWNER_SESSION=0\0'):
+                       b'OM_BROWSER_SCOPE=none\0OM_BROWSER_SCOPE=none\0',
+                       b'OM_OWNER_SESSION=0\0OM_OWNER_SESSION=0\0'):
             with self.subTest(suffix=suffix):
                 environ.write_bytes(pane_keys + suffix)
                 with self.assertRaises(rt.RoleProblem) as error:
@@ -4233,9 +4233,9 @@ class ReopenedProviderTests(unittest.TestCase):
     def test_browser_scope_and_owner_session_must_prove_standing_launch(self):
         environ = self.proc / '200' / 'environ'
         pane_keys = environ.read_bytes().removesuffix(b'OM_BROWSER_SCOPE=none\0')
-        for suffix in (b'', b'OM_BROWSER_SCOPE=full\0', b'OM_BROWSER_SCOPE=none\0CE_BROWSER_SCOPE=none\0',
-                       b'OM_BROWSER_SCOPE=none\0CE_DEV_OWNER_SESSION=1\0',
-                       b'OM_BROWSER_SCOPE=none\0CE_DEV_OWNER_SESSION=0\0CE_DEV_OWNER_SESSION=0\0'):
+        for suffix in (b'', b'OM_BROWSER_SCOPE=full\0', b'OM_BROWSER_SCOPE=none\0OM_BROWSER_SCOPE=none\0',
+                       b'OM_BROWSER_SCOPE=none\0OM_OWNER_SESSION=1\0',
+                       b'OM_BROWSER_SCOPE=none\0OM_OWNER_SESSION=0\0OM_OWNER_SESSION=0\0'):
             with self.subTest(suffix=suffix):
                 environ.write_bytes(pane_keys + suffix)
                 with self.assertRaises(rt.RoleProblem) as error:

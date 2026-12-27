@@ -388,7 +388,7 @@ class LaunchTests(Case):
         without reaching its end, and one that redirects the shell's own output hides the marker: what it did is
         unknown, never success. ADMIN.md tells callers both (#384)."""
         for name, script in (('exit 0 before the last line', 'echo first\nexit 0\necho never\n'),
-                             ('a forged marker without the nonce', 'printf "\\nce-owner-exec-complete x\\n"\nexit 0\n'),
+                             ('a forged marker without the nonce', 'printf "\\nom-owner-exec-complete x\\n"\nexit 0\n'),
                              ("the shell's own output redirected", 'echo first\nexec >/dev/null\necho second\n')):
             with self.subTest(name):
                 op, ran, result = self.run_staged(script)

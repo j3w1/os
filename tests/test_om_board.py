@@ -15242,7 +15242,7 @@ class TypedPartsTests(Fixture):
         v9_bytes = st.canonical({'schema': 'ce-work-board/v9', 'steps': []})
         st.write_atomic(path, v9_bytes)
         self.assertEqual(b.read(), {'schema': 'ce-work-board/v2', 'steps': []})
-        v9_bak = self.store.root / 'board.json.om-work-board-v9.bak'
+        v9_bak = self.store.root / 'board.json.ce-work-board-v9.bak'
         self.assertEqual(v9_bak.read_bytes(), v9_bytes)
 
         # Existing backup is never overwritten
@@ -15261,7 +15261,7 @@ class TypedPartsTests(Fixture):
                 with self.assertRaisesRegex(Refused, 'malformed'):
                     b.read()
                 self.assertEqual([p.name for p in self.store.root.glob('board.json.*.bak')],
-                                 ['board.json.om-work-board-v9.bak'])
+                                 ['board.json.ce-work-board-v9.bak'])
                 path.unlink()
 
     def test_pod2_concurrent_reads_and_writes_quarantine_once_without_race(self):

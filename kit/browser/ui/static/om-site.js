@@ -191,7 +191,7 @@
     const stopped = control?.state?.stopped === true || pageStopped.get(page) === true;
     const args = barArgs({
       ...nextState,
-      active: page.dataset.cePlace,
+      active: page.dataset.omPlace,
       ...pageStatus.get(page),
       ...(nextState.live ? { live: nextState.live, status: nextState.status, tone: nextState.tone } : {}),
       ...(control?.failed ? { status: 'Control result unavailable', tone: 'warn' } : {}),
@@ -251,7 +251,7 @@
       if (signal) watchBarStatus(old, signal);
       return;
     }
-    const routes = page.dataset.ceRoutes ? JSON.parse(page.dataset.ceRoutes) : null;
+    const routes = page.dataset.omRoutes ? JSON.parse(page.dataset.omRoutes) : null;
     for (const link of bar.querySelectorAll('.utb-nav .utb-link')) route(link, routes);
     const skip = page.querySelector(':scope > [data-page-skip]');
     const element = bar.firstElementChild;
@@ -883,7 +883,7 @@
   const thisMonth = () => today().slice(0, 7);
   const mountDates = scope => {
     for (const el of [...scope.querySelectorAll('[data-om-mount="datePicker"]')]) {
-      const { help, ...args } = pickerArgs(JSON.parse(el.dataset.ceProps || '{}'));
+      const { help, ...args } = pickerArgs(JSON.parse(el.dataset.omProps || '{}'));
       const fragment = nodes(C.datePicker(args));
       if (help) {
         const field = fragment.firstElementChild, description = document.createElement('span');
@@ -910,7 +910,7 @@
   const mountComponents = scope => {
     const results = [];
     for (const element of scope.querySelectorAll('[data-om-mount]')) {
-      const render = components.get(element.dataset.ceMount);
+      const render = components.get(element.dataset.omMount);
       if (!render || mounted.has(element)) continue;
       mounted.add(element);
       results.push(render(element));
@@ -1650,7 +1650,7 @@
     root.toggleAttribute('data-touch', typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
     const initialBarState = { working: null, inbox: { cards: [], posts: [], coverage: 'unavailable' } };
     drawBar(page, initialBarState, early.signal);
-    if (!page.querySelector('[data-om-bar-owner]') && page.dataset.cePlace) placeMenu(page, early.signal);
+    if (!page.querySelector('[data-om-bar-owner]') && page.dataset.omPlace) placeMenu(page, early.signal);
   }
   function dispose(root) {
     const target = rootFor(root);
@@ -1730,7 +1730,7 @@
     const systemBar = Boolean(page.querySelector('[data-om-mount^="system-"]'));
     const pageOwnsControl = Boolean(page.querySelector('[data-om-mount="browser"], [data-om-mount="phone"]'));
     const tabMount = page.querySelector(Object.keys(workTabMounts).map(name => `[data-om-mount="${name}"]`).join(','));
-    const tabKey = tabMount && workTabMounts[tabMount.dataset.ceMount];
+    const tabKey = tabMount && workTabMounts[tabMount.dataset.omMount];
     const emptyInbox = { cards: [], posts: [], coverage: 'unavailable' };
     const initialBarState = { working: null, inbox: emptyInbox };
     if (!barOff) {
@@ -1745,7 +1745,7 @@
         if (pageControlApi.get(page) === controlApi) pageControlApi.delete(page);
       }, { once: true });
     }
-    if (!pageOwnsBar && !barOff && page.dataset.cePlace) placeMenu(page, signal);
+    if (!pageOwnsBar && !barOff && page.dataset.omPlace) placeMenu(page, signal);
     const inboxReady = !barOff && (!pageOwnsBar || systemBar) ? bindSharedInbox(page, signal) : null;
     let boardRequest = null;
     let boardFailed = false;

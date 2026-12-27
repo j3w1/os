@@ -3627,8 +3627,8 @@ export async function startPasswords(root, options = {}) {
     const placeholder = scope.matches?.(selector) ? scope : scope.querySelector(selector);
     const target = placeholder || scope;
     let props = {};
-    if (placeholder && placeholder.dataset && placeholder.dataset.ceProps) {
-        try { props = JSON.parse(placeholder.dataset.ceProps); } catch { props = {}; }
+    if (placeholder && placeholder.dataset && placeholder.dataset.omProps) {
+        try { props = JSON.parse(placeholder.dataset.omProps); } catch { props = {}; }
     }
     return mountPasswords(target, props);
 }

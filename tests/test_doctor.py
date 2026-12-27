@@ -430,10 +430,10 @@ class ReadingTests(unittest.TestCase):
         # Real kernel oom-kill lines from Sat Dec 26 04:34 China time (Dec 25 14:02 & 14:05 EST).
         journal_lines = '\n'.join([
             r'1798225360.075926 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
-            r'cpuset=system-ce\x2dgov\x2dcredential.slice,mems_allowed=0,'
-            r'oom_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
+            r'cpuset=system-om\x2dgov\x2dcredential.slice,mems_allowed=0,'
+            r'oom_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
             r'om-gov-credential@166-89715-641808_13219333-0.service,'
-            r'task_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
+            r'task_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
             r'om-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
             r'1798225514.442709 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
             r'cpuset=om-credmem-cold1.service,mems_allowed=0,'

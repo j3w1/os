@@ -611,7 +611,7 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(classify('0::/om.slice/om-workloads.slice/om-hermes-task-0123456789ab.service', 1, 1000),
                          'OM Hermes TASK SANDBOX')
         self.assertIn('MISMATCH', classify(base + 'om-hermes.service', 0, 965))
-        self.assertIn('BROKER', classify('0::/system.slice/system-ce\\x2dhermes\\x2dbroker.slice/'
+        self.assertIn('BROKER', classify('0::/system.slice/system-om\\x2dhermes\\x2dbroker.slice/'
                                          'om-hermes-broker@1-2-3.service', 1, 0))
         self.assertEqual(classify('0::/user.slice/session-2.scope', 1, 1000), 'RESTRICTED / UNCLASSIFIED')
 
@@ -941,7 +941,7 @@ class EffectiveConfigTests(unittest.TestCase):
 
     def test_a_refused_restart_says_why(self):
         import subprocess
-        journal = 'om-hermes-effective: refused: old\nstarting\nce-hermes-effective: refused: Hermes would read ...'
+        journal = 'om-hermes-effective: refused: old\nstarting\nom-hermes-effective: refused: Hermes would read ...'
         with patch.object(upd, 'save'), patch.object(upd, 'capture', return_value=(0, journal)) as read, \
              patch.object(upd, 'run', side_effect=subprocess.CalledProcessError(1, ['systemctl'])):
             with self.assertRaisesRegex(ValueError, r'^om-hermes-effective: refused: Hermes would read'):

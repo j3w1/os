@@ -1112,7 +1112,7 @@ export function replaceWithCssom(element, markup, allowedProps = /^(height|width
   // Convert to CSSOM before inserting through CESite.nodes() so style-src 'self' holds.
   const fragment = window.CESite.nodes(markup.replace(/ style="([^"]*)"/g, ' data-om-geometry="$1"'));
   for (const node of fragment.querySelectorAll('[data-om-geometry]')) {
-    for (const declaration of node.dataset.ceGeometry.split(';')) {
+    for (const declaration of node.dataset.omGeometry.split(';')) {
       const idx = declaration.indexOf(':');
       if (idx <= 0) continue;
       const name = declaration.slice(0, idx).trim();

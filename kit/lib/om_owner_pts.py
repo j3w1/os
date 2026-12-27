@@ -20,7 +20,7 @@ import sys
 
 BASE = pathlib.Path('/run/om-owner-pts')
 TRUSTED_UID = 0
-UNIT = re.compile(r'(?:orca-serve|(?:ce|run)-[A-Za-z0-9][A-Za-z0-9_-]{0,120})\.service\Z')
+UNIT = re.compile(r'(?:orca-serve|(?:om|run)-[A-Za-z0-9][A-Za-z0-9_-]{0,120})\.service\Z')
 HELPER = '/usr/local/lib/om/bin/om-owner-pts'
 ENV = {'PATH': '/usr/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 

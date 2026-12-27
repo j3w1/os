@@ -200,7 +200,7 @@ class GuidesOnlyTests(unittest.TestCase):
     def test_seeded_secrets_reader_survives_the_local_serialization(self):
         (self.root / 'docs/secure').mkdir(parents=True)
         guide = self.root / 'docs/secure/SECRETS.md'
-        guide.write_text('## Password Manager\nce-dev secrets tree password-manager\n')
+        guide.write_text('## Password Manager\nomctl secrets tree password-manager\n')
         (self.root / 'tests/test_vault_cli.py').write_text(
             'from pathlib import Path\nclass CliTests:\n'
             '    def test_doc(self): (Path(__file__).resolve().parents[1] / "docs/secure/SECRETS.md").read_text()\n')
