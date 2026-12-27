@@ -1144,7 +1144,8 @@ retired in R3 and refuse). From the Director's tab, propose one confirmation car
 One card displays and approves the whole batch and its saved role binding generations.
 If a target binding changes before approval takes effect, ask for a new card. Omitting `action` switches the role
 to a fresh session, on the retained route when no route options are supplied. Use `"action":"bring-back"` to
-resume the exact saved provider session and route for a parked or retired role. Bring-back accepts the role and,
+resume the exact saved provider session and route for a parked or retired role, or a role whose program
+has already exited. Bring-back accepts the role and,
 for a lead, its project. OS requires the saved session file, positive exit evidence, a clear role worktree and
 the retained Run. After creating the pane, it verifies the resumed provider and Run before recording the role as
 running. An unproved launch holds with the available evidence. The Director runs last when included.
@@ -1208,8 +1209,10 @@ role's workspace must have no tab.
 
 OS reads the full retained Run and a complete same-runtime terminal inventory before creating
 the pane and again before binding the Run. A Run can be used when it is unbound or when its recorded
-previous holder is positively absent. For a bring-back card, an exact native exit on a disconnected pane
-also proves that the previous holder stopped. Hold on a live or reused handle, unreadable or changed binding,
+previous holder is positively absent. If the program exited but its tab is still open, you can run
+`bring-back` without closing the tab. OS uses the same exit evidence as a switch and checks that no
+process still holds the session or terminal. If the old pane is still listed, Orca must confirm its exit
+again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
 or retired Run. A missing retained Run holds the launch, including `reestablish`. Recoverable
 replacement needs native support for persisting the exact request before dispatch. First Run
 creation uses the existing start path. That path has no native request staging for a lost reply.
