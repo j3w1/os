@@ -101,7 +101,7 @@ class SameRunAndMailTests(AnalystDesk):
                 self.assertBack(item)
                 self.assertNotIn('message', item)
                 sent = self.words('orchestration', 'send')
-                self.assertEqual([words[words.index('--to') + 1] for words in sent], ['run:run_lab'] * len(waiting))
+                self.assertEqual([words[words.index('--to') + 1] for words in sent], ['run:run_lab'])
                 self.assertFalse(self.words('terminal', 'send'))
 
     def test_the_waiting_mail_is_read_with_the_new_tab_named_and_marks_nothing_read(self):
