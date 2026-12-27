@@ -6710,6 +6710,94 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertIsNone(recovered['record']['pending'])
         self.assertEqual(owner.call_count, 2)
 
+    def _machine_scope_fixture(self):
+        native = RunWriterNative(self.record, live=True)
+        native.run['consumer_generation'] = self.record['run_generation']
+        self.registry.register(self.record['run'], self.record['terminal'])
+        self.add_fenced_role(self.record, 222, native.old)
+        helper = self.add_proc(231, 230, exe=self.shell_bin, cmdline=['(sd-pam)'], environ=[], cwd=self.root, tty=0)
+        (helper / 'cgroup').write_text('0::/machine.slice/machine-test\\x2dguest.scope/payload.slice/init.scope\n')
+        (helper / 'status').write_text('Name:\t(sd-pam)\nNSpid:\t231\t17\n')
+        (self.proc / 'self/ns').mkdir(parents=True)
+        (self.proc / 'self/ns/pid').symlink_to('pid:[100]')
+        (helper / 'ns').mkdir()
+        (helper / 'ns/pid').symlink_to('pid:[200]')
+        denied = {helper / 'cwd'}
+        readlink = os.readlink
+
+        def restricted(path, *args, **kwargs):
+            if path in denied:
+                raise PermissionError('Unreadable process field')
+            return readlink(path, *args, **kwargs)
+
+        self.enterContext(patch.object(os, 'readlink', side_effect=restricted))
+        return native, helper, denied
+
+    def test_director_reconciles_with_same_uid_machine_guest(self):
+        native, helper, denied = self._machine_scope_fixture()
+        # The kernel still reports nested PIDs when both links are protected.
+        denied.add(helper / 'ns/pid')
+        result = self._front_reconcile_1388(self.record, native)
+        self.assertEqual(result['code'], 'reconciled_live', result)
+        self.assertEqual(result['record']['provider_process'], {'pid': 222, 'start_ticks': '550'})
+
+    def test_machine_scope_root_with_readable_guest_namespace(self):
+        _, helper, _ = self._machine_scope_fixture()
+        (helper / 'cgroup').write_text('0::/machine.slice/machine-guest.scope\n')
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+    def test_machine_scope_and_nested_pid_namespace_are_both_required(self):
+        _, helper, denied = self._machine_scope_fixture()
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        self.enterContext(patch.object(rt.time, 'sleep'))
+
+        def refused():
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(held.exception.conflict, 'pid=231 field=cwd cause=permission_denied')
+
+        original = (helper / 'cgroup').read_text()
+        for scope in ('/user.slice/user-1000.slice/sandbox.scope', '/user.slice/machine-test.scope',
+                      '/machine.slice/other.scope', '/machine.slice/machine-test.scope.extra',
+                      '/machine.slice/machine-.scope', '/machine.slice/machine-test.scope/../init.scope'):
+            with self.subTest(scope=scope):
+                (helper / 'cgroup').write_text(f'0::{scope}\n')
+                refused()
+        (helper / 'cgroup').write_text(original)
+        link = helper / 'ns/pid'
+        link.unlink()
+        link.symlink_to('pid:[100]')
+        refused()  # Readable host namespace contradicts nested NSpid.
+        link.unlink()
+        refused()  # Missing link, distinct from a permission denial.
+        (self.proc / 'self/ns/pid').unlink()
+        refused()
+        denied.add(link)
+        (helper / 'status').write_text('NSpid:\t231\n')
+        refused()  # Host process in the machine scope.
+        (helper / 'status').unlink()
+        refused()  # Neither namespace source is available.
+
+    def test_machine_guest_exits_during_census(self):
+        _, helper, _ = self._machine_scope_fixture()
+        for fixture in self.host_patches():
+            self.enterContext(fixture)
+        read = rt._read_bounded_proc_text
+
+        def exit_during_read(path, *args, **kwargs):
+            if path == helper / 'cgroup':
+                shutil.rmtree(helper)
+            return read(path, *args, **kwargs)
+
+        with patch.object(rt, '_read_bounded_proc_text', side_effect=exit_during_read):
+            proof = rt.standing_role_process(self.record, proc=self.proc)
+        self.assertFalse(helper.exists())
+        self.assertEqual(proof['process']['pid'], 222)
+
     def test_standing_census_passes_unreadable_cwd_only_for_verified_user_manager_processes(self):
         import ce_hermes_broker as broker
 
