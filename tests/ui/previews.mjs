@@ -3,7 +3,7 @@ import { compactTouchLayout } from './compact-layout.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ASSERTED_SCREENS, attachPageDiagnostics, chromiumExecutable,
+  ASSERTED_SCREENS, assertInformativeTooltips, attachPageDiagnostics, chromiumExecutable,
   createGuardedContext, FIXTURE_CLOCK, FIXTURE_VERSION,
   frozenClockScript, loadPlaywright, waitForPageReady,
 } from './harness.mjs';
@@ -32,6 +32,10 @@ async function open(width, height, path, exerciseClock = false, unavailable = fa
     viewport: { width, height }, colorScheme: 'dark', reducedMotion: 'reduce',
     hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
   }, { onViolation: violation => violations.push(violation) });
+  if (exerciseClock) {
+    await context.clock.install({ time: FIXTURE_CLOCK.epochMs });
+    await context.clock.pauseAt(FIXTURE_CLOCK.epochMs);
+  }
   const page = await context.newPage();
   if (unavailable) {
     await page.route('**/api/status', route => route.fulfill({
@@ -39,16 +43,12 @@ async function open(width, height, path, exerciseClock = false, unavailable = fa
     }));
   }
   const diagnostics = attachPageDiagnostics(page, { originViolations: violations });
-  if (exerciseClock) {
-    await page.clock.install({ time: FIXTURE_CLOCK.epochMs });
-    await page.clock.pauseAt(FIXTURE_CLOCK.epochMs);
-  } else {
-    await context.addInitScript(frozenClockScript());
-  }
+  if (!exerciseClock) await context.addInitScript(frozenClockScript());
   await page.goto(origin + path + query);
   if (exerciseClock) {
     await page.evaluate(() => document.fonts.ready);
     await page.locator('html[data-ready="1"]').waitFor();
+    await assertInformativeTooltips(page);
   } else {
     await waitForPageReady(page);
   }
