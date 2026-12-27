@@ -199,6 +199,19 @@ def _tree(path, identities=None, *, protected=False, details=None, multi_identit
     return digest.hexdigest(), size
 
 
+PF_KTHREAD = 0x00200000
+
+
+def _process_exited(process, start_ticks=None):
+    try:
+        after = (process / 'stat').read_text().rsplit(')', 1)[1].split()
+    except FileNotFoundError:
+        return True
+    except (OSError, IndexError):
+        return False
+    return len(after) >= 20 and after[0] in ('Z', 'X', 'x') and (start_ticks is None or after[19] == start_ticks)
+
+
 def _process_paths():
     """Kernel paths and device/inode identities, plus exact Orca release roots in live environ/cmdline."""
     import ce_orca_update as updater
@@ -208,10 +221,13 @@ def _process_paths():
     for process in PROC.iterdir():
         if not process.name.isdigit():
             continue
+        start_ticks = None
         try:
             stamp = (process / 'stat').read_text().rsplit(')', 1)[1].split()
-            if stamp[0] == 'Z':
+            if stamp[0] in ('Z', 'X', 'x'):
                 continue
+            start_ticks = stamp[19]
+            kthread = bool(int(stamp[6]) & PF_KTHREAD)
             network = (process / 'ns/net').stat().st_ino
             if network not in networks:
                 sockets = (process / 'net/unix').read_text().splitlines()
@@ -244,12 +260,21 @@ def _process_paths():
                     raw = (process / blob_name).read_bytes()
                 except FileNotFoundError:
                     continue
+                except ProcessLookupError:
+                    if kthread and blob_name == 'environ':
+                        continue
+                    raise
                 for match in orca_release_re.finditer(raw):
                     paths.add(match.group(0).decode('ascii'))
-            if (process / 'stat').read_text().rsplit(')', 1)[1].split()[19] != stamp[19]:
+            after = (process / 'stat').read_text().rsplit(')', 1)[1].split()
+            if after[19] != start_ticks or bool(int(after[6]) & PF_KTHREAD) != kthread:
                 raise ValueError('A process changed identity during dependency inspection.')
         except FileNotFoundError:
             continue  # The process exited; this is not an unreadable live process.
+        except ProcessLookupError:
+            if _process_exited(process, start_ticks):
+                continue
+            raise ValueError('Live process dependencies are unreadable.') from None
         except PermissionError:
             raise ValueError('Live process dependencies are unreadable.') from None
     return paths
