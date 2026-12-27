@@ -499,7 +499,13 @@ class CoordinatorLaunchTests(unittest.TestCase):
                     self.assertIn('ce_roles_thin', settings['statusLine']['command'])
                     self.assertEqual(settings['permissions'], {'deny': ['mcp__ce-browser']})
                 else:
-                    self.assertNotIn('--settings', captured['argv'])
+                    if agent == 'antigravity':
+                        self.assertEqual(captured['argv'], [
+                            exe, '--model', model + '-' + effort, '--settings',
+                            json.dumps({'trustedWorkspaces': [str(analysts_root)]}),
+                        ])
+                    else:
+                        self.assertNotIn('--settings', captured['argv'])
                     self.assertNotIn('--advisor', captured['argv'])
 
             # 2. Fresh Coordinator launch via --worktree sets canonical bar title at create time (omitting workspace).
