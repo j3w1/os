@@ -1,7 +1,7 @@
 """Coordinator admission and owner.file.send.
 
-The file-send tests cover which files CE reads (ce_delivery) and how the root step hands one to
-the relay (ce_admin_fam_owner.send_file). Mocked: the relay and the owner's confinement are stand-ins;
+The file-send tests cover which files CE reads (om_delivery) and how the root step hands one to
+the relay (om_admin_fam_owner.send_file). Mocked: the relay and the owner's confinement are stand-ins;
 the relay's own checks are in test_telegram_relay.DocumentTests."""
 import fcntl
 import hashlib
@@ -16,11 +16,11 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 
-import ce_admin_exec
-import ce_admin_fam_owner as fam
-import ce_delivery as d
-import ce_delivery_admission as admission
-from ce_delivery_policy import read_policy
+import om_admin_exec
+import om_admin_fam_owner as fam
+import om_delivery as d
+import om_delivery_admission as admission
+from om_delivery_policy import read_policy
 
 
 class ReadTests(unittest.TestCase):
@@ -132,10 +132,10 @@ class SendStepTests(unittest.TestCase):
             if error:
                 raise error
             return reply
-        with patch.object(ce_admin_exec, 'dispatch', side_effect=lambda what: events.append(what)):
+        with patch.object(om_admin_exec, 'dispatch', side_effect=lambda what: events.append(what)):
             try:
                 return fam.send_file(step or self.STEP, read=lambda path: data, control=control), seen, events
-            except ce_admin_exec.StepError as e:
+            except om_admin_exec.StepError as e:
                 return e, seen, events
 
     def test_the_file_goes_to_the_relay_sealed_answering_the_owners_message(self):
@@ -153,15 +153,15 @@ class SendStepTests(unittest.TestCase):
     def test_real_executor_dispatch_reaches_the_protected_file_reader_and_relay(self):
         step = dict(self.STEP, capability='owner.file.send')
         with patch.object(fam, 'read_as_owner', return_value=b'completed cleanup\n') as read, \
-                patch('ce_telegram_relay.control', return_value={'ok': True, 'message_id': 77}), \
-                patch.object(ce_admin_exec, 'dispatch'):
-            result = ce_admin_exec.run_step(step)
+                patch('om_telegram_relay.control', return_value={'ok': True, 'message_id': 77}), \
+                patch.object(om_admin_exec, 'dispatch'):
+            result = om_admin_exec.run_step(step)
         read.assert_called_once_with(self.STEP['args']['path'])
         self.assertEqual(result['native']['message_id'], 77)
 
     def test_a_credential_inside_is_refused_before_anything_is_sent(self):
         result, seen, events = self.run_step(data=b'notes\nGH_TOKEN=ghp_' + b'a' * 36 + b'\n')
-        self.assertIsInstance(result, ce_admin_exec.StepError)
+        self.assertIsInstance(result, om_admin_exec.StepError)
         self.assertTrue(result.definite)
         self.assertIn('an API token', str(result))
         self.assertIn('first at line 2', str(result))
@@ -169,7 +169,7 @@ class SendStepTests(unittest.TestCase):
         for data in (b'caf\xe9\nexport GITHUB_TOKEN=ghp_' + b'b' * 36 + b'\n',
                      ('export GITHUB_TOKEN=ghp_' + 'c' * 36).encode('utf-16')):
             with self.subTest(data[:8]):
-                self.assertIsInstance(self.run_step(data=data)[0], ce_admin_exec.StepError)
+                self.assertIsInstance(self.run_step(data=data)[0], om_admin_exec.StepError)
         self.assertNotIn('ghp_', str(result))
         self.assertEqual(events, [])
 
@@ -187,12 +187,12 @@ class SendStepTests(unittest.TestCase):
         def run(cmd, **kw):
             argv.extend(cmd)
             return subprocess.CompletedProcess(cmd, 3, b'', b'{"refused": "That file has another hard link."}\n')
-        with self.assertRaises(ce_admin_exec.StepError) as e:
+        with self.assertRaises(om_admin_exec.StepError) as e:
             fam.read_as_owner('~/archive/x', run=run)
         self.assertTrue(e.exception.definite)
         self.assertIn('another hard link', str(e.exception))
         self.assertIn('-I', argv)
-        self.assertTrue(argv[-3].endswith('lib/ce_delivery.py') and argv[-2:] == ['read', '~/archive/x'])
+        self.assertTrue(argv[-3].endswith('lib/om_delivery.py') and argv[-2:] == ['read', '~/archive/x'])
         good = fam.read_as_owner('~/archive/x', run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, b'abc', b''))
         self.assertEqual(good, b'abc')
 
@@ -205,7 +205,7 @@ class LaunchTests(unittest.TestCase):
                 self.reads = 0
 
             def launch_step(self, op, cap):
-                return {'op': {'id': op['id']}, 'run': 'detached', 'unit': 'ce-govr-0123456789ab-1'}
+                return {'op': {'id': op['id']}, 'run': 'detached', 'unit': 'om-govr-0123456789ab-1'}
 
             def view(self, op):
                 return op
@@ -235,8 +235,8 @@ class BrakedSliceTests(unittest.TestCase):
         self.root = pathlib.Path(tmp.name)
         self.proc = self.root / 'pressure'
         self.cgroups = self.root / 'cgroup'
-        self.ce = self.cgroups / 'ce.slice'
-        self.workload = self.ce / 'ce-workloads.slice'
+        self.ce = self.cgroups / 'om.slice'
+        self.workload = self.ce / 'om-workloads.slice'
         for name, value in (('CGROUPS', self.cgroups), ('WORKLOAD_SLICE', self.workload), ('HOST_PRESSURE', self.proc)):
             patcher = patch.object(admission, name, value)
             patcher.start()
@@ -249,7 +249,7 @@ class BrakedSliceTests(unittest.TestCase):
         self.group(self.cgroups / 'init.scope')
         self.group(self.workload, high=1000, current=800)
         self.psi(self.workload / 'io.pressure', 0.0, 0.0)
-        self.browser = self.ce / 'ce-browser.slice'
+        self.browser = self.ce / 'om-browser.slice'
         self.group(self.browser, high=1000, current=990, some=33.0, full=33.0)
 
     @staticmethod
@@ -271,11 +271,11 @@ class BrakedSliceTests(unittest.TestCase):
     def test_a_browser_braked_by_its_own_limit_does_not_hold_a_start(self):
         sample = admission.read_pressure()
         self.assertEqual(sample['host'], {'memory': {'some': 0.0, 'full': 0.0}, 'io': {'some': 0.5, 'full': 0.1}})
-        self.assertEqual(sample['braked'], {'slices': ['ce-browser.slice'], 'host_memory': {'some': 24.0, 'full': 12.0}})
+        self.assertEqual(sample['braked'], {'slices': ['om-browser.slice'], 'host_memory': {'some': 24.0, 'full': 12.0}})
         self.assertTrue(admission.complete_pressure(sample))
 
     def test_a_stall_in_any_other_group_still_counts(self):
-        for name in ('ce.slice/ce-hermes.slice', 'ce.slice/ce-workloads.slice', 'system.slice', 'init.scope'):
+        for name in ('om.slice/om-hermes.slice', 'om.slice/om-workloads.slice', 'system.slice', 'init.scope'):
             with self.subTest(name=name):
                 self.group(self.cgroups / name, some=7.0, full=3.0)
                 self.assertEqual(admission.read_pressure()['host']['memory'], {'some': 7.0, 'full': 3.0})
@@ -362,7 +362,7 @@ class PressureDecisionTests(unittest.TestCase):
         self.assertIsNone(self.observe(65, boot='boot-b')['refusal'])
 
     def test_new_install_brake_refuses_under_lasting_pressure_and_ignores_existing_calibration_file(self):
-        from ce_start_ready import _write_state_json
+        from om_start_ready import _write_state_json
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -389,7 +389,7 @@ class PressureDecisionTests(unittest.TestCase):
             self.assertEqual(old_record.read_text(), '{corrupt old record\n')
 
     def test_idle_sampling_persists_pressure_and_read_only_sampling_does_not(self):
-        from ce_start_ready import _write_state_json
+        from om_start_ready import _write_state_json
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -409,10 +409,10 @@ class PressureDecisionTests(unittest.TestCase):
                 self.assertEqual(admission.read_pressure_state(fd, os.getuid())['blocked'], admitted['refusal'])
 
     def test_watch_pressure_commit_revalidates_locks_identity_and_prior_state(self):
-        import ce_admin_store as store
-        import ce_core as core
-        from ce_peer import Refusal
-        from ce_start_ready import StartReadyEnv, StartReadyRefused, _start_ready_lock, _write_state_json
+        import om_admin_store as store
+        import om_core as core
+        from om_peer import Refusal
+        from om_start_ready import StartReadyEnv, StartReadyRefused, _start_ready_lock, _write_state_json
 
         for scenario in ('stopped', 'busy', 'prior', 'symlink', 'replaced', 'deadline', 'stop_at_rename',
                          'before_dispatch', 'future', 'same_observation'):
@@ -437,7 +437,7 @@ class PressureDecisionTests(unittest.TestCase):
                         raise OSError('public status publication failed')
                     return atomic(path, data, *args, **kwargs)
 
-                with (patch('ce_start_ready.StartReadyEnv', return_value=env), patch.object(core, 'VAR', root),
+                with (patch('om_start_ready.StartReadyEnv', return_value=env), patch.object(core, 'VAR', root),
                       patch.object(core, 'boot_id', return_value='boot-a'),
                       patch.object(admission, 'read_memory', return_value=self.memory),
                       patch.object(admission, 'read_pressure', return_value=self.sample),
@@ -499,7 +499,7 @@ class PressureDecisionTests(unittest.TestCase):
                               self.assertRaises(Refusal) as error):
                             commit()
                         self.assertEqual(error.exception.code, 'admission_deadline')
-                        self.assertEqual(list(root.glob('.ce-delivery-pressure-*')), [])
+                        self.assertEqual(list(root.glob('.om-delivery-pressure-*')), [])
                     elif scenario in ('before_dispatch', 'future'):
                         proposal['state'].update(observed_at=99 if scenario == 'before_dispatch' else 101, pending={})
                         with self.assertRaisesRegex(ValueError, 'Invalid Watch pressure proposal observation'):

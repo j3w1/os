@@ -1,8 +1,8 @@
-"""The Password Manager's local store (ce_pm_store) and the broker's pm.* operations on it (PES #149, W1a).
+"""The Password Manager's local store (om_pm_store) and the broker's pm.* operations on it (PES #149, W1a).
 
-Mocked throughout: a temporary state folder stands in for /var/lib/ce-secrets-broker, peers are classified by the
-real ce_context.classify and ce_pm_api.principal from synthetic /proc facts, the Infisical project is
-test_password_manager's in-memory FakeInfisical, and ce_pm_sync, ce_pm_csv and the Telegram relay are small fakes
+Mocked throughout: a temporary state folder stands in for /var/lib/om-secrets-broker, peers are classified by the
+real om_context.classify and om_pm_api.principal from synthetic /proc facts, the Infisical project is
+test_password_manager's in-memory FakeInfisical, and om_pm_sync, om_pm_csv and the Telegram relay are small fakes
 that follow the contract (contract.md sections 4 and 5). No network, no live catalog, store or relay.
 
 Values are synthetic and carry a token (sntl-...) that survives JSON escaping, so a scan finds them wherever no value
@@ -25,11 +25,11 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_store as pms
-import ce_secrets as s
-import ce_secrets_broker as b
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_store as pms
+import om_secrets as s
+import om_secrets_broker as b
 from test_password_manager import PROJECT, RFC6238_SEED, FakeClient, FakeInfisical, fake_pyotp, pm_catalog
 
 PROD, DEV = 'password-manager', 'password-manager-dev'
@@ -42,42 +42,42 @@ VALUES = (PW1, PW2, PW3, NOTE, SEED)
 TOKENS = ('sntl-pw1', 'sntl-pw2', 'sntl-pw3', 'sntl-note', SEED)
 NOW = 1_790_000_000.0
 EXAMPLE = '/web/example-test/user1/'
-UIDS = {'j3w1': 1000, 'ce-telegram': 965}
+UIDS = {'j3w1': 1000, 'om-telegram': 965}
 
-#: Kernel facts of each served context: (cgroup, uid, NoNewPrivileges). ce_context.classify and ce_pm_api.principal
+#: Kernel facts of each served context: (cgroup, uid, NoNewPrivileges). om_context.classify and om_pm_api.principal
 #: map them; the broker's facts() checks uid and NNP.
 CONTEXTS = {
     'owner': ('0::/user.slice/user-1000.slice/session-3.scope', 1000, 0),
-    'admin_agent': ('0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service', 1000, 0),
-    'orca_agent': ('0::/ce.slice/ce-workloads.slice/orca-serve.service', 1000, 0),
-    'coding_worker': ('0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service', 1000, 1),
-    'hermes': ('0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-7.service', 0, 1),
-    'controller': ('0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 1000, 1),
-    'owner_ui': ('0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 1000, 1),
-    'relay': ('0::/system.slice/ce-telegram-relay.service', 965, 1),
+    'admin_agent': ('0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service', 1000, 0),
+    'orca_agent': ('0::/om.slice/om-workloads.slice/orca-serve.service', 1000, 0),
+    'coding_worker': ('0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service', 1000, 1),
+    'hermes': ('0::/om.slice/om-gov.slice/om-govr-0123456789ab-7.service', 0, 1),
+    'controller': ('0::/om.slice/om-browser.slice/om-browser-controller.service', 1000, 1),
+    'owner_ui': ('0::/om.slice/om-browser.slice/om-browser-controller.service', 1000, 1),
+    'relay': ('0::/system.slice/om-telegram-relay.service', 965, 1),
 }
 PRINCIPALS = tuple(CONTEXTS)
 AGENTS = ('hermes', 'admin_agent', 'orca_agent', 'coding_worker')
-#: Contexts the Password Manager serves nothing (R8): the ce-hermes account and its units, the browser and its native
+#: Contexts the Password Manager serves nothing (R8): the om-hermes account and its units, the browser and its native
 #: host, typed executor steps, other root, isolation mismatches, unclassified sessions, and served names elsewhere.
 REFUSED = {
-    'ce-hermes service': ('0::/system.slice/ce-hermes.service', 1001, 1),
-    'ce-hermes chat': ('0::/ce.slice/ce-hermes-chat-0123456789ab.service', 1001, 1),
-    'hermes as the owner': ('0::/ce.slice/ce-hermes-task-0123456789ab.service', 1000, 1),
-    'browser': ('0::/ce.slice/ce-browser.slice/ce-browser.service', 1000, 1),
-    'native host': ('0::/ce.slice/ce-browser.slice/ce-browser.service/app.scope', 1000, 1),
-    'typed executor step': ('0::/ce.slice/ce-gov.slice/ce-govx-0123456789ab-7.service', 1000, 1),
-    'executor step as root': ('0::/ce.slice/ce-gov.slice/ce-govx-0123456789ab-7.service', 0, 1),
+    'om-hermes service': ('0::/system.slice/om-hermes.service', 1001, 1),
+    'om-hermes chat': ('0::/om.slice/om-hermes-chat-0123456789ab.service', 1001, 1),
+    'hermes as the owner': ('0::/om.slice/om-hermes-task-0123456789ab.service', 1000, 1),
+    'browser': ('0::/om.slice/om-browser.slice/om-browser.service', 1000, 1),
+    'native host': ('0::/om.slice/om-browser.slice/om-browser.service/app.scope', 1000, 1),
+    'typed executor step': ('0::/om.slice/om-gov.slice/om-govx-0123456789ab-7.service', 1000, 1),
+    'executor step as root': ('0::/om.slice/om-gov.slice/om-govx-0123456789ab-7.service', 0, 1),
     'root shell': ('0::/user.slice/user-0.slice/session-1.scope', 0, 0),
-    'root step without NNP': ('0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-7.service', 0, 0),
-    'controller mismatch': ('0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 1000, 0),
-    'orca wrong account': ('0::/ce.slice/ce-workloads.slice/orca-serve.service', 1001, 0),
+    'root step without NNP': ('0::/om.slice/om-gov.slice/om-govr-0123456789ab-7.service', 0, 0),
+    'controller mismatch': ('0::/om.slice/om-browser.slice/om-browser-controller.service', 1000, 0),
+    'orca wrong account': ('0::/om.slice/om-workloads.slice/orca-serve.service', 1001, 0),
     'unclassified': ('0::/system.slice/cron.service', 1000, 1),
     'unclassified session': ('0::/system.slice/cron.service', 1000, 0),
     'orca name elsewhere': ('0::/user.slice/user-1000.slice/user@1000.service/app.slice/orca-serve.service', 1000, 1),
-    'coding name elsewhere': ('0::/user.slice/user-1000.slice/user@1000.service/ce-agent-0123456789ab.service', 1000, 1),
-    'relay on the broker socket': ('0::/system.slice/ce-telegram-relay.service', 965, 1),
-    'relay as the owner': ('0::/system.slice/ce-telegram-relay.service', 1000, 1),
+    'coding name elsewhere': ('0::/user.slice/user-1000.slice/user@1000.service/om-agent-0123456789ab.service', 1000, 1),
+    'relay on the broker socket': ('0::/system.slice/om-telegram-relay.service', 965, 1),
+    'relay as the owner': ('0::/system.slice/om-telegram-relay.service', 1000, 1),
 }
 
 
@@ -138,7 +138,7 @@ def assert_clean(test, blob, what='output'):
 
 
 class StoreCase(unittest.TestCase):
-    """A temporary broker state folder (0700) as ce_password_manager.STATE, with a controllable clock."""
+    """A temporary broker state folder (0700) as om_password_manager.STATE, with a controllable clock."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -157,7 +157,7 @@ class StoreCase(unittest.TestCase):
         self.enterContext(patch.object(pm, 'relay_control', side_effect=self.fake_relay))
         # The certificate policy window (R12 c) in a folder of its own, never /etc.
         (self.base / 'browser-policies').mkdir()
-        self.window = self.base / 'browser-policies' / 'ce-cert-window.json'
+        self.window = self.base / 'browser-policies' / 'om-cert-window.json'
         self.enterContext(patch.object(pm, 'CERT_WINDOW', self.window))
 
     def store(self):
@@ -265,7 +265,7 @@ class Document(StoreCase):
         self.assertEqual(set(document), {'format', 'schema_version', 'store_id', 'generation', 'written_at',
                                          'body_sha256', 'body'})
         self.assertEqual((document['format'], document['schema_version'], document['generation']),
-                         ('ce-password-manager-store', 1, 1))
+                         ('om-password-manager-store', 1, 1))
         self.assertEqual(document['body'], pms.empty_body())
         self.assertTrue(st.initialized())
 
@@ -309,7 +309,7 @@ class Document(StoreCase):
                 self.assertEqual([p.name for p in (self.base / 'pm').iterdir() if p.name.endswith('.tmp')], [])
         # A crash that left a torn temporary file behind: readers never see it, and the next write removes it.
         torn = self.base / 'pm' / ('.store.' + uuid.uuid4().hex + '.tmp')
-        torn.write_bytes(b'{"format": "ce-password-manager-store", "bo')
+        torn.write_bytes(b'{"format": "om-password-manager-store", "bo')
         os.chmod(torn, 0o600)
         self.assertEqual(self.store().load()['generation'], self.generation())
         with self.store().writing() as tx:
@@ -452,16 +452,16 @@ class Document(StoreCase):
         self.write('owner', 'meta', account['id'], changes={'label': 'x'})
 
     def test_a_snapshot_is_the_documents_bytes_and_generation_and_status_counts_unsaved_changes(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         self.enterContext(patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/test-state'}))
         self.seed(new_account())
         raw, generation = self.store().snapshot()
         self.assertEqual((raw, generation), ((self.base / 'pm' / 'store.json').read_bytes(), 1))
         self.assertEqual(self.store().backup_state(1), {'generation': 1, 'backed_up_generation': None,
                                                         'pending_changes': None})
-        import ce_pm_preserve
+        import om_pm_preserve
         own_id = json.loads((self.base / 'pm' / 'store.json').read_text())['store_id']
-        ce_pm_preserve.write_backed_up(self.store(), own_id, 1, 'c' * 40, 'a' * 64)      # the lane's own writer
+        om_pm_preserve.write_backed_up(self.store(), own_id, 1, 'c' * 40, 'a' * 64)      # the lane's own writer
         self.assertEqual(stat.S_IMODE((self.base / 'pm' / 'backup.json').stat().st_mode), 0o600)
         self.assertFalse(hasattr(pms.Store, 'record_backup'), 'one backup.json writer: the backup lane')
         self.write('owner', 'meta', EXAMPLE, changes={'label': 'Changed'})
@@ -481,7 +481,7 @@ class Document(StoreCase):
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
                          {'generation': 2, 'backed_up_generation': None, 'pending_changes': None})
         (self.base / 'pm' / 'backup.json').write_text(json.dumps({'schema_version': 1, 'store_id': store_id,
-                                                                  'repo': 'j3w1/test-state', 'branch': 'ce-password-manager',
+                                                                  'repo': 'j3w1/test-state', 'branch': 'om-password-manager',
                                                                   'generation': 2, 'at': '2026-10-16T00:00:00Z',
                                                                   'commit': None, 'sha256': None}))
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
@@ -656,7 +656,7 @@ def requests(principal, ids):
 
 
 def fake_csv():
-    module = types.ModuleType('ce_pm_csv')
+    module = types.ModuleType('om_pm_csv')
 
     class ImportRefused(ValueError):
         def __init__(self, code):
@@ -682,7 +682,7 @@ class Fixtures(StoreCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(sys.modules, {'pyotp': fake_pyotp(), 'ce_pm_csv': fake_csv()}))
+        self.enterContext(patch.dict(sys.modules, {'pyotp': fake_pyotp(), 'om_pm_csv': fake_csv()}))
         self.enterContext(patch.object(pm, 'clock_synchronized', return_value=True))
         self.example = new_account(passwords=(PW1, PW2), seed=SEED, auto=True, note=NOTE)
         self.seed(self.example)
@@ -1043,7 +1043,7 @@ class Values(Fixtures):
             self.assertEqual(account['default'], self.ids['entry'])
         self.refused('controller', {'operation': 'pm.login_result', 'alias': PROD, 'account': EXAMPLE,
                                     'entry': self.ids['other'], 'outcome': 'logged-in'}, 'refused')
-        # One vocabulary, ce_pm_api's: the controller sends it and the store keeps it (no copy in ce_pm_store).
+        # One vocabulary, om_pm_api's: the controller sends it and the store keeps it (no copy in om_pm_store).
         self.assertEqual(api.LOGIN_OUTCOMES, ('success', 'failure', 'challenge', 'human_required', 'declined', 'expired',
                                               'invalidated', 'cancelled', 'unavailable', 'invalid_code', 'refused',
                                               'unknown'))
@@ -1070,7 +1070,7 @@ class Values(Fixtures):
             with self.subTest(bad=repr(bad)[:20]):
                 self.refused('owner', {'operation': 'pm.write', 'alias': PROD, 'action': 'add_entry',
                                        'account': EXAMPLE, 'value_b64': bad}, 'refused')
-        exact = [' leading', 'trailing ', '\ttab', 'crlf\r\n', '${REF}', 'ce-enc:b64:aGk=', '‮RTL', 'x' * 4096]
+        exact = [' leading', 'trailing ', '\ttab', 'crlf\r\n', '${REF}', 'om-enc:b64:aGk=', '‮RTL', 'x' * 4096]
         for value in exact:
             with self.subTest(value=repr(value[:12])):
                 result = self.write('owner', 'add_entry', value_b64=api.to_b64(value))
@@ -1082,13 +1082,13 @@ class Values(Fixtures):
 # ---------- proposals and confirmations (R4, OD14, contract sections 3 and 5) ----------
 
 class FakeSync:
-    """ce_pm_sync.reconcile as the contract describes it: one outcome per call, persist_history before an overwrite."""
+    """om_pm_sync.reconcile as the contract describes it: one outcome per call, persist_history before an overwrite."""
 
     def __init__(self):
         self.calls, self.outcome, self.raises, self.infisical = [], None, None, []
 
     def module(self):
-        module = types.ModuleType('ce_pm_sync')
+        module = types.ModuleType('om_pm_sync')
         module.reconcile = self.reconcile
         return module
 
@@ -1276,7 +1276,7 @@ class Proposals(Fixtures):
     def setUp(self):
         super().setUp()
         self.sync = FakeSync()
-        self.enterContext(patch.dict(sys.modules, {'ce_pm_sync': self.sync.module()}))
+        self.enterContext(patch.dict(sys.modules, {'om_pm_sync': self.sync.module()}))
 
     def confirm(self, result, decision='confirm', principal='relay', **change):
         proposal = result['proposal']
@@ -1884,7 +1884,7 @@ class Sync(Fixtures):
     def setUp(self):
         super().setUp()
         self.sync = FakeSync()
-        self.enterContext(patch.dict(sys.modules, {'ce_pm_sync': self.sync.module()}))
+        self.enterContext(patch.dict(sys.modules, {'om_pm_sync': self.sync.module()}))
 
     def sync_call(self, action, principal='orca_agent', account=EXAMPLE):
         return self.call(principal, {'operation': 'pm.sync', 'alias': PROD, 'account': account, 'action': action})
@@ -1949,7 +1949,7 @@ class Sync(Fixtures):
                          ('sntl-pw-edited-in-infisical', 'infisical', self.ids['entry']))
 
     def test_an_identity_sync_may_have_written_is_kept(self):
-        # ce_pm_sync: {id: null, version: null} means sync may have written that key; the store keeps it so the next
+        # om_pm_sync: {id: null, version: null} means sync may have written that key; the store keeps it so the next
         # sync reconciles, and never drops the identity for being incomplete.
         self.sync_call('on')
         maybe = {'path': EXAMPLE, 'password': {'id': None, 'version': None}, 'account': {'id': 'secret-a', 'version': 1},
@@ -1959,9 +1959,9 @@ class Sync(Fixtures):
         def lost(*args, **kw):
             return dict(real(*args, **kw), outcome='unknown', remote=copy.deepcopy(maybe))
         with patch.object(self.sync, 'reconcile', side_effect=lost):
-            sys.modules['ce_pm_sync'].reconcile = self.sync.reconcile
+            sys.modules['om_pm_sync'].reconcile = self.sync.reconcile
             self.assertEqual(self.sync_call('now')['outcome'], 'unknown')
-        sys.modules['ce_pm_sync'].reconcile = real
+        sys.modules['om_pm_sync'].reconcile = real
         account = self.account(self.ids['account'])
         self.assertEqual((account['sync']['state'], account['sync']['remote']), ('failed', maybe))
         self.sync_call('now')
@@ -2030,7 +2030,7 @@ class Import(Fixtures):
 
     def setUp(self):
         super().setUp()
-        self.csv = sys.modules['ce_pm_csv']
+        self.csv = sys.modules['om_pm_csv']
 
     def request(self, mode='preview', data=CSV, **extra):
         return {'operation': 'pm.import', 'alias': PROD, 'mode': mode, 'csv_b64': api.to_b64(data), **extra}
@@ -2127,7 +2127,7 @@ class Import(Fixtures):
                 def parse(data, code=code):
                     raise self.csv.ImportRefused(code)
                 with patch.object(self.csv, 'parse', side_effect=parse):
-                    self.refused('owner', self.request(), code)    # each word is a ce_pm_api code
+                    self.refused('owner', self.request(), code)    # each word is a om_pm_api code
         big = base64.b64encode(b'x' * (api.MAX_CSV + 1)).decode()
         with patch.object(self.csv, 'parse', side_effect=AssertionError('parsed')):
             self.refused('owner', {'operation': 'pm.import', 'alias': PROD, 'mode': 'preview', 'csv_b64': big},
@@ -2136,7 +2136,7 @@ class Import(Fixtures):
                 self.refused('owner', self.request(data='x' * 11), 'too_large')
             self.refused('owner', {'operation': 'pm.import', 'alias': PROD, 'mode': 'preview', 'csv_b64': 'eA'},
                          'refused')
-        with patch.dict(sys.modules, {'ce_pm_csv': None}):
+        with patch.dict(sys.modules, {'om_pm_csv': None}):
             self.refused('owner', self.request(), 'unavailable')
 
 
@@ -2326,7 +2326,7 @@ class Views(Fixtures):
 class Audit(Fixtures):
     def test_every_operation_is_recorded_without_values(self):
         sync = FakeSync()
-        self.enterContext(patch.dict(sys.modules, {'ce_pm_sync': sync.module()}))
+        self.enterContext(patch.dict(sys.modules, {'om_pm_sync': sync.module()}))
         with patch.object(pm, '_wall', return_value=1111111111.0):
             proposal = self.propose('hermes', label='synthetic-hermes-row')
             ids = dict(self.ids, proposal=proposal['proposal']['id'], nonce=self.nonce(proposal))
@@ -2410,7 +2410,7 @@ class Audit(Fixtures):
             with self.subTest(entry=entry):
                 self.assertEqual(pms.audit_stream(entry), stream)
 
-    def test_only_ce_and_changes_that_took_effect_reach_the_changes_stream(self):
+    def test_only_om_and_changes_that_took_effect_reach_the_changes_stream(self):
         """4.5.0 review F10 and D4: a refusal CE could not attribute (a non-string on_behalf) and a write that changed
         nothing go to `other`; CE's own events (an expiry) and a sync that wrote go to `changes`."""
         folder = self.base / 'pm'
@@ -2466,7 +2466,7 @@ class Audit(Fixtures):
         self.assertEqual(status['audit']['entries'], written)
         self.assertEqual(len(self.call('owner', {'operation': 'pm.audit', 'alias': PROD, 'limit': 7})['entries']), 7)
 
-    def test_a_line_longer_than_ce_writes_is_skipped_unread(self):
+    def test_a_line_longer_than_om_writes_is_skipped_unread(self):
         """4.5.0 review E4: a damaged file's over-long line is skipped a bounded piece at a time, and the lines around it
         are read."""
         folder = self.base / 'pm'
@@ -2760,8 +2760,8 @@ class StandIn(Fixtures):
                    'preview_sha256': hashlib.sha256(data).hexdigest()}
         built, real = [], pms.StandIns
         with patch.dict(sys.modules):
-            del sys.modules['ce_pm_csv']               # the fixtures' fake: this test needs the real reader
-            import ce_pm_csv  # noqa: F401
+            del sys.modules['om_pm_csv']               # the fixtures' fake: this test needs the real reader
+            import om_pm_csv  # noqa: F401
             with patch.object(pms, 'StandIns', side_effect=lambda body: built.append(1) or real(body)):
                 self.assertEqual(self.call('orca_agent', request)['counts']['accounts_new'], 12)
         self.assertEqual(len(built), 1)
@@ -2827,8 +2827,8 @@ class StandIn(Fixtures):
         request = {'operation': 'pm.import', 'alias': PROD, 'csv_b64': api.to_b64(data.decode()), 'mode': 'apply',
                    'preview_sha256': hashlib.sha256(data).hexdigest()}
         with patch.dict(sys.modules):
-            del sys.modules['ce_pm_csv']               # the fixtures' fake: this test needs the real reader
-            import ce_pm_csv  # noqa: F401
+            del sys.modules['om_pm_csv']               # the fixtures' fake: this test needs the real reader
+            import om_pm_csv  # noqa: F401
             self.assertEqual(self.call('orca_agent', request)['counts']['accounts_new'], 1)
             created = next(iter(self.body()['partitions']['prod']['accounts']))
             self.write('orca_agent', 'remove_account', account=created)
@@ -3060,11 +3060,11 @@ class SyncBookkeeping(StoreCase):
         self.assertEqual(self.account(account['id'])['sync']['state'], 'synced')
 
     def test_import_and_restore_into_a_marked_account_without_a_password(self):
-        import ce_pm_csv
+        import om_pm_csv
         account = self.marked(path='/web/example-test/user1/', passwords=())
         data = b'name,url,username,password\nEx,https://example.test,user1,' + PW3.encode() + b'\n'
         request = {'operation': 'pm.import', 'alias': PROD, 'csv_b64': api.to_b64(data.decode())}
-        with patch.dict(sys.modules, {'ce_pm_csv': ce_pm_csv}):
+        with patch.dict(sys.modules, {'om_pm_csv': om_pm_csv}):
             self.call('owner', dict(request, mode='preview'))
             applied = self.call('owner', dict(request, mode='apply',
                                               preview_sha256=hashlib.sha256(data).hexdigest()))
@@ -3132,7 +3132,7 @@ class Adoption(StoreCase):
                                                       'name': 'GITHUB_USER1_PASSWORD'})['value'], PW1)
 
     def test_values_the_vault_trims_or_expands_are_adopted_exactly(self):
-        values = [' leading', 'trailing ', '\ttab\n', '${REF}', 'ce-enc:literal', 'emoji \U0001F600', 'x' * 4096]
+        values = [' leading', 'trailing ', '\ttab\n', '${REF}', 'om-enc:literal', 'emoji \U0001F600', 'x' * 4096]
         ids = {}
         for n, value in enumerate(values):
             record = self.server.account(('web', 'exact', 'u' + str(n)), password=value)
@@ -3287,7 +3287,7 @@ class Adoption(StoreCase):
         self.server.put('prod', '/web/broken/one', 'ACCOUNT', '{"schema_version": 1}')
         self.server.mkdir('prod', '/web/empty/two')
         self.server.account(('web', 'badvalue', 'user1'))
-        self.server.put('prod', '/web/badvalue/user1', 'PASSWORD', 'ce-enc:b64:!!sntl-pw1')
+        self.server.put('prod', '/web/badvalue/user1', 'PASSWORD', 'om-enc:b64:!!sntl-pw1')
         self.server.account(('web', 'public', 'user1'), origins=['https://public.example.test', 'https://01.2.3.4'])
         taken = self.server.account(('web', 'taken', 'user1'), password=PW2)
         local = new_account('/web/taken/user1/', passwords=(PW3,))

@@ -8,22 +8,22 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_browser_instances as instances
-import ce_browser_launch as launch
+import om_browser_instances as instances
+import om_browser_launch as launch
 import test_browser_launch as launcher
 from test_browser_controller import Harness, fast_engine
-from ce_browser_ctl import Config, files, policy
-from ce_browser_ctl.control import Refused
+from om_browser_ctl import Config, files, policy
+from om_browser_ctl.control import Refused
 
 
 class StagingPolicyTests(unittest.TestCase):
     def test_guides_describe_the_actual_file_link_boundary(self):
-        for filename in ('docs/site/BROWSER.md', 'docs/secure/SECURITY.md', 'kit/browser/guide.md', 'kit/browser/engine/README.md'):
+        for filename in ('docs/browser/BROWSER.md', 'docs/secure/SECURITY.md', 'kit/browser/guide.md', 'kit/browser/engine/README.md'):
             text = (ROOT / filename).read_text()
             self.assertNotIn('absolute file links remain blocked', text)
             self.assertNotIn('absolute file links\n  stay blocked', text)
             self.assertIn('outside the staging prefix', text)
-        self.assertIn('disclosed sibling URL', (ROOT / 'docs/site/BROWSER.md').read_text())
+        self.assertIn('disclosed sibling URL', (ROOT / 'docs/browser/BROWSER.md').read_text())
 
     def test_file_policy_is_required_without_extension_or_native_host(self):
         with launcher.Layout(policy=False) as lay, patch.object(launch, '_root_owned', return_value=True), patch.object(launch, 'keystore_state', launcher.unlocked):
@@ -34,11 +34,11 @@ class StagingPolicyTests(unittest.TestCase):
             self.assertEqual(refused.exception.code, launch.EXIT_EXTENSION)
 
     def test_correctly_shaped_other_directory_prefix_is_refused(self):
-        template = (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()
+        template = (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text()
         with launcher.Layout() as lay, patch.object(instances, 'current', return_value=instances.MAIN):
             rendered = json.loads(instances.browser_policy(template, instances.MAIN))
-            rendered['URLAllowlist'] = ['file:///other/.ce-uploads/session-']
-            self.assertTrue(rendered['URLAllowlist'][0].endswith('/.ce-uploads/session-'))
+            rendered['URLAllowlist'] = ['file:///other/.om-uploads/session-']
+            self.assertTrue(rendered['URLAllowlist'][0].endswith('/.om-uploads/session-'))
             lay.paths['CHROMIUM_POLICY'].write_text(json.dumps(rendered))
             self.assertFalse(launch.policy_in_place())
 
@@ -52,11 +52,11 @@ class StagingPolicyTests(unittest.TestCase):
             os.umask(previous)
 
     def test_native_prefix_cannot_list_session_parent_and_matches_launcher(self):
-        template = (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()
+        template = (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text()
         for instance in (instances.MAIN,):
             with self.subTest(instance=instance.name), launcher.Layout() as lay:
                 rendered = json.loads(instances.browser_policy(template, instance))
-                parent = instance.downloads.as_uri() + '/.ce-uploads/'
+                parent = instance.downloads.as_uri() + '/.om-uploads/'
                 prefix, = rendered['URLAllowlist']
                 self.assertEqual(prefix, parent + 'session-')
                 for directory in (parent, instance.downloads.as_uri() + '/', 'file:///'):
@@ -188,7 +188,7 @@ class StagingBudgetTests(unittest.TestCase):
     def test_session_byte_budget_applies_across_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
-            config = Config(home=home, downloads=home / 'Downloads/ce-browser', state=home / 'state')
+            config = Config(home=home, downloads=home / 'Downloads/om-browser', state=home / 'state')
             original = home / 'page.html'
             original.write_bytes(b'12345')
             staging = config.uploads / 'session-fixture'
@@ -201,7 +201,7 @@ class StagingBudgetTests(unittest.TestCase):
     def test_later_invalid_file_does_not_leave_an_earlier_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
-            config = Config(home=home, downloads=home / 'Downloads/ce-browser', state=home / 'state')
+            config = Config(home=home, downloads=home / 'Downloads/om-browser', state=home / 'state')
             original = home / 'page.html'
             original.write_text('fixture')
             staging = config.uploads / 'session-fixture'

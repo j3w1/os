@@ -13,14 +13,14 @@ PrivateNetwork=yes, PrivatePIDs=yes, ProtectHome=tmpfs, ProtectSystem=strict, Pr
 NoNewPrivileges=yes, UMask=0077, KillMode=control-group, RuntimeMaxSec=45min;
 bind the exact candidate read-only, BOTH sealed releases read-only, and only the
 chosen scratch/evidence directories writable. The CE candidate must be an
-existing ce_kit protected copy (its source.json beside tree is bound read-only),
+existing om_kit protected copy (its source.json beside tree is bound read-only),
 with its committed manifest valid. Bind the unchanged old CE relay file from
 the protected 884207769a130ff4960eb312908277d7afdb3d1b copy read-only at
 /run/ce220-legacy-relay.py; this packet checks its exact SHA-256 before loading.
 Hide /etc/hermes,
-/etc/ce-dev/hermes{,.json}, /etc/ce-dev/telegram, /var/lib/ce-dev/admin,
-/var/lib/ce-dev/hermes,
-/var/lib/ce-telegram, /run/ce-admin, /run/ce-telegram, /run/ce-hermes,
+/etc/om/hermes{,.json}, /etc/om/telegram, /var/lib/om/admin,
+/var/lib/om/hermes,
+/var/lib/om-telegram, /run/om-admin, /run/om-telegram, /run/om-hermes,
 /run/dbus, /run/systemd/private and /run/user. No live home/config is inspected.
 Only loopback fakes run in the unit; no provider credentials are inherited.
 Bind the chosen --scratch directory writable at /run/ce220-synthetic and
@@ -59,7 +59,7 @@ OWNER = 1000000001
 BOT = 123456789
 BOT_TOKEN = str(BOT) + ':' + 'TEST-fake-bot-token-' + 'a' * 20
 CLIENT_TOKEN = str(BOT) + ':' + 'c' * 43
-LEGACY_CE_COMMIT = '884207769a130ff4960eb312908277d7afdb3d1b'
+LEGACY_OM_COMMIT = '884207769a130ff4960eb312908277d7afdb3d1b'
 LEGACY_RELAY_PATH = Path('/run/ce220-legacy-relay.py')
 LEGACY_RELAY_SHA256 = 'ddb1eedeec02389e094b46fe6249c1ae6dd5334c98e34e989e354a9557714198'
 SYNTHETIC_ROOT = Path('/run/ce220-synthetic')
@@ -81,7 +81,7 @@ CONFIRMATION_UNKNOWN_REASONS = {
     'WAL read requires existing WAL and shared-memory files': 'missing_sidecars',
     'synthetic managed bot identity unavailable': 'bot_identity',
 }
-SYSTEMCTL = ['systemctl', 'show', 'ce-hermes.service', '-p', 'LoadState', '-p', 'ActiveState',
+SYSTEMCTL = ['systemctl', 'show', 'om-hermes.service', '-p', 'LoadState', '-p', 'ActiveState',
              '-p', 'MainPID', '-p', 'InvocationID']
 PNG = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
                     '0000000d4944415478da63f8cfc0f01f0005000201ffa3a8b2b10000000049454e44ae426082')
@@ -257,7 +257,7 @@ class NativeFixture:
         sys.path.insert(0, str(self.repo / 'kit/lib'))
         sys.path.insert(0, str(self.release / 'src'))
         fake = load_file('fake_telegram', self.repo / 'tests/fake_telegram.py')
-        self.llm = load_file('ce_native_fake_llm', self.release / 'src/tests/fakes/fake_llm_provider.py')
+        self.llm = load_file('om_native_fake_llm', self.release / 'src/tests/fakes/fake_llm_provider.py')
         from tests.fakes.platforms.telegram_standin import TelegramStandin
         self.standin = TelegramStandin(token=CLIENT_TOKEN)
         self.fake = fake.FakeTelegram(BOT_TOKEN, clock=time.time).start()
@@ -301,7 +301,7 @@ class NativeFixture:
             'auxiliary': {'title_generation': {'enabled': False}},
             'platforms': {'telegram': {'enabled': True, 'extra': {
                 'base_url': self.gate.base + '/bot', 'base_file_url': self.gate.base + '/file/bot'}}},
-            'stt': {'provider': 'ce_fixture', 'enabled': True, 'providers': {'ce_fixture': {
+            'stt': {'provider': 'om_fixture', 'enabled': True, 'providers': {'om_fixture': {
                 'type': 'command', 'normalize': False, 'output_format': 'txt',
                 'command': ' '.join(shlex.quote(str(p)) for p in
                     (self.release / 'venv/bin/python', '-B', '-I', self.repo / 'tests/hermes_pristine_fixture.py',
@@ -322,12 +322,12 @@ class NativeFixture:
             source = LEGACY_RELAY_PATH.read_bytes()
             check(hashlib.sha256(source).hexdigest() == LEGACY_RELAY_SHA256)
             import types
-            module = types.ModuleType('ce_legacy_relay_fixture')
+            module = types.ModuleType('om_legacy_relay_fixture')
             sys.modules[module.__name__] = module
-            exec(compile(source, '<reviewed-legacy-ce-relay>', 'exec'), module.__dict__)
+            exec(compile(source, '<reviewed-legacy-om-relay>', 'exec'), module.__dict__)
             probes = {'busy_probe': lambda: self.runtime().get('busy')}
         else:
-            import ce_telegram_relay as module
+            import om_telegram_relay as module
             probes = {'runtime_probe': self.runtime, 'confirm_probe': self.relay_confirm}
         self.relay = module.Relay(bot_token=BOT_TOKEN, client_token=CLIENT_TOKEN, owner_id=OWNER,
             hermes_uid=os.getuid(), state_dir=self.state, upstream=self.fake.base, port=0,
@@ -349,7 +349,7 @@ class NativeFixture:
         self.wait(lambda: bool(self.fake.called('getMe')))
         if self.release_in_use == self.release:
             doc = json.loads((self.profile / 'gateway_state.json').read_text())
-            check('ce_delivery' not in doc and doc.get('code_sha') == self.native_commit())
+            check('om_delivery' not in doc and doc.get('code_sha') == self.native_commit())
             self.native_code_checks += 1
 
     def native_commit(self):
@@ -360,14 +360,14 @@ class NativeFixture:
         alive = self.proc is not None and self.proc.poll() is None
         if not alive:
             return 0, 'LoadState=loaded\nActiveState=inactive\nMainPID=0\nInvocationID=\n', ''
-        # A synthetic binding of the *actual* child, never a query of the live ce-hermes unit.
+        # A synthetic binding of the *actual* child, never a query of the live om-hermes unit.
         check(Path('/proc/' + str(self.proc.pid) + '/stat').is_file())
         return 0, ('LoadState=loaded\nActiveState=active\nMainPID=' + str(self.proc.pid)
                    + '\nInvocationID=' + format(self.proc.pid, '032x') + '\n'), ''
 
     def runtime(self):
-        import ce_admin
-        return ce_admin.hermes_runtime(self.profile, runner=self.runner)
+        import om_admin
+        return om_admin.hermes_runtime(self.profile, runner=self.runner)
 
     def confirmation_profile(self):
         relative = self.root.relative_to(SYNTHETIC_ROOT)
@@ -377,11 +377,11 @@ class NativeFixture:
         return home
 
     def confirm(self, messages):
-        import ce_admin
+        import om_admin
         self.reads += 1
         if self.relay.status().get('identity') != 'ok':
             return {'ok': True, 'store': {'state': 'unknown', 'reason': 'synthetic managed bot identity unavailable'}}
-        return {'ok': True, 'store': ce_admin.hermes_confirm(messages, owner=str(OWNER),
+        return {'ok': True, 'store': om_admin.hermes_confirm(messages, owner=str(OWNER),
                                                           home=self.confirmation_profile(), uid=os.getuid())}
 
     def observed_count(self, update):
@@ -483,7 +483,7 @@ class NativeFixture:
     def acknowledged(self, update):
         # Edits share their message_id with the original. Only this input's
         # actual wire numbers can prove that the native adapter advanced past it.
-        if type(self.relay).__module__ == 'ce_legacy_relay_fixture':
+        if type(self.relay).__module__ == 'om_legacy_relay_fixture':
             served_ids = {update['update_id']}
         else:
             served_ids = set(self.served(update))
@@ -945,12 +945,12 @@ def compression(fixture):
 @contextlib.contextmanager
 def recording_admin(fixture):
     """Actual CE source verification and stores; substitute CE host bindings only."""
-    import ce_admin
-    import ce_admin_store as store_module
-    import ce_admin_capabilities as capabilities
-    import ce_telegram_results as results_mod
+    import om_admin
+    import om_admin_store as store_module
+    import om_admin_capabilities as capabilities
+    import om_telegram_results as results_mod
     policy = fixture.root / 'synthetic-policy.json'
-    policy.write_text(json.dumps({'schema_version': 1, 'owner': {'login': ce_admin.c.OWNER, 'github_id': 1},
+    policy.write_text(json.dumps({'schema_version': 1, 'owner': {'login': om_admin.c.OWNER, 'github_id': 1},
                                  'edge': None}))
     store = store_module.Store(fixture.root / 'admin', fixture.root / 'anchor/instance')
     store.init()
@@ -958,12 +958,12 @@ def recording_admin(fixture):
     launches = []
     def runner(argv, timeout=60):
         # This supported CE launcher seam recognizes only this private store's exact front argv.
-        check(any(argv == ce_admin.front_argv(row['id'], capabilities.get('work.handover'))
+        check(any(argv == om_admin.front_argv(row['id'], capabilities.get('work.handover'))
                   for row in store.list() if row['capability'] == 'work.handover'))
         launches.append(1)
         return 0, '', ''
-    with patch.object(ce_admin, 'POLICY', policy), patch.object(ce_admin, 'owner_telegram_id', return_value=str(OWNER)):
-        admin = ce_admin.Admin(store, registered=['synthetic'], relay=fixture.relay.control_request,
+    with patch.object(om_admin, 'POLICY', policy), patch.object(om_admin, 'owner_telegram_id', return_value=str(OWNER)):
+        admin = om_admin.Admin(store, registered=['synthetic'], relay=fixture.relay.control_request,
                                runner=runner)
         admin.fixture_launches = launches
         records = results_mod.ResultStore(store.root / 'telegram-results')
@@ -972,7 +972,7 @@ def recording_admin(fixture):
 
 def handed_source(admin, capabilities, update_id=None):
     return admin.verify_source({'kind': 'telegram', **({'update_id': update_id} if update_id is not None else {})},
-        {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'ce-hermes.service', 'scope': None},
+        {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None},
         capabilities.get('work.handover'))
 
 
@@ -991,7 +991,7 @@ def handover(fixture):
 def seed_operation(admin, served):
     request = {'v': 3, 'capability': 'work.handover', 'client_ref': 'synthetic-reused-ref',
                'source': {'kind': 'telegram', 'update_id': served}, 'args': {'summary': 'Synthetic request.'}}
-    who = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'ce-hermes.service', 'scope': None}
+    who = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
     # Keep actual request validation, source verification, plan and unique operation insertion.
     # Only CE's executor launch is intercepted; no native/third-party function is replaced.
     with patch.object(admin, '_start', side_effect=lambda op, cap, **kw: {'op': admin.view(op)}):
@@ -1005,11 +1005,11 @@ def seed_operation(admin, served):
 
 def operation_replay(admin, source, records, op_id):
     """Exercise actual admission before any executor/card/native effect can be reached."""
-    import ce_telegram_results as results_mod
+    import om_telegram_results as results_mod
     request = {'v': 3, 'capability': 'work.handover', 'client_ref': 'synthetic-reused-ref',
                'source': {'kind': 'telegram', 'update_id': source['served_id']},
                'args': {'summary': 'Synthetic changed admission request.', 'project': 'synthetic', 'task': 'changed'}}
-    who = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'ce-hermes.service', 'scope': None}
+    who = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
     original_op = admin.store.read(op_id)
     for reference, summary in (('synthetic-reused-ref', 'Synthetic replay one.'),
                                ('synthetic-reused-ref', 'Synthetic replay two.'),
@@ -1113,7 +1113,7 @@ def legacy_upgrade(fixture):
 
 def check_registry(release):
     """Inspect the actual sealed native registry as data, without importing native runtime code."""
-    import ce_telegram_relay as relay
+    import om_telegram_relay as relay
     raw = (release / 'src/hermes_cli/commands.py').read_bytes()
     check(hashlib.sha256(raw).hexdigest() == 'ea8a8ff56486c7a6006d592c3c1f12a36f8d42a2fc9d418ade6a9bd6a495c475')
     tree = ast.parse(raw)

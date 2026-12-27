@@ -16,11 +16,11 @@ sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
 import importlib.util  # noqa: E402
-import ce_admin as adm  # noqa: E402
-import ce_admin_exec as ex  # noqa: E402
-import ce_install as inst  # noqa: E402
-import ce_inventory as inv  # noqa: E402
-import ce_kit  # noqa: E402
+import om_admin as adm  # noqa: E402
+import om_admin_exec as ex  # noqa: E402
+import om_install as inst  # noqa: E402
+import om_inventory as inv  # noqa: E402
+import om_kit  # noqa: E402
 
 
 def _make_fake_repo(root: pathlib.Path, *, include_mod_a=True, broken=None):
@@ -36,7 +36,7 @@ def _make_fake_repo(root: pathlib.Path, *, include_mod_a=True, broken=None):
         p = repo / 'docs' / doc
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text('# policy\n')
-    (kit / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+    (kit / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
     if include_mod_a:
         (kit / 'lib/mod_a.py').write_text('VALUE = 1\n')
     (kit / 'lib/pkg/__init__.py').write_text('PKG = True\n')
@@ -62,15 +62,15 @@ class InstallPrecompileTests(unittest.TestCase):
                 patch.object(inst, 'BINDIR', bindir), \
                 patch.object(inst, 'confirm'), \
                 patch.object(inst, 'release_document', return_value=doc), \
-                patch.object(ce_kit, 'INSTALLED_OWNER', os.geteuid()), \
-                patch.object(ce_kit, 'INSTALL_FILES', dest / 'no-install-files.json'):
+                patch.object(om_kit, 'INSTALLED_OWNER', os.geteuid()), \
+                patch.object(om_kit, 'INSTALL_FILES', dest / 'no-install-files.json'):
             inst._sync_source(role, identity_only=identity_only)
 
     def test_c1_c2_sync_source_precompiles_lib_packages_and_bin_for_dev_and_edge(self):
         for role in ('dev',):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
-                dest = root / 'installed/ce-dev'
+                dest = root / 'installed/om'
                 rollback = root / 'rollback'
                 bindir = root / 'usr-local-bin'
                 bindir.mkdir()
@@ -95,12 +95,12 @@ class InstallPrecompileTests(unittest.TestCase):
                 sh_pyc = pathlib.Path(importlib.util.cache_from_source(str(dest / 'bin/tool-sh')))
                 self.assertFalse(sh_pyc.exists())
 
-                # Manifest holds no __pycache__/.pyc files and ce_kit.integrity reports zero drift/unlisted files.
+                # Manifest holds no __pycache__/.pyc files and om_kit.integrity reports zero drift/unlisted files.
                 manifest = json.loads((dest / inst.MANIFEST_FILE).read_text())
                 self.assertFalse(any('__pycache__' in k or k.endswith('.pyc') for k in manifest))
-                with patch.object(ce_kit, 'INSTALLED_OWNER', os.geteuid()), \
-                        patch.object(ce_kit, 'INSTALL_FILES', dest / 'no-install-files.json'):
-                    failures, partial = ce_kit.integrity(dest)
+                with patch.object(om_kit, 'INSTALLED_OWNER', os.geteuid()), \
+                        patch.object(om_kit, 'INSTALL_FILES', dest / 'no-install-files.json'):
+                    failures, partial = om_kit.integrity(dest)
                 self.assertEqual((failures, partial), ([], False))
 
                 # Identity-only promotion also keeps fresh precompiled .pyc files.
@@ -122,7 +122,7 @@ class InstallPrecompileTests(unittest.TestCase):
         ):
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
-                dest = root / 'installed/ce-dev'
+                dest = root / 'installed/om'
                 rollback = root / 'rollback'
                 bindir = root / 'usr-local-bin'
                 bindir.mkdir()
@@ -137,14 +137,14 @@ class InstallPrecompileTests(unittest.TestCase):
                 # Existing DEST is completely untouched and stage directory was cleaned up.
                 self.assertEqual((dest / 'lib/pkg/mod_b.py').read_text(), before_mod_b)
                 self.assertFalse((dest / rel).exists())
-                self.assertEqual([p.name for p in dest.parent.iterdir()], ['ce-dev'])
+                self.assertEqual([p.name for p in dest.parent.iterdir()], ['om'])
 
     def test_c2_identity_only_recompiles_non_0644_pyc_instead_of_reusing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             _repo, kit = _make_fake_repo(root)
-            dest = root / 'dest/ce-dev'
-            rollback = root / 'rollback/ce-dev'
+            dest = root / 'dest/om'
+            rollback = root / 'rollback/om'
             bindir = root / 'usr/local/bin'
             dest.parent.mkdir(parents=True)
             rollback.parent.mkdir(parents=True)
@@ -161,8 +161,8 @@ class InstallPrecompileTests(unittest.TestCase):
 
 class CredentialHelperFailureReportingTests(unittest.TestCase):
     def test_c3_inspect_credential_helper_and_messages(self):
-        unit = 'ce-govx-0123456789ab-1.service'
-        helper_unit = 'ce-gov-credential@1-2-0.service'
+        unit = 'om-govx-0123456789ab-1.service'
+        helper_unit = 'om-gov-credential@1-2-0.service'
         seen_journal_argvs = []
 
         # 1. systemd Result=oom-kill -> credential helper ran out of memory (never "refused it").
@@ -217,7 +217,7 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
             self.assertIn('credential helper was killed', msg)
             self.assertNotIn('refused it', msg)
 
-        # 4. Real refusal logged by ce-gov-credential@*.service with exact unit + credential match keeps "refused it."
+        # 4. Real refusal logged by om-gov-credential@*.service with exact unit + credential match keeps "refused it."
         # Even if an unrelated earlier systemctl unit showed a failure.
         refusal_json = json.dumps({
             'category': 'credential_refused', 'code': 'credential_refused',
@@ -227,7 +227,7 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
         def run_real_refusal(argv):
             if argv[0] == 'journalctl':
                 return 0, json.dumps({'_SYSTEMD_UNIT': helper_unit, 'MESSAGE': refusal_json}) + '\n'
-            return 0, 'Id=ce-gov-credential@old.service\nResult=oom-kill\n'
+            return 0, 'Id=om-gov-credential@old.service\nResult=oom-kill\n'
 
         cause = ex.inspect_credential_helper('step', unit=unit, run_cmd=run_real_refusal)
         self.assertEqual(cause, 'refused')
@@ -238,7 +238,7 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
         bad_rows = [
             # Same credential, different unit
             {'_SYSTEMD_UNIT': helper_unit, 'MESSAGE': json.dumps({
-                'category': 'credential_refused', 'unit': 'ce-govx-other-1.service', 'credential': 'step',
+                'category': 'credential_refused', 'unit': 'om-govx-other-1.service', 'credential': 'step',
             })},
             # Malformed-address refusal with unit=None
             {'_SYSTEMD_UNIT': helper_unit, 'MESSAGE': json.dumps({
@@ -272,11 +272,11 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
 
         self.assertEqual(ex.inspect_credential_helper('step', unit=None, run_cmd=run_refusal_only), 'unknown')
 
-        # 6. _current_executor_unit parses ce-govr/ce-govx unit names and returns None elsewhere.
+        # 6. _current_executor_unit parses om-govr/om-govx unit names and returns None elsewhere.
         with tempfile.TemporaryDirectory() as tmp:
             cg = pathlib.Path(tmp) / 'cgroup'
-            cg.write_text('0::/system.slice/ce-govr-0123456789ab-1.service\n')
-            self.assertEqual(ex._current_executor_unit(cg), 'ce-govr-0123456789ab-1.service')
+            cg.write_text('0::/system.slice/om-govr-0123456789ab-1.service\n')
+            self.assertEqual(ex._current_executor_unit(cg), 'om-govr-0123456789ab-1.service')
             cg.write_text('0::/system.slice/other.service\n')
             self.assertIsNone(ex._current_executor_unit(cg))
 
@@ -303,7 +303,7 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
             self.assertNotIn('refused it', str(err_unk.exception))
             self.assertEqual(err_unk.exception.data, {'empty_credential': 'step', 'credential_cause': 'unknown'})
 
-        # Root Admin._settle_step upgrades sandboxed ce-govx empty-credential 'unknown' via inspect_credential_helper.
+        # Root Admin._settle_step upgrades sandboxed om-govx empty-credential 'unknown' via inspect_credential_helper.
         for cause, expected_phrase in (
             ('oom', 'credential helper ran out of memory'),
             ('killed', 'credential helper was killed'),
@@ -312,7 +312,7 @@ class CredentialHelperFailureReportingTests(unittest.TestCase):
         ):
             with self.subTest(cause=cause), tempfile.TemporaryDirectory() as tmp:
                 admin = object.__new__(adm.Admin)
-                step = {'n': 1, 'unit': 'ce-govx-0123456789ab-1.service', 'state': 'running',
+                step = {'n': 1, 'unit': 'om-govx-0123456789ab-1.service', 'state': 'running',
                         'started_at': '2026-12-26T03:02:40+08:00'}
                 op = {'id': 'op-0123456789ab', 'capability': 'dev.system.maintain', 'state': 'running',
                       'steps': [dict(step)]}
@@ -361,11 +361,11 @@ class CredentialHelperMemoryAndLimitTests(unittest.TestCase):
             probe = (
                 'import json, pathlib, sys\n'
                 'sys.path.insert(0, sys.argv[1])\n'
-                'import ce_admin_capabilities as caps, ce_admin_credential as cred, ce_admin_families as fam\n'
+                'import om_admin_capabilities as caps, om_admin_credential as cred, om_admin_families as fam\n'
                 'steps = fam.steps()\n'
                 'cap = caps.get("dev.system.maintain")\n'
                 'cred.launcher_binding({"id": "op-0123456789ab", "capability": cap.id, "initiator": {"kind": "owner-card"}},'
-                ' cap, {"n": 1, "unit": "ce-govr-0123456789ab-1.service", "credentials": list(cap.audience)})\n'
+                ' cap, {"n": 1, "unit": "om-govr-0123456789ab-1.service", "credentials": list(cap.audience)})\n'
                 'hwm = None\n'
                 'for line in pathlib.Path("/proc/self/status").read_text().splitlines():\n'
                 '    if line.startswith("VmHWM:"):\n'
@@ -390,7 +390,7 @@ class CredentialHelperMemoryAndLimitTests(unittest.TestCase):
             )
 
     def test_c5_credential_helper_memory_limit_is_not_raised(self):
-        unit_text = (ROOT / 'kit/templates/ce-gov-credential@.service').read_text()
+        unit_text = (ROOT / 'kit/templates/om-gov-credential@.service').read_text()
         self.assertIn('\nMemoryMax=64M\n', unit_text)
 
 

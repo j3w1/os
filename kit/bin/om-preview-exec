@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+import os,sys,pathlib,json
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'lib'))
+from om_core import DEV_LAN,LOCAL_REG,OWNER,iso_now,name,utc_parse
+if os.geteuid()==0:sys.exit('Refusing root application.')
+ident=name(sys.argv[1]);d=json.loads((LOCAL_REG/f'{ident}.json').read_text())
+if utc_parse(d['expires_at'])<=iso_now():sys.exit(0)
+h=str(LOCAL_REG/'homes'/ident)
+env={'PATH':'/usr/local/bin:/usr/bin','HOME':h,'USER':OWNER,'LOGNAME':OWNER,'LANG':'C.UTF-8',
+     'XDG_CACHE_HOME':h+'/.cache','XDG_CONFIG_HOME':h+'/.config','XDG_DATA_HOME':h+'/.local/share',
+     'PORT':str(d['port']),'HOST':DEV_LAN,'OM_PREVIEW_HOSTNAME':d['hostname']}
+os.chdir(d['cwd']);os.execvpe(d['command'][0],d['command'],env)

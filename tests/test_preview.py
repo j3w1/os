@@ -20,7 +20,7 @@ import http.client
 
 class PreviewCleanupTests(unittest.TestCase):
     def setUp(self):
-        import ce_preview;self.mod=ce_preview;self.t=tempfile.TemporaryDirectory();self.reg=pathlib.Path(self.t.name)/'reg';self.reg.mkdir()
+        import om_preview;self.mod=om_preview;self.t=tempfile.TemporaryDirectory();self.reg=pathlib.Path(self.t.name)/'reg';self.reg.mkdir()
         units=pathlib.Path(self.t.name)/'units';units.mkdir()
         self.patches=[patch.object(self.mod,'LOCAL_REG',self.reg),patch.object(self.mod,'UNIT_DIR',units)]
         for q in self.patches:q.start()
@@ -42,7 +42,7 @@ class PreviewCleanupTests(unittest.TestCase):
         self.assertTrue((self.reg/'demo.json').exists())
     def test_public_preview_hides_home_credentials(self):
         d={'id':'demo','root':'/home/j3w1/dev/demo'};unit=self.mod.unit(d)
-        self.assertIn('ProtectHome=tmpfs',unit);self.assertNotIn('.config/neon',unit);self.assertNotIn('EnvironmentFile=/etc/ce-dev/environment',unit)
+        self.assertIn('ProtectHome=tmpfs',unit);self.assertNotIn('.config/neon',unit);self.assertNotIn('EnvironmentFile=/etc/om/environment',unit)
 
 
 class UnreachableEdgeTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class UnreachableEdgeTests(unittest.TestCase):
     not lose its local half with it."""
 
     def setUp(self):
-        import ce_preview;self.mod=ce_preview
+        import om_preview;self.mod=om_preview
 
     def deploy(self, *argv):
         def fake_run(args,**kw):
@@ -93,58 +93,58 @@ class UnreachableEdgeTests(unittest.TestCase):
 class ReservedNameTests(unittest.TestCase):
     """PES #147: the private viewer's name is never a preview's, whether dev plans it or edge is sent it."""
     def setUp(self):
-        import ce_core
+        import om_core
         self.t=tempfile.TemporaryDirectory();self.home=pathlib.Path(self.t.name)
         self.root=self.home/'dev'/'demo';(self.root/'.ce').mkdir(parents=True)
         self.manifest=self.root/'.ce'/'deploy.yaml'
         self.manifest.write_text('\n'.join(['schema_version: 1','project: demo','deployment:','  id: demo','  type: ephemeral',
-            '  target: forge','  hostname: '+ce_core.VIEWER_NAME,'  port: 20001','  ttl_minutes: 10',
+            '  target: forge','  hostname: '+om_core.VIEWER_NAME,'  port: 20001','  ttl_minutes: 10',
             '  health_path: /','  working_directory: .','  command: [python, app.py]','  access: public',''])
         )
-        self.p=patch.object(ce_core,'HOME',self.home);self.p.start()
+        self.p=patch.object(om_core,'HOME',self.home);self.p.start()
     def tearDown(self): self.p.stop();self.t.cleanup()
     def test_dev_refuses_to_plan_it(self):
-        import ce_preview
-        with patch.object(ce_preview,'config',return_value={'repos':['demo']}), \
+        import om_preview
+        with patch.object(om_preview,'config',return_value={'repos':['demo']}), \
              self.assertRaisesRegex(ValueError,'dev.example.com is reserved for the private OM Browser viewer'):
-            ce_preview.load(str(self.manifest))
+            om_preview.load(str(self.manifest))
     def test_retired_viewer_names_are_reserved_on_dev_and_edge(self):
         import datetime as dt
         import json
-        import ce_core
-        import ce_preview
+        import om_core
+        import om_preview
         template = self.manifest.read_text()
         for hostname in ('browser.dev.example.com',):
-            self.manifest.write_text(template.replace('hostname: ' + ce_core.VIEWER_NAME,
+            self.manifest.write_text(template.replace('hostname: ' + om_core.VIEWER_NAME,
                                                      'hostname: ' + hostname))
             with self.subTest(hostname=hostname, role='dev'), \
-                    patch.object(ce_preview, 'config', return_value={'repos': ['demo']}), \
+                    patch.object(om_preview, 'config', return_value={'repos': ['demo']}), \
                     self.assertRaisesRegex(ValueError, 'reserved'):
-                ce_preview.load(str(self.manifest))
+                om_preview.load(str(self.manifest))
 
 
 class LocalListRefusalTests(unittest.TestCase):
     """From a sandbox, `deploy list` printed sudo's two lines and then a Python argv."""
 
     def test_a_refused_sudo_is_one_sentence_naming_where_it_works(self):
-        import ce_preview
+        import om_preview
         said = 'sudo: The "no new privileges" flag is set, which prevents sudo from running as root.\nsudo: If sudo...'
         boom = subprocess.CalledProcessError(1, ['sudo', '-n'], stderr=said)
-        with patch.object(ce_preview, 'run', side_effect=boom):
+        with patch.object(om_preview, 'run', side_effect=boom):
             with self.assertRaises(ValueError) as e:
-                ce_preview.local_list()
+                om_preview.local_list()
         msg = str(e.exception)
         self.assertIn('no new privileges', msg)
         self.assertIn('omctl preview list in an owner shell', msg)
         self.assertNotIn("['sudo'", msg)
 
     def test_any_other_failure_keeps_sudos_words_and_fails(self):
-        import ce_preview
+        import om_preview
         boom = subprocess.CalledProcessError(2, ['sudo'], stderr='registry unreadable')
-        with patch.object(ce_preview, 'run', side_effect=boom), \
+        with patch.object(om_preview, 'run', side_effect=boom), \
              contextlib.redirect_stderr(io.StringIO()) as err:
             with self.assertRaises(ValueError) as e:
-                ce_preview.local_list()
+                om_preview.local_list()
         self.assertIn('registry unreadable', err.getvalue())
         self.assertIn('exit 2', str(e.exception))
 
@@ -185,10 +185,10 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
     """ce-edge/v1 contract at 6b9de17: nginx+gateway answers, after checks, real HTTPS probe and guarded undo."""
 
     def setUp(self):
-        import ce_core
-        import ce_preview
-        self.core = ce_core
-        self.preview = ce_preview
+        import om_core
+        import om_preview
+        self.core = om_core
+        self.preview = om_preview
         self.record = {
             'id': 'web',
             'hostname': CONTRACT_HOST,
@@ -197,7 +197,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             'health_path': '/ready',
         }
         self.contract_route = json.loads(CONTRACT_SET_WIRE)['result']['after']
-        clock = patch.object(ce_preview.time, 'time', return_value=1800000000)
+        clock = patch.object(om_preview.time, 'time', return_value=1800000000)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -649,7 +649,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             self.assertIn('unknown', str(preserved.exception).lower())
 
     def test_publish_and_close_preview_serialize_so_completed_close_cannot_be_reversed(self):
-        import ce_admin_fam_edge as admin_edge
+        import om_admin_fam_edge as admin_edge
         from test_admin_edge import EDGE, KEY, SMOKE
 
         host = SMOKE
@@ -817,14 +817,14 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                     with self.core.edge_preview_lock(timeout=0.05, path=created):
                         self.fail('contended lock must raise LockBusy')
 
-        tmpfiles = (support.ROOT / 'kit/templates/ce-admin.tmpfiles').read_text()
-        self.assertIn('f /run/ce-preview-edge.lock 0644 root root -\n', tmpfiles)
+        tmpfiles = (support.ROOT / 'kit/templates/om-admin.tmpfiles').read_text()
+        self.assertIn('f /run/om-preview-edge.lock 0644 root root -\n', tmpfiles)
 
     def test_admin_edge_preview_remove_admits_under_read_only_run_and_executes_read_only_lock(self):
-        import ce_admin as adm
-        import ce_admin_credential as cred
-        import ce_admin_exec as ex
-        import ce_admin_store as st
+        import om_admin as adm
+        import om_admin_credential as cred
+        import om_admin_exec as ex
+        import om_admin_store as st
         from test_admin import Clock, OWNER_TG, REGISTERED, Relay, Runner, SERVED_BASE
         from test_admin_edge import EDGE, FakeSsh, KEY, MESSAGE, OWNER, SMOKE, removal_answers
 
@@ -842,7 +842,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                 reply = inner_relay(req)
                 return {'ok': True, 'message': dict(MESSAGE)} if req.get('op') == 'ingress.get' else reply
 
-            lock_path = self.core.ensure_edge_preview_lock(base / 'ce-preview-edge.lock')
+            lock_path = self.core.ensure_edge_preview_lock(base / 'om-preview-edge.lock')
             real_open = os.open
 
             def read_only_lock_open(path, flags, *args, **kwargs):
@@ -850,7 +850,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                     raise OSError(errno.EROFS, 'Read-only file system', os.fspath(path))
                 return real_open(path, flags, *args, **kwargs)
 
-            import ce_telegram_relay as telegram
+            import om_telegram_relay as telegram
             with patch.object(adm, 'POLICY', policy_path), \
                     patch.object(adm.c, 'config', return_value={'repos': REGISTERED}), \
                     patch.object(st, 'boottime_ns', side_effect=clock), \

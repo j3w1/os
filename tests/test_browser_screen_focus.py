@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-from ce_browser_ctl.control import Refused
-from ce_browser_ui.server import App
+from om_browser_ctl.control import Refused
+from om_browser_ui.server import App
 from test_browser_controller import Clock, payload
 from test_browser_facade import Base
 import test_browser_ui as U
@@ -1081,7 +1081,7 @@ export async function api(method, path, body) {
         await self.h.until(lambda: self.ctl.control.mode == 'agents')
 
     def credential_fixture(self):
-        from ce_browser_ctl.broker import Broker
+        from om_browser_ctl.broker import Broker
         from test_browser_login import A, FakeVault, PAGES, Site
         self.site = Site(PAGES, {'T1': 'login', 'T2': 'home'})
         self.vault = FakeVault()

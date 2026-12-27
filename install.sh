@@ -21,9 +21,9 @@ export PYTHONDONTWRITEBYTECODE=1
 case "$stage" in
   preflight) exec python3 "$ROOT/kit/bin/omctl" link preflight "$role" "$@" ;;
   home) [[ $role == dev ]] || exit 2;exec bash "$ROOT/kit/00-prepare-home.sh" "$@" ;;
-  foundation) exec python3 -c 'from ce_install import main; import sys; sys.exit(main())' "$role" "$@" ;;
+  foundation) exec python3 -c 'from om_install import main; import sys; sys.exit(main())' "$role" "$@" ;;
   # Recovery uses the reviewed runner's own tree, even when another checkout is
   # selected for updates. Isolated Python excludes CWD and inherited import paths.
-  recovery) exec python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from ce_release import recovery_main; sys.exit(recovery_main())' "$ROOT/kit/lib" "$role" "$@" ;;
+  recovery) exec python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from om_release import recovery_main; sys.exit(recovery_main())' "$ROOT/kit/lib" "$role" "$@" ;;
   *) echo 'Unknown stage. No action performed.' >&2;exit 2 ;;
 esac

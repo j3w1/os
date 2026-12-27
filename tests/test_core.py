@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_core as c
-import ce_policy as p
+import om_core as c
+import om_policy as p
 
 
 class RebootPendingTests(unittest.TestCase):
@@ -126,7 +126,7 @@ class ValidationTests(unittest.TestCase):
 
 
 class OwnerPrivilegeDropTests(unittest.TestCase):
-    """Mocked. `sudo ce-kit update` runs as root, but GitHub authentication and the
+    """Mocked. `sudo om-kit update` runs as root, but GitHub authentication and the
     owner's tools live in j3w1's environment. A root `git fetch` finds neither the
     credential helper nor gh's token and prompts for a password GitHub no longer
     accepts over HTTPS."""
@@ -147,7 +147,7 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
         self.assertEqual(got[:9],['/usr/bin/unshare','--mount','--pid','--fork','--mount-proc',
                                   '--kill-child','--propagation','private','--'])
         self.assertEqual(got[9:11],['/usr/bin/bash','-c'])
-        self.assertEqual(got[12:14],['ce-as-owner','/home/j3w1/.ssh'])
+        self.assertEqual(got[12:14],['om-as-owner','/home/j3w1/.ssh'])
         for hidden in ('/run/user','/run/dbus'):
             self.assertIn(hidden,got[11])
         i=got.index('/usr/bin/setpriv')
@@ -200,7 +200,7 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
                 self.assertEqual(p.stdout.strip() or None,expect)
                 self.assertIn(str(ssh) if rc==0 else 'mount',log.read_text())
                 if rc == 0:
-                    self.assertIn('newinstance,ptmxmode=0666,mode=0600,nosuid,noexec ce-pts /dev/pts', log.read_text())
+                    self.assertIn('newinstance,ptmxmode=0666,mode=0600,nosuid,noexec om-pts /dev/pts', log.read_text())
                     self.assertIn('--bind /dev/null /dev/tty', log.read_text())
 
     def test_owner_environment_carries_credentials_and_tools(self):
@@ -214,11 +214,11 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
         self.assertIn('/home/j3w1/.npm-global/bin',path)
 
     def test_pull_runs_git_as_the_owner_and_never_prompts(self):
-        src=(ROOT/'kit/lib/ce_install.py').read_text()
+        src=(ROOT/'kit/lib/om_install.py').read_text()
         self.assertIn("git=as_owner(['env','GIT_TERMINAL_PROMPT=0','git','-C',str(root)])",src)
 
     def test_toolchain_probes_run_as_the_owner(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
 
         owner_command = ['/fixture/as-owner']
         for tool, settings in (('claude', []), ('agy', ['AGY_CLI_DISABLE_AUTO_UPDATE=true'])):
@@ -233,14 +233,14 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
                 capture.assert_called_once_with(owner_command, timeout=20)
 
         # Oh My Zsh ancestry uses owner git.
-        src=(ROOT/'kit/lib/ce_toolchain.py').read_text()
+        src=(ROOT/'kit/lib/om_toolchain.py').read_text()
         self.assertIn("capture(as_owner([*args, reviewed, installed])",src)
 
     def test_no_git_command_is_executed_without_dropping_privilege(self):
         """Executing git as root reintroduces the credential prompt. Checks call sites,
         not list literals: the command may be built anywhere, but run()/capture() of a
         git argv must always go through as_owner."""
-        for rel in ('kit/lib/ce_install.py','kit/lib/ce_toolchain.py'):
+        for rel in ('kit/lib/om_install.py','kit/lib/om_toolchain.py'):
             for line in (ROOT/rel).read_text().splitlines():
                 s=line.strip()
                 if s.startswith('#') or 'as_owner' in s: continue
@@ -262,7 +262,7 @@ class ProfileTests(unittest.TestCase):
 
 
 class SharedHelpersTests(unittest.TestCase):
-    """Regression tests for shared low-level and preservation helpers in ce_core."""
+    """Regression tests for shared low-level and preservation helpers in om_core."""
 
     def test_sd_notify_handles_unset_filesystem_and_abstract_sockets(self):
         import socket as sock_mod
@@ -280,7 +280,7 @@ class SharedHelpersTests(unittest.TestCase):
                     self.assertTrue(c.sd_notify('READY=1\nSTATUS=ok'))
                 self.assertEqual(receiver.recv(1024), b'READY=1\nSTATUS=ok')
 
-        abstract_name = f'ce-core-sd-notify-test-{os.getpid()}'
+        abstract_name = f'om-core-sd-notify-test-{os.getpid()}'
         with sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_DGRAM) as receiver:
             receiver.bind('\0' + abstract_name)
             receiver.settimeout(2.0)
@@ -412,20 +412,20 @@ class PreserveHelpersTests(unittest.TestCase):
             with self.assertRaisesRegex(self._Refused, 'is not a file a backup re-encrypted on your workstation could be'):
                 c.preserve_open_import(subdir, refused_cls=self._Refused)
 
-    def test_preserve_tool_env_and_ce_version(self):
+    def test_preserve_tool_env_and_om_version(self):
         env1 = c.preserve_tool_env()
         self.assertEqual(env1, {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
         env1['EXTRA'] = 'mutated'
         self.assertEqual(c.preserve_tool_env(), {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
 
-        import ce_kit
-        with patch.object(ce_kit, 'installed_release', return_value={'version': '9.8.7'}):
-            self.assertEqual(c.preserve_ce_version(), '9.8.7')
-        with patch.object(ce_kit, 'installed_release', return_value={}):
-            self.assertIsNone(c.preserve_ce_version())
+        import om_kit
+        with patch.object(om_kit, 'installed_release', return_value={'version': '9.8.7'}):
+            self.assertEqual(c.preserve_om_version(), '9.8.7')
+        with patch.object(om_kit, 'installed_release', return_value={}):
+            self.assertIsNone(c.preserve_om_version())
 
     def test_preserve_state_settings_success_and_refusal(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
 
         with patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/state'}):
             self.assertEqual(c.preserve_state_settings(refused_cls=self._Refused), {'state_repo': 'j3w1/state'})
@@ -553,15 +553,15 @@ class PreserveHelpersTests(unittest.TestCase):
                     self.assertFalse((folder / 'transport.key').exists())
                     self.assertFalse((folder / 'transport.json').exists())
 
-    def test_no_top_level_ce_hermes_paths_import_outside_hermes(self):
+    def test_no_top_level_om_hermes_paths_import_outside_hermes(self):
         import ast
-        for rel in ('kit/lib/ce_core.py', 'kit/lib/ce_browser_preserve.py', 'kit/lib/ce_pm_preserve.py'):
+        for rel in ('kit/lib/om_core.py', 'kit/lib/om_browser_preserve.py', 'kit/lib/om_pm_preserve.py'):
             tree = ast.parse((ROOT / rel).read_text())
             for node in tree.body:
                 if isinstance(node, ast.Import):
-                    self.assertNotIn('ce_hermes_paths', [a.name for a in node.names], rel)
+                    self.assertNotIn('om_hermes_paths', [a.name for a in node.names], rel)
                 elif isinstance(node, ast.ImportFrom):
-                    self.assertNotEqual(node.module, 'ce_hermes_paths', rel)
+                    self.assertNotEqual(node.module, 'om_hermes_paths', rel)
 
 
 if __name__ == '__main__':

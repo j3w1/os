@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ce_protected_tree as pt
+import om_protected_tree as pt
 
 LINK_HASH = hashlib.sha256(b'symlink\0AGENTS.md').hexdigest()
 

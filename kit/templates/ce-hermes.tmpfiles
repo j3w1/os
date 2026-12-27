@@ -1,6 +1,0 @@
-# OM Hermes directories. Managed by omctl. Hermes' own files are written as ce-hermes,
-# never by root; the preservation checkout is root-only and outside every agent write set.
-d /home/ce-hermes 0700 ce-hermes ce-hermes -
-d /home/ce-hermes-preserve 0700 root root -
-d /var/lib/ce-dev/hermes 0700 root root -
-d /var/cache/ce-hermes-build 0700 ce-hermes ce-hermes -

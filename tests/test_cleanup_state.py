@@ -6,10 +6,10 @@ import pathlib
 import unittest
 from unittest.mock import patch
 
-import ce_cleanup_state as cs  # noqa: E402
-import ce_core as c  # noqa: E402
-import ce_orca_names as names  # noqa: E402
-import ce_roles_thin as rt  # noqa: E402
+import om_cleanup_state as cs  # noqa: E402
+import om_core as c  # noqa: E402
+import om_orca_names as names  # noqa: E402
+import om_roles_thin as rt  # noqa: E402
 
 
 class FakeRecords:
@@ -101,7 +101,7 @@ class NoAdvisorLaunchTests(unittest.TestCase):
         """#1289: whatever an old record holds, no launch names an advisor."""
         import json
 
-        import ce_coordinator_launch as coord
+        import om_coordinator_launch as coord
 
         old_choices = ({}, {'advisor_enabled': True}, {'advisor_enabled': False},
                        {'advisor_enabled': True, 'advisor_choice': 'j3w1', 'advisor_model': 'claude-fable-5-2'})

@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 from unittest.mock import Mock, patch
 
-import ce_telegram_relay as r
+import om_telegram_relay as r
 from fake_telegram import Clock, FakeTelegram, render
 
 BOT_ID = 123456789
@@ -182,7 +182,7 @@ class RelayCase(unittest.TestCase):
                     admission_path=self.base / 'admission.sock', control_uids=(os.getuid(),), clock=self.clock,
                     sleep=self.sleeps.append, peer_lookup=lambda client, server: self.peer, long_poll=0,
                     short_wait=0, log=self.logs.append, max_body=64 * 1024, max_file=1024,
-                    control_gid=lambda: os.getgid(),       # never this machine's ce-admin group
+                    control_gid=lambda: os.getgid(),       # never this machine's om-admin group
                     busy_mode='queue', runtime_probe=lambda: dict(self.native_runtime), confirm_probe=self.native_read)
         args.update(overrides)
         relay = r.Relay(**args)
@@ -286,7 +286,7 @@ class RelayCase(unittest.TestCase):
     # ----- CE's side -----
 
     def old_card(self, text='<b>Approve</b> the deploy?', relay=None):
-        """An approval card 3.x left in the chat: a CE-owned message that still carries ce1: buttons."""
+        """An approval card 3.x left in the chat: a OM-owned message that still carries ce1: buttons."""
         reply = (relay or self.relay).control_request({'v': 1, 'op': 'notice.send', 'text_html': text})
         self.assertTrue(reply['ok'], reply)
         msg = self.fake.messages[(OWNER, reply['message_id'])]
@@ -323,7 +323,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse({'card.send', 'card.edit'} & set(r.Relay.CONTROL_FIELDS))
         self.assertTrue(0 < len(r.CARDS_RETIRED) <= 180, 'fits a callback answer')
 
-    def test_every_ce1_callback_is_kept_for_ce_whatever_its_shape_or_sender(self):
+    def test_every_ce1_callback_is_kept_for_om_whatever_its_shape_or_sender(self):
         msg = {'message_id': 5, 'from': {'id': BOT_ID, 'is_bot': True}, 'chat': {'id': OWNER, 'type': 'private'}, 'date': 1}
         for data in (APPROVE, DENY, 'ce1:zz', 'ce1:', 'CE1:a:' + CHALLENGE + ':' + NONCE, 'Ce1:d:x'):
             for body in ({'id': 'c', 'from': {'id': OWNER}, 'data': data, 'message': msg},
@@ -332,7 +332,7 @@ class HelperTests(unittest.TestCase):
                          {'id': 'c', 'from': {'id': OWNER}, 'data': data}):
                 with self.subTest(data=data, body=sorted(body)):
                     self.assertEqual(r.classify_update({'update_id': 1, 'callback_query': body}, OWNER, set()),
-                                     'ce-callback')
+                                     'om-callback')
 
     def message(self, text, chat=OWNER, sender=OWNER, kind='private', **extra):
         return {'message_id': 5, 'from': {'id': sender, 'is_bot': False}, 'chat': {'id': chat, 'type': kind},
@@ -342,21 +342,21 @@ class HelperTests(unittest.TestCase):
         return self.message(text, entities=[{'type': 'bot_command', 'offset': 0, 'length': len(text.split()[0])}],
                             **extra)
 
-    def test_ce_command_needs_a_fresh_command_entity_for_this_bot(self):
-        self.assertEqual(r.ce_command(self.command('/ce_stop')), 'ce_stop')
-        self.assertEqual(r.ce_command(self.command('/CE_Status now')), 'ce_status')
-        self.assertIsNone(r.ce_command(self.command('/ce_resume@ce_test_bot'), 'CE_test_bot'))
-        self.assertIsNone(r.ce_command(self.command('/ce_resume')))
-        self.assertEqual(r.COMMANDS, ('ce_stop', 'ce_status', 'ce_needs_you', 'ce_work', 'ce_recover'))
-        for msg, name in ((self.command('/ce_resume@other_bot'), 'ce_test_bot'), (self.command('/ce_resume@x'), None),
-                          (self.command('/ce_reboot'), None), (self.message('/ce_stop'), None),
-                          (self.command('/ce_observe'), None), (self.command('/ce_pending'), None),
-                          (self.command('/ce_pending@ce_test_bot'), 'ce_test_bot'),
-                          (self.command('/ce_stop', forward_origin={'type': 'user'}), None),
-                          (self.command('/ce_stop', via_bot={'id': 1}), None),
-                          (self.message('/ce_stop', entities=[{'type': 'bot_command', 'offset': 1, 'length': 7}]), None)):
+    def test_om_command_needs_a_fresh_command_entity_for_this_bot(self):
+        self.assertEqual(r.om_command(self.command('/os_stop')), 'os_stop')
+        self.assertEqual(r.om_command(self.command('/OS_Status now')), 'os_status')
+        self.assertIsNone(r.om_command(self.command('/om_resume@om_test_bot'), 'OM_test_bot'))
+        self.assertIsNone(r.om_command(self.command('/om_resume')))
+        self.assertEqual(r.COMMANDS, ('os_stop', 'os_status', 'os_needs_you', 'os_work', 'os_recover'))
+        for msg, name in ((self.command('/om_resume@other_bot'), 'om_test_bot'), (self.command('/om_resume@x'), None),
+                          (self.command('/om_reboot'), None), (self.message('/os_stop'), None),
+                          (self.command('/om_observe'), None), (self.command('/om_pending'), None),
+                          (self.command('/om_pending@om_test_bot'), 'om_test_bot'),
+                          (self.command('/os_stop', forward_origin={'type': 'user'}), None),
+                          (self.command('/os_stop', via_bot={'id': 1}), None),
+                          (self.message('/os_stop', entities=[{'type': 'bot_command', 'offset': 1, 'length': 7}]), None)):
             with self.subTest(text=msg['text'], extra=sorted(msg)):
-                self.assertIsNone(r.ce_command(msg, name))
+                self.assertIsNone(r.om_command(msg, name))
 
     def test_classify_update(self):
         owned = {42}
@@ -364,13 +364,13 @@ class HelperTests(unittest.TestCase):
         cases = [
             (u('message', self.message('hi')), 'hermes'),
             (u('edited_message', self.message('hi')), 'drop'),
-            (u('message', self.command('/ce_stop')), 'ce-command'),
-            (u('message', self.command('/ce_resume')), 'drop'),
-            (u('message', self.command('/ce_observe')), 'drop'),
-            (u('message', self.command('/ce_pending')), 'drop'),
-            (u('edited_message', self.command('/ce_stop')), 'drop'),
-            (u('message', self.message(' /ce_stop')), 'drop'),
-            (u('message', self.command('/ce_stop', forward_origin={'type': 'user'})), 'drop'),
+            (u('message', self.command('/os_stop')), 'om-command'),
+            (u('message', self.command('/om_resume')), 'drop'),
+            (u('message', self.command('/om_observe')), 'drop'),
+            (u('message', self.command('/om_pending')), 'drop'),
+            (u('edited_message', self.command('/os_stop')), 'drop'),
+            (u('message', self.message(' /os_stop')), 'drop'),
+            (u('message', self.command('/os_stop', forward_origin={'type': 'user'})), 'drop'),
             (u('message', self.message('hello', forward_origin={'type': 'user'})), 'drop'),
             (u('message', self.message('hi', sender=STRANGER, chat=STRANGER)), 'drop'),
             (u('message', self.message('hi', chat=-100, kind='group')), 'drop'),
@@ -378,7 +378,7 @@ class HelperTests(unittest.TestCase):
             (u('message', self.message('hi', sender_chat={'id': -1})), 'drop'),
             (u('inline_query', {'id': 'q', 'from': {'id': OWNER}, 'query': ''}), 'drop'),
             (u('channel_post', self.message('hi')), 'drop'),
-            (u('callback_query', {'id': 'c', 'from': {'id': STRANGER}, 'data': APPROVE}), 'ce-callback'),
+            (u('callback_query', {'id': 'c', 'from': {'id': STRANGER}, 'data': APPROVE}), 'om-callback'),
             (u('callback_query', {'id': 'c', 'from': {'id': OWNER}, 'data': 'mp:1', 'message': self.message('x')}), 'hermes'),
             (u('callback_query', {'id': 'c', 'from': {'id': OWNER}, 'data': 'mp:1',
                                   'message': dict(self.message('x'), message_id=42)}), 'drop'),
@@ -391,19 +391,19 @@ class HelperTests(unittest.TestCase):
         ]
         for update, want in cases:
             with self.subTest(update=json.dumps(update)[:120]):
-                self.assertEqual(r.classify_update(update, OWNER, owned, 'ce_test_bot'), want)
+                self.assertEqual(r.classify_update(update, OWNER, owned, 'om_test_bot'), want)
 
     def test_owner_pattern_is_hermes_paths_own(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         self.assertEqual(r.TELEGRAM_USER.pattern, hp.TELEGRAM_USER.pattern)
 
     def test_production_endpoints_and_limits(self):
-        import ce_core
+        import om_core
         self.assertEqual(r.UPSTREAM, 'https://api.telegram.org')
         self.assertEqual((r.HOST, r.PORT), ('127.0.0.1', 6790))
-        self.assertEqual(getattr(ce_core, 'RELAY_PORT', r.PORT), r.PORT)
-        self.assertEqual(str(r.CONTROL), '/run/ce-telegram/control.sock')
-        self.assertEqual(str(r.ADMISSION), '/run/ce-admin/admission.sock')
+        self.assertEqual(getattr(om_core, 'RELAY_PORT', r.PORT), r.PORT)
+        self.assertEqual(str(r.CONTROL), '/run/om-telegram/control.sock')
+        self.assertEqual(str(r.ADMISSION), '/run/om-admin/admission.sock')
         self.assertEqual((r.MAX_BODY, r.MAX_FILE, r.FILE_TTL), (50 * 1024 * 1024, 20 * 1024 * 1024, 3600))
 
     def test_tokens_must_be_distinct_and_token_shaped(self):
@@ -461,7 +461,7 @@ PINNED_HERMES_METHODS = {
     'sendMessageDraft', 'sendPhoto', 'sendRichMessage', 'sendRichMessageDraft', 'sendVideo', 'sendVoice',
     'setMessageReaction', 'setMyCommands', 'setMyShortDescription'}
 PTB_INTERNAL = {'getUpdates', 'getMe', 'deleteWebhook'}
-HERMES_SRC = pathlib.Path('/opt/ce-hermes/current/src')
+HERMES_SRC = pathlib.Path('/opt/om-hermes/current/src')
 
 _RECEIVER = r'(?:\bbot|\b_bot|\.bot|\._bot)'
 _SNAKE = re.compile(_RECEIVER + r'\.([a-z]+(?:_[a-z]+)+)\b')
@@ -510,7 +510,7 @@ class MethodTableTests(RelayCase):
             *_MEDIA, 'answerCallbackQuery', 'answerInlineQuery', 'getFile'})
 
     @requires_live
-    @unittest.skipUnless(HERMES_SRC.is_dir(), 'the pinned Hermes source is not installed here (/opt/ce-hermes)')
+    @unittest.skipUnless(HERMES_SRC.is_dir(), 'the pinned Hermes source is not installed here (/opt/om-hermes)')
     def test_every_bot_api_method_the_pinned_hermes_source_calls_is_classified(self):
         found = set()
         for path in sorted(HERMES_SRC.rglob('*.py')):
@@ -558,7 +558,7 @@ class MethodTableTests(RelayCase):
         before = len(self.fake.calls)
         for _ in range(3):
             status, doc = self.hermes('getMe')
-            self.assertEqual((status, doc['result']['username']), (200, 'ce_test_bot'))
+            self.assertEqual((status, doc['result']['username']), (200, 'om_test_bot'))
         self.assertEqual(self.hermes('deleteWebhook', {'drop_pending_updates': False}, encoding='form'),
                          (200, {'ok': True, 'result': True, 'description': 'Webhook is already deleted'}))
         self.assertEqual(self.hermes('getWebhookInfo')[1]['result'],
@@ -619,7 +619,7 @@ class PassThroughTests(RelayCase):
                 self.assertEqual(self.hermes('sendMessage', {'chat_id': OWNER, 'text': 'hi'}, encoding=encoding)[0], 200)
         self.assertEqual(self.hermes('setMyCommands', {'commands': [], 'scope': {'type': 'chat', 'chat_id': OWNER}})[0], 200)
 
-    def test_ce_messages_cannot_be_edited_deleted_reacted_to_or_pinned(self):
+    def test_om_messages_cannot_be_edited_deleted_reacted_to_or_pinned(self):
         card = self.old_card()
         notice = self.relay.control_request({'v': 1, 'op': 'notice.send', 'text_html': 'n'})['message_id']
         anchor = self.relay.control_request({'v': 1, 'op': 'anchor.update', 'text_html': 'CE: normal'})['message_id']
@@ -632,7 +632,7 @@ class PassThroughTests(RelayCase):
         self.assertNotIn('deleteMessage', self.fake.methods())
         self.assertEqual(self.hermes('deleteMessage', {'chat_id': OWNER, 'message_id': 5})[0], 200)
 
-    def test_ce_may_edit_only_its_own_notices_never_the_owners_or_the_anchor(self):
+    def test_om_may_edit_only_its_own_notices_never_the_owners_or_the_anchor(self):
         notice = self.relay.control_request({'v': 1, 'op': 'notice.send', 'text_html': 'Cleaning…'})['message_id']
         anchor = self.relay.control_request({'v': 1, 'op': 'anchor.update', 'text_html': 'CE: normal'})['message_id']
         edited = self.relay.control_request({'v': 1, 'op': 'notice.edit', 'message_id': notice,
@@ -702,7 +702,7 @@ class PassThroughTests(RelayCase):
             time.sleep(0.01)
         return self.relay._inflight
 
-    def test_a_ce_callback_cannot_be_answered_by_hermes(self):
+    def test_a_om_callback_cannot_be_answered_by_hermes(self):
         card = self.old_card()
         for data in (APPROVE, 'ce1:a:' + CHALLENGE + ':short'):
             update = self.tap(card, data=data)
@@ -754,7 +754,7 @@ class PassThroughTests(RelayCase):
         status, doc = self.hermes('editMessageText', {'chat_id': OWNER, 'message_id': 999, 'text': 'x'})
         self.assertEqual((status, doc['description']), (400, 'Bad Request: message to edit not found'))
 
-    def test_replies_to_ce_messages_lose_their_buttons_in_what_hermes_sees(self):
+    def test_replies_to_om_messages_lose_their_buttons_in_what_hermes_sees(self):
         card = self.old_card()
         status, doc = self.hermes('sendMessage', {'chat_id': OWNER, 'text': 're', 'reply_parameters': {
             'message_id': card['message_id']}})
@@ -1006,12 +1006,12 @@ class FailureTests(RelayCase):
 class InboundTests(RelayCase):
     def test_only_the_owners_private_chat_reaches_hermes(self):
         mine = self.fake.message(OWNER, 'hello')
-        fwd_cmd = self.fake.forwarded(OWNER, '/ce_stop')
+        fwd_cmd = self.fake.forwarded(OWNER, '/os_stop')
         fwd_text = self.fake.forwarded(OWNER, 'an article')
         dropped = [self.fake.message(STRANGER, 'hi'), self.fake.message(OWNER, 'in a group', chat_id=-100, chat_type='group'),
                    self.fake.inline_query(OWNER),
-                   self.fake.via_bot(OWNER, '/ce_stop'), self.fake.message(OWNER, '/ce_stop', kind='edited_message'),
-                   self.fake.command(OWNER, '/ce_stop@other_bot'), self.fake.command(OWNER, '/ce_reboot'),
+                   self.fake.via_bot(OWNER, '/os_stop'), self.fake.message(OWNER, '/os_stop', kind='edited_message'),
+                   self.fake.command(OWNER, '/os_stop@other_bot'), self.fake.command(OWNER, '/om_reboot'),
                    self.fake.callback(OWNER, None, 'mp:1', inline_message_id='im')]
         self.relay.poll_once()
         got = self.updates()
@@ -1069,18 +1069,18 @@ class InboundTests(RelayCase):
         self.assertEqual(self.relay.poll_once(), 0)
         self.assertEqual(self.fake.called('getUpdates')[-1].fields['offset'], uid + 1)
 
-    def test_ce1_callbacks_and_ce_commands_never_reach_hermes(self):
+    def test_ce1_callbacks_and_om_commands_never_reach_hermes(self):
         card = self.old_card()
         self.tap(card)
         self.tap(card, data='ce1:zz')
-        self.fake.command(OWNER, '/ce_status')
+        self.fake.command(OWNER, '/os_status')
         self.relay.poll_once()
         self.assertEqual(self.updates(), [])
         self.assertEqual([q['op'] for q in self.admission.requests], ['relay.command'], 'a ce1: tap is never reported')
         self.assertEqual(self.answers(), [r.CARDS_RETIRED] * 2)
 
-    def test_removed_ce_resume_reaches_neither_admission_nor_hermes(self):
-        update = self.fake.command(OWNER, '/ce_resume')
+    def test_removed_om_resume_reaches_neither_admission_nor_hermes(self):
+        update = self.fake.command(OWNER, '/om_resume')
         self.relay.poll_once()
         self.assertEqual(self.admission.requests, [])
         self.assertEqual(self.updates(), [])
@@ -1092,14 +1092,14 @@ class InboundTests(RelayCase):
              'default_director': True, 'message': 'msg_status', 'target': 'the Director'}
             if req.get('op') == 'relay.work' else {'ok': True, 'reply_html': '<b>CE</b> is normal'}
         )
-        cmd = self.fake.command(OWNER, '/ce_status')
+        cmd = self.fake.command(OWNER, '/os_status')
         bare = self.fake.message(OWNER, 'status op-0123456789ab?')
         with patch.object(self.relay, '_hermes_busy', return_value=True):
             self.relay.poll_once()
         self.assertEqual(self.updates(), [])
         self.assertEqual([(q['op'], q.get('command') or q.get('action'), q.get('default_director'))
                           for q in self.admission.requests],
-                         [('relay.command', 'ce_status', None), ('relay.work', 'prefix', True)])
+                         [('relay.command', 'os_status', None), ('relay.work', 'prefix', True)])
         self.assertEqual(self.admission.requests[1]['ingress']['message']['owner_words'], 'status op-0123456789ab?')
         self.assertEqual([c.fields['reply_parameters']['message_id'] for c in self.fake.called('sendMessage')],
                          [cmd['message']['message_id']], 'the delivery receipt is a reaction, never a text bubble')
@@ -1115,7 +1115,7 @@ class InboundTests(RelayCase):
             self.assertIsNone(r.native_status_question(update))
 
     def test_retired_commands_reach_neither_admission_nor_hermes(self):
-        for text in ('/ce_observe', '/ce_pending', '/ce_pending@ce_test_bot'):
+        for text in ('/om_observe', '/om_pending', '/om_pending@om_test_bot'):
             self.fake.command(OWNER, text)
         self.relay.poll_once()
         self.assertEqual(self.admission.requests, [])
@@ -1123,30 +1123,30 @@ class InboundTests(RelayCase):
         self.assertEqual(self.relay.status()['dropped'], 3)
         self.assertEqual(self.relay.status()['ingress'], 0)
 
-    def test_ce_commands_go_to_admission_and_the_reply_is_a_ce_message(self):
-        update = self.fake.command(OWNER, '/ce_status@ce_test_bot')
+    def test_om_commands_go_to_admission_and_the_reply_is_a_om_message(self):
+        update = self.fake.command(OWNER, '/os_status@om_test_bot')
         self.relay.poll_once()
         (req,) = self.admission.requests
         self.assertEqual({k: v for k, v in req.items() if k != 'received_at'},
                          {'v': 1, 'op': 'relay.command', 'update_id': update['update_id'], 'from_id': OWNER,
-                          'chat_id': OWNER, 'message_id': update['message']['message_id'], 'command': 'ce_status'})
+                          'chat_id': OWNER, 'message_id': update['message']['message_id'], 'command': 'os_status'})
         sent = self.fake.called('sendMessage')[-1].fields
         self.assertEqual((sent['chat_id'], sent['text'], sent['parse_mode']),
                          (OWNER, '<b>CE</b> is normal', 'HTML'))
         self.assertNotIn('protect_content', sent)
         reply_id = max(mid for (_, mid) in self.fake.messages)
         self.assertTrue(self.relay.is_owned(reply_id))
-        self.assertEqual(self.relay.handle_command(update, 'ce_status'), 'already handled')
+        self.assertEqual(self.relay.handle_command(update, 'os_status'), 'already handled')
         self.assertEqual(len(self.admission.requests), 1)
 
     def test_a_command_admission_cannot_take_says_nothing_changed(self):
         self.admission.stop()
-        self.fake.command(OWNER, '/ce_stop')
+        self.fake.command(OWNER, '/os_stop')
         self.relay.poll_once()
         self.assertEqual(self.sleeps, [2, 3, 5])
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], r.COMMAND_DOWN)
 
-    def test_ce_stop_works_when_handled_save_fails_and_retries_after_new_message_or_restart(self):
+    def test_om_stop_works_when_handled_save_fails_and_retries_after_new_message_or_restart(self):
         self.admission.reply = lambda req: {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
         self.assertEqual(self.relay.poll_once(), 0)
         save = self.relay.store.save
@@ -1157,24 +1157,24 @@ class InboundTests(RelayCase):
                 raise OSError('No space left on device')
             return save(name, data)
 
-        first = self.fake.command(OWNER, '/ce_stop')
+        first = self.fake.command(OWNER, '/os_stop')
         with patch.object(self.relay.store, 'save', side_effect=maybe_fail):
             self.relay.poll_once()
-            self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'])
+            self.assertEqual([q['command'] for q in self.admission.requests], ['os_stop'])
             self.assertEqual(self.admission.requests[0]['update_id'], first['update_id'])
             self.assertNotIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
             self.assertTrue(any('handled.json' in line and 'OSError' in line for line in self.logs), self.logs)
 
-            # Retry as a new /ce_stop message while saving still fails.
-            second = self.fake.command(OWNER, '/ce_stop')
+            # Retry as a new /os_stop message while saving still fails.
+            second = self.fake.command(OWNER, '/os_stop')
             self.relay.poll_once()
-            self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop', 'ce_stop'])
+            self.assertEqual([q['command'] for q in self.admission.requests], ['os_stop', 'os_stop'])
             self.assertEqual(self.admission.requests[1]['update_id'], second['update_id'])
             self.assertNotIn(str(second['update_id']), self.relay.store.load('handled.json', {}))
 
-            # Direct fallback reply when admission is unavailable also tolerates owned.json save failure on ce_stop.
+            # Direct fallback reply when admission is unavailable also tolerates owned.json save failure on os_stop.
             before_logs = len(self.logs)
-            third = self.fake.command(OWNER, '/ce_stop')
+            third = self.fake.command(OWNER, '/os_stop')
             with patch.object(self.relay, '_admission', return_value=None):
                 self.relay.poll_once()
             self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], r.COMMAND_DOWN)
@@ -1188,12 +1188,12 @@ class InboundTests(RelayCase):
         self.relay = self.make_relay()
         self.fake.redeliver(first)
         self.relay.poll_once()
-        self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'] * 3)
+        self.assertEqual([q['command'] for q in self.admission.requests], ['os_stop'] * 3)
         self.assertEqual(self.admission.requests[2]['update_id'], first['update_id'])
         self.assertIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
 
-        # Direct fallback reply on /ce_status keeps propagating owned.json OSError when admission is unavailable.
-        status_u = self.fake.command(OWNER, '/ce_status')
+        # Direct fallback reply on /os_status keeps propagating owned.json OSError when admission is unavailable.
+        status_u = self.fake.command(OWNER, '/os_status')
         restarted_save = self.relay.store.save
 
         def fail_owned(name, data):
@@ -1204,9 +1204,9 @@ class InboundTests(RelayCase):
         with patch.object(self.relay.store, 'save', side_effect=fail_owned), \
                 patch.object(self.relay, '_admission', return_value=None):
             with self.assertRaises(OSError):
-                self.relay.handle_command(status_u, 'ce_status')
+                self.relay.handle_command(status_u, 'os_status')
 
-    def test_ce_stop_runs_before_save_even_when_replace_fails_sync_and_disk_turns_readonly(self):
+    def test_om_stop_runs_before_save_even_when_replace_fails_sync_and_disk_turns_readonly(self):
         events = []
 
         def record_admission(req):
@@ -1236,19 +1236,19 @@ class InboundTests(RelayCase):
                     return real_save(name, data)
             return real_save(name, data)
 
-        first = self.fake.command(OWNER, '/ce_stop')
+        first = self.fake.command(OWNER, '/os_stop')
         with patch.object(self.relay.store, 'save', side_effect=save_then_readonly):
             self.relay.poll_once()
-            self.assertEqual(events[:2], ['admission:ce_stop', 'save:handled.json'])
+            self.assertEqual(events[:2], ['admission:os_stop', 'save:handled.json'])
             self.assertIn(str(first['update_id']), self.relay.store.load('handled.json', {}))
 
-            # Every subsequent write fails on the read-only disk, yet a new /ce_stop still runs.
-            second = self.fake.command(OWNER, '/ce_stop')
+            # Every subsequent write fails on the read-only disk, yet a new /os_stop still runs.
+            second = self.fake.command(OWNER, '/os_stop')
             self.relay.poll_once()
         self.assertEqual([q['update_id'] for q in self.admission.requests],
                          [first['update_id'], second['update_id']])
 
-    def test_ce_recover_refused_when_handled_save_fails_without_blocking_later_ce_stop(self):
+    def test_om_recover_refused_when_handled_save_fails_without_blocking_later_om_stop(self):
         self.admission.reply = lambda req: (
             {'ok': True, 'reply_html': '<b>OS recovery</b>', 'card': None}
             if req.get('op') == 'relay.recover.open' else {'ok': True, 'reply_html': '<b>OK</b>'}
@@ -1262,12 +1262,12 @@ class InboundTests(RelayCase):
                 raise OSError('No space left on device')
             return save(name, data)
 
-        recover = self.fake.command(OWNER, '/ce_recover')
-        stop_u = self.fake.command(OWNER, '/ce_stop')
+        recover = self.fake.command(OWNER, '/os_recover')
+        stop_u = self.fake.command(OWNER, '/os_stop')
         with patch.object(self.relay.store, 'save', side_effect=fail_disk):
             self.relay.poll_once()
             self.assertEqual([(q['op'], q.get('command'), q['update_id']) for q in self.admission.requests],
-                             [('relay.command', 'ce_stop', stop_u['update_id'])])
+                             [('relay.command', 'os_stop', stop_u['update_id'])])
             refusals = [c.fields for c in self.fake.called('sendMessage')
                         if c.fields.get('reply_parameters', {}).get('message_id') == recover['message']['message_id']]
             self.assertEqual(len(refusals), 1)
@@ -1276,16 +1276,16 @@ class InboundTests(RelayCase):
             self.assertIn(recover['update_id'], self.relay._handled)
             self.assertNotIn(recover['update_id'], self.relay._owner_unconfirmed)
             self.assertEqual(self.relay.poll_once(), 0)
-            direct = {'update_id': stop_u['update_id'] + 100, 'message': {'message_id': 9999, 'text': '/ce_recover'}}
-            self.assertEqual(self.relay.handle_command(direct, 'ce_recover'), 'refused')
+            direct = {'update_id': stop_u['update_id'] + 100, 'message': {'message_id': 9999, 'text': '/os_recover'}}
+            self.assertEqual(self.relay.handle_command(direct, 'os_recover'), 'refused')
 
-        # Once saving works again, a new /ce_recover runs once and never twice after a restart.
-        recover_ok = self.fake.command(OWNER, '/ce_recover')
+        # Once saving works again, a new /os_recover runs once and never twice after a restart.
+        recover_ok = self.fake.command(OWNER, '/os_recover')
         self.relay.poll_once()
         self.assertEqual([q['op'] for q in self.admission.requests], ['relay.command', 'relay.recover.open'])
         self.assertEqual(self.admission.requests[1]['update_id'], recover_ok['update_id'])
         self.assertIn(str(recover_ok['update_id']), self.relay.store.load('handled.json', {}))
-        self.assertEqual(self.relay.handle_command(recover_ok, 'ce_recover'), 'already handled')
+        self.assertEqual(self.relay.handle_command(recover_ok, 'os_recover'), 'already handled')
         self.assertEqual(self.relay.poll_once(), 0)
         self.relay.stop()
         self.relay = self.make_relay()
@@ -1294,32 +1294,32 @@ class InboundTests(RelayCase):
         self.relay.poll_once()
         self.assertEqual(sum(1 for q in self.admission.requests if q['op'] == 'relay.recover.open'), 1)
 
-    def test_ce_stop_normal_duplicate_in_one_process_runs_once(self):
+    def test_om_stop_normal_duplicate_in_one_process_runs_once(self):
         self.admission.reply = lambda req: {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
-        stop_u = self.fake.command(OWNER, '/ce_stop')
+        stop_u = self.fake.command(OWNER, '/os_stop')
         self.relay.poll_once()
-        self.assertEqual([q['command'] for q in self.admission.requests], ['ce_stop'])
+        self.assertEqual([q['command'] for q in self.admission.requests], ['os_stop'])
         self.assertIn(str(stop_u['update_id']), self.relay.store.load('handled.json', {}))
-        self.assertEqual(self.relay.handle_command(stop_u, 'ce_stop'), 'already handled')
+        self.assertEqual(self.relay.handle_command(stop_u, 'os_stop'), 'already handled')
         self.assertEqual(len(self.admission.requests), 1)
 
     def test_a_command_reply_refused_by_the_long_renderer_gets_the_safe_refusal(self):
         self.admission.reply = lambda req: {'ok': True, 'reply_html': 'fixture ' * 600 + '\x00'}
-        for command in ('/ce_status', '/ce_work'):
+        for command in ('/os_status', '/os_work'):
             with self.subTest(command=command):
                 before = len(self.fake.called('sendMessage'))
                 self.fake.command(OWNER, command)
                 self.relay.poll_once()
                 [sent] = self.fake.called('sendMessage')[before:]
                 visible, _ = render(sent.fields['text'], 'HTML')
-                if command == '/ce_status':
+                if command == '/os_status':
                     self.assertEqual(visible, r.COMMAND_REFUSED)
                 else:
                     self.assertIn('Work overview unavailable', visible)
                     self.assertIn('No work record changed.', visible)
         self.assertEqual(self.updates(), [])
 
-    def test_reply_copies_of_ce_messages_lose_their_buttons(self):
+    def test_reply_copies_of_om_messages_lose_their_buttons(self):
         card = self.old_card()
         self.fake.message(OWNER, None, reply_to_message=card, sticker={'file_id': 's'})
         other = {'message_id': 3, 'chat': {'id': OWNER, 'type': 'private'}, 'date': 1, 'text': 'h',
@@ -1342,7 +1342,7 @@ class InboundTests(RelayCase):
         (update,) = self.updates()
         self.assertNotIn('reply_markup', update['message']['reply_to_message'])
 
-    def test_non_ce_callbacks_on_ce_messages_are_dropped(self):
+    def test_non_om_callbacks_on_om_messages_are_dropped(self):
         card = self.old_card()
         self.fake.callback(OWNER, card, 'mp:1')
         self.relay.poll_once()
@@ -1371,11 +1371,11 @@ class OffsetTests(RelayCase):
         self.relay.poll_once()
         self.assertEqual(self.fake.pending_ids(), [])
 
-    def test_a_relay_restart_never_handles_ce_updates_twice(self):
+    def test_a_relay_restart_never_handles_om_updates_twice(self):
         card = self.old_card()
         text = self.fake.message(OWNER, 'fixture unconfirmed')
         tap = self.tap(card)
-        command = self.fake.command(OWNER, '/ce_stop')
+        command = self.fake.command(OWNER, '/os_stop')
         self.relay.poll_once()
         self.relay.stop()
         relay = self.make_relay()
@@ -1589,7 +1589,7 @@ class CustodyTests(RelayCase):
 
     def handover_source(self, **source):
         """Real work.handover source admission against this relay; mock the gate and all effects."""
-        import ce_admin as adm
+        import om_admin as adm
         with patch.object(adm, 'read_policy', return_value=dict(adm.POLICY_DEFAULT)):
             admin = adm.Admin(store=Mock(), registered=[], relay=self.relay.control_request, wall=self.clock)
             admin._gate = Mock()
@@ -2095,7 +2095,7 @@ class CustodyTests(RelayCase):
         self.keep('unchanged fixture words')
         (got,) = self.wire_updates()
         self.assertEqual(got['message']['text'], 'unchanged fixture words')
-        self.assertNotIn('ce_route', got['message'])
+        self.assertNotIn('om_route', got['message'])
         self.assertEqual(self.fake.called('sendMessage'), [])
         self.fake.callback(OWNER, {'message_id': 8, 'chat': self.fake.chat(OWNER)}, 'ce1:busy:queue:1')
         self.relay.poll_once()
@@ -2122,7 +2122,7 @@ class CustodyTests(RelayCase):
         with patch.object(self.relay, '_save_pending', side_effect=OSError('fixture disk full')):
             with self.assertRaises(OSError):
                 self.relay.poll_once()
-            self.fake.command(OWNER, '/ce_status')
+            self.fake.command(OWNER, '/os_status')
             self.relay.poll_once()
             self.assertIn(original['update_id'], self.fake.pending_ids())
             self.assertEqual(self.fake.called('getUpdates')[-1].fields['offset'], original['update_id'])
@@ -2775,7 +2775,7 @@ class CustodyTests(RelayCase):
         self.assertEqual(self.pending()[str(uid)]['baseline'], 4)
 
     def test_uncertain_new_write_refuses_implicit_handover_across_restart_and_recovers_latest(self):
-        import ce_admin as adm
+        import om_admin as adm
         for fault in ('before_replace', 'directory_fsync'):
             for recovery in ('write', 'native_count'):
                 with self.subTest(fault=fault, recovery=recovery):
@@ -2988,7 +2988,7 @@ class CustodyTests(RelayCase):
         self.assertEqual(self.ingress()['update_id'], original['update_id'])
 
     def test_reused_control_mapping_orders_actual_writes_and_newer_possible_writes_win(self):
-        import ce_admin as adm
+        import om_admin as adm
         first = self.fake.command(OWNER, '/retry')
         self.relay.poll_once()
         (old_wire,) = self.wire_updates()
@@ -3454,9 +3454,9 @@ class QuotaCustodyTests(RelayCase):
         answers = self.fake.called('answerCallbackQuery')
         self.assertTrue(any(c.fields.get('callback_query_id') == cb['callback_query']['id'] for c in answers))
 
-        # 3. /ce_work is handled model-free via admission, never queued for Hermes.
+        # 3. /os_work is handled model-free via admission, never queued for Hermes.
         self.admission.reply = lambda req: {'ok': True, 'reply_html': '<b>Workboard OK</b>'}
-        self.fake.command(OWNER, '/ce_work')
+        self.fake.command(OWNER, '/os_work')
         self.relay.poll_once()
         self.assertTrue(any('Workboard OK' in c.fields.get('text', '') for c in self.fake.called('sendMessage')))
         self.assertEqual(self.wire_updates(), [])
@@ -3513,14 +3513,14 @@ class BrokerCallbackPathTests(RelayCase):
     and peer pinning (the caller is classified as the relay), and the read-only mount flag, as in
     test_admin.HermesConfirmationTests. Nothing reaches the host's relay, admission, Hermes or Telegram."""
 
-    RELAY_PEER = {'kind': 'relay', 'peer': 'relay', 'unit': 'ce-telegram-relay.service'}
+    RELAY_PEER = {'kind': 'relay', 'peer': 'relay', 'unit': 'om-telegram-relay.service'}
 
     def setUp(self):
         super().setUp()
         import pwd
-        import ce_admin as adm
-        import ce_hermes_paths as hp
-        import ce_hermes_update as upd
+        import om_admin as adm
+        import om_hermes_paths as hp
+        import om_hermes_update as upd
         self.adm, self.hp, self.upd = adm, hp, upd
         self.home = self.base / 'hermes'
         self.home.mkdir(mode=0o700)
@@ -3535,8 +3535,8 @@ class BrokerCallbackPathTests(RelayCase):
         with patch.object(adm, 'read_policy', return_value=dict(adm.POLICY_DEFAULT)):
             self.admin = adm.Admin(store=Mock(), registered=[], relay=self.relay_control, wall=self.clock)
         self.callbacks = []
-        # The admission's relay control call (production: ce_admin._relay_control). In the live unit it is a real
-        # control-socket connection; 'sandboxed' is what the capped unit gets: no ce-admin group, no DAC override.
+        # The admission's relay control call (production: om_admin._relay_control). In the live unit it is a real
+        # control-socket connection; 'sandboxed' is what the capped unit gets: no om-admin group, no DAC override.
         self.live = lambda req: r.control(req, path=self.relay.control_path)
         self.callback = self.live
         self.admission.stop()
@@ -3571,7 +3571,7 @@ class BrokerCallbackPathTests(RelayCase):
             return {'ok': False, 'error': e.code, 'message': str(e)[:300]}
 
     def control(self, op, **fields):
-        """What root's CE update sends (ce_hermes_update._custody): the relay's real control socket."""
+        """What root's CE update sends (om_hermes_update._custody): the relay's real control socket."""
         return r.control({'v': 1, 'op': op, **fields}, timeout=30, path=self.relay.control_path)
 
     def pending(self):
@@ -3895,8 +3895,8 @@ class ControlSocketTests(RelayCase):
 
     def test_the_control_socket_opens_to_its_group_and_still_answers_only_uid_0(self):
         # The confined Hermes broker is root without CAP_DAC_OVERRIDE: it reaches the socket through
-        # the ce-admin group, and the peer-uid check still decides who is answered.
-        folder = self.base / 'run-ce-telegram'
+        # the om-admin group, and the peer-uid check still decides who is answered.
+        folder = self.base / 'run-om-telegram'
         folder.mkdir(mode=0o700)
         os.chmod(folder, 0o700)
         relay = self.make_relay(control_path=folder / 'control.sock')
@@ -3908,12 +3908,12 @@ class ControlSocketTests(RelayCase):
     def test_without_the_group_the_socket_stays_owner_only_and_says_so(self):
         relay = self.make_relay(control_gid=lambda: None)
         self.assertEqual(stat.S_IMODE(relay.control_path.stat().st_mode), 0o600)
-        self.assertTrue(any('ce-admin is missing' in line for line in self.logs))
+        self.assertTrue(any('om-admin is missing' in line for line in self.logs))
 
-    def test_the_group_is_ce_admin_and_the_broker_unit_joins_it(self):
-        self.assertEqual(r.CONTROL_GROUP, 'ce-admin')
-        unit = (ROOT / 'kit/templates/ce-hermes-broker@.service').read_text()
-        self.assertIn('\nSupplementaryGroups=ce-admin\n', unit)
+    def test_the_group_is_om_admin_and_the_broker_unit_joins_it(self):
+        self.assertEqual(r.CONTROL_GROUP, 'om-admin')
+        unit = (ROOT / 'kit/templates/om-hermes-broker@.service').read_text()
+        self.assertIn('\nSupplementaryGroups=om-admin\n', unit)
         self.assertIn('\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', unit, 'the broker gains a group, never a capability')
 
 
@@ -3959,15 +3959,15 @@ class IngressTests(RelayCase):
         self.assertEqual((got['kind'], got['message_id'], got['text_sha256']),
                          ('callback_query', hermes_msg['message_id'], sha('mp:1')))
 
-    def test_non_owner_dropped_and_ce_updates_are_not_recorded(self):
+    def test_non_owner_dropped_and_om_updates_are_not_recorded(self):
         card = self.old_card()
         ids = [self.fake.message(STRANGER, 'hi')['update_id'],
                self.fake.message(OWNER, 'in a group', chat_id=-100, chat_type='group')['update_id'],
                self.fake.message(OWNER, 'as a channel', sender_chat={'id': -5, 'type': 'channel'})['update_id'],
                self.fake.inline_query(OWNER)['update_id'],
-               self.fake.forwarded(OWNER, '/ce_stop')['update_id'],
-               self.fake.command(OWNER, '/ce_reboot')['update_id'],
-               self.fake.command(OWNER, '/ce_stop')['update_id'],
+               self.fake.forwarded(OWNER, '/os_stop')['update_id'],
+               self.fake.command(OWNER, '/om_reboot')['update_id'],
+               self.fake.command(OWNER, '/os_stop')['update_id'],
                self.fake.callback(OWNER, card, APPROVE)['update_id'],
                self.fake.callback(OWNER, card, 'mp:1')['update_id'],
                self.fake.callback(STRANGER, None, 'mp:1')['update_id']]
@@ -4272,7 +4272,7 @@ class ControlTests(RelayCase):
         self.old_card()
         first = self.fake.message(OWNER, 'waiting')
         second = self.fake.message(OWNER, 'and this')
-        self.fake.command(OWNER, '/ce_status')
+        self.fake.command(OWNER, '/os_status')
         self.relay.poll_once()
         self.wire_updates()                     # no native row: first offered, second kept
         self.clock.advance(30)
@@ -4297,7 +4297,7 @@ class ControlTests(RelayCase):
 
     def test_the_socket_is_open_only_to_its_group_and_answers_only_its_uids(self):
         path = self.relay.control_path
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o660)      # its group: ce-admin (ControlSocketTests)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o660)      # its group: om-admin (ControlSocketTests)
         self.assertEqual(r.control({'v': 1, 'op': 'status'}, path=path)['ok'], True)
         self.assertEqual(r.control({'v': 1, 'op': 'nope'}, path=path)['ok'], False)
         other = self.make_relay(control_uids=(os.getuid() + 1,))
@@ -4364,7 +4364,7 @@ class StateTests(RelayCase):
         self.fake.message(OWNER, 'owner private words', reply_to_message=card)
         self.fake.message(OWNER, 'edited private words', kind='edited_message')
         self.fake.message(OWNER, '', caption='private caption')
-        self.fake.command(OWNER, '/ce_status')
+        self.fake.command(OWNER, '/os_status')
         self.tap(card)
         self.relay.poll_once()
         self.updates()
@@ -4416,15 +4416,15 @@ class TemplateTests(unittest.TestCase):
                 if l.strip() and not l.lstrip().startswith('#')]
 
     def test_the_relay_unit(self):
-        unit = self.lines('ce-telegram-relay.service')
-        for line in ('User=ce-telegram', 'Group=ce-telegram', 'SupplementaryGroups=ce-admin ce-browser-auth', 'Type=simple',
-                     'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-telegram-relay',
+        unit = self.lines('om-telegram-relay.service')
+        for line in ('User=om-telegram', 'Group=om-telegram', 'SupplementaryGroups=om-admin om-browser-auth', 'Type=simple',
+                     'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-telegram-relay',
                      'Restart=always', 'RestartSec=2', 'RestartPreventExitStatus=3',
-                     'LoadCredential=bot-token:/etc/ce-dev/telegram/bot-token',
-                     'LoadCredential=client-token:/etc/ce-dev/telegram/client-token',
-                     'LoadCredential=hermes-settings:/etc/ce-dev/hermes.json',
-                     'LoadCredential=exposed-sha256:/etc/ce-dev/telegram/exposed-sha256',
-                     'StateDirectory=ce-telegram', 'RuntimeDirectory=ce-telegram', 'RuntimeDirectoryMode=0710',
+                     'LoadCredential=bot-token:/etc/om/telegram/bot-token',
+                     'LoadCredential=client-token:/etc/om/telegram/client-token',
+                     'LoadCredential=hermes-settings:/etc/om/hermes.json',
+                     'LoadCredential=exposed-sha256:/etc/om/telegram/exposed-sha256',
+                     'StateDirectory=om-telegram', 'RuntimeDirectory=om-telegram', 'RuntimeDirectoryMode=0710',
                      'UMask=0077', 'LimitCORE=0', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
                      'PrivateTmp=yes', 'PrivateDevices=yes', 'CapabilityBoundingSet=', 'AmbientCapabilities=',
                      'SystemCallFilter=@system-service', 'SystemCallArchitectures=native',
@@ -4435,15 +4435,15 @@ class TemplateTests(unittest.TestCase):
                 self.assertIn(line, unit)
         self.assertFalse([l for l in unit if l.startswith(('Environment', 'PassEnvironment', 'ProcSubset'))],
                          'no token in the environment, and /proc/net must stay visible for the peer check')
-        self.assertTrue((ROOT / 'kit/bin/ce-telegram-relay').is_file())
+        self.assertTrue((ROOT / 'kit/bin/om-telegram-relay').is_file())
 
     def test_the_account(self):
-        self.assertEqual(self.lines('ce-telegram.sysusers'), [
-            'u ce-telegram - "CE Telegram relay" - /usr/bin/nologin', 'g ce-admin -', 'm ce-telegram ce-admin',
-            'g ce-browser-auth -', 'm ce-telegram ce-browser-auth'])
-        self.assertEqual(r.BROWSER_GROUP, 'ce-browser-auth')
-        self.assertEqual(r.BROWSER, pathlib.Path('/run/ce-telegram/browser.sock'))
-        self.assertEqual(r.CONTROLLER, pathlib.Path('/run/ce-browser-api/control.sock'))
+        self.assertEqual(self.lines('om-telegram.sysusers'), [
+            'u om-telegram - "CE Telegram relay" - /usr/bin/nologin', 'g om-admin -', 'm om-telegram om-admin',
+            'g om-browser-auth -', 'm om-telegram om-browser-auth'])
+        self.assertEqual(r.BROWSER_GROUP, 'om-browser-auth')
+        self.assertEqual(r.BROWSER, pathlib.Path('/run/om-telegram/browser.sock'))
+        self.assertEqual(r.CONTROLLER, pathlib.Path('/run/om-browser-api/control.sock'))
 
     def test_the_service_refuses_to_run_as_anyone_else_or_without_its_owner(self):
         with tempfile.TemporaryDirectory() as t:
@@ -4451,7 +4451,7 @@ class TemplateTests(unittest.TestCase):
             (creds / 'hermes-settings').write_text(json.dumps({'telegram_user_id': ''}))
             (creds / 'bot-token').write_text(TOKEN)
             (creds / 'client-token').write_text(CLIENT)
-            account = type('Account', (), {'pw_name': 'ce-telegram'})()
+            account = type('Account', (), {'pw_name': 'om-telegram'})()
             with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': t}), patch('os.geteuid', return_value=990), \
                  patch('pwd.getpwuid', return_value=account):
                 with self.assertRaisesRegex(ValueError, 'telegram_user_id'):
@@ -4465,7 +4465,7 @@ class TemplateTests(unittest.TestCase):
                     self.assertEqual(r.runtime()['exposed'], {'a' * 64})
             with patch('os.geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'never as root'):
                 r.runtime()
-            with patch('ce_telegram_relay.runtime', side_effect=ValueError('no')), \
+            with patch('om_telegram_relay.runtime', side_effect=ValueError('no')), \
                  patch('sys.stderr', new_callable=__import__('io').StringIO) as err:
                 self.assertEqual(r.main(), 3)
             self.assertIn('refused: no', err.getvalue())
@@ -4483,8 +4483,8 @@ class DocumentTests(RelayCase):
                      'filename': 'transcript.txt'}, **extra)
 
     def sealed(self, data=None):
-        import ce_delivery
-        fd = ce_delivery.sealed(self.DATA if data is None else data)
+        import om_delivery
+        fd = om_delivery.sealed(self.DATA if data is None else data)
         self.addCleanup(lambda: _close(fd))
         return fd
 
@@ -4584,8 +4584,8 @@ class FakeController:
 
 
 def sealed(data):
-    import ce_delivery
-    return ce_delivery.sealed(data.encode('utf-8') if isinstance(data, str) else data)
+    import om_delivery
+    return om_delivery.sealed(data.encode('utf-8') if isinstance(data, str) else data)
 
 
 class SecretSendTests(RelayCase):
@@ -4601,7 +4601,7 @@ class SecretSendTests(RelayCase):
 
     def test_the_value_is_plain_text_with_one_code_entity_counted_in_utf16_units(self):
         values = ['abc', '0007', '😀pass😀word𝄞', 'a‍b⁦c', '  spaced  ', '<b>&amp;</b>', 'line1\nline2',
-                  '`*_[]()~>#+-=|{}.!\\', '${HOME}', 'ce-enc:b64:QQ==', 'é' * 50, ' edge ']
+                  '`*_[]()~>#+-=|{}.!\\', '${HOME}', 'om-enc:b64:QQ==', 'é' * 50, ' edge ']
         for value in values:
             with self.subTest(value=value):
                 before = len(self.fake.called('sendMessage'))
@@ -4712,7 +4712,7 @@ class LegacyPromptShapeTests(RelayCase):
         return dict({'message_id': 991, 'from': {'id': BOT_ID, 'is_bot': True}, 'chat': {'id': OWNER},
                      'text': text}, **extra)
 
-    def test_current_prompts_say_ce_dev_and_legacy_prompts_keep_their_bytes(self):
+    def test_current_prompts_say_om_and_legacy_prompts_keep_their_bytes(self):
         for text in (r.CODE_TEXT, r.HUMAN_TEXT, r.CONTROL_TEXT):
             with self.subTest(text=text[:40]):
                 self.assertIn('OM Browser', text)
@@ -4723,7 +4723,7 @@ class LegacyPromptShapeTests(RelayCase):
                 self.assertIn('OS stores it', text)
                 self.assertNotRegex(text, r'\bCE (?!Dev\b)')
         self.assertTrue(r.SECRET_PLACEHOLDER.startswith('[OS: '))
-        self.assertTrue(r.CONFIRM_HEAD.startswith('OS Password Manager: '))
+        self.assertTrue(r.CONFIRM_HEAD.startswith('Password Manager: '))
         self.assertEqual(r.LEGACY_CONFIRM_HEAD, 'Password Manager: a Default password change needs your answer')
         self.assertEqual(r.LEGACY_PROMPT_TEXTS, (
             'To help you with {task}, {service} is asking for a 2FA code. Please reply to this message with the '
@@ -4744,10 +4744,10 @@ class LegacyPromptShapeTests(RelayCase):
             for text in (old, new):
                 with self.subTest(text=text[:60]):
                     shown = text.format(**self.LABELS)
-                    known[text] = self.relay._ce_prompt(self.copy(shown))[0]
+                    known[text] = self.relay._om_prompt(self.copy(shown))[0]
                     self.assertTrue(known[text])
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown.replace('OM', 'XM', 1)))[0])
+                    self.assertFalse(self.relay._om_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
+                    self.assertFalse(self.relay._om_prompt(self.copy(shown.replace('OM', 'XM', 1)))[0])
             self.assertEqual(known[old], known[new], 'the new wording is exactly as strict as the old')
 
     def test_379_a_real_vault_prompt_is_known_by_its_text_and_another_verb_is_not(self):
@@ -4756,23 +4756,23 @@ class LegacyPromptShapeTests(RelayCase):
             for op in ('create', 'set'):
                 with self.subTest(text=text[:20], op=op):
                     shown = text.format(**dict(labels, vault_op=op))
-                    self.assertTrue(self.relay._ce_prompt(self.copy(shown))[0], 'a real vault prompt is CE\'s')
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
+                    self.assertTrue(self.relay._om_prompt(self.copy(shown))[0], 'a real vault prompt is CE\'s')
+                    self.assertFalse(self.relay._om_prompt(self.copy(shown + ' More.'))[0], 'a full match only')
             for op in ('delete', 'replace', 'create or set', 'Create', 'sets', ''):
                 with self.subTest(text=text[:20], near_miss=op):
                     shown = text.format(**dict(labels, vault_op=op))
-                    self.assertFalse(self.relay._ce_prompt(self.copy(shown))[0], 'only create or set is a vault op')
+                    self.assertFalse(self.relay._om_prompt(self.copy(shown))[0], 'only create or set is a vault op')
             with self.subTest(text=text[:20], placeholder='left as written'):
-                self.assertFalse(self.relay._ce_prompt(self.copy(text.replace('{account}', 'buyer')))[0])
+                self.assertFalse(self.relay._om_prompt(self.copy(text.replace('{account}', 'buyer')))[0])
 
     def test_379_the_other_placeholders_still_take_any_text(self):
         odd = 'any text: (with) [marks] {x}\nand a second line'
         for text in (r.CODE_TEXT, r.HUMAN_TEXT, r.PASSWORD_TEXT, *r.LEGACY_PROMPT_TEXTS[:3], r.CONTROL_TEXT):
             with self.subTest(text=text[:40]):
                 shown = text.format(**{k: odd for k in self.LABELS})
-                self.assertTrue(self.relay._ce_prompt(self.copy(shown))[0])
+                self.assertTrue(self.relay._om_prompt(self.copy(shown))[0])
         shown = r.VAULT_INPUT_TEXT.format(**dict({k: odd for k in self.LABELS}, vault_op='set'))
-        self.assertTrue(self.relay._ce_prompt(self.copy(shown))[0], 'the vault prompt\'s account is any text')
+        self.assertTrue(self.relay._om_prompt(self.copy(shown))[0], 'the vault prompt\'s account is any text')
 
     def test_old_and_new_instance_prompts_are_known_by_their_text(self):
         name = r.instances.MAIN.name
@@ -4790,11 +4790,11 @@ class LegacyPromptShapeTests(RelayCase):
             with self.subTest(head=head):
                 self.assertTrue(r._confirm_shaped(head + tail))
                 self.assertTrue(self.relay._secret_copy(self.copy(head + tail)))
-                self.assertTrue(self.relay._ce_prompt(self.copy(head + tail))[0])
+                self.assertTrue(self.relay._om_prompt(self.copy(head + tail))[0])
                 self.assertFalse(self.relay._secret_copy(self.copy(head + tail, has_protected_content=True)),
                                  'a protected message is not a copyable confirmation')
                 self.assertFalse(self.relay._secret_copy(dict(self.copy(head + tail), **{'from': {'id': OWNER}})))
-        for text in ('XCE Password Manager: a Default password change needs your answer' + tail,
+        for text in ('XPassword Manager: a Default password change needs your answer' + tail,
                      r.LEGACY_CONFIRM_HEAD + ' now' + tail, r.LEGACY_CONFIRM_HEAD):
             with self.subTest(text=text[:40]):
                 self.assertFalse(r._confirm_shaped(text))
@@ -4927,7 +4927,7 @@ class AuthCase(RelayCase):
         super().setUp()
         self.controller = FakeController(self.base / 'controller.sock').start()
         self.addCleanup(self.controller.stop)
-        self.run_dir = self.base / 'run-ce-telegram'
+        self.run_dir = self.base / 'run-om-telegram'
         self.run_dir.mkdir(mode=0o700)
         self.spawned = []
         self.relay = self.auth_relay()
@@ -5208,11 +5208,11 @@ class InterceptTests(AuthCase):
         self.assertEqual(self.status(), {'ok': True, 'state': 'pending'})
         self.assert_nothing_for_hermes()
 
-    def test_a_ce_command_sent_as_a_reply_stays_a_command(self):
+    def test_a_om_command_sent_as_a_reply_stays_a_command(self):
         prompt = self.prompt(self.ask())
-        self.answer('/ce_stop', prompt, entities=[{'type': 'bot_command', 'offset': 0, 'length': 8}])
+        self.answer('/os_stop', prompt, entities=[{'type': 'bot_command', 'offset': 0, 'length': 8}])
         self.assertEqual(self.controller.requests, [])
-        self.assertEqual(self.admission.requests[-1]['command'], 'ce_stop')
+        self.assertEqual(self.admission.requests[-1]['command'], 'os_stop')
         self.assertEqual(self.status(), {'ok': True, 'state': 'pending'})
 
     def test_a_text_reply_to_a_retired_approval_is_not_an_answer(self):
@@ -5258,7 +5258,7 @@ class InterceptTests(AuthCase):
 
     def test_other_messages_pass_straight_to_hermes_while_a_code_is_asked_for(self):
         self.prompt(self.ask())
-        for text in ('Thanks, carry on', 'call me at 5pm', '/ce_status', 'status?'):
+        for text in ('Thanks, carry on', 'call me at 5pm', '/os_status', 'status?'):
             self.fake.message(OWNER, text, **({'entities': [{'type': 'bot_command', 'offset': 0, 'length': 10}]}
                                               if text.startswith('/') else {}))
         self.relay.poll_once()
@@ -5323,7 +5323,7 @@ class RetiredApprovalTests(AuthCase):
                 before = len(self.answers())
                 update = self.tap(prompt, data=self.buttons(prompt)[index])
                 self.assertEqual(self.answers()[before:], [r.APPROVAL_RETIRED])
-                self.assertEqual(r.classify_update(update, OWNER, set()), 'ce-callback')
+                self.assertEqual(r.classify_update(update, OWNER, set()), 'om-callback')
         self.assertEqual(self.controller.requests, [])
         self.assertEqual(self.fake.called('editMessageText'), [], 'nothing is acted on, not even the old buttons')
         self.assert_nothing_for_hermes()
@@ -5344,7 +5344,7 @@ class RetiredApprovalTests(AuthCase):
         self.assertEqual(self.controller.requests, [], 'an expiry is not a decline the controller is told about')
         self.assert_nothing_for_hermes()
 
-    def test_a_forged_approve_on_a_live_prompt_is_not_a_question_ce_asked(self):
+    def test_a_forged_approve_on_a_live_prompt_is_not_a_question_om_asked(self):
         human = self.prompt(self.ask('h', kind='human', factor='passkey'))
         self.tap(human, data='ce2:auth:a:' + 'f' * 22)
         self.assertIn('Not a question OS asked', self.answers()[-1])
@@ -5388,7 +5388,7 @@ class RetiredApprovalTests(AuthCase):
         update = self.tap(prompt, data=self.buttons(prompt)[1])
         cq_id = update['callback_query']['id']
         self.assertEqual(self.hermes('answerCallbackQuery', {'callback_query_id': cq_id})[0], 403)
-        self.assertEqual(r.classify_update(update, OWNER, set()), 'ce-callback')
+        self.assertEqual(r.classify_update(update, OWNER, set()), 'om-callback')
 
 
 class BrowserSocketTests(AuthCase):
@@ -5501,7 +5501,7 @@ class BrowserSocketTests(AuthCase):
         self.assertTrue(any('no OM Browser socket' in line for line in self.logs))
 
     def test_answers_go_only_to_a_control_socket_served_by_the_owner_or_created_by_systemd(self):
-        # Socket activation creates /run/ce-browser-api/control.sock as root, so the relay sees uid 0 there;
+        # Socket activation creates /run/om-browser-api/control.sock as root, so the relay sees uid 0 there;
         # the folder is root's alone. Any other uid is not the owner's controller and gets nothing.
         self.assertTrue(self.relay._controller_server(os.getuid()))
         self.assertTrue(self.relay._controller_server(0))
@@ -5800,7 +5800,7 @@ class OriginBoundCodeTests(AuthCase):
         self.assertEqual([delivery['value'] for delivery in self.controller.requests], ['41993'])
 
     def test_fold_connection_port_card_notifies_loudly_with_headsup_and_china_deadline(self):
-        from ce_phone_cards import FOLD_PORT_HEADSUP_TEXT, LEGACY_FOLD_CONNECTION_PORT_TEXTS, china_expiry_words
+        from om_phone_cards import FOLD_PORT_HEADSUP_TEXT, LEGACY_FOLD_CONNECTION_PORT_TEXTS, china_expiry_words
         created = self.clock()
         expires_in = 300
         expected_deadline = china_expiry_words(created, created + expires_in)
@@ -5940,7 +5940,7 @@ class OriginBoundCodeTests(AuthCase):
             self.relay._auth_unreadable = False
 
         # 5. Replying directly to the heads-up message with IP:port is treated as an orphan protected reply.
-        from ce_phone_cards import FOLD_PORT_HEADSUP_TEXT
+        from om_phone_cards import FOLD_PORT_HEADSUP_TEXT
         headsup = self.relay._send_ce(FOLD_PORT_HEADSUP_TEXT)
         self.admission.requests.clear()
         self.fake.message(OWNER, '100.64.0.52:42666', reply_to_message=headsup)
@@ -5949,8 +5949,8 @@ class OriginBoundCodeTests(AuthCase):
         self.assert_no_trace('42666')
 
     def test_phone_start_card_reply_with_port_delivers_hint_and_records_started(self):
-        from ce_owner_requests import PHONE_START_CONTENTS
-        from ce_phone_cards import FOLD_ADB_START_PROMPT, FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
+        from om_owner_requests import PHONE_START_CONTENTS
+        from om_phone_cards import FOLD_ADB_START_PROMPT, FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
         card = self.relay._send_ce('<b>phone</b>\n' + FOLD_ADB_START_PROMPT)
         row = {
             'id': 'req-fold-start-1',
@@ -6147,7 +6147,7 @@ class DeviceApprovalCardTests(AuthCase):
                                       challenge=challenge)['code'], 'invalid')
         self.assertEqual(self.fake.called('sendMessage'), [])
 
-    def test_current_and_pre_device_human_cards_remain_recognizable_as_ce_prompts(self):
+    def test_current_and_pre_device_human_cards_remain_recognizable_as_om_prompts(self):
         prompt = self.prompt(self.ask(kind='human', factor='device_approval', challenge=self.CHALLENGE))
         self.assertTrue(any(shape.fullmatch(prompt['text']) for shape in r.PROMPT_SHAPES))
         previous = ('To help you with the CI fix, GitHub needs you in OM Browser: a CAPTCHA. '
@@ -6330,7 +6330,7 @@ class ControlRequestTests(AuthCase):
                 else:
                     prompt['text'] = 'old card'
                     prompt['reply_markup']['inline_keyboard'] = [[prompt['reply_markup']['inline_keyboard'][0][2]]]
-                self.assertTrue(self.relay._ce_prompt(prompt)[0])
+                self.assertTrue(self.relay._om_prompt(prompt)[0])
                 self.relay._auth.clear()
                 self.relay._save_auth()
                 update = self.answer('unused control answer', prompt)
@@ -7016,7 +7016,7 @@ class LostPromptTests(AuthCase):
         self.assertIsNone(self.ingress(update_id=held['update_id']))
         self.assert_no_trace('767676')
 
-    def test_an_answer_ce_said_it_did_not_use_is_not_used_after_a_restart(self):
+    def test_an_answer_om_said_it_did_not_use_is_not_used_after_a_restart(self):
         # Review F4: a reply that came before the prompt's id was recorded is not used, and the owner is told so. Its
         # mark and its record both fail once, so it waits upstream; the request's record is then saved with it as
         # unused. After a restart Telegram offers it again, now a reply to an open request: still never used.
@@ -7243,7 +7243,7 @@ class OwnerInputRedactionTests(AuthCase):
         self.assertEqual(self.status(), {'ok': True, 'state': 'consumed'})
         self.assertTrue(self.relay.is_sensitive(answer['message_id']))
 
-    def test_hermes_may_not_quote_a_secret_bearing_or_ce_message(self):
+    def test_hermes_may_not_quote_a_secret_bearing_or_om_message(self):
         # Telegram refuses a quote that is not in the message: a quote could test guesses at an undeleted answer.
         prompt = self.prompt(self.ask())
         self.fake.undeletable.add(self.fake.next_message + 1)
@@ -7498,10 +7498,10 @@ class OwnerInputRedactionTests(AuthCase):
         self.assertTrue(self.relay.is_sensitive(late['message_id']))
         self.assert_hidden(self.later_reply(late, '131314'), late['message_id'], '131314')
 
-    def test_a_ce_command_is_never_taken_for_a_marked_message(self):
-        # Final review P3: CE never marks a /ce_ message; a mark on its id (another bot's numbering) never stops it.
+    def test_a_om_command_is_never_taken_for_a_marked_message(self):
+        # Final review P3: CE never marks a /om_ message; a mark on its id (another bot's numbering) never stops it.
         self.relay._mark_sensitive(self.fake.next_message + 1, keep=True)
-        self.fake.command(OWNER, '/ce_stop')
+        self.fake.command(OWNER, '/os_stop')
         self.relay.poll_once()
         self.assertEqual([q.get('op') for q in self.admission.requests], ['relay.command'])
 
@@ -7561,7 +7561,7 @@ class OwnerInputRedactionTests(AuthCase):
                 self.assert_no_trace(value)
         self.assertEqual([q['value'] for q in self.controller.requests], ['616163'], 'the late reply is never used')
 
-    def test_an_answer_ce_could_not_record_waits_upstream_and_is_delivered_at_most_once(self):
+    def test_an_answer_om_could_not_record_waits_upstream_and_is_delivered_at_most_once(self):
         prompt = self.prompt(self.ask())
         update, acknowledged = self.unsaved_reply('646465', prompt)
         self.assertEqual(self.controller.requests, [], 'not recorded, so not used')
@@ -7576,7 +7576,7 @@ class OwnerInputRedactionTests(AuthCase):
         self.relay.poll_once()
         self.assertEqual([q['value'] for q in self.controller.requests], ['646465'], 'never delivered twice')
 
-    def test_an_answer_ce_could_not_record_is_deleted_and_then_done(self):
+    def test_an_answer_om_could_not_record_is_deleted_and_then_done(self):
         prompt = self.prompt(self.ask())
         with self.failing_saves({'auth.json', 'sensitive.json'}):
             update = self.answer('707071', prompt)
@@ -7972,7 +7972,7 @@ class ConfirmMessageTests(ConfirmCase):
 
     def test_the_message_is_plain_unprotected_text_with_a_code_entity_over_each_value(self):
         pairs = [('abc', 'abd'), ('😀pass😀word𝄞', 'a\u200db\u2066c'), ('  spaced  ', ' edge '), ('<b>&amp;</b>', '${HOME}'),
-                 ('line1\nline2', 'ce-enc:b64:QQ=='), ('`*_[]()~>#+-=|{}.!\\', 'é' * 50), (OLD_VALUE, NEW_VALUE)]
+                 ('line1\nline2', 'om-enc:b64:QQ=='), ('`*_[]()~>#+-=|{}.!\\', 'é' * 50), (OLD_VALUE, NEW_VALUE)]
         for n, (old, new) in enumerate(pairs):
             with self.subTest(old=old, new=new):
                 request_id = self.pid(n)
@@ -8591,11 +8591,11 @@ class ConfirmBrokerTests(ConfirmCase):
                 r.broker_exchange(a, b'{}')
 
     def test_the_relay_unit_needs_no_change_to_reach_the_broker(self):
-        # The broker's relay socket belongs to the relay's own group (ce-telegram), 0660: no group or path is added.
-        unit = (ROOT / 'kit/templates/ce-telegram-relay.service').read_text()
-        self.assertIn('Group=ce-telegram', unit)
-        self.assertNotIn('ce-secrets', unit)
-        self.assertEqual(r.BROKER_RELAY, pathlib.Path('/run/ce-secrets/relay.sock'))
+        # The broker's relay socket belongs to the relay's own group (om-telegram), 0660: no group or path is added.
+        unit = (ROOT / 'kit/templates/om-telegram-relay.service').read_text()
+        self.assertIn('Group=om-telegram', unit)
+        self.assertNotIn('om-secrets', unit)
+        self.assertEqual(r.BROKER_RELAY, pathlib.Path('/run/om-secrets/relay.sock'))
 
 
 class ConfirmHermesTests(ConfirmCase):
@@ -8650,32 +8650,32 @@ class ConfirmHermesTests(ConfirmCase):
 
 
 class ConfirmContractTests(unittest.TestCase):
-    """The relay's copy of the contract's words is pinned to ce_pm_api (the relay does not import it at load)."""
+    """The relay's copy of the contract's words is pinned to om_pm_api (the relay does not import it at load)."""
 
     def test_the_relay_matches_the_password_manager_interface(self):
-        import ce_pm_api
-        self.assertEqual(set(r.CONFIRM_KINDS), set(ce_pm_api.PROPOSE_FIELDS))
-        self.assertEqual(r.CONFIRM_MAX_EXPIRY, ce_pm_api.PROPOSAL_EXPIRY_S)
-        self.assertEqual(r.CONFIRM_MAX_VALUE, ce_pm_api.MAX_PASSWORD)
-        self.assertEqual(set(r.CONFIRM_WORDS.values()), set(ce_pm_api.DECISIONS))
-        self.assertIn('telegram', ce_pm_api.CHANNELS)
-        self.assertEqual(ce_pm_api.OPERATIONS['pm.confirm'][2], frozenset({ce_pm_api.RELAY, ce_pm_api.OWNER_UI}))
-        self.assertTrue({'proposal_expired', 'proposal_stale', 'proposal_used'} <= ce_pm_api.CODES)
-        self.assertTrue(set(r.BROKER_CODES) <= ce_pm_api.CODES)
-        self.assertEqual(set(ce_pm_api.OPERATIONS['pm.confirm'][0]) | {'operation'} | ce_pm_api.OPERATIONS['pm.confirm'][1],
+        import om_pm_api
+        self.assertEqual(set(r.CONFIRM_KINDS), set(om_pm_api.PROPOSE_FIELDS))
+        self.assertEqual(r.CONFIRM_MAX_EXPIRY, om_pm_api.PROPOSAL_EXPIRY_S)
+        self.assertEqual(r.CONFIRM_MAX_VALUE, om_pm_api.MAX_PASSWORD)
+        self.assertEqual(set(r.CONFIRM_WORDS.values()), set(om_pm_api.DECISIONS))
+        self.assertIn('telegram', om_pm_api.CHANNELS)
+        self.assertEqual(om_pm_api.OPERATIONS['pm.confirm'][2], frozenset({om_pm_api.RELAY, om_pm_api.OWNER_UI}))
+        self.assertTrue({'proposal_expired', 'proposal_stale', 'proposal_used'} <= om_pm_api.CODES)
+        self.assertTrue(set(r.BROKER_CODES) <= om_pm_api.CODES)
+        self.assertEqual(set(om_pm_api.OPERATIONS['pm.confirm'][0]) | {'operation'} | om_pm_api.OPERATIONS['pm.confirm'][1],
                          {'operation', 'alias', 'proposal', 'decision', 'binding', 'channel', 'evidence'})
-        self.assertEqual(ce_pm_api.BINDING_FIELDS, {'account', 'old_entry', 'new_entry', 'nonce'})
-        self.assertTrue(ce_pm_api.ANCHORS[ce_pm_api.MODE_RELAY].search('0::/system.slice/ce-telegram-relay.service'))
+        self.assertEqual(om_pm_api.BINDING_FIELDS, {'account', 'old_entry', 'new_entry', 'nonce'})
+        self.assertTrue(om_pm_api.ANCHORS[om_pm_api.MODE_RELAY].search('0::/system.slice/om-telegram-relay.service'))
         self.assertIn('confirm.request', r.Relay.WITH_FILE)
 
     def test_the_relay_checks_values_as_the_password_manager_does(self):
-        import ce_pm_api
+        import om_pm_api
         samples = ['a', 'P@ss-1', ' ', '\n', '\u00e9' * 2048, '\u00e9' * 2049, 'x' * 4096, 'x' * 4097,
                    '\U0001f600' * 1024, '\U0001f600' * 1025, '', 'nul\x00', '\ud800', 'a\udfffb', 5, None, b'bytes', ['a']]
         for value in samples:
             with self.subTest(value=value if not isinstance(value, str) or len(value) < 20 else len(value)):
                 try:
-                    ce_pm_api.checked_text(value, r.CONFIRM_MAX_VALUE)
+                    om_pm_api.checked_text(value, r.CONFIRM_MAX_VALUE)
                     expected = True
                 except ValueError:
                     expected = False
@@ -8699,7 +8699,7 @@ class WorkOverviewTests(RelayCase):
         self.relay.poll_once()
         self.assertEqual(
             [(req['op'], req.get('command') or req.get('action')) for req in self.admission.requests],
-            [('relay.command', 'ce_status'), ('relay.work', 'overview')],
+            [('relay.command', 'os_status'), ('relay.work', 'overview')],
         )
         self.assertEqual(self.updates(), [])
 
@@ -8710,7 +8710,7 @@ class WorkOverviewTests(RelayCase):
             if req.get('action') == 'prefix'
             else {'ok': True, 'reply_html': '<b>Work overview is ready.</b>\n- <b>Owner requests</b>: working.'}
         )
-        updates = [self.fake.command(OWNER, '/ce_work'), self.fake.message(OWNER, "what's going on?"),
+        updates = [self.fake.command(OWNER, '/os_work'), self.fake.message(OWNER, "what's going on?"),
                    self.fake.message(OWNER, 'how will Owner requests be delivered?')]
         with patch.object(self.relay, '_hermes_busy', return_value=True):
             self.relay.poll_once()
@@ -8719,7 +8719,7 @@ class WorkOverviewTests(RelayCase):
                          [('relay.work', 'status', None), ('relay.work', 'prefix', True), ('relay.work', 'prefix', True)])
         self.assertEqual([c.fields['reply_parameters']['message_id'] for c in self.fake.called('sendMessage')],
                          [updates[0]['message']['message_id']], 'delivered intents get a reaction, not a bubble')
-        self.assertIsNone(self.ingress(update_id=updates[0]['update_id']), 'a /ce_work read is not mutation authority')
+        self.assertIsNone(self.ingress(update_id=updates[0]['update_id']), 'a /os_work read is not mutation authority')
 
     def test_work_intents_do_not_reinterpret_forwarded_edited_or_mixed_instructions(self):
         for update in ({'message': {'text': "what's going on?", 'forward_origin': {}}},
@@ -8733,7 +8733,7 @@ class WorkOverviewTests(RelayCase):
              'default_director': True, 'message': 'msg_details', 'target': 'the Director'}
             if req.get('action') == 'prefix' else {'ok': True, 'reply_html': '<b>Work overview: 3 open.</b>'}
         )
-        updates = [self.fake.command(OWNER, '/ce_work'), self.fake.message(OWNER, 'work details'),
+        updates = [self.fake.command(OWNER, '/os_work'), self.fake.message(OWNER, 'work details'),
                    self.fake.message(OWNER, 'Show all work?')]
         with patch.object(self.relay, '_hermes_busy', return_value=True):
             self.relay.poll_once()
@@ -8742,7 +8742,7 @@ class WorkOverviewTests(RelayCase):
                          [('relay.work', 'status', None), ('relay.work', 'prefix', True), ('relay.work', 'prefix', True)])
         self.assertEqual([c.fields['reply_parameters']['message_id'] for c in self.fake.called('sendMessage')],
                          [updates[0]['message']['message_id']], 'delivered intents get a reaction, not a bubble')
-        self.assertIsNone(self.ingress(update_id=updates[0]['update_id']), 'a /ce_work read is not mutation authority')
+        self.assertIsNone(self.ingress(update_id=updates[0]['update_id']), 'a /os_work read is not mutation authority')
         for update in ({'message': {'text': 'work details', 'forward_origin': {}}}, {'edited_message': {'text': 'work details'}},
                        {'message': {'text': 'work details and then merge it'}}, {'message': {'text': 'details'}}, {}):
             self.assertFalse(r.native_work_details(update))
@@ -8824,7 +8824,7 @@ class DirectorPrefixRelayTests(RelayCase):
     def setUp(self):
         super().setUp()
         def admit(req):
-            from ce_telegram_results import prefix_addressee
+            from om_telegram_results import prefix_addressee
             if req.get('action') in ('edit', 'forward'):
                 return {'ok': True, 'handled': True, 'delivered': True}
             matched = bool(prefix_addressee(
@@ -8937,10 +8937,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_delivered_director_uses_service_sender_and_stable_uuid5(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         calls = []
 
@@ -8989,10 +8989,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_delivered_project_lead_uses_service_sender_and_stable_uuid5(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         calls = []
 
@@ -9040,8 +9040,8 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_definite_role_not_running_notifies_once_and_never_offers_to_hermes(self):
         import types
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             admin = types.SimpleNamespace(
@@ -9063,9 +9063,9 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_definite_native_refusal_notifies_truthful_target_once(self):
         import types
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         calls = []
 
@@ -9114,10 +9114,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_native_outage_retries_under_same_uuid_without_duplicate_effect(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         calls = []
         ledger = {'entries': {}, 'effects': 0}
@@ -9194,9 +9194,9 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_reference_only_defaults_to_director_with_orca_send(self):
         import types
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         calls = []
 
@@ -9233,10 +9233,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_lost_response_then_changed_run_recovers_receipt_or_stays_uncertain(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -9373,10 +9373,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_lost_response_then_role_disappears_recovers_or_stays_uncertain_with_media(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -9506,10 +9506,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_strict_receipt_validation_rejects_mismatched_fields(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
@@ -9577,10 +9577,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_role_record_unreadable_corrupt_locked_vs_confirmed_missing(self):
         import types
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
@@ -9721,10 +9721,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_ambiguous_retry_read_only_before_write_lead_fallback_and_fresh_recovery(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -9847,9 +9847,9 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_save_ingress_failure_never_admits_or_routes_hermes_and_recovers(self):
         import types
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
@@ -9931,10 +9931,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_malformed_write_envelope_and_missing_receipt_stay_uncertain_then_readback(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -10071,11 +10071,11 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_post_call_admission_refusal_preserves_media_and_recovers_readback(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
-        from ce_peer import Refusal as PeerRefusal
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
+        from om_peer import Refusal as PeerRefusal
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -10185,11 +10185,11 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_lost_exchange_reply_no_same_poll_retry_then_recovery_only(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -10354,11 +10354,11 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_prior_attempt_recovery_is_read_only_for_inbox_and_native(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -10669,10 +10669,10 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_relay_work_prefix_prior_attempt_media_rejection_and_sensitive_thread_stay_pending_then_recover(self):
         import types
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -10886,8 +10886,8 @@ class DirectorPrefixRelayTests(RelayCase):
 
     def test_real_poll_once_reference_only_captions_route_to_concierge_without_prefix_media_or_sensitive_block(self):
         import types
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         def forbid_orca(*args, **kwargs):
             raise AssertionError('reference-only caption must never trigger Orca send')
@@ -10928,7 +10928,7 @@ class DirectorPrefixRelayTests(RelayCase):
                     with patch.object(hb, 'owner_unit', side_effect=forbid_orca):
                         self.relay.poll_once()
                     offered = self.updates()
-                    self.assertEqual(len(offered), 1, f'{name}: must offer exactly one update to Concierge')
+                    self.assertEqual(len(offered), 1, f'{name}: must offer exactly one update to OM Hermes')
                     self.assertEqual(offered[0]['update_id'], update['update_id'])
                     self.assertEqual(offered[0]['message']['caption'], fields['caption'])
                     if 'photo' in fields:
@@ -11046,7 +11046,7 @@ class TransientWorkReplyTests(RelayCase):
         kept = self.reply()
         self.relay._route(kept)
         self.relay._mark_handled(kept['update_id'])
-        self.relay._mark_handled(self.fake.command(OWNER, '/ce_status')['update_id'])
+        self.relay._mark_handled(self.fake.command(OWNER, '/os_status')['update_id'])
         pairs = [[item['update_id'], item['message']['message_id']] for item in candidates]
 
         with patch.object(self.relay, '_admission', return_value={'ok': True, 'uncovered': pairs[1:]}) as proof:
@@ -11549,7 +11549,7 @@ class CardStyleTests(RelayCase):
             with self.subTest(bad=bad), self.assertRaises(r._Bad):
                 self.relay._owner_text(self.row(parts=bad))
         # Boundary astral card admitted by validate_card_size stays a single Telegram message
-        from ce_work.parts import validate_card_size
+        from om_work.parts import validate_card_size
         astral_q = '\U0001f680' * 550
         astral_parts = [{'kind': 'instruction', 'text': '\U0001f680' * 550}]
         validate_card_size(astral_q, astral_parts, thread=self.row()['thread'])
@@ -11569,7 +11569,7 @@ class CardStyleTests(RelayCase):
         self.assertIn('API_TOKEN="$TOKEN" ./check', cmd_visible)
 
     def test_5_asker_and_workboard_share_one_small_bottom_line(self):
-        from ce_owner_requests import workboard_card_slug
+        from om_owner_requests import workboard_card_slug
         from fake_telegram import render
 
         self.assertEqual(r.WORKBOARD, 'https://dev.example.com/')
@@ -11617,7 +11617,7 @@ class CardStyleTests(RelayCase):
         self.assertNotIn('Lead recommends', cards['forwarded'])
         self.assertNotIn('recommends', cards['forwarded'])
         # Needs you is a list without stars, so it keeps naming the asking agent's choice.
-        import ce_owner_requests as q
+        import om_owner_requests as q
         self.assertEqual(q.recommendation(self.row(recommend=1)), (1, 'Asking agent recommends: Staging'))
 
     def test_7_a_settled_card_is_one_resolved_line_with_the_exact_answer(self):
@@ -11683,9 +11683,9 @@ class CardStyleTests(RelayCase):
         # Non-original copies (reply_hint=False) still point back to the original question card.
         self.assertIn('Use the <b>original question card</b> above to answer.', self.relay._owner_text(row, reply_hint=False))
 
-    def test_8_ce_work_links_to_canonical_workboard_root(self):
+    def test_8_om_work_links_to_canonical_workboard_root(self):
         before = len(self.fake.called('sendMessage'))
-        self.fake.command(OWNER, '/ce_work')
+        self.fake.command(OWNER, '/os_work')
         self.relay.poll_once()
         [sent] = self.fake.called('sendMessage')[before:]
         self.assertIn('href="https://dev.example.com/"', sent.fields['text'])
@@ -11743,7 +11743,7 @@ class TelegramRenderingTests(RelayCase):
         self.assertTrue(self.relay._owner_shaped({'text': visible, 'entities': entities}))
 
     def test_long_confirm_title_uses_a_short_complete_subject_in_every_state(self):
-        from ce_decisions import confirm_row, confirm_text
+        from om_decisions import confirm_row, confirm_text
         from fake_telegram import render
 
         capability = 'dev.roles.retire'
@@ -11808,7 +11808,7 @@ class TelegramRenderingTests(RelayCase):
     def test_spaced_notice_preserves_a_released_protected_shape(self):
         prompt = r.CODE_TEXT.format(task='a fixture', service='Example', account='owner')
         self.assertEqual(self.relay._notice_html(prompt), prompt)
-        self.assertEqual(self.relay._ce_prompt({'text': prompt}), (True, None))
+        self.assertEqual(self.relay._om_prompt({'text': prompt}), (True, None))
         text = '🔵 <b>Working · Fixture</b>\n<b>What</b> First line\n  second\n<b>Result</b> Waiting'
         self.assertEqual(self.relay._notice_html(text), '🔵 <b>Working · Fixture</b>\n\n<b>What</b> First line\n'
                                                        '  second\n\n<b>Result</b> Waiting')
@@ -11854,7 +11854,7 @@ class TelegramRenderingTests(RelayCase):
         parts = r.telegram_parts(source)
         self.assertGreater(len(parts), 1)
         markup = {'inline_keyboard': [[{'text': 'Open', 'callback_data': 'fixture'}]]}
-        mids = self.relay._send_ce_parts(parts, markup, reply_to=40, owner_card=True)
+        mids = self.relay._send_om_parts(parts, markup, reply_to=40, owner_card=True)
         sent = self.fake.called('sendMessage')
         self.assertEqual(sent[0].fields['reply_markup'], markup)
         self.assertNotIn('reply_markup', sent[1].fields)
@@ -11922,7 +11922,7 @@ class TelegramRenderingTests(RelayCase):
         send.assert_not_called()
 
     def test_digest_keeps_the_original_slot_text_and_never_replays_an_uncertain_send(self):
-        key = 'ce-om-digest:2026-11-20T09:00'
+        key = 'om-digest:2026-11-20T09:00'
         heading = '🗞 <b>OS digest · Fri 09:00</b>'
         text = heading + '\n\n<b>Working 1</b>\n\n' + 'Details. ' * 80
         request = {'v': 1, 'op': 'notice.send', 'text_html': text, 'dedupe_key': key}
@@ -11938,7 +11938,7 @@ class TelegramRenderingTests(RelayCase):
         self.assertEqual(notice.fields['text'], text)
         self.assertTrue(self.relay.control_request(updated)['deduped'])
 
-        evening = dict(request, dedupe_key='ce-om-digest:2026-11-20T21:00',
+        evening = dict(request, dedupe_key='om-digest:2026-11-20T21:00',
                        text_html=text.replace('09:00', '21:00'))
         with patch.object(self.relay, '_send_ce', side_effect=r.Unreachable('fixture reply lost')):
             unknown = self.relay.control_request(evening)
@@ -11956,7 +11956,7 @@ class TelegramRenderingTests(RelayCase):
         message = r.telegram_card('working', 'Training & checks', detail=words + '\n' + value)
         parts = r.telegram_parts(message)
         self.assertGreater(len(parts), 1)
-        self.relay._send_ce_parts(parts, {'inline_keyboard': [[{'text': 'Open', 'callback_data': 'test'}]]})
+        self.relay._send_om_parts(parts, {'inline_keyboard': [[{'text': 'Open', 'callback_data': 'test'}]]})
         sent = self.fake.called('sendMessage')
         self.assertEqual(len(sent), len(parts))
         for i, call in enumerate(sent, 1):
@@ -12059,7 +12059,7 @@ class DecisionCardTests(RelayCase):
                 self.assertEqual(self.row['answer'], 'Approve')
 
     def test_a_confirm_card_shows_roots_text_its_expiry_and_confirm_or_decline(self):
-        """OS OM: the confirm card still presents root's whole sealed operation and the expiry."""
+        """OS status: the confirm card still presents root's whole sealed operation and the expiry."""
         made = 1794564120                                    # 2026-11-13 18:02 in China
         question = ('The Director asks: Retire <director> & wait.\nOperation: dev.roles.retire {"role":"director"}\n'
                     'Why (the agent\'s words): "Retiring the old seat."')
@@ -12217,9 +12217,9 @@ class DecisionCardTests(RelayCase):
         self.assertTrue(self.relay.is_sensitive(update['message']['message_id']))
         self.assertFalse([q for q in self.admission.requests[before:] if q['op'].startswith('owner.')])
         self.assertEqual(self.answer_requests(), [])
-        self.fake.command(OWNER, '/ce_stop', reply_to_message=card)
+        self.fake.command(OWNER, '/os_stop', reply_to_message=card)
         self.relay.poll_once()
-        self.assertTrue(any(q['op'] == 'relay.command' and q['command'] == 'ce_stop'
+        self.assertTrue(any(q['op'] == 'relay.command' and q['command'] == 'os_stop'
                             for q in self.admission.requests))
         self.assertEqual(self.answer_requests(), [])
         self.assertEqual(self.updates(), [])
@@ -12249,7 +12249,7 @@ class DecisionCardTests(RelayCase):
                      'question': 'Report <fixture>', 'detail': 'still pending'}]}
             return root(req)
         self.admission.reply = reply
-        self.fake.command(OWNER, '/ce_needs_you')
+        self.fake.command(OWNER, '/os_needs_you')
         self.relay.poll_once()
         sent = self.fake.called('sendMessage')[-1].fields
         self.assertEqual(sent['text'], '🟡 <b>Needs you · Tasks</b>\n\n'
@@ -12277,8 +12277,8 @@ class OwnerRequestTests(RelayCase):
     def setUp(self):
         super().setUp()
         import types
-        import ce_admin_store as st
-        import ce_owner_requests as requests
+        import om_admin_store as st
+        import om_owner_requests as requests
         import test_owner_requests as fixtures
         self.q = requests
         self.fixtures = fixtures
@@ -12295,7 +12295,7 @@ class OwnerRequestTests(RelayCase):
         self.service = requests.Service(admin, native=self.native)
         self.records = self.service.requests
         self.relay._spawn = lambda work: work()
-        for override in (patch('ce_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
+        for override in (patch('om_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
             override.start()
             self.addCleanup(override.stop)
         def root(req):
@@ -12500,7 +12500,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(sent_notice.fields['text'].count('<blockquote expandable>'), 1)
 
     def test_formatted_card_withholds_binding_from_rollback_and_legacy_reads(self):
-        from ce_admin_store import read_json
+        from om_admin_store import read_json
 
         self.service.admin.state = self.root_store.state
         row, card = self.question('formatted <b>fixture</b>', use_html=True, epoch=1)
@@ -12550,8 +12550,8 @@ class OwnerRequestTests(RelayCase):
 
     def test_html_decision_card_payload_preserves_choices_and_literal_old_cards(self):
         import io
-        import ce_owner_request_cli as socket_cli
-        from ce_dev import cli
+        import om_owner_request_cli as socket_cli
+        from omctl import cli
 
         prior_question = ('<b>Which fixture should the Lead use?</b>\n'
                           '- <i>Local</i> is ready & isolated.\n'
@@ -12780,7 +12780,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(len(self.fake.called('sendMessage')), before + 1)
 
     def _check_owner_delivery_feedback(self):
-        from ce_telegram_results import relay_work
+        from om_telegram_results import relay_work
 
         admin = self.service.admin
         roles = admin.store.root / 'roles'
@@ -12798,7 +12798,7 @@ class OwnerRequestTests(RelayCase):
         before = len(self.fake.called('sendMessage'))
         before_reactions = len(self.fake.called('setMessageReaction'))
         owner = self.fake.message(OWNER, words)
-        with patch('ce_admin_fam_pod.send_to_run',
+        with patch('om_admin_fam_pod.send_to_run',
                    return_value={'state': 'verified', 'message': 'msg_routing_check'}) as deliver:
             self.relay.poll_once()
         deliver.assert_called_once()
@@ -12860,20 +12860,20 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([entry for entry in self.records.rows() if entry['source'].get('op') == op['id']], [row])
 
     def _failed_comment_notice(self, control, verdict):
-        import ce_admin
+        import om_admin
         from datetime import datetime
 
-        with patch.object(ce_admin, 'POLICY', self.base / 'admin.json'):
-            admin = ce_admin.Admin(self.root_store, registered=['fixture'], relay=control, wall=self.clock)
+        with patch.object(om_admin, 'POLICY', self.base / 'admin.json'):
+            admin = om_admin.Admin(self.root_store, registered=['fixture'], relay=control, wall=self.clock)
         anchor = self.fake.message(OWNER, 'Please post the routing check result to the issue.')['message']
         self.fake.messages[(OWNER, anchor['message_id'])] = anchor
-        with patch.object(ce_admin.c, 'iso_now', return_value=datetime.fromisoformat('2026-10-06T10:02:00+00:00')):
+        with patch.object(om_admin.c, 'iso_now', return_value=datetime.fromisoformat('2026-10-06T10:02:00+00:00')):
             op = self.root_store.create({
                 'capability': 'github.issue.comment', 'state': 'running', 'summary': 'Post the routing check result',
                 'initiator': {'kind': 'hermes-gateway'}, 'notices': 1,
                 'source': {'kind': 'telegram', 'message_id': anchor['message_id']},
             })
-        with patch.object(ce_admin.c, 'iso_now', return_value=datetime.fromisoformat('2026-10-06T10:04:00+00:00')):
+        with patch.object(om_admin.c, 'iso_now', return_value=datetime.fromisoformat('2026-10-06T10:04:00+00:00')):
             op = self.root_store.update(op['id'], lambda row: row.update(
                 state='failed', verdict=verdict, steps=[{'state': 'failed', 'settled_at': '2026-10-06T10:03:00+00:00'}]))
         return admin, op, anchor
@@ -12963,10 +12963,10 @@ class OwnerRequestTests(RelayCase):
 
     def _announcing_admin(self, summary):
         """The real completion-notice writer and sweep against the current relay, and one failed operation."""
-        import ce_admin
+        import om_admin
 
-        with patch.object(ce_admin, 'POLICY', self.base / 'admin.json'):
-            admin = ce_admin.Admin(self.root_store, registered=['fixture'],
+        with patch.object(om_admin, 'POLICY', self.base / 'admin.json'):
+            admin = om_admin.Admin(self.root_store, registered=['fixture'],
                                    relay=lambda req: self.relay.control_request(req), wall=self.clock)
         anchor = self.fake.message(OWNER, 'Please post ' + summary + '.')['message']
         op = self.root_store.create({
@@ -12978,13 +12978,13 @@ class OwnerRequestTests(RelayCase):
 
     def _restart_and_sweep(self, admin, op):
         import datetime
-        import ce_admin
+        import om_admin
 
         self.relay.stop()
         self.relay = self.make_relay()
         self.relay._spawn = lambda work: work()
         since = datetime.datetime.fromisoformat(self.root_store.read(op['id'])['announce_since'])
-        with patch.object(ce_admin.c, 'iso_now', return_value=since):
+        with patch.object(om_admin.c, 'iso_now', return_value=since):
             return admin.announce_pending()
 
     def test_lost_single_part_notice_response_is_never_resent_after_a_restart(self):
@@ -13031,7 +13031,7 @@ class OwnerRequestTests(RelayCase):
     def _check_owner_network_card(self):
         from datetime import datetime, timezone
 
-        import ce_monitor as mon
+        import om_monitor as mon
 
         self.clock.now = datetime(2026, 11, 28, 17, 14, tzinfo=timezone.utc).timestamp()
         control = Mock(wraps=self.relay.control_request)
@@ -13052,7 +13052,7 @@ class OwnerRequestTests(RelayCase):
         visible = self.fake.messages[(OWNER, mid)]
         self.assertNotIn('reply_markup', sent.fields)
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
-            'ℹ️ OS Network · Healthy',
+            'ℹ️ Network · Healthy',
             'All monitored checks pass. Unchanged since Sun 01:14. OS checks every 5 minutes.',
             '✅ forge · Healthy',
             '✅ ce-edge · Healthy',
@@ -13071,7 +13071,7 @@ class OwnerRequestTests(RelayCase):
         self.assertNotIn('reply_markup', edit.fields)
         visible = self.fake.messages[(OWNER, mid)]
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
-            'ℹ️ OS Network · Failing',
+            'ℹ️ Network · Failing',
             '1 area needs attention. Unchanged since Sun 01:19. OS checks every 5 minutes.',
             '✅ forge · Healthy',
             '❌ ce-edge · Failing · nginx service',
@@ -13361,31 +13361,31 @@ class OwnerRequestTests(RelayCase):
         import io
         import pwd
         import socketserver
-        import ce_admin
-        import ce_owner_request_cli as cli_socket
-        import ce_peer
-        from ce_dev import cli
+        import om_admin
+        import om_owner_request_cli as cli_socket
+        import om_peer
+        from omctl import cli
 
         parent, child, anchor = self.threaded_question(words='What about the <old> flow?', action=action)
-        unit = (ROOT / 'kit/templates/ce-owner-requests@.service').read_text()
-        control_unit = (ROOT / 'kit/templates/ce-telegram-relay.service').read_text()
+        unit = (ROOT / 'kit/templates/om-owner-requests@.service').read_text()
+        control_unit = (ROOT / 'kit/templates/om-telegram-relay.service').read_text()
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', unit)
         self.assertNotIn('SupplementaryGroups=', unit)
-        self.assertIn('SupplementaryGroups=ce-admin ce-browser-auth\n', control_unit)
-        self.assertIn('SocketGroup=j3w1\n', (ROOT / 'kit/templates/ce-owner-requests.socket').read_text())
-        self.assertIn('SocketGroup=ce-admin\n', (ROOT / 'kit/templates/ce-gov-admission.socket').read_text())
+        self.assertIn('SupplementaryGroups=om-admin om-browser-auth\n', control_unit)
+        self.assertIn('SocketGroup=j3w1\n', (ROOT / 'kit/templates/om-owner-requests.socket').read_text())
+        self.assertIn('SocketGroup=om-admin\n', (ROOT / 'kit/templates/om-gov-admission.socket').read_text())
         before = len(self.fake.called('sendMessage'))
         active = threading.local()
         visited = []
         owner_path, relay_path = self.base / 'owner-requests.sock', self.base / 'internal-admission.sock'
-        admin = object.__new__(ce_admin.Admin)
+        admin = object.__new__(om_admin.Admin)
         admin.__dict__.update(self.service.admin.__dict__)
 
         class InternalHandler(socketserver.BaseRequestHandler):
             def handle(self):
                 active.sock = self.request
                 active.path = pathlib.Path(self.server.server_address)
-                ce_admin.serve_internal()
+                om_admin.serve_internal()
 
         @contextlib.contextmanager
         def socket_endpoint(path):
@@ -13403,13 +13403,13 @@ class OwnerRequestTests(RelayCase):
 
         def real_facts(pid):
             self.assertEqual(active.path, relay_path)
-            return {'uids': [os.getuid()] * 4, 'cgroup': '/system.slice/ce-telegram-relay.service',
+            return {'uids': [os.getuid()] * 4, 'cgroup': '/system.slice/om-telegram-relay.service',
                     'no_new_privileges': 1}
 
         actual_internal = admin.internal
 
         def dispatch(req, who, peer, fds):
-            self.assertIsInstance(peer, ce_peer.Peer)
+            self.assertIsInstance(peer, om_peer.Peer)
             self.assertEqual(peer.pid, os.getpid())
             visited.append((active.path, who['kind'], req['op']))
             if req['op'] == 'relay.work':
@@ -13426,12 +13426,12 @@ class OwnerRequestTests(RelayCase):
             stack.enter_context(socket_endpoint(owner_path))
             stack.enter_context(socket_endpoint(relay_path))
             for obj, name, value in (
-                (ce_peer, 'accepted', lambda: socket.socket(fileno=os.dup(active.sock.fileno()))),
-                (ce_peer, 'proc_facts', real_facts),
+                (om_peer, 'accepted', lambda: socket.socket(fileno=os.dup(active.sock.fileno()))),
+                (om_peer, 'proc_facts', real_facts),
                 (pwd, 'getpwnam', lambda _: type('Account', (), {'pw_uid': os.getuid()})()),
                 (self.q, 'caller_facts', lambda pid, uid: {'who': self.fixtures.WHO}),
                 (self.q, 'SOCKET', owner_path), (cli_socket, 'SOCKET', owner_path),
-                (self.relay, 'admission_path', relay_path), (ce_admin, 'Admin', lambda: admin),
+                (self.relay, 'admission_path', relay_path), (om_admin, 'Admin', lambda: admin),
                 (admin, 'internal', dispatch), (cli, 'detect_role', lambda: 'dev'),
             ):
                 stack.enter_context(patch.object(obj, name, value))
@@ -13644,7 +13644,7 @@ class OwnerRequestTests(RelayCase):
         return pending
 
     def test_rollback_projection_holds_replies_to_formatted_cards_until_single_recovery(self):
-        from ce_admin_store import read_json
+        from om_admin_store import read_json
 
         (_, plain, plain_anchor), *held = self._queue_replies_for_card_rollback()
         before = len(self.fake.called('sendMessage'))
@@ -14556,8 +14556,8 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(self.updates(), [])
 
     def test_changes_require_a_fresh_direct_reply_and_back_sends_nothing(self):
-        import ce_roles_thin as roles
-        import ce_telegram_results as tg_results
+        import om_roles_thin as roles
+        import om_telegram_results as tg_results
 
         row, card = self.question()
         roles.RoleRecords(self.root_store).change('director', None, lambda rec: rec.update(
@@ -14579,7 +14579,7 @@ class OwnerRequestTests(RelayCase):
         self.fake.message(OWNER, 'wrong thread', reply_to_message=armed, message_thread_id=2)
         self.fake.message(OWNER, 'external', external_reply={'message_id': mid, 'chat': armed['chat']})
         forwarded = self.fake.forwarded(OWNER, 'forwarded', reply_to_message=armed)
-        with patch('ce_admin_fam_pod.Native', return_value=self.native):
+        with patch('om_admin_fam_pod.Native', return_value=self.native):
             self.relay.poll_once()
         for update, kind in ((refused, 'message'), (edited, 'edited_message')):
             self.assertIn(update['update_id'], self.relay._handled)
@@ -14783,7 +14783,7 @@ class OwnerRequestTests(RelayCase):
                              for c in self.fake.called('sendMessage')[before:]))
 
     def test_a_result_or_controller_notice_in_the_resolved_shape_still_reaches_hermes(self):
-        from ce_owner_requests import markdown_to_owner_html
+        from om_owner_requests import markdown_to_owner_html
 
         asked = self.fake.message(OWNER, 'Is the gate green?')
         self.relay.poll_once()
@@ -14986,7 +14986,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(self.records.get(existing['id'])['answer'], 'Staging')
 
         # Sealed confirm cards keep their exact prompt and buttons unchanged.
-        import ce_decisions as decisions
+        import om_decisions as decisions
         sealed_decision = {
             'type': 'confirm', 'capability': 'dev.roles.retire', 'args': {'role': 'director'},
             'effect': decisions.confirm_row('dev.roles.retire', {'role': 'director'})[1],
@@ -15026,7 +15026,7 @@ class OwnerRequestTests(RelayCase):
         # a32.3: Normal relay loop sends ship confirm card, does not re-edit while open, and refreshes
         # Telegram text + edited_view across approved -> withdrawn/superseded/spent even when state stays
         # unknown or delivered, without stale in-flight or view-less acks suppressing newer updates.
-        import ce_decisions as decisions
+        import om_decisions as decisions
         cand = 'a' * 40
         base = 'b' * 40
 
@@ -15136,7 +15136,7 @@ class OwnerRequestTests(RelayCase):
         # a36/a37 (3): When editMessageText fails on a ship card (including when its disposition changes
         # mid-edit), the relay cuts the extra Telegram fallback reply and correction_sending path completely,
         # recording failed/unknown on current view and keeping ordinary cards' fallback behavior unchanged.
-        import ce_decisions as decisions
+        import om_decisions as decisions
         cand, base = 'e' * 40, 'f' * 40
 
         def make_ship(ref):
@@ -15389,14 +15389,14 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(saved['delivery']['retry_id'], row['delivery']['retry_id'])
         self.assertEqual(len(self.fake.called('sendMessage')), count)
 
-    def test_N3_ce_command_reply_to_open_card_stays_a_command(self):
+    def test_N3_om_command_reply_to_open_card_stays_a_command(self):
         row, card = self.question()
-        update = self.fake.message(OWNER, '/ce_stop', reply_to_message=card,
+        update = self.fake.message(OWNER, '/os_stop', reply_to_message=card,
                                   entities=[{'type': 'bot_command', 'offset': 0, 'length': 8}])
         self.relay.poll_once()
         self.assertIsNone(self.records.get(row['id'])['answer'])
         commands = [req for req in self.admission.requests if req.get('op') == 'relay.command']
-        self.assertEqual([(req['command'], req['update_id']) for req in commands], [('ce_stop', update['update_id'])])
+        self.assertEqual([(req['command'], req['update_id']) for req in commands], [('os_stop', update['update_id'])])
         self.assertFalse([args for args, kw in self.native.calls if args[:2] == ('terminal', 'send')])
         self.assertFalse([args for args, kw in self.native.calls if args[:2] == ('orchestration', 'send')])
         self.assertEqual(self.updates(), [])
@@ -15707,8 +15707,8 @@ class OwnerRequestTests(RelayCase):
                          {'message_id': anchor['message_id'], 'allow_sending_without_reply': False})
 
     def test_cross_topic_external_and_forwarded_replies_cannot_answer_or_ask(self):
-        import ce_roles_thin as roles
-        import ce_telegram_results as tg_results
+        import om_roles_thin as roles
+        import om_telegram_results as tg_results
 
         row, card = self.question('reply-binding')
         roles.RoleRecords(self.root_store).change('director', None, lambda rec: rec.update(
@@ -15727,7 +15727,7 @@ class OwnerRequestTests(RelayCase):
                 (card, {'forward_origin': {'type': 'hidden_user', 'sender_user_name': 'fixture'}}),
                 (dict(card, chat=self.fake.chat(STRANGER)), {})):
             self.fake.reply(OWNER, 'Which one?', parent, **fields)
-        with patch('ce_admin_fam_pod.Native', return_value=self.native):
+        with patch('om_admin_fam_pod.Native', return_value=self.native):
             self.relay.poll_once()
         self.assertEqual(self.records.get(row['id'])['state'], 'open')
         self.assertEqual(len(self.records.rows()), 1)
@@ -15824,7 +15824,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(len(self._owner_mail_bodies()), 1)
 
     def test_photo_answer_seam_persists_caption_and_inbox_path_once(self):
-        from ce_telegram_results import store_handover_media
+        from om_telegram_results import store_handover_media
 
         inbox = self.base / 'telegram-inbox'
         inbox.mkdir(mode=0o750)
@@ -15873,8 +15873,8 @@ class OwnerRequestTests(RelayCase):
                 self.assertEqual(self.fake.called('getFile'), [])
 
     def test_refused_question_reply_gets_a_notice_on_the_reply(self):
-        import ce_roles_thin as roles
-        import ce_telegram_results as tg_results
+        import om_roles_thin as roles
+        import om_telegram_results as tg_results
 
         row, card = self.question()
         roles.RoleRecords(self.root_store).change('director', None, lambda rec: rec.update(
@@ -15887,7 +15887,7 @@ class OwnerRequestTests(RelayCase):
         )
         before = len(self.fake.called('sendMessage'))
         self.fake.forwarded(OWNER, 'Use a third fixture', reply_to_message=card)
-        with patch('ce_admin_fam_pod.Native', return_value=self.native):
+        with patch('om_admin_fam_pod.Native', return_value=self.native):
             self.relay.poll_once()
         self.assertEqual(self.fake.called('sendMessage')[before:], [])
         saved = self.records.get(row['id'])
@@ -15911,7 +15911,7 @@ class OwnerRequestTests(RelayCase):
 
     def test_F8_needs_you_copy_directs_answers_to_the_original_bound_card(self):
         row, card = self.question()
-        self.fake.message(OWNER, '/ce_needs_you', entities=[{'type': 'bot_command', 'offset': 0, 'length': 13}])
+        self.fake.message(OWNER, '/os_needs_you', entities=[{'type': 'bot_command', 'offset': 0, 'length': 13}])
         self.relay.poll_once()
         overview = json.loads(json.dumps(self.fake.messages[(OWNER, self.fake.next_message)]))
         self.tap(overview, overview['reply_markup']['inline_keyboard'][0][0]['callback_data'])
@@ -16304,7 +16304,7 @@ class OwnerRequestTests(RelayCase):
         card = self.fake.messages[(OWNER, self.fake.next_message)]
         self.clock.advance(self.q.CARD_RECEIPT_WAIT)
         observed = self.q.datetime.datetime.fromtimestamp(self.clock(), self.q.CHINA).strftime('%H:%M')
-        from ce_admin_fam_pod import send_to_run
+        from om_admin_fam_pod import send_to_run
 
         subject = 'CE owner card: ' + row['id']
 
@@ -16321,7 +16321,7 @@ class OwnerRequestTests(RelayCase):
                                             'message_id': message_id}, option=0)
             return send_to_run(native, to, mail_subject, body, **kwargs)
 
-        with patch('ce_admin_fam_pod.send_to_run', side_effect=answer_then_mail):
+        with patch('om_admin_fam_pod.send_to_run', side_effect=answer_then_mail):
             self.relay.tick_owner_requests()
         [notice] = [args for args, _ in self.native.calls
                     if args[:2] == ('orchestration', 'send') and args[args.index('--subject') + 1] == subject]
@@ -16489,7 +16489,7 @@ class OwnerRequestTests(RelayCase):
 
     def test_needs_you_is_model_free_and_each_entry_opens_its_own_card(self):
         row, card = self.question()
-        self.fake.message(OWNER, '/ce_needs_you', entities=[{'type': 'bot_command', 'offset': 0, 'length': 13}])
+        self.fake.message(OWNER, '/os_needs_you', entities=[{'type': 'bot_command', 'offset': 0, 'length': 13}])
         self.relay.poll_once()
         sent = self.fake.called('sendMessage')[-1].fields
         self.assertIn('<b>task</b> (<code>fixture</code>)', sent['text'])
@@ -16616,18 +16616,18 @@ class ControllerRelayTests(AuthCase):
                              ('CE BROWSER GATEWAY', False), ('CE BROWSER', False)):
             with self.subTest(mode):
                 self.admission.reply = lambda req, mode=mode: {'ok': True, 'mode': mode, 'uid': uid,
-                                                               'cgroup': '/ce.slice/x'}
+                                                               'cgroup': '/om.slice/x'}
                 self.assertEqual(r.exchange(relay.browser_path, status, timeout=10),
                                  {'ok': False, 'code': 'unknown_request'} if served else {'ok': False, 'code': 'refused'})
         self.admission.reply = lambda req: {'ok': True, 'mode': 'CE BROWSER CONTROLLER', 'uid': uid,
-                                            'cgroup': '/ce.slice/ce-browser.slice/ce-browser-controller.service'}
+                                            'cgroup': '/om.slice/om-browser.slice/om-browser-controller.service'}
         reply = r.exchange(relay.browser_path, {'v': 1, 'op': 'auth.request', 'request_id': 'via-socket',
                                                 'kind': 'code', 'task_label': 't', 'service_label': 's',
                                                 'account_label': 'a', 'expires_in_s': 60}, timeout=10)
         self.assertTrue(reply['ok'])
         self.assertIn('controller:via-socket', relay._auth)
         self.assertEqual(relay._auth['controller:via-socket']['peer'],
-                         '/ce.slice/ce-browser.slice/ce-browser-controller.service')
+                         '/om.slice/om-browser.slice/om-browser-controller.service')
 
     def test_hermes_registers_commands_by_scope(self):
         private = {'type': 'all_private_chats'}
@@ -16670,28 +16670,28 @@ class ControllerRelayTests(AuthCase):
         fallback = self.hermes('getMyCommands')[1]['result']
         self.assertEqual([entry['command'] for entry in fallback], ['help'])
 
-    def test_punctuated_ce_commands_stay_commands_even_as_replies_to_an_auth_prompt(self):
+    def test_punctuated_om_commands_stay_commands_even_as_replies_to_an_auth_prompt(self):
         prompt = self.prompt(self.ask_for(self.MAIN, 'command-while-code-pending'))
-        for command, suffix in (('/ce_stop', '.'), ('/ce_status@ce_test_bot', ', please')):
+        for command, suffix in (('/os_stop', '.'), ('/os_status@om_test_bot', ', please')):
             self.fake.reply(OWNER, command + suffix, prompt,
                             entities=[{'offset': 0, 'length': len(command), 'type': 'bot_command'}])
         self.relay.poll_once()
 
         self.assertEqual([(req['op'], req['command']) for req in self.admission.requests],
-                         [('relay.command', 'ce_stop'), ('relay.command', 'ce_status')])
+                         [('relay.command', 'os_stop'), ('relay.command', 'os_status')])
         self.assertEqual(self.call(self.MAIN, 'auth.status', 'command-while-code-pending'),
                          {'ok': True, 'state': 'pending'})
         self.assertEqual((self.controller.requests, self.updates()), ([], []))
 
     def test_only_a_fresh_command_in_the_owners_private_chat_stops(self):
-        self.fake.command(STRANGER, '/ce_stop')
-        self.fake.command(OWNER, '/ce_stop', chat_id=-100123, chat_type='group')
-        self.fake.command(OWNER, '/ce_stop',
+        self.fake.command(STRANGER, '/os_stop')
+        self.fake.command(OWNER, '/os_stop', chat_id=-100123, chat_type='group')
+        self.fake.command(OWNER, '/os_stop',
                           forward_origin={'type': 'user', 'sender_user': self.fake.user(99999)})
-        self.fake.command(OWNER, '/ce_stop', via_bot={'id': 1, 'is_bot': True})
-        self.fake.command(OWNER, '/ce_stop@other_bot')
-        self.fake.message(OWNER, '/ce_stop')                   # no command entity
-        self.fake.command(OWNER, '/ce_unknown')                       # not OS's name
+        self.fake.command(OWNER, '/os_stop', via_bot={'id': 1, 'is_bot': True})
+        self.fake.command(OWNER, '/os_stop@other_bot')
+        self.fake.message(OWNER, '/os_stop')                   # no command entity
+        self.fake.command(OWNER, '/om_unknown')                       # not OS's name
         self.relay.poll_once()
         self.assertEqual((self.controller.requests, self.updates(), self.fake.called('sendMessage')), ([], [], []))
         self.assertEqual([(req['op'], req.get('action')) for req in self.admission.requests],
@@ -16846,8 +16846,8 @@ class FastTelegramPickupAndOneBubbleTests(RelayCase):
         lookup_uids = [c for c in calls if c[1] == 'lookup']
         self.assertEqual(len(lookup_uids), 1)
 
-    def test_paused_agents_reader_and_ce_status_line(self):
-        import ce_admin as adm
+    def test_paused_agents_reader_and_om_status_line(self):
+        import om_admin as adm
         with tempfile.TemporaryDirectory() as td:
             cfg = pathlib.Path(td) / 'config.yaml'
             cfg.write_text('schema: pod/v2\npaused_agents: [antigravity, codex]\n', encoding='utf-8')
@@ -16968,8 +16968,8 @@ class PrefixMediaHandoverTests(RelayCase):
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], r.PHOTO_PROTECTED)
 
     def test_root_admission_media_validation_storage_and_cleanup(self):
-        import ce_telegram_results as fam_work
-        from ce_owner_requests import Refused
+        import om_telegram_results as fam_work
+        from om_owner_requests import Refused
         data = b'hello media handover'
         digest = hashlib.sha256(data).hexdigest()
         meta = {'kind': 'document', 'filename': 'notes.txt', 'mime_type': 'text/plain',
@@ -17021,13 +17021,13 @@ class PrefixMediaHandoverTests(RelayCase):
             self.assertFalse(saved.exists())
 
     def test_r1_default_inbox_is_in_admission_readwrite_paths_and_tmpfiles(self):
-        import ce_telegram_results as fam_work
+        import om_telegram_results as fam_work
         root = pathlib.Path(__file__).resolve().parents[1]
         inbox = fam_work.HANDOVER_MEDIA_INBOX
-        self.assertEqual(inbox, pathlib.Path('/var/lib/ce-dev/admin/telegram-inbox'))
-        tmpfiles = (root / 'kit/templates/ce-admin.tmpfiles').read_text()
-        self.assertIn('d /var/lib/ce-dev/admin/telegram-inbox 2750 root j3w1 7d\n', tmpfiles)
-        unit_text = (root / 'kit/templates/ce-gov-admission@.service').read_text()
+        self.assertEqual(inbox, pathlib.Path('/var/lib/om/admin/telegram-inbox'))
+        tmpfiles = (root / 'kit/templates/om-admin.tmpfiles').read_text()
+        self.assertIn('d /var/lib/om/admin/telegram-inbox 2750 root j3w1 7d\n', tmpfiles)
+        unit_text = (root / 'kit/templates/om-gov-admission@.service').read_text()
         rw_paths = []
         for line in unit_text.splitlines():
             if line.startswith('ReadWritePaths='):
@@ -17035,13 +17035,13 @@ class PrefixMediaHandoverTests(RelayCase):
         self.assertTrue(rw_paths)
         self.assertTrue(
             any(inbox == base or base in inbox.parents for base in rw_paths),
-            f'{inbox} must sit under ce-gov-admission@.service ReadWritePaths ({rw_paths})',
+            f'{inbox} must sit under om-gov-admission@.service ReadWritePaths ({rw_paths})',
         )
         self.assertNotIn(pathlib.Path('/home'), inbox.parents)
 
     def test_r2_symlink_inbox_or_parent_is_refused_and_target_stays_unchanged(self):
-        import ce_telegram_results as fam_work
-        from ce_owner_requests import Refused
+        import om_telegram_results as fam_work
+        from om_owner_requests import Refused
         data = b'symlink test payload'
         digest = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory() as td:
@@ -17080,8 +17080,8 @@ class PrefixMediaHandoverTests(RelayCase):
 
     def test_a2_media_is_cleaned_up_when_admin_request_fails(self):
         import types
-        import ce_telegram_results as fam_work
-        from ce_owner_requests import Refused
+        import om_telegram_results as fam_work
+        from om_owner_requests import Refused
         data = b'orphan test bytes'
         digest = hashlib.sha256(data).hexdigest()
         meta = {'kind': 'document', 'filename': 'doc.txt', 'mime_type': 'text/plain',
@@ -17113,8 +17113,8 @@ class PrefixMediaHandoverTests(RelayCase):
 
     def test_a5_result_receipt_validates_id_and_requires_recorded_result(self):
         import types
-        import ce_telegram_results as fam_work
-        from ce_owner_requests import Refused
+        import om_telegram_results as fam_work
+        from om_owner_requests import Refused
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=root))
@@ -17132,8 +17132,8 @@ class PrefixMediaHandoverTests(RelayCase):
                 )
 
     def test_n1_media_handover_reuses_existing_file_when_sha256_matches_on_retry(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
         data = b'idempotent retry payload'
         digest = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory() as td:
@@ -17150,8 +17150,8 @@ class PrefixMediaHandoverTests(RelayCase):
             self.assertEqual(first.read_bytes(), data)
 
     def test_n2_media_handover_rejects_dotdot_in_inbox_path(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
         data = b'dotdot test payload'
         digest = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory() as td:
@@ -17165,8 +17165,8 @@ class PrefixMediaHandoverTests(RelayCase):
                 results._open_media_inbox(base / 'inbox', top=base / 'sub' / '..')
 
     def test_standalone_result_store_pending_and_acknowledge(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
         with tempfile.TemporaryDirectory() as td:
             store = results.ResultStore(pathlib.Path(td) / 'results')
             store.record('w-42', '<b>Done</b>', reply_to=100, ack_message=101)
@@ -17212,8 +17212,8 @@ class DirectorChatAnswerTests(RelayCase):
 
     def _record_result(self, role, *argv):
         from types import SimpleNamespace
-        import ce_admin_callers
-        import ce_telegram_results as results
+        import om_admin_callers
+        import om_telegram_results as results
 
         admin = SimpleNamespace(store=SimpleNamespace(root=self.base))
         peer = SimpleNamespace(check=lambda: None)
@@ -17229,8 +17229,8 @@ class DirectorChatAnswerTests(RelayCase):
         self.admission.reply = admit
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         with patch.dict(os.environ, env), patch.object(r, 'exchange', side_effect=write), \
-             patch.object(ce_admin_callers, '_role_sender', return_value={'role': role}), \
-             patch.object(ce_admin_callers, 'CallerFlow', return_value=None), \
+             patch.object(om_admin_callers, '_role_sender', return_value={'role': role}), \
+             patch.object(om_admin_callers, 'CallerFlow', return_value=None), \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(results.record_result_cli([*argv, '--json']), 0)
         return results.ResultStore(self.base / 'telegram-results')
@@ -17239,7 +17239,7 @@ class DirectorChatAnswerTests(RelayCase):
         return [c.fields for c in self.fake.called('sendChatAction')]
 
     def test_partial_result_marks_a_follow_up_until_a_later_result_is_sent(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         args = ('--reply-to', '77', '--chat')
         self._record_result('director', 'tg-77-before', 'Here is the first answer.', *args)
@@ -17262,7 +17262,7 @@ class DirectorChatAnswerTests(RelayCase):
         self.assertEqual(store.overdue_follow_ups(deadline), {})
 
     def test_follow_up_deadline_survives_more_partials_and_unthreaded_delivery(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         original = self.fake.message(OWNER, 'Is it ready?')['message']
         thread = original['message_id']
@@ -17536,7 +17536,7 @@ class DirectorChatAnswerTests(RelayCase):
         self.assertEqual(results.get('tg-77')['result_receipt'], {'state': 'unknown'})
 
     def test_a_reused_result_id_with_new_text_is_refused_with_a_fix_and_a_same_text_retry_stays_quiet(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
         with tempfile.TemporaryDirectory() as td:
             store = results.ResultStore(pathlib.Path(td) / 'results')
             original = store.record('tg-77', 'Six.', reply_to=77, ack_message=80, chat=True, dedupe_key='work:custom')
@@ -17577,7 +17577,7 @@ class DirectorChatAnswerTests(RelayCase):
                                               'text_html': 'Six.'}])
 
     def test_chat_flag_needs_a_thread_and_rides_the_result_store(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
         with tempfile.TemporaryDirectory() as td:
             store = results.ResultStore(pathlib.Path(td) / 'results')
             store.record('tg-77', 'Six.', reply_to=77, chat=True)
@@ -17589,7 +17589,7 @@ class DirectorChatAnswerTests(RelayCase):
             self.assertNotIn('chat', by_id['tg-79'])
 
     def test_tasks_result_chat_flag_is_sent_to_admission_only_when_given(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
         sent = []
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         with patch.dict(os.environ, env), patch.object(r, 'exchange', side_effect=lambda sock, payload: (
@@ -17601,8 +17601,8 @@ class DirectorChatAnswerTests(RelayCase):
 
     def test_tasks_result_html_matches_tasks_ask_and_keeps_receipt_and_retry_identity(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
         sent = []
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         with patch.dict(os.environ, env), patch.object(r, 'exchange', side_effect=lambda sock, payload: (
@@ -17620,8 +17620,8 @@ class DirectorChatAnswerTests(RelayCase):
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
             store = results.ResultStore(pathlib.Path(td) / 'telegram-results')
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 def record(payload):
                     return results.work_internal(admin, payload, {'kind': 'orca-question'}, peer)
                 self.assertEqual(record(sent[0])['dedupe_key'], 'work:tg-77:result')
@@ -17654,8 +17654,8 @@ class DirectorChatAnswerTests(RelayCase):
 
     def test_plain_chat_result_refuses_telegram_tags_and_explicit_html_passes(self):
         import types
-        import ce_admin_callers
-        import ce_telegram_results as results
+        import om_admin_callers
+        import om_telegram_results as results
 
         def admission(_path, request):
             try:
@@ -17665,8 +17665,8 @@ class DirectorChatAnswerTests(RelayCase):
 
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, env), \
-                patch.object(ce_admin_callers, 'CallerFlow', return_value=None), \
-                patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                patch.object(om_admin_callers, 'CallerFlow', return_value=None), \
+                patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
                 patch.object(r, 'exchange', side_effect=admission) as exchange:
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
@@ -17702,17 +17702,17 @@ class DirectorChatAnswerTests(RelayCase):
 
     def test_chat_result_by_a_lead_or_without_reply_to_is_refused(self):
         import types
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
-        import ce_admin_callers
+        import om_telegram_results as results
+        from om_owner_requests import Refused
+        import om_admin_callers
         for role, extra in (('lead', {'reply_to': 77}), ('director', {})):
             with tempfile.TemporaryDirectory() as td, self.subTest(role=role):
                 admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
                 req = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'}, 'id': 'tg-77',
                        'text': 'Six.', 'chat': True, **extra}
                 peer = types.SimpleNamespace(check=lambda: None)
-                with patch.object(ce_admin_callers, '_role_sender', return_value={'role': role}), \
-                     patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+                with patch.object(om_admin_callers, '_role_sender', return_value={'role': role}), \
+                     patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                     with self.assertRaises(Refused):
                         results.work_internal(admin, req, {'kind': 'orca-question'}, peer)
                 self.assertEqual(list(pathlib.Path(td).glob('telegram-results/*')), [])
@@ -17944,7 +17944,7 @@ class ChatFeelTests(RelayCase):
         self.assertEqual([c.fields['message_id'] for c in self.fake.called('editMessageText')], [hold_mid])
         self.assertEqual(self.fake.called('deleteMessage'), [])
 
-    def test_a_holding_line_id_that_ce_dev_did_not_post_is_never_edited_or_deleted(self):
+    def test_a_holding_line_id_that_om_did_not_post_is_never_edited_or_deleted(self):
         mid = self.default_delivery('status?')
         pending = [self.answer(mid, 'All green.', hold_message=mid)]    # j3w1's own message, not OS's
         self._admit(pending)
@@ -17953,7 +17953,7 @@ class ChatFeelTests(RelayCase):
         self.assertEqual((self.fake.called('editMessageText'), self.fake.called('deleteMessage')), ([], []))
 
     def test_the_result_store_keeps_one_holding_line_and_none_after_the_answer(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
         with tempfile.TemporaryDirectory() as td:
             store = results.ResultStore(pathlib.Path(td) / 'results')
             self.assertTrue(store.record_hold('tg-5', 'Looking.', reply_to=5)['recorded'])
@@ -17975,8 +17975,8 @@ class ChatFeelTests(RelayCase):
 
     def test_tasks_result_interim_is_one_chat_line_through_the_cli_and_admission(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
         sent = []
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         with patch.dict(os.environ, env), patch.object(r, 'exchange', side_effect=lambda sock, payload: (
@@ -17987,8 +17987,8 @@ class ChatFeelTests(RelayCase):
         with tempfile.TemporaryDirectory() as td:
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 def record(payload):
                     return results.work_internal(admin, payload, {'kind': 'orca-question'}, peer)
                 self.assertEqual(record(sent[0])['id'], 'tg-9.hold')
@@ -18042,7 +18042,7 @@ class ChatFeelTests(RelayCase):
                 self.assertTrue(any(line.startswith('Telegram style: ') and warning in line for line in self.logs))
                 self.assertFalse(any(text in line for line in self.logs), 'the text itself is never logged')
         self.logs.clear()
-        with patch('ce_telegram_results.style_warnings', side_effect=RuntimeError('bug')):
+        with patch('om_telegram_results.style_warnings', side_effect=RuntimeError('bug')):
             self.relay._send_ce('<b>Short</b>\n• one fact')
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], '<b>Short</b>\n• one fact')
         self.assertIn('Telegram style check unavailable: RuntimeError', self.logs)
@@ -18057,14 +18057,14 @@ class ChatFeelTests(RelayCase):
             '<i>Checked Thu 12:36 · inc-337ff14c · sw-19cb3d20</i>'
         )
         self.logs.clear()
-        res_ok = self.relay._op_notice({'text_html': good_alert, 'dedupe_key': 'ce-monitor:good1'})
+        res_ok = self.relay._op_notice({'text_html': good_alert, 'dedupe_key': 'om-monitor:good1'})
         self.assertTrue(res_ok['ok'])
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], good_alert)
         self.assertFalse(any(line.startswith('Telegram style: ') for line in self.logs), self.logs)
 
-        bad_alert = '<b>OS Network · Attention</b>\nHermes boundary probe failed.'
+        bad_alert = '<b>Network · Attention</b>\nHermes boundary probe failed.'
         self.logs.clear()
-        res_bad = self.relay._op_notice({'text_html': bad_alert, 'dedupe_key': 'ce-monitor:bad1'})
+        res_bad = self.relay._op_notice({'text_html': bad_alert, 'dedupe_key': 'om-monitor:bad1'})
         self.assertTrue(res_bad['ok'], 'network alert style warnings never refuse a send')
         self.assertTrue(any('docs/agents/HERMES.md#network-alert' in line and 'boundary' in line for line in self.logs),
                         self.logs)
@@ -18074,7 +18074,7 @@ class TelegramTextStandardTests(unittest.TestCase):
     """#635: the text standard tidies only whitespace and filler-only lines, never facts, escaping or gates."""
 
     def test_bad_result_format_is_refused_before_queueing(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         cases = (
             ('<b>Update</b>\n<a href="https://example.com">Link</a>', {'html': True}, 'tag <a>'),
@@ -18091,8 +18091,8 @@ class TelegramTextStandardTests(unittest.TestCase):
              {'html': True, 'post_kind': 'release_notice'}, 'End the release notice'),
         )
         with tempfile.TemporaryDirectory() as td, \
-                patch('ce_admin_callers._role_sender', return_value={'role': 'director'}), \
-                patch('ce_admin_callers.CallerFlow', return_value=None):
+                patch('om_admin_callers._role_sender', return_value={'role': 'director'}), \
+                patch('om_admin_callers.CallerFlow', return_value=None):
             root = pathlib.Path(td)
             admin = results.SimpleNamespace(store=results.SimpleNamespace(root=root))
             peer = results.SimpleNamespace(check=lambda: None)
@@ -18105,8 +18105,8 @@ class TelegramTextStandardTests(unittest.TestCase):
                     self.assertIsNone(store.get('invalid'))
                     self.assertEqual(store.pending(), [])
 
-    def test_ce_dev_release_notice_says_what_is_finished_but_still_there(self):
-        import ce_telegram_results as results
+    def test_om_release_notice_says_what_is_finished_but_still_there(self):
+        import om_telegram_results as results
 
         def fixes(line, heading='OS 5.0.592 installed'):
             text = f'🚀 <b>{heading}</b>\n<i>Dev and edge.</i>\n\n{line}\n\n<i>Next: nothing.</i>'
@@ -18127,12 +18127,12 @@ class TelegramTextStandardTests(unittest.TestCase):
             self.assertEqual(fixes('All done.', heading=heading), [])
 
     def test_historical_exact_result_retry_does_not_queue_again(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         original = '<b>' + 'W' * 17 + '</b>\nA &amp; B with &lt;br&gt;.'
         with tempfile.TemporaryDirectory() as td, \
-                patch('ce_admin_callers._role_sender', return_value={'role': 'director'}), \
-                patch('ce_admin_callers.CallerFlow', return_value=None):
+                patch('om_admin_callers._role_sender', return_value={'role': 'director'}), \
+                patch('om_admin_callers.CallerFlow', return_value=None):
             root = pathlib.Path(td)
             admin = results.SimpleNamespace(store=results.SimpleNamespace(root=root))
             peer = results.SimpleNamespace(check=lambda: None)
@@ -18147,11 +18147,11 @@ class TelegramTextStandardTests(unittest.TestCase):
             self.assertEqual(store.pending(), [])
 
     def test_release_format_checks_only_the_final_italic_envelope(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td, \
-                patch('ce_admin_callers._role_sender', return_value={'role': 'director'}), \
-                patch('ce_admin_callers.CallerFlow', return_value=None):
+                patch('om_admin_callers._role_sender', return_value={'role': 'director'}), \
+                patch('om_admin_callers.CallerFlow', return_value=None):
             root = pathlib.Path(td)
             admin = results.SimpleNamespace(store=results.SimpleNamespace(root=root))
             peer = results.SimpleNamespace(check=lambda: None)
@@ -18169,13 +18169,13 @@ class TelegramTextStandardTests(unittest.TestCase):
                                  f'<i>{html.escape(words, quote=False)}</i>')
 
     def test_release_envelope_check_preserves_train_renderer_and_existing_receipt(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         split_name = '<b>Release</b>\n<i>Next: check #985</i><i> (Telegram formatting).</i>'
         separate_italics = '<b>Release</b>\n<i>Next: done.</i> <i>Watch tomorrow.</i>'
         with tempfile.TemporaryDirectory() as td, \
-                patch('ce_admin_callers._role_sender', return_value={'role': 'director'}), \
-                patch('ce_admin_callers.CallerFlow', return_value=None):
+                patch('om_admin_callers._role_sender', return_value={'role': 'director'}), \
+                patch('om_admin_callers.CallerFlow', return_value=None):
             root = pathlib.Path(td)
             admin = results.SimpleNamespace(store=results.SimpleNamespace(root=root))
             peer = results.SimpleNamespace(check=lambda: None)
@@ -18195,7 +18195,7 @@ class TelegramTextStandardTests(unittest.TestCase):
             self.assertEqual(store.get('two-spans')['text_html'], separate_italics)
 
     def test_new_format_refusals_leave_queue_untouched_and_accept_escapes_and_plan_tldr(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         plan_post = {'kind': 'plan_so_far', 'analyst': 'Telegram Analyst',
                      'tldr': 'Finish formatting checks.', 'evidence_path': 'os/plan.md'}
@@ -18226,8 +18226,8 @@ class TelegramTextStandardTests(unittest.TestCase):
              {'html': True, 'chat': True, 'reply_to': 50}, 'bold TL;DR'),
         )
         with tempfile.TemporaryDirectory() as td, \
-                patch('ce_admin_callers._role_sender', return_value={'role': 'director'}), \
-                patch('ce_admin_callers.CallerFlow', return_value=None):
+                patch('om_admin_callers._role_sender', return_value={'role': 'director'}), \
+                patch('om_admin_callers.CallerFlow', return_value=None):
             root = pathlib.Path(td)
             admin = results.SimpleNamespace(store=results.SimpleNamespace(root=root))
             peer = results.SimpleNamespace(check=lambda: None)
@@ -18292,7 +18292,7 @@ class TelegramTextStandardTests(unittest.TestCase):
                         return {'ok': False, 'error': 'refused', 'message': str(error)}
 
                 with patch.dict(os.environ, env), \
-                        patch('ce_telegram_relay.exchange', side_effect=fake_exchange), \
+                        patch('om_telegram_relay.exchange', side_effect=fake_exchange), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     rc = results.record_result_cli(argv)
                 return rc, out.getvalue(), err.getvalue()
@@ -18540,14 +18540,14 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_tasks_result_check_runs_locally_without_role_or_socket(self):
         import io
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         def no_socket(*_args, **_kwargs):
             raise AssertionError('tasks result --check must never open a socket')
 
         clean_env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY')}
         with patch.dict(os.environ, clean_env, clear=True), \
-                patch('ce_telegram_relay.exchange', side_effect=no_socket):
+                patch('om_telegram_relay.exchange', side_effect=no_socket):
             # Valid 1-arg draft with explicit escapes, literal adjacent brackets and --json.
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -18632,11 +18632,11 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_tasks_result_check_reports_multiple_format_and_wording_fixes(self):
         import io
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         draft = '<b>' + 'W' * 30 + '</b>\nCheck #42 with the CE lead.\n<custom>x</custom> and **bold**.'
         out = io.StringIO()
-        with patch('ce_telegram_relay.exchange') as exchange, contextlib.redirect_stdout(out):
+        with patch('om_telegram_relay.exchange') as exchange, contextlib.redirect_stdout(out):
             rc = results.record_result_cli(['--check', draft, '--html', '--json'])
         self.assertEqual(rc, 1)
         reply = json.loads(out.getvalue())
@@ -18649,10 +18649,10 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_tasks_result_check_collects_wording_fixes_after_holding_line_error(self):
         import io
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         out = io.StringIO()
-        with patch('ce_telegram_relay.exchange') as exchange, contextlib.redirect_stdout(out):
+        with patch('om_telegram_relay.exchange') as exchange, contextlib.redirect_stdout(out):
             rc = results.record_result_cli([
                 '--check', 'Check #42 with the CE lead.\nMore details.', '--interim', '--chat', '--json',
             ])
@@ -18663,7 +18663,7 @@ class TelegramTextStandardTests(unittest.TestCase):
         exchange.assert_not_called()
 
     def test_tidy_changes_only_whitespace_never_a_line_and_warns_about_filler(self):
-        from ce_telegram_results import tidy_owner_text
+        from om_telegram_results import tidy_owner_text
         cases = (
             ('Delivered.\nMerged <b>#635</b>.', 'Delivered.\nMerged <b>#635</b>.', ['filler_line']),
             ('Got it!\n\n\n\nTrain green.  \nHope this helps.', 'Got it!\n\nTrain green.\nHope this helps.',
@@ -18684,7 +18684,7 @@ class TelegramTextStandardTests(unittest.TestCase):
                 self.assertEqual(tidy_owner_text(raw), (want, notes))
 
     def test_style_warnings_name_walls_repeats_and_filler(self):
-        from ce_telegram_results import style_warnings
+        from om_telegram_results import style_warnings
         self.assertEqual(style_warnings('<b>Short</b>\n• one\n• two'), [])
         self.assertEqual(style_warnings('x ' * 300), ['wall_of_text'])
         self.assertEqual(style_warnings('a\n\n' + 'y' * 401 + '\nshort'), [])
@@ -18693,15 +18693,15 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_a_recorded_result_is_tidied_before_escaping_and_keeps_its_gates(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
         with tempfile.TemporaryDirectory() as td:
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
             store = results.ResultStore(pathlib.Path(td) / 'telegram-results')
             base = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'}, 'reply_to': 7, 'chat': True}
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 def record(**req):
                     return results.work_internal(admin, {**base, **req}, {'kind': 'orca-question'}, peer)
                 reply = record(id='tg-7', text='Delivered.\n<code><x> & y</code>', html=True)
@@ -18727,7 +18727,7 @@ class TelegramTextStandardTests(unittest.TestCase):
                         self.assertEqual(store.get(ident)['text_html'], want, 'stored unchanged')
 
     def test_tasks_result_prints_the_style_hint_on_stderr(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
         env = {'ORCA_TERMINAL_HANDLE': 'term_x', 'ORCA_PANE_KEY': 'pane_x'}
         err, out = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, env), patch.object(r, 'exchange', return_value={
@@ -18739,15 +18739,15 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_tasks_result_html_keeps_entity_spelling_literal(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
         with tempfile.TemporaryDirectory() as td:
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
             store = results.ResultStore(pathlib.Path(td) / 'telegram-results')
             base = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'}, 'html': True}
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 for idx, words in enumerate(("<b>Notice</b>\n\nIt couldn&#39;t run.",
                                            "<b>Notice</b>\n\nUse &quot;x&quot; here.",
                                            "<b>Notice</b>\n\nA &amp; B.",
@@ -18775,9 +18775,9 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_tasks_result_refuses_when_line_one_exceeds_heading_width(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
-        import ce_owner_requests as owner_q
+        import om_telegram_results as results
+        import om_admin_callers
+        import om_owner_requests as owner_q
         self.assertEqual(owner_q.HEADING_WIDTH_LIMIT, 268)
         self.assertEqual(r._title_width('Release live'), owner_q.heading_width('Release live'))
         self.assertEqual(r._title_fits('Release live'), owner_q.heading_fits('Release live'))
@@ -18788,8 +18788,8 @@ class TelegramTextStandardTests(unittest.TestCase):
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
             base = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'}, 'html': True}
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 for flags in ({}, {'reply_to': 42}):
                     with self.assertRaisesRegex(results.Refused, '268'):
                         results.work_internal(admin, {**base, 'id': 'w-1', 'text': wide_text, **flags},
@@ -18804,17 +18804,17 @@ class TelegramTextStandardTests(unittest.TestCase):
     def test_tasks_result_warns_on_file_paths_line_ranges_and_mid_word_cuts(self):
         """#953: tasks result warns (never refuses) when owner text has kit/ paths, line ranges, or mid-word cuts."""
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
 
-        bad_text = '✅ <b>Update</b>\n\nFix in kit/lib/ce_telegram_relay.py:1459-1461 calls self._project(action=…'
+        bad_text = '✅ <b>Update</b>\n\nFix in kit/lib/om_telegram_relay.py:1459-1461 calls self._project(action=…'
         clean_text = '✅ <b>Update</b>\n\nSix fixes remain on the Telegram image send.'
         with tempfile.TemporaryDirectory() as td:
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path(td)))
             peer = types.SimpleNamespace(check=lambda: None)
             base = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'}, 'html': True}
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 bad_reply = results.work_internal(admin, {**base, 'id': 'w-953-bad', 'text': bad_text},
                                                   {'kind': 'orca-question'}, peer)
                 self.assertTrue(bad_reply['ok'])
@@ -18838,8 +18838,8 @@ class TelegramTextStandardTests(unittest.TestCase):
 
     def test_valid_release_keeps_advisory_warnings(self):
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
 
         # General style hints: raw entities (&amp;#N;, &amp;quot;, &#39;, &quot;) and 'the owner'.
         self.assertIn('raw_entity', results.style_warnings('It couldn&amp;#39;t run.'))
@@ -18871,8 +18871,8 @@ class TelegramTextStandardTests(unittest.TestCase):
             peer = types.SimpleNamespace(check=lambda: None)
             base = {'v': 1, 'op': 'work.result', 'sender': {'handle': 'h', 'pane': 'p'},
                     'html': True, 'post_kind': 'release_notice'}
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 clean = results.work_internal(admin, {**base, 'id': 'rel-ok', 'text': good_notice},
                                               {'kind': 'orca-question'}, peer)
                 self.assertTrue(clean['ok'])
@@ -18987,8 +18987,8 @@ class ServiceRunSenderTests(unittest.TestCase):
         return fake_owner_unit
 
     def test_send_to_run_defaults_to_service_sender_and_missing_from_fails_typed(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
 
         self.assertEqual(fam_pod.SERVICE_SENDER, 'service:ce-dev')
         self.assertEqual(len(self.NO_ACTIVE_SENDER_TEXT), 245)
@@ -19045,10 +19045,10 @@ class ServiceRunSenderTests(unittest.TestCase):
 
     def test_telegram_handover_uses_service_sender_and_preserves_typed_refusal_without_retry(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             inbox = pathlib.Path(td) / 'inbox'
@@ -19124,11 +19124,11 @@ class ServiceRunSenderTests(unittest.TestCase):
 
     def test_front_work_handover_uses_deterministic_uuid5_on_replay_and_records_typed_refusal(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as td:
             store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
@@ -19211,10 +19211,10 @@ class ServiceRunSenderTests(unittest.TestCase):
 
     def test_prefix_media_preserved_on_uncertain_outage_and_skipped_before_staging_for_reference(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         data = b'diag media bytes'
         digest = hashlib.sha256(data).hexdigest()
@@ -19305,8 +19305,8 @@ class OwnerReceiptFeedbackTests(RelayCase):
 
     def _real_prefix_env(self, td, *, director_run='run_dir_617', lead_run='run_lead_617'):
         import types
-        import ce_admin_store as st
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_telegram_results as results
 
         store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
         store.init()
@@ -19330,7 +19330,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
         return admin, admitted, admit
 
     def test_fresh_delivery_failure_recovery_and_concierge_outcomes_through_real_routing(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -19431,7 +19431,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
                 self.assertIn('Your message was not delivered. Send it again.',
                               self.fake.called('sendMessage')[-1].fields['text'])
 
-                # 6) Ordinary Concierge message gets 👀 once (not on restart); topic album items keep custody with no reactions.
+                # 6) Ordinary OM Hermes message gets 👀 once (not on restart); topic album items keep custody with no reactions.
                 before_send = len(self.fake.called('sendMessage'))
                 u_ord = self.fake.reply(OWNER, 'plain concierge message', u_fail['message'],
                                         is_topic_message=True, message_thread_id=7)
@@ -19454,7 +19454,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
                                  [u_ord['update_id'], u_alb1['update_id'], u_alb2['update_id']])
 
     def test_429_receipt_retries_once_after_deadline_with_no_second_native_send(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         orca_calls = []
 
@@ -19530,7 +19530,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
             self.assertEqual(self.fake.called('sendMessage'), [])
 
     def test_persisted_receipt_retry_is_downgrade_safe_and_survives_restart(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def fake_orca(argv, props, env=None, *, stdin=None, timeout=300, kind='observe',
                       cwd=None, bounded_read=False):
@@ -19591,7 +19591,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
             self.assertIsInstance(saved[key], list)
 
     def test_accepted_versus_mismatched_identity_during_retry_and_reactions(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def fake_orca(argv, props, env=None, *, stdin=None, timeout=300, kind='observe',
                       cwd=None, bounded_read=False):
@@ -19664,7 +19664,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
             self.assertEqual(self.fake.called('sendMessage'), [], 'a receipt never sends text (#635)')
 
     def test_ambiguous_send_failure_never_retries_or_duplicates(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def fake_orca(argv, props, env=None, *, stdin=None, timeout=300, kind='observe',
                       cwd=None, bounded_read=False):
@@ -19735,7 +19735,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
             self.assertEqual(self.fake.called('sendMessage'), [], 'a receipt never sends text (#635)')
 
     def test_me_recheck_boundary_between_getupdates_and_feedback_preserves_prefix_routing(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         orca_calls = []
 
@@ -19775,7 +19775,7 @@ class OwnerReceiptFeedbackTests(RelayCase):
                  patch.object(hb, 'env_values', return_value={}):
                 self.relay.poll_once()
 
-            # Feedback never refreshed getMe, never altered identity, and prefix admission settled without Concierge custody.
+            # Feedback never refreshed getMe, never altered identity, and prefix admission settled without OM Hermes custody.
             self.assertEqual(len(self.fake.called('getMe')), getme_before)
             self.assertEqual(self.relay._identity_state, 'ok')
             self.assertIn(uid, self.relay._handled)
@@ -19792,8 +19792,8 @@ class OwnerReceiptFeedbackTests(RelayCase):
             self.assertEqual(self.relay._identity_state, 'mismatch')
 
     def test_mixed_album_across_polls_suppresses_reactions_and_preserves_routing_and_receipts(self):
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         orca_calls = []
 
@@ -19935,8 +19935,8 @@ class OwnerReceiptFeedbackTests(RelayCase):
         prompt_msg = self.fake.messages[(OWNER, code_req['prompt'])]
         self.fake.reply(OWNER, '123456', prompt_msg)
         # 2) CE commands, Hermes controls, edits, stranger.
-        self.fake.command(OWNER, '/ce_status')
-        self.fake.command(OWNER, '/ce_work')
+        self.fake.command(OWNER, '/os_status')
+        self.fake.command(OWNER, '/os_work')
         self.fake.command(OWNER, '/stop')
         self.fake.command(OWNER, '/new')
         self.fake.message(OWNER, 'edited words', kind='edited_message')
@@ -19954,8 +19954,8 @@ class DefaultDirectorRoutingTests(RelayCase):
 
     def _real_env(self, td, *, director_run='run_dir_617', lead_run='run_lead_617'):
         import types
-        import ce_admin_store as st
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_telegram_results as results
 
         store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
         store.init()
@@ -19986,7 +19986,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                 if call.fields.get('message_id') == message_id]
 
     def _alias_env(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         admin, admitted, admit = self._real_env(self.base, director_run='run_dir', lead_run='run_dev')
         self._alias_role(admin, 'lead', 'demo-app', 'run_meta')
@@ -20024,14 +20024,14 @@ class DefaultDirectorRoutingTests(RelayCase):
 
     @staticmethod
     def _alias_retry_id(update):
-        from ce_admin_fam_pod import SERVICE_SENDER, request_id
+        from om_admin_fam_pod import SERVICE_SENDER, request_id
 
         return request_id(f"tg:{update['update_id']}:{update['message']['message_id']}",
                           'prefix-handover', SERVICE_SENDER)
 
     def test_short_colon_aliases_and_literal_near_misses_use_attested_exact_words(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
-        from ce_telegram_results import PREFIX_ALIAS_ACTION, prefix_addressee
+        from om_admin_fam_pod import SERVICE_SENDER
+        from om_telegram_results import PREFIX_ALIAS_ACTION, prefix_addressee
 
         admin, admitted, _admit, writes, reads, _receipts = self._alias_env()
         cases = [
@@ -20084,7 +20084,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                 self.assertIn(uid, self.relay._handled)
 
     def test_short_alias_registry_fallback_and_selection_revalidation(self):
-        from ce_telegram_results import relay_work
+        from om_telegram_results import relay_work
 
         admin, admitted, _admit, writes, reads, _receipts = self._alias_env()
         # An existing Run file cannot make an unregistered project eligible.
@@ -20119,7 +20119,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertEqual(reads, [])
 
     def test_short_alias_requires_integer_request_version_at_admission(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         admin, _admitted, _admit, writes, reads, _receipts = self._alias_env()
         update = self.fake.message(OWNER, 'dev: check versioned routing')
@@ -20148,7 +20148,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertEqual([(project, fields['--to']) for project, fields in writes], [('os', 'run:run_dev')])
 
     def test_short_aliases_run_after_protected_handlers_and_skip_excluded_inputs(self):
-        from ce_telegram_results import PREFIX_ALIAS_ACTION
+        from om_telegram_results import PREFIX_ALIAS_ACTION
 
         _admin, admitted, admit, writes, reads, _receipts = self._alias_env()
         self.admission.reply = lambda req: (
@@ -20177,18 +20177,18 @@ class DefaultDirectorRoutingTests(RelayCase):
                                              'service_label': 'example', 'expires_in_s': 600})
         self.assertTrue(prompt['ok'])
         protected = self.fake.message(OWNER, 'dev: synthetic protected input')
-        self.fake.command(OWNER, '/ce_status')
+        self.fake.command(OWNER, '/os_status')
         self.relay.poll_once()
         self.assertIn(protected['update_id'], self.relay._choices)
         self.assertNotIn(protected['update_id'], self.relay._ingress)
-        self.assertTrue(any(req.get('op') == 'relay.command' and req.get('command') == 'ce_status'
+        self.assertTrue(any(req.get('op') == 'relay.command' and req.get('command') == 'os_status'
                             for req in self.admission.requests))
         self.assertEqual(writes, [])
         self.assertEqual(reads, [])
 
     def test_short_alias_replay_keeps_installed_legacy_default_attempts_on_the_original_director(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
-        import ce_telegram_results as results
+        from om_admin_fam_pod import SERVICE_SENDER
+        import om_telegram_results as results
 
         admin, admitted, admit, writes, reads, receipts = self._alias_env()
         exact = self.fake.message(OWNER, 'dev: earlier words')
@@ -20270,7 +20270,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertEqual(self.relay.store.load('pending.json', {})[str(held_uid)], held_row)
 
     def test_short_alias_control_settles_before_any_late_selection_result(self):
-        from ce_telegram_results import PREFIX_ALIAS_ACTION
+        from om_telegram_results import PREFIX_ALIAS_ACTION
 
         _admin, _admitted, admit, writes, reads, _receipts = self._alias_env()
         responses = {
@@ -20392,7 +20392,7 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertNotIn(uid, self.relay._owner_unconfirmed)
 
     def test_short_alias_invalid_saved_selection_cannot_restore_cancelled_retry_fence(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         validate = results.valid_alias_selection
         for version, run in ((2, 'run_dev'), (1, 'run_wrong')):
@@ -20438,7 +20438,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                 self.assertEqual(self.reactions_for(mid), [])
 
     def test_short_alias_restart_uses_the_persisted_run_and_never_resends_after_lost_reply(self):
-        from ce_telegram_results import PREFIX_ALIAS_ACTION
+        from om_telegram_results import PREFIX_ALIAS_ACTION
 
         admin, admitted, admit, writes, reads, receipts = self._alias_env()
 
@@ -20512,7 +20512,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertNotIn(uid, self.relay._held)
 
     def test_retired_meta_alias_recovers_saved_receipt_and_routes_pending_selection_to_director(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         admin, _admitted, admit, writes, reads, _receipts = self._alias_env()
         sent = self.fake.message(OWNER, 'meta: sent before upgrade')
@@ -20561,7 +20561,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertIn(pending_uid, self.relay._handled)
 
     def test_short_alias_mixed_admission_and_malformed_restart_proof_fail_closed(self):
-        from ce_telegram_results import PREFIX_ALIAS_ACTION
+        from om_telegram_results import PREFIX_ALIAS_ACTION
 
         _admin, _admitted, admit, writes, reads, _receipts = self._alias_env()
         update = self.fake.message(OWNER, 'dev: check the board')
@@ -20600,7 +20600,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertNotIn(uid, self.relay._held)
 
     def test_default_source_and_fence_save_together_before_attempt_and_later_reply(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         earlier = self.fake.message(OWNER, 'check the earlier update')
         uid, mid = earlier['update_id'], earlier['message']['message_id']
@@ -20749,7 +20749,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                 self.assertEqual(self.reactions_for(mid), [['👀']])
 
     def test_default_terminal_feedback_survives_handled_write_failure(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         for delivered in (True, False):
             with self.subTest(delivered=delivered), tempfile.TemporaryDirectory() as td:
@@ -20916,7 +20916,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertEqual(len(self.receipted()), 2)
 
     def test_default_feedback_ledger_retains_ambiguous_intent_and_one_429_retry(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         with tempfile.TemporaryDirectory() as td:
             _admin, admitted, self.admission.reply = self._real_env(td)
@@ -20943,9 +20943,9 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertNotIn('receipt_retry', saved)
 
     def test_flagged_exact_multiline_lead_keeps_train_custody_on_pre_send_summary_refusal(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_admin_fam_pod as fam_pod
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         with tempfile.TemporaryDirectory() as td:
             admin, admitted, self.admission.reply = self._real_env(td)
@@ -20979,7 +20979,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.clock.advance(r.OWNER_UNCONFIRMED_STOP_AFTER + 1)
         save = self.relay.store.save
         expected = ('Delivery is still unconfirmed; OS stopped checking after repeated errors. '
-                    'Check /ce_work before sending again.')
+                    'Check /os_work before sending again.')
 
         def fail_handled(name, data):
             if name == 'handled.json':
@@ -21004,7 +21004,7 @@ class DefaultDirectorRoutingTests(RelayCase):
         self.assertEqual([item.fields['text'] for item in self.fake.called('sendMessage')[before:]], [expected])
 
     def test_default_terminal_proof_does_not_query_handled_reply_endpoint(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         with tempfile.TemporaryDirectory() as td:
             _admin, _admitted, self.admission.reply = self._real_env(td)
@@ -21029,8 +21029,8 @@ class DefaultDirectorRoutingTests(RelayCase):
         admit.assert_called_once_with({'v': 1, 'op': 'relay.work', 'action': 'reply-proof', 'updates': pairs}, retry=False)
 
     def test_default_bare_queries_references_unrecognized_and_exact_multiline_long_words(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -21090,9 +21090,9 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertNotIn('default_pending', self.relay._ingress[uid])
 
     def test_exact_and_auth_filters_on_relay_and_root(self):
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_hermes_broker as hb
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         with tempfile.TemporaryDirectory() as td:
             admin, admitted, admit = self._real_env(td)
@@ -21112,13 +21112,13 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.fake.message(OWNER, 'topic text', is_topic_message=True, message_thread_id=8)
             self.fake.message(OWNER, 'story reply', reply_to_story={'id': 1})
             self.fake.via_bot(OWNER, 'inline bot text')
-            self.fake.command(OWNER, '/ce_status')
-            self.fake.command(OWNER, '/ce_work')
+            self.fake.command(OWNER, '/os_status')
+            self.fake.command(OWNER, '/os_work')
             self.fake.command(OWNER, '/stop')
             self.fake.command(OWNER, '/new')
             self.fake.message(OWNER, '/goal ship feature')
             self.fake.message(OWNER, '/help')
-            self.fake.message(OWNER, 'explanation', ce_explanation=True)
+            self.fake.message(OWNER, 'explanation', om_explanation=True)
             # #950 / #954: fresh photos, album photos, and owner-reply photos/text now route to Director;
             # album text and oversized text stay excluded from default-Director admission.
             self.fake.message(OWNER, 'album text', media_group_id='alb-9')
@@ -21138,7 +21138,7 @@ class DefaultDirectorRoutingTests(RelayCase):
 
             fwd_upd = self.fake.forwarded(OWNER, 'forwarded text')
             edit_upd = self.fake.message(OWNER, 'edited text', kind='edited_message')
-            # project_props builds the write sandbox from the host's /etc/ce-dev/config.json; the fake unit ignores it.
+            # project_props builds the write sandbox from the host's /etc/om/config.json; the fake unit ignores it.
             with patch.object(hb, 'owner_unit', side_effect=fake_unit), patch.object(hb, 'project_props', return_value=[]):
                 self.relay.poll_once()
             self.assertEqual([(q['action'], q['update_id'], q.get('default_director')) for q in admitted],
@@ -21211,10 +21211,10 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertEqual(routed_to, ['run:run_dir_617'])
 
     def test_pre_and_post_attempt_default_retry_identity_restart_fence_and_mixed_version(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_roles_thin as roles_thin
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -21379,7 +21379,7 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertNotIn('default_pending', self.relay._ingress[uid_old])
             self.assertNotIn('prefix_attempted', self.relay._ingress[uid_old])
             self.assertIn(uid_old, self.relay._held)
-            # Restart under new admission still preserves existing Concierge custody.
+            # Restart under new admission still preserves existing OM Hermes custody.
             self.admission.reply = admit
             self.relay.stop()
             self.relay = self.make_relay()
@@ -21388,8 +21388,8 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.assertNotIn(uid_old, self.relay._handled)
 
     def test_native_accepted_only_envelope_opt_in_strict_proof_and_send_to_run_defaults(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
 
         def opt(argv, flag):
             return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ''
@@ -21476,7 +21476,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                 self.assertEqual(self.receipted()[-1], u_addr['message']['message_id'])
 
     def test_preserved_reply_media_and_protected_priority_with_status_guard(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         with tempfile.TemporaryDirectory() as td:
             _admin, admitted, admit = self._real_env(td)
@@ -21608,7 +21608,7 @@ class DefaultMediaDirectorTests(RelayCase):
         self.assertEqual(result, {'ok': True, 'state': 'cancelled'})
 
     def test_unprefixed_photo_reaches_the_director_with_its_path_and_exact_caption(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDER
 
         admin, admitted, _admit, writes, _reads, _receipts = self.media_env()
         data = b'\xff\xd8\xff\xe0look at this'
@@ -21616,7 +21616,7 @@ class DefaultMediaDirectorTests(RelayCase):
         update = self.photo(caption, data=data)
         uid, mid = update['update_id'], update['message']['message_id']
         self.relay.poll_once()
-        self.assertEqual(self.updates(), [], 'nothing reaches the Concierge')
+        self.assertEqual(self.updates(), [], 'nothing reaches the OM Hermes')
         req, send = admitted
         self.assertEqual((req['action'], req['photo_stage'], send['photo_stage']), ('prefix', 'save', 'send'))
         self.assertEqual(req['media']['sha256'], hashlib.sha256(data).hexdigest())
@@ -21642,8 +21642,8 @@ class DefaultMediaDirectorTests(RelayCase):
         """#635 item 2 (j3w1's photo, Telegram msg 2562): the handover names the photo's own message id, and the exact
         command it gives the Director threads the answer under the photo, as for text (msg 2565)."""
         import types
-        import ce_telegram_results as results
-        import ce_admin_callers
+        import om_telegram_results as results
+        import om_admin_callers
 
         admin, _admitted, _admit, writes, _reads, _receipts = self.media_env()
         photo = self.photo('here is the reply sent with an image')
@@ -21663,8 +21663,8 @@ class DefaultMediaDirectorTests(RelayCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(results.record_result_cli(argv), 0)
             peer = types.SimpleNamespace(check=lambda: None)
-            with patch.object(ce_admin_callers, '_role_sender', return_value={'role': 'director'}), \
-                 patch.object(ce_admin_callers, 'CallerFlow', return_value=None):
+            with patch.object(om_admin_callers, '_role_sender', return_value={'role': 'director'}), \
+                 patch.object(om_admin_callers, 'CallerFlow', return_value=None):
                 results.work_internal(admin, sent[0], {'kind': 'orca-question'}, peer)
             before = len(self.fake.called('sendMessage'))
             self.relay.tick_chat()
@@ -21695,7 +21695,7 @@ class DefaultMediaDirectorTests(RelayCase):
         next_photo = self.photo(None, data=data, file_id='ph-2813', reply_to_message=update['message'])
         self.assertEqual(next_photo['message']['message_id'], 2813)
         self.relay.poll_once()
-        # #950: a photo replying to j3w1's own message goes to the Director as a file (no Concierge model, no card line).
+        # #950: a photo replying to j3w1's own message goes to the Director as a file (no OM Hermes model, no card line).
         self.assertEqual([fields['--to'] for _, fields in writes], ['run:run_dir', 'run:run_dir'])
         path2 = self.inbox_file(admin, next_photo, data, sole=False)
         self.assertEqual(writes[1][1]['--body'],
@@ -21783,7 +21783,7 @@ class DefaultMediaDirectorTests(RelayCase):
         data1, data2 = b'\xff\xd8\xff\xe0album-one', b'\xff\xd8\xff\xe0album-two'
         alb1 = self.photo('album photo', data=data1, file_id='o-3', media_group_id='alb-637')
         alb2 = self.photo(None, data=data2, file_id='o-4', media_group_id='alb-637')
-        cmd = self.photo('/ce_status', file_id='o-5')   # A command-shaped caption never takes the default route.
+        cmd = self.photo('/os_status', file_id='o-5')   # A command-shaped caption never takes the default route.
         self.relay.poll_once()
         # Sensitive card reply and command-shaped caption stay blocked / outside default Director media.
         self.assertIn(protected['update_id'], self.relay._handled)
@@ -21819,7 +21819,7 @@ class DefaultMediaDirectorTests(RelayCase):
         self.assertIn(u1['update_id'], self.relay._handled)
         self.assertEqual(self.relay._held, {})
 
-        # Without any local transcriber installed, route the voice note to the Concierge as today (no feature lost).
+        # Without any local transcriber installed, route the voice note to the OM Hermes as today (no feature lost).
         u2 = self.fake.attachment(OWNER, 'voice', {'file_id': 'v-2', 'duration': 3,
                                                    'mime_type': 'audio/ogg', 'file_size': len(ogg2)})
         with patch.object(r.shutil, 'which', return_value=None):
@@ -21918,7 +21918,7 @@ class DefaultMediaDirectorTests(RelayCase):
         u_pol = self.fake.attachment(OWNER, 'poll',
                                      {'question': 'Ship today?', 'options': [{'text': 'Yes'}, {'text': 'No'}]})
         u_dice = self.fake.attachment(OWNER, 'dice', {'emoji': '🎲', 'value': 4})
-        self.assertEqual(r.classify_update(u_dice, OWNER, set(), 'ce_bot'), 'drop')
+        self.assertEqual(r.classify_update(u_dice, OWNER, set(), 'om_bot'), 'drop')
         self.relay.poll_once()
         self.assertEqual([fields['--body'] for _, fields in writes], [
             director_body('Location: 31.2304, 121.4737', u_loc['message']['message_id']),
@@ -22099,8 +22099,8 @@ class DefaultMediaDirectorTests(RelayCase):
         self.assertEqual(self.updates(), [])
 
     def test_native_photo_send_outage_at_the_attempt_limit_recovers_the_original_run(self):
-        from ce_admin_fam_pod import Native
-        import ce_telegram_results as results
+        from om_admin_fam_pod import Native
+        import om_telegram_results as results
 
         admin, admitted, admit, writes, reads, _receipts = self.media_env()
         update = self.photo('Keep these exact words')
@@ -22457,8 +22457,8 @@ class DefaultMediaDirectorTests(RelayCase):
             self.assertIn(update['update_id'], self.relay._handled)
 
     def test_root_admission_accepts_empty_words_and_replies_only_with_valid_attested_media(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, _admitted, _admit, writes, _reads, _receipts = self.media_env()
         data = b'\xff\xd8\xff\xe0root check'
@@ -22554,7 +22554,7 @@ class DirectorResultReplyTests(RelayCase):
 
     def send_result(self, admin, ident='tg-500', text='Build is green.', *, chat=True, html=None):
         """Record a result as work.result does and let the relay send it; returns the bot message as Telegram has it."""
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         store = results.ResultStore(admin.store.root / 'telegram-results')
         anchor = self.fake.message(OWNER, 'how is the build?')
@@ -22569,7 +22569,7 @@ class DirectorResultReplyTests(RelayCase):
         return [line for line in self.logs if line.startswith('reply routing: ')]
 
     def test_a_reply_to_a_recorded_director_result_reaches_the_director_once(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDER
 
         admin, admitted, admit, writes, reads, _receipts = self.env()
         anchor, result = self.send_result(admin)
@@ -22597,7 +22597,7 @@ class DirectorResultReplyTests(RelayCase):
         self.assertNotIn(uid, self.relay._held)
         self.assertIs(self.relay._ingress[uid]['default_reply'], True)
         self.assertEqual(self.relay.status(reply_proof=True)['reply_proof'], {'state': 'ok', 'uncovered': []})
-        self.assertEqual(self.reply_routes(), [f'reply routing: message {mid} target ce_notice route director'])
+        self.assertEqual(self.reply_routes(), [f'reply routing: message {mid} target om_notice route director'])
         self.assertFalse([line for line in self.logs if 'looks right' in line or 'Build is green' in line],
                          'the journal never carries text')
 
@@ -22803,8 +22803,8 @@ class DirectorResultReplyTests(RelayCase):
         self.assertEqual(len(writes), 1)
 
     def test_root_admission_accepts_a_text_reply_only_for_a_recorded_director_result(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, _admitted, _admit, writes, _reads, _receipts = self.env()
         _anchor, result = self.send_result(admin)
@@ -22871,9 +22871,9 @@ class SimpleBotReplyDirectorTests(RelayCase):
     def _full_env(self):
         """Real root admission + real owner_requests.Service, with mocked Orca mail."""
         import types
-        import ce_admin_store as st
-        import ce_owner_requests as owner_requests
-        import ce_telegram_results as results
+        import om_admin_store as st
+        import om_owner_requests as owner_requests
+        import om_telegram_results as results
         import test_owner_requests as fixtures
 
         admin, admitted, admit, writes, reads, receipts = self.env()
@@ -22885,7 +22885,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
         admin.relay = lambda req: {'ok': True}
         settings = self.base / 'hermes.json'
         st.write_atomic(settings, st.canonical({'telegram_user_id': str(OWNER)}))
-        for override in (patch('ce_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
+        for override in (patch('om_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
             override.start()
             self.addCleanup(override.stop)
         owner_mail = []
@@ -22922,7 +22922,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
         return admin, owner_service, owner_mail, fixtures, admitted, writes, reads, receipts
 
     def test_ordinary_replies_to_result_notice_and_unknown_bot_message_go_to_director_with_quote_never_hermes(self):
-        from ce_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDER
 
         admin, admitted, _admit, writes, _reads, _receipts = self.env()
         _anchor, dir_result = self.send_result(admin, 'tg-658-res', 'Build is green.\nAll checks passed.', chat=True)
@@ -22930,7 +22930,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
         notice_mid = self.relay.control_request({
             'v': 1, 'op': 'notice.send', 'text_html': '<b>OS notice</b>\nNightly backup finished.'
         })['message_id']
-        ce_notice = json.loads(json.dumps(self.fake.messages[(OWNER, notice_mid)]))
+        om_notice = json.loads(json.dumps(self.fake.messages[(OWNER, notice_mid)]))
         unknown_bot = self.hermes('sendMessage', {'chat_id': OWNER, 'text': 'Earlier unindexed bot message.'})[1]['result']
         self.relay.poll_once()
         writes.clear()
@@ -22941,7 +22941,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
              '  looks right\nship it  \nQuoted: Build is green. All checks passed.\nreply to result tg-658-res'),
             ('lead_result', lead_result, 'os: check logs too',
              'os: check logs too\nQuoted: ℹ️ OS notice Lead finished deploy.'),
-            ('ce_notice', ce_notice, 'thanks, check staging',
+            ('om_notice', om_notice, 'thanks, check staging',
              'thanks, check staging\nQuoted: ℹ️ OS notice Nightly backup finished.'),
             ('unknown_bot', unknown_bot, 'what was this about?',
              'what was this about?\nQuoted: Earlier unindexed bot message.'),
@@ -23099,8 +23099,8 @@ class SimpleBotReplyDirectorTests(RelayCase):
         self.assertNotIn('Quoted:', writes[0][1]['--body'])
 
     def test_root_admission_validates_reply_bot_and_reply_quote(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, _admitted, _admit, writes, _reads, _receipts = self.env()
 
@@ -23223,16 +23223,16 @@ class SimpleBotReplyDirectorTests(RelayCase):
 
         # Explicit commands replying to the notice still keep command routing.
         writes_before = len(writes)
-        self.fake.command(OWNER, '/ce_status', reply_to_message=notice)
-        self.fake.command(OWNER, '/ce_work', reply_to_message=notice)
+        self.fake.command(OWNER, '/os_status', reply_to_message=notice)
+        self.fake.command(OWNER, '/os_work', reply_to_message=notice)
         self.relay.poll_once()
         self.assertEqual(len(writes), writes_before)
         self.assertEqual([(c.get('op'), c.get('command') or c.get('action')) for c in commands],
-                         [('relay.command', 'ce_status'), ('relay.work', 'status')])
+                         [('relay.command', 'os_status'), ('relay.work', 'status')])
 
     def test_selected_quote_with_direct_same_bot_parent_is_bounded_redacted_and_keeps_exclusions(self):
         """#658 a16(3): Telegram-selected quote routes to Director only with a verified direct same-bot parent."""
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         admin, admitted, _admit, writes, _reads, _receipts = self.env()
         _anchor, result = self.send_result(admin, 'tg-658-q', 'Build is green.\nStep 2 passed.\nLogs archived.', chat=True)
@@ -23301,7 +23301,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
 
     def test_settled_non_default_confirm_and_ship_cards_route_to_director_while_keeping_open_default_and_followup(self):
         """#658 a16(4): settled dev.reboot and ship confirm cards route fresh text to Director without answer admission."""
-        import ce_decisions as decisions
+        import om_decisions as decisions
 
         admin, owner_service, owner_mail, fixtures, admitted, writes, _reads, _receipts = self._full_env()
         records = owner_service.requests
@@ -23488,7 +23488,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
 
     def test_train_era_default_result_recovery_keeps_exact_unquoted_body_without_resending(self):
         """#658 a16(6): already-attempted train-era default_result rows recover read-only with exact unquoted body."""
-        from ce_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDER
 
         admin, admitted, admit, writes, reads, receipts = self.env()
         _anchor, result = self.send_result(admin, 'tg-500', 'Build is green.')
@@ -24159,7 +24159,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
         self.assertNotIn('default_pending', self.relay._ingress[u_dir['update_id']])
         self.assertIn(u_held['update_id'], self.relay._held, 'Hermes custody entry stays intact')
 
-        # 2) Same-parent Concierge entry stuck in delivery.state == offered also releases at the retry cutoff.
+        # 2) Same-parent OM Hermes entry stuck in delivery.state == offered also releases at the retry cutoff.
         with self.relay._order, self.relay._lock:
             del self.relay._held[u_held['update_id']]
             self.relay._save_pending()
@@ -24231,11 +24231,11 @@ class DirectorRoutingContractTests(RelayCase):
 
     def _contract_env(self):
         import types
-        import ce_admin
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_owner_requests as owner_requests
+        import om_admin
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_core as c
+        import om_owner_requests as owner_requests
 
         admin, admitted, _work_admit = self._real_env(self.base, director_run='run_dir', lead_run='run_dev')
         admin.store.update_state(lambda row: row.update(setup={'release': 'fixture'}))
@@ -24247,7 +24247,7 @@ class DirectorRoutingContractTests(RelayCase):
 
         settings = self.base / 'hermes.json'
         st.write_atomic(settings, st.canonical({'telegram_user_id': str(OWNER)}))
-        for override in (patch('ce_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
+        for override in (patch('om_hermes_paths.SETTINGS', settings), patch.object(r, 'STATE', self.state)):
             override.start()
             self.addCleanup(override.stop)
 
@@ -24382,7 +24382,7 @@ class DirectorRoutingContractTests(RelayCase):
                         and lookup_down['target'] in (copied.get('result_message'), copied.get('message_id'))):
                     lookup_faults.append(copied)
                     return {'ok': False, 'error': 'unavailable'}
-                return ce_admin.Admin.internal(admin, copied, {'kind': 'relay'}, peer, fds=fds)
+                return om_admin.Admin.internal(admin, copied, {'kind': 'relay'}, peer, fds=fds)
             return {'ok': True, 'handled': False}
 
         self._attach_relay(self.relay, admit)
@@ -24403,8 +24403,8 @@ class DirectorRoutingContractTests(RelayCase):
     def _park_director(self, env):
         from types import SimpleNamespace
 
-        import ce_admin_store as st
-        import ce_roles_thin as roles
+        import om_admin_store as st
+        import om_roles_thin as roles
 
         records = roles.RoleRecords(env.admin.store)
         records.change('director', None, lambda row: row.update(
@@ -24969,14 +24969,14 @@ class DirectorRoutingContractTests(RelayCase):
         )
 
         # 16. OS relay commands still run on their existing path, never Hermes.
-        env.active_shape[0] = 'ce_dev_slash_command_existing_path'
+        env.active_shape[0] = 'om_slash_command_existing_path'
         before, cmd_before, sends_before = len(writes), len(env.command_calls), len(self.fake.called('sendMessage'))
-        self.fake.command(OWNER, '/ce_status')
+        self.fake.command(OWNER, '/os_status')
         self.relay.poll_once()
-        leaked = drain_hermes('ce_dev_slash_command_existing_path')
-        with self.subTest(shape='ce_dev_slash_command_existing_path'):
+        leaked = drain_hermes('om_slash_command_existing_path')
+        with self.subTest(shape='om_slash_command_existing_path'):
             self.assertEqual(leaked, [], 'OS command must never reach Hermes')
-            self.assertEqual([c['command'] for c in env.command_calls[cmd_before:]], ['ce_status'])
+            self.assertEqual([c['command'] for c in env.command_calls[cmd_before:]], ['os_status'])
             self.assertEqual(writes[before:], [], 'OS status command does not mail a seat')
             self.assertTrue(any('<b>CE</b> is normal' in c.fields.get('text', '')
                                 for c in self.fake.called('sendMessage')[sends_before:]))
@@ -25058,7 +25058,7 @@ class StandaloneDocumentIntakeTests(RelayCase):
                 )
                 uid, mid = update['update_id'], update['message']['message_id']
                 self.relay.poll_once()
-                self.assertEqual(self.updates(), [], 'standalone document must not reach Concierge')
+                self.assertEqual(self.updates(), [], 'standalone document must not reach OM Hermes')
                 self.assertEqual(self.relay._issued, {}, 'must never expose inbox media to Hermes proxy')
                 req = admitted[before_admitted]
                 self.assertEqual(req['media']['kind'], 'document')
@@ -25079,7 +25079,7 @@ class StandaloneDocumentIntakeTests(RelayCase):
                 self.assertEqual(self.reactions_for(mid)[-1], ['👍'])
 
     def test_document_exact_20mb_limit_accepted_and_over_limit_upfront_refused(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         admin, admitted, _admit, writes, _reads, _receipts = self.media_env()
         self.assertEqual(r.HANDOVER_MEDIA_MAX_BYTES, 20_000_000)
@@ -25128,8 +25128,8 @@ class StandaloneDocumentIntakeTests(RelayCase):
         self.assertIn(u_big['update_id'], self.relay._handled)
 
     def test_document_over_limit_enforced_at_getfile_stream_and_admission_with_misleading_metadata(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, admitted, _admit, writes, _reads, _receipts = self.media_env()
 
@@ -25246,8 +25246,8 @@ class StandaloneDocumentIntakeTests(RelayCase):
             _close(fd_over)
 
     def test_document_odd_traversal_shell_control_empty_and_colliding_filenames_stored_safely(self):
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, _admitted, _admit, writes, _reads, _receipts = self.media_env()
 
@@ -25327,10 +25327,10 @@ class StandaloneDocumentIntakeTests(RelayCase):
 
     def test_document_reply_binding_retry_dedupe_and_preupgrade_recovery(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         # 1) Reply to non-sensitive bot card (captioned & captionless) keeps #658 card binding and reply_proof ok.
         admin, _admitted, _admit, writes, _reads, _receipts = self.media_env()
@@ -25370,10 +25370,10 @@ class StandaloneDocumentIntakeTests(RelayCase):
 
     def test_document_preupgrade_persisted_name_recovery_is_read_only(self):
         import types
-        import ce_admin_fam_pod as fam_pod
-        import ce_admin_store as st
-        import ce_hermes_broker as hb
-        import ce_telegram_results as results
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_telegram_results as results
 
         # Pre-upgrade persisted name recovery: an in-flight prior_attempt whose Orca receipt recorded
         # the pre-upgrade path tg-{uid}-{digest[:12]}.txt recovers in ONE read-only request-show call.
@@ -25502,9 +25502,9 @@ class StandaloneDocumentIntakeTests(RelayCase):
             self.assertEqual(def_calls, [(('orchestration', 'request-show'), 'observe')])
 
     def test_photo_10mib_cap_enforced_in_owner_photo_paths_relay_photo_readback_and_admission(self):
-        import ce_owner_requests as owner_req
-        import ce_telegram_results as results
-        from ce_owner_requests import Refused
+        import om_owner_requests as owner_req
+        import om_telegram_results as results
+        from om_owner_requests import Refused
 
         admin, _admitted, _admit, _writes, _reads, _receipts = self.media_env()
         inbox = pathlib.Path(admin.media_inbox)
@@ -25831,14 +25831,14 @@ class StandaloneDocumentIntakeTests(RelayCase):
 
 
 class RecoverRelayTests(RelayCase):
-    """Model-free /ce_recover relay command and callback boundary tests (#684)."""
+    """Model-free /os_recover relay command and callback boundary tests (#684)."""
 
-    def test_ce_recover_command_and_callbacks_bypass_hermes_and_open_confirm_card(self):
-        import ce_admin as adm
-        import ce_admin_fam_dev as fam_dev
-        import ce_admin_store as st
-        import ce_orca_maintenance as om
-        import ce_owner_requests as owner_requests
+    def test_om_recover_command_and_callbacks_bypass_hermes_and_open_confirm_card(self):
+        import om_admin as adm
+        import om_admin_fam_dev as fam_dev
+        import om_admin_store as st
+        import om_orca_maintenance as om
+        import om_owner_requests as owner_requests
 
         tmp = pathlib.Path(self.tmp.name)
         store = st.Store(tmp / 'admin-rec', tmp / 'anchor-rec/instance')
@@ -25861,7 +25861,7 @@ class RecoverRelayTests(RelayCase):
 
         with (patch.object(adm, 'POLICY', policy),
               patch.object(adm, 'owner_telegram_id', return_value=str(OWNER)),
-              patch('ce_seat_report.build_report', return_value=seat_report),
+              patch('om_seat_report.build_report', return_value=seat_report),
               patch.object(om, 'inventory', return_value=idle_inv),
               patch.object(om, 'broker_reader', return_value=lambda *w: {'ok': True, 'result': {}}),
               patch.object(om, 'pre_stop_seat_labels', return_value=None),
@@ -25884,25 +25884,25 @@ class RecoverRelayTests(RelayCase):
             self.admission.reply = handle
             self.relay._spawn = lambda fn: fn()
             # 1) Only the forwarded copy reaches the Director's work intake.
-            self.fake.command(STRANGER, '/ce_recover')
-            self.fake.command(OWNER, '/ce_recover', chat=-100555, chat_type='group')
-            u_forward = self.fake.forwarded(OWNER, '/ce_recover')
-            self.fake.via_bot(OWNER, '/ce_recover')
-            self.fake.message(OWNER, '/ce_recover', kind='edited_message',
+            self.fake.command(STRANGER, '/os_recover')
+            self.fake.command(OWNER, '/os_recover', chat=-100555, chat_type='group')
+            u_forward = self.fake.forwarded(OWNER, '/os_recover')
+            self.fake.via_bot(OWNER, '/os_recover')
+            self.fake.message(OWNER, '/os_recover', kind='edited_message',
                               entities=[{'type': 'bot_command', 'offset': 0, 'length': 11}])
-            self.fake.command(OWNER, '/ce_recover@other_bot')
+            self.fake.command(OWNER, '/os_recover@other_bot')
             self.relay.poll_once()
             self.assertEqual(self.updates(), [])
             self.assertEqual([q['op'] for q in admitted], ['relay.work'])
             forward = admitted.pop()
             self.assertEqual((forward['action'], forward['forward_source'], forward['text']),
-                             ('forward', 'U99999', '/ce_recover'))
+                             ('forward', 'U99999', '/os_recover'))
             self.assertEqual(forward['update_id'], u_forward['update_id'])
             self.assertEqual(forward['message_id'], u_forward['message']['message_id'])
             self.assertEqual(store.list(), [])
 
-            # 2) Verified owner private /ce_recover sends ONE card with seat report first and 4 buttons in order.
-            u_cmd = self.fake.command(OWNER, '/ce_recover')
+            # 2) Verified owner private /os_recover sends ONE card with seat report first and 4 buttons in order.
+            u_cmd = self.fake.command(OWNER, '/os_recover')
             self.relay.poll_once()
             self.assertEqual(self.updates(), [])
             self.assertIsNone(self.ingress(update_id=u_cmd['update_id']))
@@ -25952,7 +25952,7 @@ class RecoverRelayTests(RelayCase):
             self.assertNotIn('sha256:', confirm_send.fields['text'])
             self.assertNotIn("the asking agent's words", confirm_send.fields['text'])
             self.assertNotIn("the agent's words", confirm_send.fields['text'])
-            from ce_owner_requests import Requests
+            from om_owner_requests import Requests
             reqs = Requests(store, clock=admin.wall)
             stored_rows = [row for row in reqs.rows() if (row.get('decision') or {}).get('capability') == 'dev.reboot']
             self.assertEqual(len(stored_rows), 1)
@@ -25995,7 +25995,7 @@ class RecoverRelayTests(RelayCase):
             self.assertEqual(len(store.list()), 1)
             self.assertIn('card_changed', reqs.get(second_card['id']).get('confirm_refused', ''))
 
-    def test_ce_recover_uses_bounded_timeout_no_repeat_census_on_uncertainty_and_keeps_ce_stop_responsive(self):
+    def test_om_recover_uses_bounded_timeout_no_repeat_census_on_uncertainty_and_keeps_om_stop_responsive(self):
         calls = []
         ticks = []
 
@@ -26014,7 +26014,7 @@ class RecoverRelayTests(RelayCase):
         with (patch.object(self.relay, '_admission', side_effect=fake_admission),
               patch.object(self.relay, 'tick_owner_requests', side_effect=lambda *a, **k: ticks.append(1))):
             # 1) Uncertain/unavailable open uses OWNER_DELIVERY_TIMEOUT, retry=False, and calls admission ONCE.
-            self.fake.command(OWNER, '/ce_recover')
+            self.fake.command(OWNER, '/os_recover')
             self.relay.poll_once()
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][:3], ('relay.recover.open', r.OWNER_DELIVERY_TIMEOUT, False))
@@ -26049,7 +26049,7 @@ class RecoverRelayTests(RelayCase):
             self.assertEqual(self.relay._owner_unconfirmed, {})
             self.assertEqual(self.fake.called('answerCallbackQuery')[-1].fields['text'], 'Orca has live work.')
 
-        # 4) Slow /ce_recover open AND callback run off the poll thread via _spawn so /ce_stop completes immediately!
+        # 4) Slow /os_recover open AND callback run off the poll thread via _spawn so /os_stop completes immediately!
         for case in ('open', 'propose'):
             with self.subTest(slow=case):
                 started = threading.Event()
@@ -26070,15 +26070,15 @@ class RecoverRelayTests(RelayCase):
                         if case == 'open':
                             return {'ok': True, 'reply_html': '<b>OS recovery</b>', 'card': None}
                         return {'ok': False, 'error': 'busy', 'message': 'Busy'}
-                    if req['op'] == 'relay.command' and req.get('command') == 'ce_stop':
-                        order.append('ce_stop_done')
+                    if req['op'] == 'relay.command' and req.get('command') == 'os_stop':
+                        order.append('om_stop_done')
                         return {'ok': True, 'reply_html': '<b>Administration stopped</b>'}
                     return {'ok': True}
 
                 self.relay._spawn = spawn_real
                 with patch.object(self.relay, '_admission', side_effect=slow_admission):
                     if case == 'open':
-                        self.fake.command(OWNER, '/ce_recover')
+                        self.fake.command(OWNER, '/os_recover')
                     else:
                         self.fake.push('callback_query', {
                             'id': 'cb-slow', 'from': {'id': OWNER},
@@ -26086,15 +26086,15 @@ class RecoverRelayTests(RelayCase):
                                         'chat': {'id': OWNER, 'type': 'private'}},
                             'data': r.RECOVER_PREFIX + 'b' * 22 + ':reboot',
                         })
-                    self.fake.command(OWNER, '/ce_stop')
+                    self.fake.command(OWNER, '/os_stop')
                     self.relay.poll_once()
-                    self.assertTrue(started.wait(timeout=2), 'background /ce_recover should have started')
-                    self.assertEqual(order, ['ce_stop_done'],
-                                     '/ce_stop must complete while /ce_recover ' + case + ' is still waiting')
+                    self.assertTrue(started.wait(timeout=2), 'background /os_recover should have started')
+                    self.assertEqual(order, ['om_stop_done'],
+                                     '/os_stop must complete while /os_recover ' + case + ' is still waiting')
                     release.set()
                     for t in threads:
                         t.join(timeout=5)
-                    self.assertEqual(order, ['ce_stop_done', 'recover_' + case + '_done'])
+                    self.assertEqual(order, ['om_stop_done', 'recover_' + case + '_done'])
 
 
 class CardReplyEditForward733Tests(RelayCase):
@@ -26321,7 +26321,7 @@ class CardReplyEditForward733Tests(RelayCase):
         for origin, label, text in (
                 ({'type': 'user', 'date': int(self.clock()),
                   'sender_user': {'id': 99, 'is_bot': False, 'first_name': 'Alice', 'last_name': 'Lin'}},
-                 'Alice Lin', 'dev: /ce_stop'),
+                 'Alice Lin', 'dev: /os_stop'),
                 ({'type': 'channel', 'date': int(self.clock()),
                   'chat': {'id': -1001, 'type': 'channel', 'title': 'Ops Feed'}, 'message_id': 5},
                  'Ops Feed', 'port shifted'),
@@ -26431,7 +26431,7 @@ class CardReplyEditForward733Tests(RelayCase):
         self.assertEqual(self.fake.called('getUpdates')[-1].fields['offset'], edit_uid + 1)
         self.assertEqual(self.hermes_took(rounds=2), [])
 
-    def test_forward_origin_guard_refuses_ce_dev_bot_and_unreadable_origins_once(self):
+    def test_forward_origin_guard_refuses_om_bot_and_unreadable_origins_once(self):
         env = self._contract_env()
         writes = env.writes
         notice = "Not sent: OS's own messages aren't passed to agents"
@@ -26439,8 +26439,8 @@ class CardReplyEditForward733Tests(RelayCase):
         bot_user = self.fake.user(BOT_ID, is_bot=True)
         other_user = self.fake.user(99999)
         cases = [
-            ('modern_ce_bot', {'forward_origin': {'type': 'user', 'date': now, 'sender_user': bot_user}}),
-            ('legacy_ce_bot', {'forward_from': bot_user, 'forward_date': now}),
+            ('modern_om_bot', {'forward_origin': {'type': 'user', 'date': now, 'sender_user': bot_user}}),
+            ('legacy_om_bot', {'forward_from': bot_user, 'forward_date': now}),
             ('masked_modern_other_legacy_bot', {
                 'forward_origin': {'type': 'user', 'date': now, 'sender_user': other_user},
                 'forward_from': bot_user,

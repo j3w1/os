@@ -1,0 +1,269 @@
+/* Steps and Step detail page site-only rules (#790; BUILD-FIDELITY §1.1, §7, D47).
+   Loaded after om-ui.css as a blocking head stylesheet. Zero raw hex colours, zero @font-face or @import. */
+
+.vp {
+  min-height: 100vh;
+}
+
+.work-mount {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+[data-steps-view] a.brand-btn,
+[data-step-detail-view] a.brand-btn {
+  text-decoration: none;
+}
+
+[data-steps-view] .steps-notice,
+[data-step-detail-view] .steps-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+[data-steps-view] .steps-notice.is-danger,
+[data-step-detail-view] .steps-notice.is-danger {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+[data-steps-view] .wait-panel-notice,
+.utb .inbox-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+[data-steps-view] .wait-panel-notice {
+  border-top: 1px solid var(--divider);
+  border-bottom: 0;
+}
+
+[data-steps-view] .wait-undelivered {
+  padding: 8px 10px;
+  border-top: 1px solid var(--divider);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+[data-steps-view] .wait-undelivered-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--heading);
+  font-weight: 700;
+}
+
+[data-steps-view] .wait-undelivered-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text);
+}
+
+[data-steps-view] .wait-card-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+[data-steps-view] .wait-card-opt {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+[data-steps-view] .wait-scroll {
+  max-height: 440px;
+}
+
+/* Preserve spaces/newlines and wrap max-length writer strings cleanly at 411 px (R2, a7.6). */
+[data-step-detail-view] .step-title,
+[data-step-detail-view] .step-context,
+[data-step-detail-view] .part-inst,
+[data-step-detail-view] .part-inst p,
+[data-step-detail-view] .part-inst li,
+[data-step-detail-view] .part-inst li > span,
+[data-step-detail-view] .part-cmd,
+[data-step-detail-view] .part-cmd-hd,
+[data-step-detail-view] .part-cmd-where,
+[data-step-detail-view] .part-cmd-box,
+[data-step-detail-view] .part-cmd-code,
+[data-step-detail-view] .part-prompt,
+[data-step-detail-view] .part-prompt-hd,
+[data-step-detail-view] .part-prompt-to,
+[data-step-detail-view] .part-prompt-prose,
+[data-step-detail-view] .typed-word-callout,
+[data-steps-view] .wait-card-title,
+[data-steps-view] .wait-card-meta,
+[data-steps-view] .ans-row,
+[data-steps-view] .ans-row > span,
+[data-steps-view] .data-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+[data-step-detail-view] .part-cmd-code,
+[data-step-detail-view] .part-prompt-prose {
+  white-space: pre-wrap;
+  max-width: 100%;
+}
+
+[data-step-detail-view] .part-prompt > .part-prompt-copy {
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+[data-step-detail-view] .part-prompt > .part-prompt-copy > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-step-detail-view] .step-context {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+[data-steps-view] .ans-row a {
+  display: inline-block;
+  color: inherit;
+  text-decoration: none;
+}
+
+[data-steps-view] .ans-row a:hover {
+  color: var(--heading);
+  text-decoration: underline;
+}
+
+[data-steps-view] .ans-row {
+  grid-template-columns: 9ch minmax(0, 1fr) fit-content(45%);
+}
+
+[data-steps-view] .ans-row .at {
+  white-space: nowrap;
+}
+
+[data-steps-view] .ans-row .ans-a {
+  white-space: normal;
+}
+
+@container vp (max-width: 599px) {
+  [data-steps-view] .ans-row {
+    grid-template-columns: 9ch minmax(0, 1fr);
+  }
+}
+
+/* Task page /steps/<task> (#855): coverage notes under the carried v3.2.10 task layout. */
+[data-task-view] .task-note,
+[data-steps-view] .task-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+[data-task-view] .sk-rounds .data-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(0, max-content);
+  gap: 4px 10px;
+}
+
+[data-task-view] .task-round-result,
+[data-task-view] .task-round-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+[data-task-view] .task-round-meta {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+[data-task-view] .task-round-route {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-task-view] .task-round-reason {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+[data-task-view] .tc-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+[data-task-view] .tc-sec .sk-h {
+  margin-top: 0;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+[data-task-view] .tc-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(30px, 110px) max-content;
+  column-gap: 8px;
+}
+
+[data-task-view] .tc-row {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+[data-task-view] .tc-lbl > .tc-provider {
+  display: flex;
+  flex-shrink: 0;
+}
+
+@container vp (max-width: 479px) {
+  [data-task-view] .sk-rounds .data-row {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  [data-task-view] .task-round-meta {
+    grid-column: 2;
+  }
+
+  [data-task-view] .task-round-reason {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  [data-task-view] .tc-list {
+    grid-template-columns: minmax(0, 1fr) 56px max-content;
+    column-gap: 6px;
+  }
+}
+
+[data-steps-view] [data-arrived="settled"] {
+  animation: none;
+}

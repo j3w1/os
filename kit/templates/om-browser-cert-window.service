@@ -1,0 +1,44 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ certificate window guard: closes the certificate policy window at its 60 s deadline
+# PES #149 R12 c, PR B review B6: the secrets broker opens a one-host window
+# (@I_POLICIES@/om-cert-window.json) while the controller applies an accepted exception, and closes
+# it itself; this closes one left open (a controller that died, a close that never arrived) at its deadline, with no
+# broker request needed. Before the browser, so a stale window is closed before Chromium starts.
+Before=@I_PREFIX@.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker window-guard
+Restart=always
+RestartSec=2
+StandardInput=null
+StandardOutput=null
+StandardError=journal
+LogLevelMax=notice
+MemoryMax=64M
+TasksMax=2
+LimitCORE=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root
+# The window file only, and the broker's state for its write lock and the audit line of an expiry.
+ReadWritePaths=-@I_POLICIES@
+UMask=0077
+StateDirectory=om-secrets-broker
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

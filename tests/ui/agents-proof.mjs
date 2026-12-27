@@ -39,7 +39,7 @@ function loadServerBundle() {
   const py = [
     'import json, sys',
     'sys.path.insert(0, "kit/lib")',
-    'from ce_browser_ui import server',
+    'from om_browser_ui import server',
     'assets = server.Assets()',
     'dashboard_html = assets.page(server.DASHBOARD_PAGE, "test-csrf-token", "j3w1@example.com").decode("utf-8")',
     'agents_html = assets.page(server.AGENTS_PAGE, "test-csrf-token", "j3w1@example.com").decode("utf-8")',
@@ -54,7 +54,7 @@ function isAgentsRoute(pathname) {
   const py = [
     'import json, sys',
     'sys.path.insert(0, "kit/lib")',
-    'from ce_browser_ui import server',
+    'from om_browser_ui import server',
     'p = sys.argv[1]',
     'print(json.dumps(p == server.AGENTS_ROUTE or server.is_agents_path(p)))',
   ].join('\n');
@@ -80,7 +80,7 @@ function fixtureStateSince(since, st) {
   return since;
 }
 
-function flattenFixtureFleet(fleet, includeConcierge = false) {
+function flattenFixtureFleet(fleet, includeOM Hermes = false) {
   const rows = [];
   const walk = (n, parentId, repoName) => {
     const project = n.role === 'lead' ? n.title : repoName;
@@ -118,7 +118,7 @@ function flattenFixtureFleet(fleet, includeConcierge = false) {
     for (const k of n.kids || []) walk(k, n.id, project);
   };
   walk(fleet.director, '', '');
-  if (includeConcierge && fleet.concierge) walk(fleet.concierge, 'director', '');
+  if (includeOM Hermes && fleet.concierge) walk(fleet.concierge, 'director', '');
   for (const g of [fleet.analysts, fleet.scouts, fleet.leads]) {
     for (const n of g || []) walk(n, 'director', '');
   }
@@ -493,9 +493,9 @@ async function cmdSweep() {
   if (faults.length) process.exit(1);
 }
 
-function fixtureTab(fx, size, includeConcierge = false) {
+function fixtureTab(fx, size, includeOM Hermes = false) {
   return {
-    agents: flattenFixtureFleet(fx.agents[size], includeConcierge),
+    agents: flattenFixtureFleet(fx.agents[size], includeOM Hermes),
     work: [], issue_names: fx.issueNames, log: fx.agentLog,
     build: { snapshot_at: FIXTURE_CLOCK.iso, stale: false },
   };
@@ -573,7 +573,7 @@ async function cmdMaps() {
           if (!live) {
             mapFaults.push(`${screenKey}·${m.agents}: missing .am3[data-am3]._am`);
           } else {
-            // The fleet key names the agents without its Concierge.
+            // The fleet key names the agents without its OM Hermes.
             const expectedAgents = m.agents + Number(Boolean(fx.agents[m.agents].concierge));
             if (live.agents !== expectedAgents) mapFaults.push(`${screenKey}·${m.agents}: agent count ${live.agents} != ${expectedAgents}`);
             if (live.hidden.length) mapFaults.push(`${screenKey}·${m.agents}: agents not shown: ${live.hidden}`);
@@ -786,7 +786,7 @@ async function cmdModels() {
           const active = await legend(page);
           expect(active.rel.includes(short) && active.rel.includes(key), `${width}: ${label} filter missed alias ${active.rel}`);
         }
-        // #996 items 1, 2, 3, 6: Codex icon survives hermes Concierge, no inline parent-unknown badge,
+        // #996 items 1, 2, 3, 6: Codex icon survives hermes OM Hermes, no inline parent-unknown badge,
         // active detail button carries visible .ck checkmark across state changes, and missing-model rows count under "not recorded".
         const readDetailTicks = () => page.evaluate(() => [...document.querySelectorAll('[data-am-detail]')].map(btn => {
           const ck = btn.querySelector('.ck');
@@ -811,7 +811,7 @@ async function cmdModels() {
           };
         });
         expect(frameChecks.codexIdentity === 'codex' && frameChecks.codexHasPath,
-          `${width}: Codex legend icon missing with hermes Concierge: ${JSON.stringify(frameChecks)}`);
+          `${width}: Codex legend icon missing with hermes OM Hermes: ${JSON.stringify(frameChecks)}`);
         expect(frameChecks.orphanNodePresent && frameChecks.parentUnknownBadges === 0,
           `${width}: orphan inline parent-unknown badge must not render: ${JSON.stringify(frameChecks)}`);
         const ticksAuto = await readDetailTicks();
@@ -909,10 +909,10 @@ async function startUnixBridgeServer({ socketPath, host, login, peer }) {
     if (pair.includes('=')) latestCookie = pair;
     // Map __Host-* cookie name over loopback HTTP only so Playwright's http://127.0.0.1 jar stores it;
     // every request translates it back to the exact __Host-* name before forwarding to App.connection.
-    return raw.replace(/^__Host-/i, 'ce_loopback_').replace(/;\s*Secure\b/gi, '');
+    return raw.replace(/^__Host-/i, 'om_loopback_').replace(/;\s*Secure\b/gi, '');
   };
 
-  const restoreCookieHeader = raw => String(raw || '').replace(/(^|;\s*)ce_loopback_/g, '$1__Host-');
+  const restoreCookieHeader = raw => String(raw || '').replace(/(^|;\s*)om_loopback_/g, '$1__Host-');
 
   const srv = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -1431,7 +1431,7 @@ async function cmdRealLive() {
         page.waitForURL(bridge.baseUrl + '/releases'),
         page.locator('.sub-tabs .sub-tab', { hasText: 'Releases' }).click(),
       ]);
-      await page.locator('[data-ce-mount="releases-page"]').waitFor({ timeout: 10000 });
+      await page.locator('[data-om-mount="releases-page"]').waitFor({ timeout: 10000 });
       await waitForPageReady(page);
       if (bridge.stats.sseOpenCount !== 0 || bridge.stats.sseClosedUrls.length <= closedBefore) {
         faults.push(`real /releases navigation did not close upstream SSE: open=${bridge.stats.sseOpenCount}`);
@@ -1749,10 +1749,10 @@ async function cmdRealLive() {
     //    driven by REAL board._page_agents() writer output.
     await sync.call('set_mode', { mode: 'writer_count' });
     for (const [route, readySel] of [
-      ['/', '[data-ce-mount="dashboard"] .sub-tabs .sub-tab'],
+      ['/', '[data-om-mount="dashboard"] .sub-tabs .sub-tab'],
       ['/agents', '.am3 .am3-n'],
-      ['/releases', '[data-ce-mount="releases-page"] .sub-tabs .sub-tab'],
-      ['/steps', '[data-ce-mount="steps-page"] .sub-tabs .sub-tab'],
+      ['/releases', '[data-om-mount="releases-page"] .sub-tabs .sub-tab'],
+      ['/steps', '[data-om-mount="steps-page"] .sub-tabs .sub-tab'],
     ]) {
       const { ctx: wCtx, page: wPage, diag: wDiag } = await openRealServerPage(browser, bridge, route, {
         width: 1440, height: 900, waitForCard: false,
@@ -1779,7 +1779,7 @@ async function cmdRealLive() {
             wPage.getByRole('navigation', { name: 'Work views' }).getByRole('link', { name: 'System', exact: true }).click(),
           ]);
           await waitForPageReady(wPage);
-          await wPage.locator('[data-ce-mount="system-network"]').waitFor();
+          await wPage.locator('[data-om-mount="system-network"]').waitFor();
           for (const d of wDiag.originViolations) faults.push(`System tab navigation: ${d}`);
         }
       } finally {
@@ -1838,7 +1838,7 @@ async function cmdRestartExpiry() {
           display: css.display,
           background: css.backgroundColor,
           firstContentfulPaintMs: contentful.startTime,
-          busy: document.querySelector('[data-ce-mount="agents-page"]').getAttribute('aria-busy'),
+          busy: document.querySelector('[data-om-mount="agents-page"]').getAttribute('aria-busy'),
           drawnCards: document.querySelectorAll('.am3-n').length,
           dataReady: document.documentElement.dataset.ready === '1',
           streams: window.__ceSseStreams.length,
@@ -2698,7 +2698,7 @@ async function cmdIssueLabels() {
 }
 
 async function cmdStableTree() {
-  const fixture = JSON.parse(process.env.CE_AGENTS_TAB);
+  const fixture = JSON.parse(process.env.OM_AGENTS_TAB);
   const srv = await startProofServer(loadServerBundle(), fixture, {
     work: [{ id: 'os#1061', stage: 'working', item: 'Agents map' }],
   });
@@ -2790,8 +2790,8 @@ async function cmdStableTree() {
               || result.gate !== 'waiting: gate' || result.review !== 'waiting: review' || result.owner !== 'waiting: j3w1 card') {
             faults.push(`${tag} card text or parent: ${JSON.stringify(result)}`);
           }
-          if (mode === 'auto' && process.env.CE_AGENTS_SCREENSHOTS) {
-            await page.screenshot({ path: join(process.env.CE_AGENTS_SCREENSHOTS, `agents-map-${width}.png`),
+          if (mode === 'auto' && process.env.OM_AGENTS_SCREENSHOTS) {
+            await page.screenshot({ path: join(process.env.OM_AGENTS_SCREENSHOTS, `agents-map-${width}.png`),
               fullPage: true, animations: 'disabled' });
           }
         }

@@ -19,7 +19,7 @@
     const pending = new Map();
 
     function unavailable(extra) {
-      return Object.assign({ ok: false, code: 'unavailable', message: 'The OS Password Manager is not available right now.' }, extra || {});
+      return Object.assign({ ok: false, code: 'unavailable', message: 'The Password Manager is not available right now.' }, extra || {});
     }
 
     function settle(id, reply) {

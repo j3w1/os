@@ -7,7 +7,7 @@ what being on the tailnet does not grant, is in [SECURITY.md](../secure/SECURITY
 ## Workstation enrollment
 
 Use any registered workstation, never a machine-specific
-administration route. Check the registered names in `ce_core.WORKSTATIONS`.
+administration route. Check the registered names in `om_core.WORKSTATIONS`.
 Verify each workstation and destination separately. Registration alone grants no access.
 
 | Workstation | Owner destinations | Identity on each destination |
@@ -45,9 +45,9 @@ The server policy stays key-only `j3w1` over the tailnet.
 | Workstation | Its own key for the development host, verified independently |
 | Gateway client | A dedicated forced-command identity for the optional gateway |
 | Development host | A separate identity per enrolled workstation |
-| dev `/etc/ce-dev/hermes/deploy_key` (root-only) | OM Hermes preservation → GitHub `j3w1/private-state` only, as a deploy key |
+| dev `/etc/om/hermes/deploy_key` (root-only) | OM Hermes preservation → GitHub `j3w1/private-state` only, as a deploy key |
 
-`ssh ce-hermes` is not a key or a login: it is an alias on your workstation that uses that workstation's own dev key and
+`ssh om-hermes` is not a key or a login: it is an alias on your workstation that uses that workstation's own dev key and
 runs `omctl host hermes chat` ([HERMES.md](../agents/HERMES.md#set-it-up)).
 
 A key's comment does not prove where it is used. Before retiring a key, compare its fingerprint
@@ -227,7 +227,7 @@ and known-hosts file, no proxy or additional certificate, and the following effe
 The file explicitly uses the verified address as `HostKeyAlias`, disables DNS host-key trust,
 key updates and other host-key sources, and uses the supplied `known_hosts` file. A successful
 second apply changes no bytes. A failed apply restores the previous config where installed while
-the ancestor boundary still passes, and retains `.ce-candidate-*` / `.ce-rollback-*` where present
+the ancestor boundary still passes, and retains `.om-candidate-*` / `.om-rollback-*` where present
 for diagnosis. If the boundary changes, candidate creation, replacement, rollback and cleanup
 refuse further writes; inspect the named paths and retained original before retrying.
 Each alias has its own transaction. A changed destination never replaces another workstation’s key.
@@ -301,7 +301,7 @@ named user, requires `AuthenticationMethods publickey`, disables password/intera
 authentication and forwarding, and accepts exactly one listener at the verified IPv4 on TCP/22 owned
 by sshd. Every effective firewall profile must be enabled with inbound blocking. The managed allow
 must have the exact local/source addresses, port, program and service. A second owned rule,
-`CE-Workstation-SSH-Other-Sources`, blocks TCP/22 at that local IPv4 from every IPv4 source except
+`OM-Workstation-SSH-Other-Sources`, blocks TCP/22 at that local IPv4 from every IPv4 source except
 the supplied dev address. It applies to any program/service at this exclusive SSH port, with no
 interface, package or security-principal restriction. The exact complementary ranges and effective
 filters are verified before starting sshd and on reapply. This preserves Tailscale's broad provider
@@ -323,7 +323,7 @@ with a one-day failure-count reset, and verifies those settings. An explicit fin
 is required because [Windows repeats the last recovery action](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_failure_actionsw).
 Existing custom reboot/command recovery policies require manual review and are never overwritten. Config, public keys, ACLs,
 firewall changes, dependencies, startup and recovery are restored after a failed apply; rollback
-failure is reported explicitly. Failures retain a protected `.ce-ssh-transaction-*` directory under
+failure is reported explicitly. Failures retain a protected `.om-ssh-transaction-*` directory under
 `C:\ProgramData\ssh` with `journal.json`, proposed files and originals for diagnosis. Inspect that exact journal
 and any `rollback=failed` before retry. Successful transactions remove only their own rollback
 material; an unchanged second apply does not restart sshd. No discretionary backups are made.
@@ -372,7 +372,7 @@ Portable regression command (requires PowerShell and OpenSSH on PATH):
 
 ```bash
 pwsh -NoProfile -File tests/windows/ssh-regressions.ps1
-CE_PWSH=/absolute/path/to/pwsh python3 tools/run-tests.py --only test_windows
+OM_PWSH=/absolute/path/to/pwsh python3 tools/run-tests.py --only test_windows
 ```
 
 ## Common mistakes

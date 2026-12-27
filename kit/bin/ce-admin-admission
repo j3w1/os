@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""One request from a pinned CE admission peer."""
-import pathlib
-import sys
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
-import ce_admin  # noqa: E402
-sys.exit(ce_admin.serve_internal())

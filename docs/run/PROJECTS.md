@@ -7,19 +7,19 @@ worktrees and agents. What these boundaries protect against is in [SECURITY.md](
 
 ```text
 /home/j3w1/dev/REPO                              the one checkout of each registered repository
-/home/j3w1/worktrees/REPO/TASK                   task worktrees; branch agent/TASK by default
+/home/j3w1/worktrees/REPO/TASK                   task worktrees; branch om/TASK by default
 /home/j3w1/evidence/REPO/TASK                    what agents recorded about a task; agent-writable
 /home/j3w1/archive/REPO/                         inactive material and session exports; agent-writable
-/home/j3w1/.cache/ce-dev/tasks/REPO/TASK      disposable scratch for one task
+/home/j3w1/.cache/om/tasks/REPO/TASK      disposable scratch for one task
 /home/j3w1/reference/                            read-only reference material
-/home/j3w1/.local/state/ce-dev/               the kit's own state; never task output
-/etc/ce-dev/config.json                       the repository registry (root-owned)
-/etc/ce-dev/AGENTS.md                         the machine rules every agent reads (root-owned)
+/home/j3w1/.local/state/om/               the kit's own state; never task output
+/etc/om/config.json                       the repository registry (root-owned)
+/etc/om/AGENTS.md                         the machine rules every agent reads (root-owned)
 ```
 
 - `~/dev` and `~/worktrees` belong to root, so no agent can invent a top-level project; each
   repository's folders inside them belong to `j3w1`.
-- Never create a second checkout root (`~/Dev`, `~/repos`, `~/.ce-systems`), and never move a
+- Never create a second checkout root (`~/Dev`, `~/repos`, `~/.om-systems`), and never move a
   project or worktree to make a check pass.
 - `~/evidence` and `~/archive` are writable by every agent. Evidence is what an agent said, not
   proof. Archive holds owner-requested session exports such as `~/archive/pod/codex-session-<id>.md`,
@@ -27,7 +27,7 @@ worktrees and agents. What these boundaries protect against is in [SECURITY.md](
   these agent-writable folders provide no independent protection against loss.
 - A repository's own evidence, Project Log and review rules stay where that repository says.
 
-`/etc/ce-dev/AGENTS.md` is generated from `kit/templates/AGENTS.md`. A repository's own
+`/etc/om/AGENTS.md` is generated from `kit/templates/AGENTS.md`. A repository's own
 `AGENTS.md` still decides how that project works; machine rules never override it.
 
 Who may delete from `~/evidence` and `~/archive`, and what j3w1 keeps, is in
@@ -44,7 +44,7 @@ Check with `omctl host context` (or `omctl agents status`) rather than guessing 
 | Can write | Anything the owner can | Anything the owner can | **One** project and the approved tool folders | Anything the owner can |
 | SSH private keys | Readable | Readable | Hidden | Readable |
 | Machine rule files | Writable with `sudo` | Writable with `sudo` | Read-only | Writable with `sudo` |
-| Runs as | Your login | `orca-serve.service` as `j3w1` | `ce-agent-HEX.service` | `ce-admin-HEX.service` |
+| Runs as | Your login | `orca-serve.service` as `j3w1` | `om-agent-HEX.service` | `om-admin-HEX.service` |
 | Record | Shell history | Service journal | Service journal | Administrator operation and journal |
 
 - **Orca is trusted-owner execution.** Coordinators, workers and reviewers launched in Orca have the
@@ -57,7 +57,7 @@ Check with `omctl host context` (or `omctl agents status`) rather than guessing 
 - **Password Manager policy still identifies Orca as an agent.** Agents read and write values, but
   propose Default changes for the owner to confirm. With sudo they can bypass local controls:
   this API policy is a cooperative boundary ([SECRETS.md](../secure/SECRETS.md#password-manager)).
-- **OM Hermes** ([HERMES.md](../agents/HERMES.md)) is a fifth identity, `ce-hermes`, which sees none of your
+- **OM Hermes** ([HERMES.md](../agents/HERMES.md)) is a fifth identity, `om-hermes`, which sees none of your
   home. It reads records and hands over requests. [ROLES.md](../agents/ROLES.md) owns role and
   cleanup decisions; [ADMIN.md](ADMIN.md) owns the admitted native caller and retained confined
   task runners. Historical `hermes/` and `orca/pod-…` worktree identities stay exact. Never edit
@@ -96,7 +96,7 @@ The console's **Projects → New project** does the same.
 - **It refuses** an existing GitHub repository, an occupied folder, or a GitHub lookup that fails.
 - **A failed stage is never undone.** Whatever was created stays, and the stage prints its recovery
   steps. Each apply writes an owner-only progress record to
-  `~/.local/state/ce-dev/reports/project-ACTION-NAME-….json`, before and after each stage.
+  `~/.local/state/om/reports/project-ACTION-NAME-….json`, before and after each stage.
 - Exit codes: `2` a stage failed, `3` refused before any change, `130` interrupted (the running stage
   is marked unknown: check the repository and folder).
 
@@ -173,8 +173,8 @@ folders, repairs every Git worktree and checks each one from its new place.
   `omctl tasks remove PROJECT TASK apply`), or the worktree folder holds anything Git does not list.
 - A failure puts back folders, registry, tool folders and Orca settings, and says whether the
   rollback and the restored Git data check out.
-- A finished migration is recorded in `/var/lib/ce-dev/project-migrations.jsonl`, so running it
-  again reports nothing to do. If it was interrupted, restore `/etc/ce-dev/config.json` to match
+- A finished migration is recorded in `/var/lib/om/project-migrations.jsonl`, so running it
+  again reports nothing to do. If it was interrupted, restore `/etc/om/config.json` to match
   the disk, run `sudo omctl host orca reconcile apply`, and run it again.
 
 ## Tasks and worktrees
@@ -183,20 +183,20 @@ folders, repairs every Git worktree and checks each one from its new place.
 omctl tasks list example.com
 omctl tasks add example.com task-slug main                           # plan
 omctl tasks add example.com task-slug main apply
-omctl tasks add os example-task main --branch-prefix orca apply
+omctl tasks add os example-task main --branch-prefix om apply
 omctl tasks add example.com task-slug main --branch feature/topic apply
 omctl tasks remove example.com task-slug apply
 ```
 
 - The worktree is always `/home/j3w1/worktrees/PROJECT/TASK`; `TASK` is a flat folder name.
-- The branch is `agent/TASK`. `--branch-prefix orca` makes it `orca/TASK`; `--branch` names it
+- The branch is `om/TASK`. `--branch-prefix om` makes it `om/TASK`; `--branch` names it
   outright. The two are exclusive, and Git refuses bad names and shorthand such as `@{-1}`.
 - The target project's Lead worktree is the default Orca parent for verified seats and owner shells.
   The plan shows the parent and its origin. If OS cannot verify the caller or resolve the default
   parent, it refuses before creating the checkout.
 - Only the target project's verified lead can use `--parent SELECTOR` or `--no-parent`.
 - An owner shell or the verified Director can prepare the standing lead checkout with TASK `lead`
-  and branch `orca/ce-lead`. OS sets its name to `◆ Lead · <repo>` and its parent to ★ Director.
+  and branch `os/lead`. OS sets its name to `◆ Lead · <repo>` and its parent to ★ Director.
   The standing-role launcher sets the lead tab title when it opens the tab.
 - The plan also shows the Orca name, which defaults to `Short job #N` from TASK (`sidebar-rule-654` is
   `Sidebar rule #654`). If Orca cannot confirm the metadata, OS reports a partial result and retains
@@ -228,8 +228,8 @@ OS has no cleanup engine, command or console action. The repository's lead follo
 ```bash
 omctl agents test example.com apply          # prove the worker boundaries and record it
 omctl agents run apply example.com claude    # a worker confined to one project
-omctl agents list                             # running ce-agent-* and internal ce-admin-* units
-omctl agents stop ce-agent-4f2a91c8bd10.service apply
+omctl agents list                             # running om-agent-* and internal om-admin-* units
+omctl agents stop om-agent-4f2a91c8bd10.service apply
 ```
 
 `agents test` checks inside a real worker that it can write its project but not the home root or
@@ -242,13 +242,13 @@ Prompt templates: [agent-task-prompt.txt](../../kit/templates/agent-task-prompt.
 
 ## The rules the commands enforce
 
-The rules live in `kit/lib/ce_project_contract.py`. Every command that could damage the layout
+The rules live in `kit/lib/om_project_contract.py`. Every command that could damage the layout
 checks them before writing; `omctl projects check` only displays them.
 
 | Domain | Covers |
 |---|---|
 | `layout` | `$HOME` entries, the two project parents, registered folders, where worktrees are, forbidden roots |
-| `authority` | `/etc/ce-dev/AGENTS.md`, `/etc/ce-dev/config.json`, ownership of the project parents |
+| `authority` | `/etc/om/AGENTS.md`, `/etc/om/config.json`, ownership of the project parents |
 | `runtime_policy` | Orca's three generated settings files and the settings the running Orca loaded |
 | `advisory` | Deep scans of tool folders and the state of each registered folder; blocks nothing |
 
@@ -269,7 +269,7 @@ A finding blocks only an operation that would make it worse or depends on it:
 | New Orca settings waiting, deep tool-folder warning | allow | allow | allow | allow | allow |
 
 A problem never blocks its own repair, and an unrelated problem never locks the machine. The table
-is the `MATRIX` in `kit/lib/ce_project_contract.py`, walked by `tests/test_project_contract.py`;
+is the `MATRIX` in `kit/lib/om_project_contract.py`, walked by `tests/test_project_contract.py`;
 change it there. Registry mutation is `projects add|rename|unregister|migrate`, worktree mutation is
 `tasks add|remove`, policy generation and reconcile are
 `host orca stage|reconcile`, and orca activation is `host orca activate|start|restart`. A refusal names the operation, the findings and

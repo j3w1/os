@@ -1,4 +1,4 @@
-"""`omctl host browser viewer` (ce_browser_viewer), mocked: a fake tailscale program that keeps its serve
+"""`omctl host browser viewer` (om_browser_viewer), mocked: a fake tailscale program that keeps its serve
 configuration in a JSON file in the test folder, a fake systemctl that keeps the units' states, the settings
 file, the certificate store and the record in that folder too, and certificates from a throwaway CA made at run time.
 No real tailscale, systemctl, ssh, gateway or DNS is reached.
@@ -36,10 +36,10 @@ from io import StringIO
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
-import ce_browser_certs as certs
-import ce_browser_viewer as V
-from ce_browser_ui import settings as ui_settings
-from ce_dev.model import Refused
+import om_browser_certs as certs
+import om_browser_viewer as V
+from om_browser_ui import settings as ui_settings
+from omctl.model import Refused
 
 HOST = 'forge.tail0000.ts.net'
 LOGIN = 'owner@example.com'
@@ -183,7 +183,7 @@ OWN = SELF_IPS + ['127.0.0.1', '::1']
 EDGE_IPS = ['100.64.0.50', '2001:db8::50']
 PHONE = '100.64.0.52'
 PEERS = {'ce-edge': EDGE_IPS}
-UNITS = ('ce-browser-tls.socket', 'ce-browser-tls.service', 'ce-browser-tls-renew.timer', 'ce-browser-tls-renew.service')
+UNITS = ('om-browser-tls.socket', 'om-browser-tls.service', 'om-browser-tls-renew.timer', 'om-browser-tls-renew.service')
 EDGE_SIGN = V.edge_sign
 CSR = b'-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n'
 CHAIN = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
@@ -213,7 +213,7 @@ def status_doc(cert_domains=(HOST,), login=LOGIN, user=True, ips=SELF_IPS, edge=
 
 
 def dig(server, name, rtype, status='NOERROR', values=(), exit_code=0):
-    """What ce_network.query answers, for a fake resolver."""
+    """What om_network.query answers, for a fake resolver."""
     return {'status': status, 'answer': [name + '. 300 IN ' + rtype + ' ' + v for v in values], 'authority': [],
             'server': server, 'name': name, 'type': rtype, 'exit_code': exit_code,
             'healthy': exit_code == 0 and status == 'NOERROR' and bool(values)}
@@ -221,7 +221,7 @@ def dig(server, name, rtype, status='NOERROR', values=(), exit_code=0):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-viewer-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-viewer-'))
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.bin = self.tmp / 'bin'
         self.bin.mkdir()
@@ -373,7 +373,7 @@ class Base(unittest.TestCase):
         return code, out.getvalue()
 
     def ours(self, port=443):
-        return {'Proxy': 'unix:/run/ce-browser-api/ui.sock'} == \
+        return {'Proxy': 'unix:/run/om-browser-api/ui.sock'} == \
             self.serve().get('Web', {}).get(HOST + ':' + str(port), {}).get('Handlers', {}).get('/')
 
     def forwarding(self, port=443):
@@ -443,7 +443,7 @@ class ViewerTests(Base):
     def test_the_enable_plan_changes_nothing(self):
         code, out = self.run_main('enable')
         self.assertEqual(code, 0)
-        self.assertIn('serve --bg --https=443 unix:/run/ce-browser-api/ui.sock', out)
+        self.assertIn('serve --bg --https=443 unix:/run/om-browser-api/ui.sock', out)
         self.assertIn('owner_login ' + LOGIN, out)
         self.assertEqual(self.writes(), [])
         self.assertFalse(self.settings.exists())
@@ -454,7 +454,7 @@ class ViewerTests(Base):
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0)
         self.assertEqual(self.hosts, [('forge', True)])
-        self.assertEqual(self.writes(), [['serve', '--bg', '--https=443', 'unix:/run/ce-browser-api/ui.sock']])
+        self.assertEqual(self.writes(), [['serve', '--bg', '--https=443', 'unix:/run/om-browser-api/ui.sock']])
         self.assertTrue(self.ours())
         self.assertEqual(self.serve()['Web'][HOST + ':8443'], OTHER['Web'][HOST + ':8443'])
         self.assertEqual(self.serve()['TCP']['8443'], {'HTTPS': True})
@@ -486,12 +486,12 @@ class ViewerTests(Base):
 
     def test_enable_records_the_kits_other_machines_and_never_the_owners_other_devices(self):
         """Enable records ce-edge's addresses beside this machine's, so SSH to edge grants no viewer access."""
-        import ce_browser_viewer
-        import ce_core
-        self.assertEqual(ce_browser_viewer.PEERS, ('ce-edge',))
-        self.assertEqual(ui_settings.KIT_MACHINES, tuple(ce_core.HOSTS.values()), 'whois refuses every kit machine')
-        self.assertEqual(ui_settings.KIT_PEERS, tuple(h for h in ce_core.HOSTS.values() if h != ce_core.DEV_HOST),
-                         "the UI's own copy of the kit's other machines is ce_core's")
+        import om_browser_viewer
+        import om_core
+        self.assertEqual(om_browser_viewer.PEERS, ('ce-edge',))
+        self.assertEqual(ui_settings.KIT_MACHINES, tuple(om_core.HOSTS.values()), 'whois refuses every kit machine')
+        self.assertEqual(ui_settings.KIT_PEERS, tuple(h for h in om_core.HOSTS.values() if h != om_core.DEV_HOST),
+                         "the UI's own copy of the kit's other machines is om_core's")
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0)
         doc = json.loads(self.settings.read_text())
@@ -503,7 +503,7 @@ class ViewerTests(Base):
         self.assertIn('Refused peers      ce-edge ' + ', '.join(EDGE_IPS)
                       + " (the kit's other machines, refused too)", out)
 
-    def test_a_new_address_of_ce_edge_needs_enable_and_an_earlier_one_stays_refused(self):
+    def test_a_new_address_of_om_edge_needs_enable_and_an_earlier_one_stays_refused(self):
         self.run_main('enable', 'apply')
         self.state(status_doc(edge=['100.64.0.51']))
         code, out = self.run_main('status')
@@ -567,7 +567,7 @@ class ViewerTests(Base):
         self.assertEqual((doc['owner_login'], doc['port'], doc['origin'], doc['frame_ancestors'], doc['self_addresses']),
                          ('chosen@example.com', 8444, 'https://' + HOST + ':8444', ['https://meta.tail0000.ts.net'],
                           ['100.64.0.47'] + OWN), 'an address the owner added stays; this machine\'s are added')
-        self.assertEqual(self.writes(), [['serve', '--bg', '--https=8444', 'unix:/run/ce-browser-api/ui.sock']])
+        self.assertEqual(self.writes(), [['serve', '--bg', '--https=8444', 'unix:/run/om-browser-api/ui.sock']])
 
     def test_a_port_changed_after_the_first_enable_moves_the_viewer_on_the_next_enable(self):
         """BROWSER-UI.md: another port works the same way. The owner edits only `port` after the first enable
@@ -581,7 +581,7 @@ class ViewerTests(Base):
         self.assertNotIn('not usable', out)
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0)
-        self.assertEqual(self.writes()[-1], ['serve', '--bg', '--https=8443', 'unix:/run/ce-browser-api/ui.sock'])
+        self.assertEqual(self.writes()[-1], ['serve', '--bg', '--https=8443', 'unix:/run/om-browser-api/ui.sock'])
         self.assertTrue(self.ours(8443))
         self.assertEqual(json.loads(self.settings.read_text())['origin'], 'https://' + HOST + ':8443')
         self.assertIn('The earlier mapping on port 443 still leads to the viewer', out)
@@ -834,13 +834,13 @@ class InstanceViewerTests(NameBase):
         self.state(serve=self.other)
 
     def prove(self, m):
-        self.unit_states['ce-browser-tls.service']['active'] = True
+        self.unit_states['om-browser-tls.service']['active'] = True
         return super().prove(m)
 
     def test_serve_plan_enable_and_disable_keep_unrelated_mapping(self):
         code, plan = self.run_main('enable')
         self.assertEqual(code, 0)
-        self.assertIn('--https=443 unix:/run/ce-browser-api/ui.sock', plan)
+        self.assertIn('--https=443 unix:/run/om-browser-api/ui.sock', plan)
         self.assertFalse(self.writes())
         self.run_main('enable', 'apply')
         self.assertTrue(self.ours())
@@ -858,13 +858,13 @@ class InstanceViewerTests(NameBase):
         self.run_main('enable', 'apply')
         self.assertEqual(self.serve()['TCP']['443'], FORWARD)
         self.assertEqual(self.orders, ['production'])
-        self.assertIn('systemctl enable --now ce-browser-tls.socket', self.events())
-        self.assertTrue(self.unit('ce-browser-tls.service')['active'])
-        self.assertTrue(self.unit('ce-browser-tls-renew.timer')['active'])
+        self.assertIn('systemctl enable --now om-browser-tls.socket', self.events())
+        self.assertTrue(self.unit('om-browser-tls.service')['active'])
+        self.assertTrue(self.unit('om-browser-tls-renew.timer')['active'])
         self.assertEqual(self.serve()['Web'][HOST + ':9443'], self.other['Web'][HOST + ':9443'])
         self.run_main('disable', 'apply')
         self.assertEqual(self.serve(), self.other)
-        self.assertFalse(self.unit('ce-browser-tls.socket')['active'])
+        self.assertFalse(self.unit('om-browser-tls.socket')['active'])
 
     def test_preflight_refusals_precede_any_mapping_changes(self):
         for extra in (
@@ -947,7 +947,7 @@ class InstanceViewerTests(NameBase):
         self.run_main('disable', 'apply')
         self.assertEqual(self.serve(), self.other)
         self.assertInOrder(self.events(mark), ['tailscale serve --tcp=443 off'])
-        self.assertFalse(self.unit('ce-browser-tls.service')['active'])
+        self.assertFalse(self.unit('om-browser-tls.service')['active'])
         self.assertIsNotNone(self.current('dev'))
 
     def test_renew_once_then_use_the_pending_pair_without_another_order(self):
@@ -976,15 +976,15 @@ class NameEnableTests(NameBase):
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0, out)
         self.assertInOrder(self.events(start), [
-            'edge-sign', 'systemctl enable --now ce-browser-tls.socket',
+            'edge-sign', 'systemctl enable --now om-browser-tls.socket',
             'probe https://' + NAME,
             'tailscale serve --bg --tcp=443 --proxy-protocol=2 tcp://127.0.0.1:443',
-            'systemctl enable --now ce-browser-tls-renew.timer'])
+            'systemctl enable --now om-browser-tls-renew.timer'])
         self.assertTrue(self.forwarding())
         self.assertEqual((self.serve()['Web'], self.serve()['TCP']['8443']), (OTHER['Web'], {'HTTPS': True}))
         self.assertEqual(self.orders, ['production'])
         self.assertEqual(certs.describe(self.current('dev')['chain'])['names'], [NAME])
-        for unit in ('ce-browser-tls.socket', 'ce-browser-tls-renew.timer'):
+        for unit in ('om-browser-tls.socket', 'om-browser-tls-renew.timer'):
             self.assertEqual(self.unit(unit), {'enabled': True, 'active': True}, unit)
         self.assertEqual(json.loads(self.settings.read_text())['names'], [NAME])
         record = json.loads(V.RECORD.read_text())
@@ -1005,9 +1005,9 @@ class NameEnableTests(NameBase):
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0, out)
         self.assertInOrder(self.events(start), [
-            'edge-sign', 'systemctl enable --now ce-browser-tls.socket', 'probe',
+            'edge-sign', 'systemctl enable --now om-browser-tls.socket', 'probe',
             'tailscale serve --https=443 --set-path=/ off', 'tailscale serve --bg --tcp=443 --proxy-protocol=2',
-            'systemctl enable --now ce-browser-tls-renew.timer'])
+            'systemctl enable --now om-browser-tls-renew.timer'])
         self.assertTrue(self.forwarding())
         self.assertFalse(self.ours())
         self.assertEqual(self.serve()['Web'], OTHER['Web'])
@@ -1046,17 +1046,17 @@ class NameEnableTests(NameBase):
         self.assertEqual(code, 0, out)
         events = self.events(start)
         self.assertInOrder(events, ['tailscale serve --tcp=443 off', 'tailscale serve --bg --https=443 unix:',
-                                    'systemctl disable --now ce-browser-tls.socket',
-                                    'systemctl disable --now ce-browser-tls-renew.timer'])
+                                    'systemctl disable --now om-browser-tls.socket',
+                                    'systemctl disable --now om-browser-tls-renew.timer'])
         self.assertNoEvent(events, 'tailscale cert', 'edge-sign', 'probe')
         self.assertTrue(self.ours())
         self.assertFalse(self.forwarding())
         self.assertEqual(self.serve()['Web'][HOST + ':8443'], OTHER['Web'][HOST + ':8443'])
-        for unit in ('ce-browser-tls.socket', 'ce-browser-tls-renew.timer'):
+        for unit in ('om-browser-tls.socket', 'om-browser-tls-renew.timer'):
             self.assertEqual(self.unit(unit), {'enabled': False, 'active': False}, unit)
         self.assertIsNotNone(self.current('dev'), 'the certificates are kept')
         self.assertIn('Switched from name mode back to Serve mode', out)
-        self.assertIn('Stopped and disabled: ce-browser-tls.socket, ce-browser-tls-renew.timer.', out)
+        self.assertIn('Stopped and disabled: om-browser-tls.socket, om-browser-tls-renew.timer.', out)
 
     def switch_fails(self, tcp_mode, message):
         self.serve_mode()
@@ -1065,17 +1065,17 @@ class NameEnableTests(NameBase):
         self.state(tcp_mode=tcp_mode)
         with self.assertRaisesRegex(ValueError, message) as e:
             self.run_main('enable', 'apply')
-        self.assertIn('switching port 443 from Serve mode, HTTPS to unix:/run/ce-browser-api/ui.sock to name mode', str(e.exception))
+        self.assertIn('switching port 443 from Serve mode, HTTPS to unix:/run/om-browser-api/ui.sock to name mode', str(e.exception))
         self.assertEqual(self.settings.read_text(), settings)
-        self.assertEqual(self.unit('ce-browser-tls-renew.timer'), {'enabled': False, 'active': False})
-        self.assertEqual(self.unit('ce-browser-tls.socket'), {'enabled': False, 'active': False},
+        self.assertEqual(self.unit('om-browser-tls-renew.timer'), {'enabled': False, 'active': False})
+        self.assertEqual(self.unit('om-browser-tls.socket'), {'enabled': False, 'active': False},
                          'the terminator this enable started is stopped again')
         return before, str(e.exception)
 
     def test_a_failed_tcp_add_puts_the_https_mapping_back(self):
         before, message = self.switch_fails('fail', 'serve --bg --tcp=443 --proxy-protocol=2 tcp://127.0.0.1:443 failed: '
                                                     'error: something went wrong')
-        self.assertIn('The earlier mapping (Serve mode, HTTPS to unix:/run/ce-browser-api/ui.sock) is back and verified; '
+        self.assertIn('The earlier mapping (Serve mode, HTTPS to unix:/run/om-browser-api/ui.sock) is back and verified; '
                       'nothing else changed.', message)
         self.assertEqual(self.serve(), before)
         self.assertTrue(self.ours())
@@ -1100,7 +1100,7 @@ class NameEnableTests(NameBase):
             self.run_main('enable', 'apply')
         self.assertIn('is back and verified', str(e.exception))
         self.assertEqual(self.serve(), before)
-        self.assertEqual(self.unit('ce-browser-tls.socket'), {'enabled': True, 'active': True})
+        self.assertEqual(self.unit('om-browser-tls.socket'), {'enabled': True, 'active': True})
 
     def test_another_mapping_or_funnel_on_the_port_is_refused_before_anything(self):
         self.serve_mode()
@@ -1152,15 +1152,15 @@ class NameEnableTests(NameBase):
                                                 'again; the mapping was not changed'):
             self.run_main('enable', 'apply')
         self.assertEqual(self.serve(), before)
-        self.assertEqual(self.unit('ce-browser-tls.socket'), {'enabled': False, 'active': False})
+        self.assertEqual(self.unit('om-browser-tls.socket'), {'enabled': False, 'active': False})
 
     def test_a_terminator_that_cannot_start_maps_nothing(self):
         self.serve_mode()
         self.names()
         before = self.serve()
-        self.units({'_fail': ['ce-browser-tls.socket']})
+        self.units({'_fail': ['om-browser-tls.socket']})
         with self.assertRaisesRegex(ValueError, 'the terminator could not be started and proved: systemctl enable --now '
-                                                'ce-browser-tls.socket failed: .*the mapping was not changed'):
+                                                'om-browser-tls.socket failed: .*the mapping was not changed'):
             self.run_main('enable', 'apply')
         self.assertEqual(self.serve(), before)
 
@@ -1175,12 +1175,12 @@ class NameEnableTests(NameBase):
         steps = out.split('Would:')[1]
         expected = ['check public DNS:',
                     'request cert.sign from the gateway, check the chain against the key, and install it in ',
-                    'systemctl enable --now ce-browser-tls.socket, then prove it serves https://' + NAME,
+                    'systemctl enable --now om-browser-tls.socket, then prove it serves https://' + NAME,
                     'switch port 443: ', 'serve --https=443 --set-path=/ off, then ',
                     'serve --bg --tcp=443 --proxy-protocol=2 tcp://127.0.0.1:443 (on failure, put the Serve mode',
                     'read the serve configuration back and verify https://' + NAME,
                     'then keep ' + str(self.settings),
-                    'systemctl enable --now ce-browser-tls-renew.timer']
+                    'systemctl enable --now om-browser-tls-renew.timer']
         at = [steps.find(text) for text in expected]
         self.assertNotIn(-1, at, steps)
         self.assertEqual(at, sorted(at))
@@ -1189,20 +1189,20 @@ class NameEnableTests(NameBase):
 class NameDisableTests(NameBase):
     def test_disable_from_name_mode_removes_the_forward_and_stops_the_units(self):
         self.name_mode()
-        self.units({'ce-browser-tls.service': {'enabled': False, 'active': True}})
+        self.units({'om-browser-tls.service': {'enabled': False, 'active': True}})
         start = self.mark()
         code, out = self.run_main('disable', 'apply')
         self.assertEqual(code, 0, out)
         self.assertEqual(self.events(start), [
-            'tailscale serve --tcp=443 off', 'systemctl disable --now ce-browser-tls.socket',
-            'systemctl stop ce-browser-tls.service', 'systemctl disable --now ce-browser-tls-renew.timer'])
+            'tailscale serve --tcp=443 off', 'systemctl disable --now om-browser-tls.socket',
+            'systemctl stop om-browser-tls.service', 'systemctl disable --now om-browser-tls-renew.timer'])
         self.assertFalse(self.forwarding())
         self.assertEqual(self.serve(), OTHER)
         self.assertEqual(json.loads(self.settings.read_text())['names'], [NAME])
         self.assertIsNotNone(self.current('dev'))
         for unit in UNITS[:3]:
             self.assertFalse(self.unit(unit)['active'], unit)
-        self.assertIn('Stopped and disabled: ce-browser-tls.socket, ce-browser-tls.service, ce-browser-tls-renew.timer',
+        self.assertIn('Stopped and disabled: om-browser-tls.socket, om-browser-tls.service, om-browser-tls-renew.timer',
                       out)
         self.assertIn('not mapped', self.run_main('disable', 'apply')[1])
 
@@ -1213,17 +1213,17 @@ class NameDisableTests(NameBase):
         self.assertEqual(code, 0)
         self.assertEqual(self.events(start), [])
         self.assertIn('serve --tcp=443 off', out)
-        self.assertIn('systemctl disable --now ce-browser-tls.socket', out)
+        self.assertIn('systemctl disable --now om-browser-tls.socket', out)
         self.assertIn('keep ' + str(self.settings) + ' and the certificates', out)
         self.assertTrue(self.forwarding())
 
     def test_disable_stops_units_left_on_in_serve_mode(self):
         self.serve_mode()
-        self.units({'ce-browser-tls.socket': {'enabled': True, 'active': True}})
+        self.units({'om-browser-tls.socket': {'enabled': True, 'active': True}})
         start = self.mark()
         self.run_main('disable', 'apply')
         self.assertEqual(self.events(start), ['tailscale serve --https=443 --set-path=/ off',
-                                              'systemctl disable --now ce-browser-tls.socket'])
+                                              'systemctl disable --now om-browser-tls.socket'])
 
 
 class RenewTests(NameBase):
@@ -1664,11 +1664,11 @@ class LifecycleCorrectionTests(NameBase):
         self.assertEqual(self.orders, [])
 
     def test_holding_the_viewer_lock_refuses_enable_and_every_renew_before_any_mutation(self):
-        import ce_core
+        import om_core
         self.name_mode()
         before = self.settings.read_text(), self.serve(), V.RECORD.read_text(), self.orders[:]
         start = self.mark()
-        with ce_core.lock(V.LOCK, timeout=0):
+        with om_core.lock(V.LOCK, timeout=0):
             for argv in (('enable', 'apply'), ('renew', 'apply'), ('renew', '--force', 'apply')):
                 with self.subTest(argv), self.assertRaisesRegex(ValueError, 'Another operation holds'):
                     self.run_main(*argv)
@@ -2120,7 +2120,7 @@ class NameStatusTests(NameBase):
             cert = m['certificates'][label]
             self.assertEqual((cert['host'], cert['state'], cert['lifetime_days']), (host, 'valid', 90))
             self.assertIn(cert['days_left'], (88, 89, 90))
-        self.assertEqual(m['units']['ce-browser-tls.socket'],
+        self.assertEqual(m['units']['om-browser-tls.socket'],
                          {'known': True, 'loaded': True, 'enabled': True, 'active': True, 'result': 'success'})
         self.assertEqual(m['dns'][NAME]['8.8.8.8'], {'state': 'tailnet', 'answers': [SELF_IPS[0]], 'status': 'NOERROR'})
         code, out = self.run_main('status')
@@ -2129,9 +2129,9 @@ class NameStatusTests(NameBase):
                      '  Mapping            on: https://' + NAME + ' → tcp://127.0.0.1:443 (PROXY v2, '
                      'the TLS terminator)',
                      '  Certificates       private name ' + NAME + ': valid, until ',
-                     '  Terminator         ce-browser-tls.socket enabled, active; ce-browser-tls.service disabled, '
+                     '  Terminator         om-browser-tls.socket enabled, active; om-browser-tls.service disabled, '
                      'inactive',
-                     '  Renewal            ce-browser-tls-renew.timer enabled, active',
+                     '  Renewal            om-browser-tls-renew.timer enabled, active',
                      '  Public DNS         ' + NAME + ': 8.8.8.8 → 100.64.0.33 (tailnet); 1.1.1.1 → 100.64.0.33 (tailnet)'):
             self.assertIn(line, out)
 
@@ -2188,27 +2188,27 @@ class NameStatusTests(NameBase):
 
     def test_status_flags_what_name_mode_lacks(self):
         self.name_mode()
-        self.units({'ce-browser-tls.socket': {'enabled': False, 'active': False},
-                    'ce-browser-tls-renew.timer': {'enabled': True, 'active': False}})
+        self.units({'om-browser-tls.socket': {'enabled': False, 'active': False},
+                    'om-browser-tls-renew.timer': {'enabled': True, 'active': False}})
         (self.store / 'dev' / certs.CURRENT).unlink()
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        for item in ('the terminator (ce-browser-tls.socket) is not enabled and running: the origin does not answer; run '
+        for item in ('the terminator (om-browser-tls.socket) is not enabled and running: the origin does not answer; run '
                      + V.ENABLE,
-                     'renewal is not scheduled (ce-browser-tls-renew.timer is not enabled and running)',
+                     'renewal is not scheduled (om-browser-tls-renew.timer is not enabled and running)',
                      'the private name\'s certificate (' + NAME + ') is missing: the terminator cannot serve it; run '
                      + V.RENEW):
             self.assertIn('  ! ' + item, out)
-        self.units({'ce-browser-tls-renew.service': {'enabled': False, 'active': False, 'result': 'exit-code'}})
-        self.assertIn('the last run of ce-browser-tls-renew.service failed (exit-code): read journalctl -u '
-                      'ce-browser-tls-renew.service', self.run_main('status')[1])
+        self.units({'om-browser-tls-renew.service': {'enabled': False, 'active': False, 'result': 'exit-code'}})
+        self.assertIn('the last run of om-browser-tls-renew.service failed (exit-code): read journalctl -u '
+                      'om-browser-tls-renew.service', self.run_main('status')[1])
 
     def test_a_systemctl_that_cannot_answer_here_proves_nothing(self):
         self.name_mode()
         self.systemctl_down = True
         code, out = self.run_main('status')
         self.assertEqual(code, 0, out)
-        self.assertIn('ce-browser-tls.socket unknown (systemctl did not answer here)', out)
+        self.assertIn('om-browser-tls.socket unknown (systemctl did not answer here)', out)
 
     def test_status_flags_a_certificate_close_to_expiry(self):
         self.name_mode()
@@ -2231,10 +2231,10 @@ class NameStatusTests(NameBase):
 
     def test_status_names_units_left_on_in_serve_mode(self):
         self.serve_mode()
-        self.units({'ce-browser-tls.socket': {'enabled': True, 'active': True}})
+        self.units({'om-browser-tls.socket': {'enabled': True, 'active': True}})
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn('! ce-browser-tls.socket is on, but Tailscale Serve does not forward to the terminator: run '
+        self.assertIn('! om-browser-tls.socket is on, but Tailscale Serve does not forward to the terminator: run '
                       + V.ENABLE + ', which stops them in Serve mode', out)
         self.assertNotIn('Certificates', out, 'Serve mode shows no certificate row')
 
@@ -2261,7 +2261,7 @@ class ProbeTests(unittest.TestCase):
         cls._pairs = {name: tuple(path.name for path in cls._pki_template.pair(name)) for name in (HOST, NAME)}
 
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-probe-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-probe-'))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.pki = PKI(self.tmp / 'pki', template=self._pki_template)
         self.chains = {name: tuple(self.pki.dir / path for path in paths) for name, paths in self._pairs.items()}
@@ -2299,8 +2299,8 @@ class ProbeTests(unittest.TestCase):
                             request += chunk
                         seen.append((head, request, tls.selected_alpn_protocol()))
                         if answer is None:
-                            proof = re.search(rb'(?im)^x-ce-viewer-probe: ([a-f0-9]+)\r$', request)
-                            response = (b'HTTP/1.1 403 Forbidden\r\nX-CE-Viewer-Probe: ' + proof[1]
+                            proof = re.search(rb'(?im)^x-om-viewer-probe: ([a-f0-9]+)\r$', request)
+                            response = (b'HTTP/1.1 403 Forbidden\r\nX-OM-Viewer-Probe: ' + proof[1]
                                         + b':' + controller.encode() + b'\r\n')
                             tls.sendall(response + b'Content-Length: 0\r\nConnection: close\r\n\r\n')
                         else:
@@ -2339,7 +2339,7 @@ class ProbeTests(unittest.TestCase):
             V.probe(NAME, NAME, self.der(NAME), '100.64.0.10', address=address)
 
     def test_a_generic_or_stale_403_cannot_prove_the_controller(self):
-        for proof in (b'', b'X-CE-Viewer-Probe: ' + b'0' * 32 + b':main\r\n'):
+        for proof in (b'', b'X-OM-Viewer-Probe: ' + b'0' * 32 + b':main\r\n'):
             with self.subTest(proof=proof):
                 reply = b'HTTP/1.1 403 Forbidden\r\n' + proof + b'Content-Length: 0\r\n\r\n'
                 address, _ = self.terminator(answer=reply)
@@ -2390,7 +2390,7 @@ class EdgeCallTests(unittest.TestCase):
                  '--inh-caps=-all', '--ambient-caps=-all', '--', '/usr/bin/env', '-i', 'HOME=/home/j3w1', 'USER=j3w1',
                  'LOGNAME=j3w1', 'PATH=/usr/bin']
         head = ['/usr/bin/unshare', '--mount', '--pid', '--fork', '--mount-proc', '--kill-child', '--propagation',
-                'private', '--', '/usr/bin/bash', '-c', V.EDGE_SCRIPT, 'ce-viewer-cert']
+                'private', '--', '/usr/bin/bash', '-c', V.EDGE_SCRIPT, 'om-viewer-cert']
         self.assertEqual(V.edge_command(), head + owner + ssh)
         script = V.EDGE_SCRIPT
         for text in ('set -e;', 'for d in /run/user /run/dbus;', 'mount -t tmpfs', 'mount -t devpts -o newinstance',
@@ -2509,7 +2509,7 @@ class EdgeCallTests(unittest.TestCase):
                  (3, b'refused: The request\'s key must be EC P-256.',
                   'Gateway signing failed (exit 3).'),
                  (2, b'certificate was not installed.', 'Gateway signing failed (exit 2).'),
-                 (70, b'ce-viewer-cert: cannot hide /run/user', 'confinement failure. Check the local namespace setup.'))
+                 (70, b'om-viewer-cert: cannot hide /run/user', 'confinement failure. Check the local namespace setup.'))
         for rc, err, expected in cases:
             with self.subTest(rc=rc, err=err):
                 self.assertIn(expected, V.edge_failure(rc, err))
@@ -2528,7 +2528,7 @@ class EdgeCallTests(unittest.TestCase):
     def test_persistent_renewal_is_ordered_after_the_network_and_tailscaled(self):
         import configparser
         unit = configparser.ConfigParser()
-        unit.read(pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/ce-browser-tls-renew.service')
+        unit.read(pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/om-browser-tls-renew.service')
         self.assertIn('Wants', unit['Unit'])
         self.assertIn('After', unit['Unit'])
         self.assertIn('network-online.target', unit['Unit']['Wants'].split())
@@ -2584,10 +2584,10 @@ class DoorModeTests(NameBase):
 
     def activate_door(self):
         self.units({
-            'ce-browser-tls.socket': {'enabled': False, 'active': False},
-            'ce-browser-tls.service': {'enabled': False, 'active': False},
+            'om-browser-tls.socket': {'enabled': False, 'active': False},
+            'om-browser-tls.service': {'enabled': False, 'active': False},
             V.DOOR_SOCKET: {'enabled': True, 'active': True},
-            'ce-browser-tls-renew.timer': {'enabled': True, 'active': True},
+            'om-browser-tls-renew.timer': {'enabled': True, 'active': True},
         })
 
     def test_old_cert_due_and_door_cert_fresh_keeps_without_ordering(self):
@@ -2692,7 +2692,7 @@ class DoorModeTests(NameBase):
         self.assertEqual(code, 0, out)
         self.assertIn('door mode: ' + NAME, out)
         self.assertIn('Door               gateway-door.socket enabled, active', out)
-        self.assertNotIn('ce-browser-tls.socket', out)
+        self.assertNotIn('om-browser-tls.socket', out)
         self.assertNotIn('  ! ', out)
 
         for argv in (('enable',), ('enable', 'apply')):
@@ -2701,12 +2701,12 @@ class DoorModeTests(NameBase):
 
         self.units({
             V.DOOR_SOCKET: {'enabled': False, 'active': False},
-            'ce-browser-tls-renew.timer': {'enabled': False, 'active': False},
+            'om-browser-tls-renew.timer': {'enabled': False, 'active': False},
         })
         code, out = self.run_main('status')
         self.assertEqual(code, 1, out)
         self.assertIn('the door (gateway-door.socket) is not enabled and running', out)
-        self.assertIn('renewal is not scheduled (ce-browser-tls-renew.timer is not enabled and running)', out)
+        self.assertIn('renewal is not scheduled (om-browser-tls-renew.timer is not enabled and running)', out)
         self.assertNotIn(V.ENABLE, out)
 
     def test_door_mode_status_ignores_historical_failed_enable_record(self):
@@ -2813,7 +2813,7 @@ class DoorModeTests(NameBase):
                 with self.assertRaisesRegex(Refused, 'gateway-door\\.socket'):
                     self.run_main(*argv)
                 self.assertEqual(self.events(mark), [])
-                self.assertTrue(self.unit('ce-browser-tls-renew.timer')['active'])
+                self.assertTrue(self.unit('om-browser-tls-renew.timer')['active'])
                 self.assertTrue(self.unit(V.DOOR_SOCKET)['active'])
 
     def test_unprivileged_status_tags_certificate_readback_by_target(self):

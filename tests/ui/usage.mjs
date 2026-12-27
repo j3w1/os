@@ -59,8 +59,8 @@ function projectHistory759({ dropLastAgy = false } = {}) {
   const code = `
 import json, pathlib, sys, tempfile
 sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'kit', 'lib'))})
-import ce_orca_quota as oq
-from ce_work import projection as proj
+import om_orca_quota as oq
+from om_work import projection as proj
 doc = json.loads(pathlib.Path(${JSON.stringify(join(REPO_ROOT, 'tests', 'fixtures', 'quota-history-759.json'))}).read_text(encoding='utf-8'))
 if ${dropLastAgy ? 'True' : 'False'}:
     for row in doc['samples']:
@@ -84,7 +84,7 @@ function renderRoutes() {
   const code = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'kit', 'lib'))})
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 assets = server.Assets()
 usage_name = server.RENOVATION_ROUTES['/usage']
 agents_name = server.RENOVATION_ROUTES['/agents']
@@ -268,7 +268,7 @@ function buildParityUsage(source = null, { keepForecastRates = false } = {}) {
 }
 
 const fixtureQuery = 'fixture=' + FIXTURE_VERSION;
-const fixtureEnv = { CE_UI_V3_FIXTURE_MODE: 'test' };
+const fixtureEnv = { OM_UI_V3_FIXTURE_MODE: 'test' };
 
 async function startHarnessServer({ usageResponder, boardUsage = buildFixtureUsage, boardFrame, boardParity = false, delayUsageMs = 0, fixtureOnly = false, withLegacyOm = false } = {}) {
   const real = renderRoutes();
@@ -1015,8 +1015,8 @@ async function runCases() {
               fresh_until: new Date(holdNow + 3600e3).toISOString(),
               paused: true, soft_drained: false,
               holds: [
-                { state: 'bogus', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: 'ignored', until: holdFuture },
-                { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: holdHostile, until: holdFuture },
+                { state: 'bogus', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: 'ignored', until: holdFuture },
+                { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: holdHostile, until: holdFuture },
               ],
               weekly: { used_percent: 30, remaining_percent: 70, resets_at: futureReset, expired: false },
               session: { used_percent: 100, remaining_percent: 0, resets_at: holdFuture, expired: false },
@@ -1026,7 +1026,7 @@ async function runCases() {
               fresh_until: new Date(holdNow + 3600e3).toISOString(),
               paused: true, soft_drained: false,
               holds: [
-                { state: 'paused', scope: 'pool', target: 'agy-claude', owner: 'ce-quota', reason: 'agy 5-hour window empty', until: null },
+                { state: 'paused', scope: 'pool', target: 'agy-claude', owner: 'om-quota', reason: 'agy 5-hour window empty', until: null },
               ],
               weekly: { used_percent: 20, remaining_percent: 80, resets_at: null, expired: false },
               session: { used_percent: 100, remaining_percent: 0, resets_at: null, expired: false },
@@ -1057,7 +1057,7 @@ async function runCases() {
 
     // Expired hold on agy-gemini must drop paused status and hold row even when paused:true remains set.
     payload.providers[0].pools['agy-gemini'].holds = [
-      { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: 'agy 5-hour window empty', until: holdPast },
+      { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: 'agy 5-hour window empty', until: holdPast },
     ];
     payload.providers[0].pools['agy-gemini'].session = { used_percent: 10, remaining_percent: 90, resets_at: holdFuture, expired: false };
     await refresh();
@@ -1260,7 +1260,7 @@ async function runResponsivePricing() {
   const usage = buildParityUsage();
   const labelled = projectBoardFixture({}, `
 import os, pathlib, tempfile
-from ce_work import projection
+from om_work import projection
 
 with tempfile.TemporaryDirectory() as directory:
     home = pathlib.Path(directory)
@@ -1414,9 +1414,9 @@ async function runSlowPaint() {
       };
     });
     assert.equal(firstFrame.inlineStyles, 0, 'no inline <style> on template page');
-    assert.ok(firstFrame.sheets.some(s => s.includes('ce-font.css')), 'ce-font.css must be linked in <head>');
-    assert.ok(firstFrame.sheets.some(s => s.includes('ce-ui.css')), 'ce-ui.css must be linked in <head>');
-    assert.ok(firstFrame.sheets.some(s => s.includes('ce-usage.css')), 'ce-usage.css must be linked in <head>');
+    assert.ok(firstFrame.sheets.some(s => s.includes('om-font.css')), 'om-font.css must be linked in <head>');
+    assert.ok(firstFrame.sheets.some(s => s.includes('om-ui.css')), 'om-ui.css must be linked in <head>');
+    assert.ok(firstFrame.sheets.some(s => s.includes('om-usage.css')), 'om-usage.css must be linked in <head>');
     assert.notEqual(firstFrame.bg, 'rgba(0, 0, 0, 0)', 'body must already be styled on first frame');
     assert.equal(firstFrame.hasReady, false, 'data-ready must stay unset until first draw completes');
     assert.equal(firstFrame.ariaBusy, 'true', 'Usage main must mark aria-busy while pending');
@@ -1498,7 +1498,7 @@ async function runScreens(subset = '') {
         return {
           overflow,
           topBars: document.querySelectorAll('.utb').length,
-          usagePages: document.querySelectorAll('[data-ce-mount="usage"]').length,
+          usagePages: document.querySelectorAll('[data-om-mount="usage"]').length,
           barH: bar ? Math.round(bar.getBoundingClientRect().height) : 0,
           subAfterBar: Boolean(bar && bar.nextElementSibling === sub),
           hasChart: Boolean(chart && chart.getBoundingClientRect().width > 100),
@@ -1574,16 +1574,16 @@ async function runLegacyNavigation() {
     await page.waitForSelector('[data-usage-loaded="1"]');
     const arrived = await page.evaluate(() => ({
       path: location.pathname,
-      mountCount: document.querySelectorAll('[data-ce-mount="usage"]').length,
+      mountCount: document.querySelectorAll('[data-om-mount="usage"]').length,
       hasLegacyCss: [...document.querySelectorAll('link[rel="stylesheet"]')].some(l => (l.getAttribute('href') || '').includes('om.css')),
-      hasUsageCss: [...document.querySelectorAll('link[rel="stylesheet"]')].some(l => (l.getAttribute('href') || '').includes('ce-usage.css')),
-      hasUsageScript: [...document.querySelectorAll('script[src]')].some(s => (s.getAttribute('src') || '').includes('ce-usage.js')),
+      hasUsageCss: [...document.querySelectorAll('link[rel="stylesheet"]')].some(l => (l.getAttribute('href') || '').includes('om-usage.css')),
+      hasUsageScript: [...document.querySelectorAll('script[src]')].some(s => (s.getAttribute('src') || '').includes('om-page-usage.js')),
     }));
     assert.equal(arrived.path, '/usage');
     assert.equal(arrived.mountCount, 1);
     assert.equal(arrived.hasLegacyCss, false, 'renovation /usage must not load legacy om.css');
-    assert.equal(arrived.hasUsageCss, true, 'renovation /usage must load ce-usage.css');
-    assert.equal(arrived.hasUsageScript, true, 'renovation /usage must load ce-usage.js');
+    assert.equal(arrived.hasUsageCss, true, 'renovation /usage must load om-usage.css');
+    assert.equal(arrived.hasUsageScript, true, 'renovation /usage must load om-page-usage.js');
     assert.deepEqual(unexpectedPageErrors, [], `pageErrors: ${unexpectedPageErrors}`);
     assert.deepEqual(diag.consoleErrors, [], `consoleErrors: ${diag.consoleErrors}`);
     assert.deepEqual(diag.failedAssets, [], `failedAssets: ${diag.failedAssets}`);

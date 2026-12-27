@@ -29,8 +29,8 @@ const MIME = {
 const RENDER_PY = `
 import json, pathlib, sys
 sys.path.insert(0, str(pathlib.Path('kit/lib').resolve()))
-import ce_browser_instances as instances
-from ce_browser_ui import server
+import om_browser_instances as instances
+from om_browser_ui import server
 assets = server.Assets(server.UI_ROOT)
 route = sys.argv[1]
 inst = instances.MAIN
@@ -172,7 +172,7 @@ async function startFixtureServer() {
       return json({ ok: true, available: true, count: 0, running_count: 0, expired_count: 0, items: [], observed_at: '2026-12-03T16:18:00+08:00' });
     }
     if (url.pathname === '/api/files') {
-      return json({ ok: true, downloads: Array.from({ length: 14 }, (_, i) => ({ name: `f${i}.txt`, state: 'complete', size: 120, completed_at: '2026-12-03T15:00:00+08:00' })), free_bytes: 18 * 1024 ** 3, folder: '/home/j3w1/Downloads/ce-browser' });
+      return json({ ok: true, downloads: Array.from({ length: 14 }, (_, i) => ({ name: `f${i}.txt`, state: 'complete', size: 120, completed_at: '2026-12-03T15:00:00+08:00' })), free_bytes: 18 * 1024 ** 3, folder: '/home/j3w1/Downloads/om-browser' });
     }
     if (url.pathname === '/api/auth/waits') {
       return json({ ok: true, waits: [{ request_id: 'w1', kind: 'code', state: 'pending', service_label: 'GitHub', account_label: 'j3w1' }] });
@@ -290,7 +290,7 @@ async function testRouteCoverage(browser) {
 
         if (route === '/files') {
           assert.equal(await menu.locator('#refresh').isVisible(), true, '/files retains Refresh in More menu');
-          assert.equal((await menu.locator('#folder').textContent()).trim(), '/home/j3w1/Downloads/ce-browser');
+          assert.equal((await menu.locator('#folder').textContent()).trim(), '/home/j3w1/Downloads/om-browser');
         } else {
           assert.equal(await menu.locator('#refresh').count(), 0, `${route}: no Files extras leaked`);
         }

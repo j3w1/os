@@ -14,16 +14,16 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import support  # noqa: F401
-import ce_core
-import ce_hermes
-import ce_hermes_paths
-import ce_hermes_update
-import ce_install
-import ce_kit
-import ce_release
-import ce_release_lane as lane
-import ce_retention
-from ce_dev import registry
+import om_core
+import om_hermes
+import om_hermes_paths
+import om_hermes_update
+import om_install
+import om_kit
+import om_release
+import om_release_lane as lane
+import om_retention
+from omctl import registry
 from test_release_transaction import Harness, RELAY_RUNNING, SOURCE_CHANGE, a_plan
 
 
@@ -59,15 +59,15 @@ class LaneTests(unittest.TestCase):
                             ('BINDIR', self.bindir), ('RECORD', self.root / 'release-lane.json'),
                             ('ROOT_UID', os.getuid()), ('INSTALL_LANE_ENABLED', True)):
             p(patch.object(lane, name, value))
-        p(patch.object(ce_release, 'RECORD', self.root / 'release-update-status.json'))
-        p(patch.object(ce_release, 'transaction_lock', return_value=contextlib.nullcontext()))
-        self.prune_rollbacks = p(patch.object(ce_retention, 'prune_rollbacks', return_value={
+        p(patch.object(om_release, 'RECORD', self.root / 'release-update-status.json'))
+        p(patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()))
+        self.prune_rollbacks = p(patch.object(om_retention, 'prune_rollbacks', return_value={
             'removed': [], 'bytes_removed': 0, 'blocked': []}))
-        p(patch.object(ce_core, 'require_host'))
+        p(patch.object(om_core, 'require_host'))
         p(patch.object(os, 'geteuid', return_value=0))
         self.handoff = p(patch.object(lane, '_resume_from_runner',
                                      side_effect=lambda record, **kwargs: lane.recover(record['transaction_id'], pathlib.Path(record['restore']['runner_path']))))
-        p(patch.object(lane, '_kit_backed_units', return_value={ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD, 'extra@.service'}))
+        p(patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@.service'}))
         p(patch.object(lane, '_loaded_unit_names', return_value={
             'extra@a.service', 'extra@z.service', 'extra@one.service', 'extra@instance.service'}))
         self.unit_state = p(patch.object(lane, '_active_state', return_value='active'))
@@ -76,14 +76,14 @@ class LaneTests(unittest.TestCase):
         self.unit_start = p(patch.object(lane, '_unit_start', return_value=0))
         self.boot_id = p(patch.object(lane, '_boot_id', return_value='a' * 32))
         p(patch.object(lane.time, 'monotonic_ns', return_value=1000000000))
-        p(patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()))
-        p(patch.object(ce_kit, 'INSTALL_FILES', self.root / 'install-files.json'))
+        p(patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()))
+        p(patch.object(om_kit, 'INSTALL_FILES', self.root / 'install-files.json'))
         self.host = p(patch.object(lane, '_host_report', return_value=report()))
         self.hermes = p(patch.object(lane, '_hermes_checks', return_value={
             'hermes': lane._check('pass', 'hermes_pass'), 'boundary': lane._check('pass', 'boundary_pass')}))
         self.exchange = p(patch.object(lane, '_exchange', side_effect=self.fake_exchange))
         self.kit(self.installed, '1', 'a')
-        self.tx = ce_release.Transaction('1' * 32, 'dev', 'now', from_version='1', to_version='2',
+        self.tx = om_release.Transaction('1' * 32, 'dev', 'now', from_version='1', to_version='2',
                                          source_sha='b' * 40, status='complete', phases=[{'name': 'admin-migrate', 'status': 'skipped',
                     'effect': {'known': True, 'changed': False, 'change_count': 0, 'restarted_units': []}}],
                     browser_engine={'state': 'absent'}, hermes={'state': 'current', 'managed_changed': False})
@@ -95,13 +95,13 @@ class LaneTests(unittest.TestCase):
         (root / 'bin/omctl').write_text('command ' + version)
         (root / 'bin/omctl').chmod(0o755)
         if retired:
-            (root / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+            (root / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         if version == '2':
-            (root / 'lib/ce_release_lane.py').write_bytes((support.ROOT / 'kit/lib/ce_release_lane.py').read_bytes())
+            (root / 'lib/om_release_lane.py').write_bytes((support.ROOT / 'kit/lib/om_release_lane.py').read_bytes())
         (root / 'VERSION').write_text(version + '\n')
-        (root / ce_core.RELEASE_FILE).write_text(json.dumps({'version': version, 'source_commit': commit * 40}))
+        (root / om_core.RELEASE_FILE).write_text(json.dumps({'version': version, 'source_commit': commit * 40}))
         manifest = {str(p.relative_to(root)): lane.digest(p.read_bytes()) for p in root.rglob('*') if p.is_file()}
-        (root / ce_core.MANIFEST_FILE).write_text(json.dumps(manifest))
+        (root / om_core.MANIFEST_FILE).write_text(json.dumps(manifest))
 
     def fake_exchange(self, left, right):
         # Model one indivisible exchange; interrupts are injected at its boundaries.
@@ -136,7 +136,7 @@ class LaneTests(unittest.TestCase):
         with patch.object(lane, 'INSTALL_LANE_ENABLED', False), patch.object(lane, 'load', return_value=None) as load:
             self.assertEqual(lane.accept('apply')['code'], 'lane_disabled')
         load.assert_called_once_with()
-        ce_release.transaction_lock.assert_not_called()
+        om_release.transaction_lock.assert_not_called()
         self.assertFalse(lane.RECORD.exists())
 
     def test_switch_off_existing_apply_does_not_verify_capture_or_record(self):
@@ -144,7 +144,7 @@ class LaneTests(unittest.TestCase):
                 patch.object(lane, 'prepare') as prepare, patch.object(lane, 'bind') as bind, \
                 patch.object(lane, 'identity') as verify, patch.object(lane, 'baseline') as baseline:
             with Harness(a_plan([SOURCE_CHANGE])) as harness, contextlib.redirect_stdout(io.StringIO()):
-                ce_release.apply('dev')
+                om_release.apply('dev')
                 self.assertEqual(json.loads(harness.record.read_text())['status'], 'complete')
         for mock in (prepare, bind, verify, baseline):
             mock.assert_not_called()
@@ -154,7 +154,7 @@ class LaneTests(unittest.TestCase):
         with patch.object(lane, 'identity', side_effect=UnreadableFixture()), \
                 Harness(a_plan([SOURCE_CHANGE])) as harness, contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(lane.LaneHold, 'prior_snapshot_unverifiable'):
-                ce_release.apply('dev')
+                om_release.apply('dev')
             harness.mocks['sync_source'].assert_not_called()
         self.assertEqual(lane.load()['status'], 'HOLD')
 
@@ -236,7 +236,7 @@ class LaneTests(unittest.TestCase):
         self.exchange.assert_not_called()
 
     def test_complete_preexisting_failing_unit_is_not_new(self):
-        self.host.return_value = report(units=['ce-runtime-dispatch.service'])
+        self.host.return_value = report(units=['om-runtime-dispatch.service'])
         self.forward()
         before = lane.RECORD.read_bytes()
         self.assertEqual(lane.accept('plan')['recovery'], 'accept')
@@ -251,16 +251,16 @@ class LaneTests(unittest.TestCase):
         self.prune_rollbacks.side_effect = prune
         result = lane.accept('apply')
         self.assertEqual(result['status'], 'COMPLETE')
-        self.assertEqual(result['record']['baseline']['failing'], ['unit:ce-runtime-dispatch.service'])
+        self.assertEqual(result['record']['baseline']['failing'], ['unit:om-runtime-dispatch.service'])
         self.exchange.assert_not_called()
         self.prune_rollbacks.assert_called_once()
-        self.assertEqual(ce_release.Transaction.load().rollback_retention['removed'], ['kit-removed'])
+        self.assertEqual(om_release.Transaction.load().rollback_retention['removed'], ['kit-removed'])
 
     def test_new_failing_unit_with_preexisting_failure_restores_prior(self):
-        self.host.return_value = report(units=['ce-runtime-dispatch.service'])
+        self.host.return_value = report(units=['om-runtime-dispatch.service'])
         self.forward()
-        self.host.side_effect = [report(units=['ce-runtime-dispatch.service', 'new.service']),
-                                 report(units=['ce-runtime-dispatch.service'])]
+        self.host.side_effect = [report(units=['om-runtime-dispatch.service', 'new.service']),
+                                 report(units=['om-runtime-dispatch.service'])]
         result = lane.accept('apply')
         self.assertEqual(result['status'], 'FAILED_RESTORED')
         self.prune_rollbacks.assert_not_called()
@@ -295,7 +295,7 @@ class LaneTests(unittest.TestCase):
         for outcome in (([], True), PermissionError('not readable')):
             with self.subTest(outcome=outcome):
                 kwargs = {'side_effect': outcome} if isinstance(outcome, Exception) else {'return_value': outcome}
-                with patch.object(ce_kit, 'integrity', **kwargs):
+                with patch.object(om_kit, 'integrity', **kwargs):
                     self.assertEqual(lane.acceptance(record)['integrity']['status'], 'unknown')
         self.host.return_value = report(unknown=True)
         self.assertEqual(lane.acceptance(record)['host']['status'], 'unknown')
@@ -348,7 +348,7 @@ class LaneTests(unittest.TestCase):
             for key, value in (('INSTALLED', self.installed), ('ROLLBACK', self.rollback), ('BINDIR', self.bindir),
                                ('RECORD', root / 'lane.json')):
                 stack.enter_context(patch.object(lane, key, value))
-            stack.enter_context(patch.object(ce_release, 'RECORD', root / 'tx.json'))
+            stack.enter_context(patch.object(om_release, 'RECORD', root / 'tx.json'))
             self.kit(self.installed, '1', 'a')
             try:
                 yield
@@ -408,7 +408,7 @@ class LaneTests(unittest.TestCase):
             restore.assert_not_called()
 
     def test_lock_busy(self):
-        ce_release.transaction_lock.side_effect = BlockingIOError()
+        om_release.transaction_lock.side_effect = BlockingIOError()
         self.assertEqual(lane.accept('apply')['code'], 'lock_busy')
 
     def test_private_bounded_record_has_no_probe_environment_or_exception_text(self):
@@ -474,10 +474,10 @@ class LaneTests(unittest.TestCase):
     def test_hermes_health_boundary_and_unknown_native_results(self):
         # Restore the real adapter while every native boundary remains mocked.
         method = self.actual_hermes
-        with patch.object(ce_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
-                patch.object(ce_hermes_update, 'wait_healthy', return_value={'server': 'PASS'}) as wait, \
-                patch.object(ce_hermes_update, 'running', return_value={'state': 'inactive'}) as running, \
-                patch.object(ce_hermes, 'boundary_state', return_value=('PASS', 'ignored')) as boundary:
+        with patch.object(om_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
+                patch.object(om_hermes_update, 'wait_healthy', return_value={'server': 'PASS'}) as wait, \
+                patch.object(om_hermes_update, 'running', return_value={'state': 'inactive'}) as running, \
+                patch.object(om_hermes, 'boundary_state', return_value=('PASS', 'ignored')) as boundary:
             self.assertTrue(all(c['status'] == 'pass' for c in method().values()))
             wait.side_effect = ValueError('unhealthy')
             self.assertEqual(method()['hermes']['status'], 'fail')
@@ -498,19 +498,19 @@ class LaneTests(unittest.TestCase):
             path = ('host', 'update', 'accept', 'plan') if action == 'plan' else ('host', 'update', 'accept')
             spec = registry.by_path(path)
             self.assertEqual(spec.roles, ('dev',))
-            self.assertEqual(spec.handler, 'ce_kit:host_update_accept')
+            self.assertEqual(spec.handler, 'om_kit:host_update_accept')
             if action == 'apply':
                 self.assertTrue(spec.apply)
                 self.assertFalse(spec.mutating)
             with patch.object(lane, 'accept', return_value={'status': 'COMPLETE', 'code': 'already_settled',
                                                           'recovery': None}), patch.object(os, 'geteuid', return_value=0), \
                     contextlib.redirect_stdout(io.StringIO()) as stream:
-                self.assertEqual(ce_kit.host_update_accept(spec, ['--json'] + (['apply'] if action == 'apply' else []), None), 0)
+                self.assertEqual(om_kit.host_update_accept(spec, ['--json'] + (['apply'] if action == 'apply' else []), None), 0)
             self.assertEqual(json.loads(stream.getvalue())['code'], 'already_settled')
 
     def test_registry_generic_apply_gate_and_explicit_plan(self):
-        from ce_dev import cli
-        from ce_dev.model import Refused
+        from omctl import cli
+        from omctl.model import Refused
         parent = registry.by_path(('host', 'update', 'accept'))
         spec, rest = cli.resolve(['host', 'update', 'accept', '--json', 'apply'], 'dev')
         self.assertEqual(spec, parent)
@@ -525,9 +525,9 @@ class LaneTests(unittest.TestCase):
         self.assertFalse(registry.operation(plan, rest)['mutates'])
         with patch.object(lane, 'accept') as accept, patch.object(os, 'geteuid', return_value=1000):
             with self.assertRaises(Refused):
-                ce_kit.host_update_accept(parent, ['apply'], None)
+                om_kit.host_update_accept(parent, ['apply'], None)
             with self.assertRaises(Refused):
-                ce_kit.host_update_accept(plan, ['apply'], None)
+                om_kit.host_update_accept(plan, ['apply'], None)
         accept.assert_not_called()
 
     def test_every_restore_step_interruption_reports_and_finishes_forward(self):
@@ -627,8 +627,8 @@ class LaneTests(unittest.TestCase):
 
     def test_recover_from_retained_script_when_prior_has_no_lane_and_switch_is_off(self):
         record = self.interrupt_after_exchange()
-        self.assertFalse((self.installed / 'lib/ce_release_lane.py').exists())
-        script = self.snapshot / 'lib/ce_release_lane.py'
+        self.assertFalse((self.installed / 'lib/om_release_lane.py').exists())
+        script = self.snapshot / 'lib/om_release_lane.py'
         # Execute the actual retained script in the guarded process; every runtime
         # path and probe is patched before calling its CLI parser, without root.
         module = runpy.run_path(str(script), run_name='retained_lane_fixture')
@@ -639,7 +639,7 @@ class LaneTests(unittest.TestCase):
         exchange = MagicMock()
         with patch.object(os, 'geteuid', return_value=0), \
                 patch.dict(module['recover'].__globals__, {'_exchange': exchange}), patch.object(pathlib.Path, 'rename') as rename, \
-                patch.object(ce_install, 'sync_source') as install, \
+                patch.object(om_install, 'sync_source') as install, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             code = module['main'](['recover', '--transaction', self.tx.id, '--json'])
         self.assertEqual(code, 1)
@@ -664,7 +664,7 @@ class LaneTests(unittest.TestCase):
 
     def test_recover_unreadable_original_transaction_refuses_without_effect(self):
         self.interrupt_after_exchange()
-        ce_release.RECORD.write_text('{')
+        om_release.RECORD.write_text('{')
         before = lane.RECORD.read_bytes()
         with patch.object(os, 'geteuid', return_value=0), patch.object(lane, '_aliases') as aliases:
             result = lane.recover(self.tx.id, self.snapshot)
@@ -674,7 +674,7 @@ class LaneTests(unittest.TestCase):
 
     def test_recovery_runner_modified_source_is_failed_readback_only(self):
         self.interrupt_after_exchange()
-        (self.snapshot / 'lib/ce_release_lane.py').write_text('damaged')
+        (self.snapshot / 'lib/om_release_lane.py').write_text('damaged')
         with patch.object(os, 'geteuid', return_value=0):
             result = lane.recover(self.tx.id, self.snapshot)
             again = lane.recover(self.tx.id, self.snapshot)
@@ -695,7 +695,7 @@ class LaneTests(unittest.TestCase):
                 before = lane.RECORD.read_bytes()
                 with patch.object(os, 'geteuid', return_value=0), patch.object(lane, '_exchange') as exchange, \
                         patch.object(lane, 'restore') as restore, patch.object(pathlib.Path, 'rename') as rename, \
-                        patch.object(ce_install, 'sync_source') as install:
+                        patch.object(om_install, 'sync_source') as install:
                     result = lane.recover(self.tx.id, self.snapshot)
                 self.assertEqual(result['code'], 'already_settled' if status in lane.SETTLED else 'recovery_state_invalid')
                 self.assertEqual(lane.RECORD.read_bytes(), before)
@@ -708,7 +708,7 @@ class LaneTests(unittest.TestCase):
         alias.symlink_to(self.installed / 'bin/new-command')
         untouched = self.bindir / 'unmanaged'
         untouched.write_text('leave alone')
-        with patch.object(ce_install, 'ALIASES', ('omctl', 'new-command')), \
+        with patch.object(om_install, 'ALIASES', ('omctl', 'new-command')), \
                 patch.object(os, 'geteuid', return_value=0):
             self.assertEqual(lane.recover(self.tx.id, self.snapshot)['status'], 'FAILED_RESTORED')
         self.assertFalse(alias.is_symlink())
@@ -732,7 +732,7 @@ class LaneTests(unittest.TestCase):
             self.kit(self.installed, '2', 'b')
         with Harness(plan) as harness, contextlib.redirect_stdout(io.StringIO()):
             harness.mocks['sync_source'].side_effect = promote
-            ce_release.apply('dev')
+            om_release.apply('dev')
             record = lane.load()
             self.assertEqual(record['transaction_id'], json.loads(harness.record.read_text())['id'])
             self.assertEqual(record['snapshot'], str(snapshot))
@@ -799,7 +799,7 @@ class LaneTests(unittest.TestCase):
     def test_unreadable_shapes_are_holds_instead_of_exceptions(self):
         for raw in ('[]', 'null', '42'):
             with self.subTest(raw=raw):
-                release = self.installed / ce_core.RELEASE_FILE
+                release = self.installed / om_core.RELEASE_FILE
                 before = release.read_text()
                 release.write_text(raw)
                 with self.assertRaises(lane.Unreadable):
@@ -848,13 +848,13 @@ class LaneTests(unittest.TestCase):
                         self.tx.status = status
                         self.tx.save()
                         if status == 'unreadable':
-                            ce_release.RECORD.write_text('{')
+                            om_release.RECORD.write_text('{')
                         before = lane.RECORD.read_bytes()
                         self.assertEqual(lane.accept('plan')['code'], 'transaction_unknown')
                         self.assertEqual(lane.RECORD.read_bytes(), before)
                         result = lane.accept('apply')
                         self.assertEqual((result['status'], result['code']), ('HOLD', 'transaction_unknown'))
-                        next_tx = ce_release.Transaction('2' * 32, 'dev', 'now')
+                        next_tx = om_release.Transaction('2' * 32, 'dev', 'now')
                         lane.prepare(next_tx)
                         self.assertEqual(lane.load()['transaction_id'], next_tx.id)
         self.tx.status = 'complete'
@@ -888,7 +888,7 @@ class LaneTests(unittest.TestCase):
         def noop(*args, effect=None, **kwargs):
             if effect is not None:
                 effect.update(known=True, changed=False, change_count=0, restarted_units=[])
-        ce_release.retired_preflight.side_effect = noop
+        om_release.retired_preflight.side_effect = noop
         harness.mocks['pm_migrate'].side_effect = noop
         harness.mocks['guard_migrate'].side_effect = noop
         def config_noop(*args, effect=None, **kwargs):
@@ -917,25 +917,25 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane._irreversible(self.tx), 'admin-migrate')
 
     def test_warning_or_exception_migration_effect_is_unknown_and_changed(self):
-        import ce_admin_setup
+        import om_admin_setup
         for answer in (['warning: catalog unreadable'], ['store setup', 'warning: policy unreadable'],
                        ['warning:unspaced'], PermissionError('synthetic migration failure')):
             with self.subTest(answer=answer):
                 effect = {'known': True, 'changed': False, 'change_count': 0}
                 kwargs = {'side_effect': answer} if isinstance(answer, Exception) else {'return_value': answer}
-                with patch.object(ce_admin_setup, 'migrate', **kwargs):
-                    status, _ = ce_release.migrate_admin(effect=effect)
+                with patch.object(om_admin_setup, 'migrate', **kwargs):
+                    status, _ = om_release.migrate_admin(effect=effect)
                 self.assertEqual(status, 'warning')
                 self.assertEqual(effect, {'known': False, 'changed': True, 'change_count': None,
                                           'restarted_units': []})
 
     def test_real_migration_report_controls_restore_with_forward_unit_restarts(self):
-        import ce_admin
-        import ce_admin_setup
-        import ce_secrets
-        import ce_telegram_relay
-        real_migrate = ce_admin_setup.migrate
-        units = sorted([ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD])
+        import om_admin
+        import om_admin_setup
+        import om_secrets
+        import om_telegram_relay
+        real_migrate = om_admin_setup.migrate
+        units = sorted([om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD])
         for case in ('no-op', 'change', 'warning'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory, \
                     self.subfixture(pathlib.Path(directory)):
@@ -956,39 +956,39 @@ class LaneTests(unittest.TestCase):
                     self.snapshot = self.rollback / 'kit-456'
                     self.installed.rename(self.snapshot)
                     self.kit(self.installed, '2', 'b')
-                    relay_source = harness.relay_kit / 'lib/ce_telegram_relay.py'
+                    relay_source = harness.relay_kit / 'lib/om_telegram_relay.py'
                     relay_source.write_bytes(relay_source.read_bytes() + b'\n# promoted relay source\n')
                 def temporary_catalog(path, **kwargs):
                     self.assertTrue(path.is_relative_to(self.root))
                     return json.loads(path.read_text())
                 def guard(*args, effect=None, **kwargs):
                     effect.update(known=True, changed=False, change_count=0,
-                                  restarted_units=[ce_release.CERT_WINDOW_GUARD])
+                                  restarted_units=[om_release.CERT_WINDOW_GUARD])
                     return 'done', 'synthetic certificate guard restart'
                 def restart(argv, **kwargs):
                     self.assertEqual(lane.identity(self.installed), lane.load()['prior'])
                     return lane.subprocess.CompletedProcess(argv, 0)
                 with Harness(plan, relay=RELAY_RUNNING) as harness, \
-                        patch.object(ce_admin_setup, 'migrate', new=real_migrate), \
-                        patch.object(ce_admin_setup, 'store', return_value=store), \
-                        patch.object(ce_core, 'config', return_value={'repos': {}}), \
-                        patch.object(ce_admin, 'POLICY', self.root / 'absent-policy.json'), \
-                        patch.object(ce_hermes_paths, 'SETTINGS', self.root / 'absent-hermes.json'), \
-                        patch.object(ce_telegram_relay, 'STATE', relay_root), \
-                        patch.object(ce_secrets, 'CONFIG', self.root / 'absent-catalog.json'), \
-                        patch.object(ce_secrets, 'BOOTSTRAP', self.root / 'absent-bootstrap.json'), \
-                        patch.object(ce_secrets, 'protected_json', side_effect=temporary_catalog), \
-                        patch.object(ce_admin_setup, 'ADMIN_UNIT_DIR', self.root / 'units'), \
-                        patch.object(ce_admin_setup, 'admin_systemctl') as systemctl:
+                        patch.object(om_admin_setup, 'migrate', new=real_migrate), \
+                        patch.object(om_admin_setup, 'store', return_value=store), \
+                        patch.object(om_core, 'config', return_value={'repos': {}}), \
+                        patch.object(om_admin, 'POLICY', self.root / 'absent-policy.json'), \
+                        patch.object(om_hermes_paths, 'SETTINGS', self.root / 'absent-hermes.json'), \
+                        patch.object(om_telegram_relay, 'STATE', relay_root), \
+                        patch.object(om_secrets, 'CONFIG', self.root / 'absent-catalog.json'), \
+                        patch.object(om_secrets, 'BOOTSTRAP', self.root / 'absent-bootstrap.json'), \
+                        patch.object(om_secrets, 'protected_json', side_effect=temporary_catalog), \
+                        patch.object(om_admin_setup, 'ADMIN_UNIT_DIR', self.root / 'units'), \
+                        patch.object(om_admin_setup, 'admin_systemctl') as systemctl:
                     self.no_op_reports(harness)
                     harness.start_relay()
                     harness.mocks['guard_migrate'].side_effect = guard
                     harness.mocks['sync_source'].side_effect = promote
-                    self.assertEqual(ce_release.apply('dev'), 0)
-                    tx = ce_release.Transaction.load()
+                    self.assertEqual(om_release.apply('dev'), 0)
+                    tx = om_release.Transaction.load()
                     phase = next(p for p in tx.phases if p['name'] == 'admin-migrate')
                     self.assertEqual(tx.relay['state'], 'restarted')
-                    self.assertEqual(phase['effect']['restarted_units'], [ce_release.CERT_WINDOW_GUARD])
+                    self.assertEqual(phase['effect']['restarted_units'], [om_release.CERT_WINDOW_GUARD])
                     self.assertEqual((phase['effect']['known'], phase['effect']['changed']),
                                      (case != 'warning', case != 'no-op'))
                     if case == 'change':
@@ -1037,24 +1037,24 @@ class LaneTests(unittest.TestCase):
                                 target = staged / path.relative_to(self.installed)
                                 if path.is_dir():
                                     target.mkdir()
-                                elif path.name not in ('VERSION', ce_core.RELEASE_FILE, ce_core.MANIFEST_FILE):
+                                elif path.name not in ('VERSION', om_core.RELEASE_FILE, om_core.MANIFEST_FILE):
                                     os.link(path, target)
-                            for name in ('VERSION', ce_core.RELEASE_FILE):
+                            for name in ('VERSION', om_core.RELEASE_FILE):
                                 (staged / name).write_bytes((self.installed / name).read_bytes())
                             manifest = {str(p.relative_to(staged)): lane.digest(p.read_bytes())
                                         for p in staged.rglob('*') if p.is_file()}
-                            (staged / ce_core.MANIFEST_FILE).write_text(json.dumps(manifest))
+                            (staged / om_core.MANIFEST_FILE).write_text(json.dumps(manifest))
                             self.snapshot = self.rollback / 'kit-789'
                             self.installed.rename(self.snapshot)
                             staged.rename(self.installed)
                             self.assertEqual(lane._inode(self.installed / 'bin/omctl'),
                                              lane._inode(self.snapshot / 'bin/omctl'))
-                            for name in ('VERSION', ce_core.RELEASE_FILE, ce_core.MANIFEST_FILE):
+                            for name in ('VERSION', om_core.RELEASE_FILE, om_core.MANIFEST_FILE):
                                 self.assertNotEqual(lane._inode(self.installed / name), lane._inode(self.snapshot / name))
                             return True
                         harness.mocks['sync_release_identity'].side_effect = promote_identity
-                        ce_release.apply('dev')
-                        tx = ce_release.Transaction.load()
+                        om_release.apply('dev')
+                        tx = om_release.Transaction.load()
                         self.assertEqual(tx.status, 'complete')
                         phase = next(p for p in tx.phases if p['name'] == 'admin-migrate')
                         self.assertEqual(phase['effect']['changed'], False)
@@ -1104,11 +1104,11 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane.RECORD.read_bytes(), before)
 
     def test_migration_reports_prove_only_known_no_change(self):
-        import ce_admin_setup
+        import om_admin_setup
         for answer, known, changed in (([], True, False), (['store'], True, True), (None, False, True)):
             effect = {}
-            with patch.object(ce_admin_setup, 'migrate', return_value=answer):
-                ce_release.migrate_admin(effect=effect)
+            with patch.object(om_admin_setup, 'migrate', return_value=answer):
+                om_release.migrate_admin(effect=effect)
             self.assertEqual((effect['known'], effect['changed']), (known, changed))
         for effect in ({'known': True, 'changed': True}, {}, None):
             self.tx.phases = [{'name': 'admin-migrate', 'status': 'done', 'effect': effect}]
@@ -1117,9 +1117,9 @@ class LaneTests(unittest.TestCase):
     def test_restart_guard_uses_installer_inventory_and_ignores_advice(self):
         self.tx.relay = {'state': 'restarted'}
         self.assertIsNone(lane._irreversible(self.tx))
-        self.assertEqual(lane._restarted_kit_units(self.tx), {ce_release.RELAY_UNIT})
+        self.assertEqual(lane._restarted_kit_units(self.tx), {om_release.RELAY_UNIT})
         self.tx.relay = None
-        self.tx.browsers = {'example': {'state': 'pending', 'units': [ce_release.RELAY_UNIT]}}
+        self.tx.browsers = {'example': {'state': 'pending', 'units': [om_release.RELAY_UNIT]}}
         self.assertEqual(lane._restarted_kit_units(self.tx), set())
         self.assertIsNone(lane._irreversible(self.tx))
         self.tx.phases.append({'name': 'example', 'restarted_units': ['extra@instance.service']})
@@ -1127,7 +1127,7 @@ class LaneTests(unittest.TestCase):
         self.assertIsNone(lane._irreversible(self.tx))
         documents = {'/etc/systemd/system/new.service': 'ExecStart=' + str(self.installed / 'bin/command'),
                      '/etc/systemd/system/package.service': 'ExecStart=/usr/bin/package'}
-        with patch.object(ce_release, 'generated_documents', return_value=documents):
+        with patch.object(om_release, 'generated_documents', return_value=documents):
             self.assertEqual(self.actual_inventory(), {'new.service'})
         self.tx.phases[-1]['restarted_units'] = ['package.service']
         self.assertEqual(lane._restarted_kit_units(self.tx), set())
@@ -1147,7 +1147,7 @@ class LaneTests(unittest.TestCase):
     def test_plan_requires_root_before_lock_or_record_read(self):
         with patch.object(os, 'geteuid', return_value=1000), patch.object(lane, 'load') as load:
             self.assertEqual(lane.accept('plan')['code'], 'record_requires_root')
-        load.assert_not_called();ce_release.transaction_lock.assert_not_called()
+        load.assert_not_called();om_release.transaction_lock.assert_not_called()
 
     def test_every_probe_exception_is_unknown_and_base_exceptions_escape(self):
         import subprocess
@@ -1155,7 +1155,7 @@ class LaneTests(unittest.TestCase):
         for error in (RuntimeError('unexpected'), AttributeError('shape'), subprocess.TimeoutExpired('probe', 1)):
             with patch.object(lane, '_host_report', side_effect=error):
                 self.assertEqual(lane.acceptance(record)['host']['status'], 'unknown')
-            with patch.object(ce_kit, 'integrity', side_effect=error):
+            with patch.object(om_kit, 'integrity', side_effect=error):
                 self.assertEqual(lane.acceptance(record)['integrity']['status'], 'unknown')
             with patch.object(lane, 'acceptance', side_effect=error):
                 self.assertTrue(all(r['status'] == 'unknown' for r in lane._run_acceptance(record).values()))
@@ -1163,11 +1163,11 @@ class LaneTests(unittest.TestCase):
             with self.assertRaises(Interrupted):lane._run_acceptance(record)
 
     def test_value_error_lock_busy(self):
-        ce_release.transaction_lock.side_effect = ValueError('Another operation holds the management lock')
+        om_release.transaction_lock.side_effect = ValueError('Another operation holds the management lock')
         self.assertEqual(lane.accept('plan')['code'], 'lock_busy')
 
     def test_main_argv_bootstraps_retained_library_before_root_refusal(self):
-        self.forward();script = self.installed / 'lib/ce_release_lane.py'
+        self.forward();script = self.installed / 'lib/om_release_lane.py'
         with patch.object(sys, 'argv', [str(script), 'recover', '--transaction', self.tx.id, '--json']), \
                 patch.object(sys, 'path', list(sys.path)), patch.object(os, 'geteuid', return_value=1000), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
@@ -1188,7 +1188,7 @@ class LaneTests(unittest.TestCase):
             self.assertFalse(held[0])
             self.assertEqual(record['restore']['runner_path'], str(self.snapshot))
             return marker
-        with patch.object(ce_release, 'transaction_lock', new=lock), \
+        with patch.object(om_release, 'transaction_lock', new=lock), \
                 patch.object(lane, '_resume_from_runner', side_effect=handoff), \
                 patch.object(lane, 'acceptance', return_value=self.failed_checks()) as check, \
                 patch.object(lane, '_aliases') as aliases:
@@ -1198,24 +1198,24 @@ class LaneTests(unittest.TestCase):
         with patch.object(os, 'execv', side_effect=Interrupted) as execute:
             with self.assertRaises(Interrupted):self.actual_resume(lane.load())
         argv = execute.call_args.args[1]
-        self.assertEqual(argv, [sys.executable, '-I', str(self.snapshot / 'lib/ce_release_lane.py'), 'recover', '--transaction', self.tx.id])
+        self.assertEqual(argv, [sys.executable, '-I', str(self.snapshot / 'lib/om_release_lane.py'), 'recover', '--transaction', self.tx.id])
 
     def test_text_plan_prints_recorded_recovery_command(self):
         spec = registry.by_path(('host', 'update', 'accept', 'plan'))
         result = {'status': 'RESTORE', 'code': '', 'recovery': 'restored_unaccepted', 'recovery_command': 'sudo python3 -I /recorded/runner recover'}
         with patch.object(lane, 'accept', return_value=result), contextlib.redirect_stdout(io.StringIO()) as output:
-            ce_kit.host_update_accept(spec, [], None)
+            om_kit.host_update_accept(spec, [], None)
         self.assertIn(result['recovery_command'], output.getvalue())
 
     def test_real_migration_wrappers_report_noop_and_unit_restart_separately(self):
         effect = {}
-        with patch.object(ce_release, 'capture', return_value=(1, 'disabled')):
-            self.assertIsNone(ce_release.migrate_password_manager(catalog={}, store=MagicMock(), effect=effect))
+        with patch.object(om_release, 'capture', return_value=(1, 'disabled')):
+            self.assertIsNone(om_release.migrate_password_manager(catalog={}, store=MagicMock(), effect=effect))
         self.assertEqual((effect['known'], effect['changed'], effect['change_count']), (True, False, 0))
-        with patch.object(ce_release, 'capture', return_value=(0, '')):
-            ce_release.migrate_cert_window_guard(effect=effect)
+        with patch.object(om_release, 'capture', return_value=(0, '')):
+            om_release.migrate_cert_window_guard(effect=effect)
         self.assertEqual((effect['known'], effect['changed']), (True, False))
-        self.assertEqual(effect['restarted_units'], [ce_release.CERT_WINDOW_GUARD])
+        self.assertEqual(effect['restarted_units'], [om_release.CERT_WINDOW_GUARD])
 
     def test_active_restore_refuses_new_apply_before_release_record_replacement(self):
         record = self.forward();record['status'] = 'RESTORE';lane.save(record)
@@ -1223,7 +1223,7 @@ class LaneTests(unittest.TestCase):
             harness.record.write_text(json.dumps({'marker': 'keep original release record'}))
             before = harness.record.read_bytes()
             with self.assertRaisesRegex(lane.LaneHold, 'previous_lane_unsettled'):
-                ce_release.apply('dev')
+                om_release.apply('dev')
             self.assertEqual(harness.record.read_bytes(), before)
             harness.mocks['sync_source'].assert_not_called()
         self.assertEqual(lane.load()['status'], 'RESTORE')
@@ -1343,10 +1343,10 @@ class LaneTests(unittest.TestCase):
             lane.baseline()
 
     def test_hermes_known_failed_is_definite_but_other_exceptions_remain_unknown(self):
-        with patch.object(ce_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
-                patch.object(ce_hermes_update, 'wait_healthy', side_effect=ValueError('unhealthy')) as wait, \
-                patch.object(ce_hermes_update, 'running', return_value={'state': 'failed'}) as running, \
-                patch.object(ce_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
+        with patch.object(om_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
+                patch.object(om_hermes_update, 'wait_healthy', side_effect=ValueError('unhealthy')) as wait, \
+                patch.object(om_hermes_update, 'running', return_value={'state': 'failed'}) as running, \
+                patch.object(om_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
             self.assertEqual(self.actual_hermes()['hermes']['status'], 'fail')
             for error in (OSError('temporary'), RuntimeError('temporary'), AttributeError('shape')):
                 wait.side_effect = error
@@ -1356,9 +1356,9 @@ class LaneTests(unittest.TestCase):
             self.assertEqual(self.actual_hermes()['hermes']['status'], 'unknown')
 
     def test_unreadable_hermes_target_does_not_turn_probe_error_into_restore(self):
-        with patch.object(ce_hermes_update, 'pointer', side_effect=ValueError('target unreadable')), \
-                patch.object(ce_hermes_update, 'running', return_value={'state': 'inactive'}) as running, \
-                patch.object(ce_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
+        with patch.object(om_hermes_update, 'pointer', side_effect=ValueError('target unreadable')), \
+                patch.object(om_hermes_update, 'running', return_value={'state': 'inactive'}) as running, \
+                patch.object(om_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
             self.assertEqual(self.actual_hermes()['hermes']['status'], 'unknown')
             running.assert_not_called()
 
@@ -1372,7 +1372,7 @@ class LaneTests(unittest.TestCase):
                     patch.object(lane, '_accept_locked', return_value=result), \
                     patch.object(lane, '_resume_from_runner', return_value=marker) as resume, \
                     contextlib.redirect_stdout(io.StringIO()) as output:
-                code = ce_kit.host_update_accept(spec, ['apply'] + (['--json'] if json_output else []), None)
+                code = om_kit.host_update_accept(spec, ['apply'] + (['--json'] if json_output else []), None)
                 self.assertEqual(code, 1)
                 if json_output:
                     resume.assert_called_once_with(result['record'], json_output=True)
@@ -1401,8 +1401,8 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(execute.call_args.args[1][-1], '--json')
 
     def temporary_admin_store(self):
-        import ce_admin_store
-        store = ce_admin_store.Store(self.root / 'admin', self.root / 'etc/admin-instance')
+        import om_admin_store
+        store = om_admin_store.Store(self.root / 'admin', self.root / 'etc/admin-instance')
         store.init()
         return store
 
@@ -1426,18 +1426,18 @@ class LaneTests(unittest.TestCase):
     def test_real_rendered_unit_inventory_contains_relay_and_certificate_guard(self):
         original_open = pathlib.Path.open
         def repository_only(path, *args, **kwargs):
-            self.assertFalse(path.is_relative_to(ce_core.INSTALLED) or path.is_relative_to(ce_core.VAR),
+            self.assertFalse(path.is_relative_to(om_core.INSTALLED) or path.is_relative_to(om_core.VAR),
                              'real rendered inventory must not read installed or runtime state')
             return original_open(path, *args, **kwargs)
-        with patch.object(ce_release, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'hermes_admin_state', return_value=None), \
+        with patch.object(om_release, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'hermes_admin_state', return_value=None), \
                 patch.object(pathlib.Path, 'open', new=repository_only), \
-                patch.object(lane, 'INSTALLED', ce_core.INSTALLED):
+                patch.object(lane, 'INSTALLED', om_core.INSTALLED):
             # Only compare the installed-path string in repository-rendered Exec lines.
             units = self.actual_inventory()
-        self.assertIn(ce_release.RELAY_UNIT, units)
-        self.assertIn(ce_release.CERT_WINDOW_GUARD, units)
+        self.assertIn(om_release.RELAY_UNIT, units)
+        self.assertIn(om_release.CERT_WINDOW_GUARD, units)
 
 
     def test_archived_root_check_id_level_shape_prepares_with_repeated_ids(self):
@@ -1467,8 +1467,8 @@ class LaneTests(unittest.TestCase):
             ('service:sshd', 'PASS'),
             ('service:tailscaled', 'PASS'),
             ('service:orca-serve', 'PASS'),
-            ('service:ce-preview-local-expire.timer', 'PASS'),
-            ('service:ce-project-audit.timer', 'PASS'),
+            ('service:om-preview-local-expire.timer', 'PASS'),
+            ('service:om-project-audit.timer', 'PASS'),
             ('service:fstrim.timer', 'PASS'),
             ('failed-units', 'PASS'),
             ('clock-synchronized', 'PASS'),
@@ -1621,7 +1621,7 @@ class LaneTests(unittest.TestCase):
                 for i in range(lane.MAX_OBSERVED)]
         self.host.return_value = {'schema_version': 2, 'checks': rows + excluded}
         self.forward()
-        with patch.object(ce_kit, 'integrity', side_effect=[(['fixture failure'], False), ([], False)]):
+        with patch.object(om_kit, 'integrity', side_effect=[(['fixture failure'], False), ([], False)]):
             result = lane.accept('apply')
         self.assertEqual(result['status'], 'FAILED_RESTORED')
         record = result['record']
@@ -1645,10 +1645,10 @@ class LaneTests(unittest.TestCase):
                     record = self.forward()
                     self.assertEqual(record['baseline']['hermes'], prior)
                     with patch.object(lane, '_hermes_checks', new=self.actual_hermes), \
-                            patch.object(ce_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
-                            patch.object(ce_hermes_update, 'wait_healthy', side_effect=[ValueError('stopped'), {'server': 'PASS'}]), \
-                            patch.object(ce_hermes_update, 'running', return_value={'state': native_state}), \
-                            patch.object(ce_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
+                            patch.object(om_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
+                            patch.object(om_hermes_update, 'wait_healthy', side_effect=[ValueError('stopped'), {'server': 'PASS'}]), \
+                            patch.object(om_hermes_update, 'running', return_value={'state': native_state}), \
+                            patch.object(om_hermes, 'boundary_state', return_value=('PASS', 'ignored')):
                         result = lane.accept('apply')
                     if prior == 'pass':
                         self.assertEqual(result['status'], 'FAILED_RESTORED')
@@ -1663,11 +1663,11 @@ class LaneTests(unittest.TestCase):
 
     def test_identity_only_changed_version_and_commit_restores_exact_prior(self):
         # Start with lane-capable source, then change only release identity files.
-        (self.installed / 'lib/ce_release_lane.py').write_bytes((support.ROOT / 'kit/lib/ce_release_lane.py').read_bytes())
+        (self.installed / 'lib/om_release_lane.py').write_bytes((support.ROOT / 'kit/lib/om_release_lane.py').read_bytes())
         def manifest(root):
             data = {str(p.relative_to(root)): lane.digest(p.read_bytes()) for p in root.rglob('*')
-                    if p.is_file() and p.name != ce_core.MANIFEST_FILE}
-            (root / ce_core.MANIFEST_FILE).write_text(json.dumps(data))
+                    if p.is_file() and p.name != om_core.MANIFEST_FILE}
+            (root / om_core.MANIFEST_FILE).write_text(json.dumps(data))
         manifest(self.installed)
         prepared = self.prepared()
         staged = self.root / 'identity-stage'
@@ -1676,10 +1676,10 @@ class LaneTests(unittest.TestCase):
             target = staged / path.relative_to(self.installed)
             if path.is_dir():
                 target.mkdir()
-            elif path.name not in ('VERSION', ce_core.RELEASE_FILE, ce_core.MANIFEST_FILE):
+            elif path.name not in ('VERSION', om_core.RELEASE_FILE, om_core.MANIFEST_FILE):
                 os.link(path, target)
         (staged / 'VERSION').write_text('2\n')
-        (staged / ce_core.RELEASE_FILE).write_text(json.dumps({'version': '2', 'source_commit': 'b' * 40}))
+        (staged / om_core.RELEASE_FILE).write_text(json.dumps({'version': '2', 'source_commit': 'b' * 40}))
         manifest(staged)
         self.snapshot = self.rollback / 'kit-789'
         self.installed.rename(self.snapshot)
@@ -1691,9 +1691,9 @@ class LaneTests(unittest.TestCase):
         self.assertEqual((record['prior']['commit'], record['candidate']['commit']), ('a' * 40, 'b' * 40))
         self.assertTrue(record['restorable'])
         self.assertEqual(self.tx.phases[-1]['status'], 'skipped')
-        for path in ('bin/omctl', 'lib/ce_release_lane.py'):
+        for path in ('bin/omctl', 'lib/om_release_lane.py'):
             self.assertEqual(lane._inode(self.installed / path), lane._inode(self.snapshot / path))
-        for path in ('VERSION', ce_core.RELEASE_FILE, ce_core.MANIFEST_FILE):
+        for path in ('VERSION', om_core.RELEASE_FILE, om_core.MANIFEST_FILE):
             self.assertNotEqual(lane._inode(self.installed / path), lane._inode(self.snapshot / path))
         with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]):
             result = lane.accept('apply')
@@ -1704,12 +1704,12 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane.identity(self.snapshot), record['candidate'])
 
     def test_real_noop_admin_migrate_restores_without_store_digests(self):
-        import ce_admin
-        import ce_admin_setup
-        import ce_secrets
-        import ce_telegram_relay
+        import om_admin
+        import om_admin_setup
+        import om_secrets
+        import om_telegram_relay
         store = self.temporary_admin_store()
-        real_migrate = ce_admin_setup.migrate
+        real_migrate = om_admin_setup.migrate
         plan = a_plan([SOURCE_CHANGE])
         plan.from_version, plan.to_version, plan.source_sha = '1', '2', 'b' * 40
         def promote(*args, **kwargs):
@@ -1718,29 +1718,29 @@ class LaneTests(unittest.TestCase):
         def temporary_catalog(path, **kwargs):
             self.assertTrue(path.is_relative_to(self.root))
             return json.loads(path.read_text())
-        import ce_stage_d
+        import om_hold
         original_open = os.open
         def temporary_open(path, *args, **kwargs):
             if isinstance(path, (str, pathlib.Path)) and pathlib.Path(path).is_absolute():
                 self.assertTrue(any(pathlib.Path(path).is_relative_to(root)
-                                    for root in (self.root, harness.record.parent, ce_stage_d.HOLD_ROOT)), str(path))
+                                    for root in (self.root, harness.record.parent, om_hold.HOLD_ROOT)), str(path))
             return original_open(path, *args, **kwargs)
         with Harness(plan) as harness, \
-                patch.object(ce_admin_setup, 'migrate', new=real_migrate), \
-                patch.object(ce_admin_setup, 'store', return_value=store), \
-                patch.object(ce_core, 'config', return_value={'repos': {}}), \
-                patch.object(ce_admin, 'POLICY', self.root / 'absent-policy.json'), \
-                patch.object(ce_hermes_paths, 'SETTINGS', self.root / 'absent-hermes.json'), \
-                patch.object(ce_telegram_relay, 'STATE', self.root / 'relay'), \
-                patch.object(ce_secrets, 'CONFIG', self.root / 'absent-catalog.json'), \
-                patch.object(ce_secrets, 'protected_json', side_effect=temporary_catalog), \
-                patch.object(ce_admin_setup, 'ADMIN_UNIT_DIR', self.root / 'units'), \
-                patch.object(ce_admin_setup, 'admin_systemctl') as systemctl, \
+                patch.object(om_admin_setup, 'migrate', new=real_migrate), \
+                patch.object(om_admin_setup, 'store', return_value=store), \
+                patch.object(om_core, 'config', return_value={'repos': {}}), \
+                patch.object(om_admin, 'POLICY', self.root / 'absent-policy.json'), \
+                patch.object(om_hermes_paths, 'SETTINGS', self.root / 'absent-hermes.json'), \
+                patch.object(om_telegram_relay, 'STATE', self.root / 'relay'), \
+                patch.object(om_secrets, 'CONFIG', self.root / 'absent-catalog.json'), \
+                patch.object(om_secrets, 'protected_json', side_effect=temporary_catalog), \
+                patch.object(om_admin_setup, 'ADMIN_UNIT_DIR', self.root / 'units'), \
+                patch.object(om_admin_setup, 'admin_systemctl') as systemctl, \
                 patch.object(os, 'open', side_effect=temporary_open):
             self.no_op_reports(harness)
             harness.mocks['sync_source'].side_effect = promote
-            self.assertEqual(ce_release.apply('dev'), 0)
-            tx = ce_release.Transaction.load()
+            self.assertEqual(om_release.apply('dev'), 0)
+            tx = om_release.Transaction.load()
             phase = next(p for p in tx.phases if p['name'] == 'admin-migrate')
             self.assertEqual((phase['status'], phase['detail']), ('done', 'already current'))
             self.assertTrue(phase['effect']['known'])
@@ -1753,25 +1753,25 @@ class LaneTests(unittest.TestCase):
             systemctl.assert_not_called()
 
     def test_missing_maintenance_intent_holds_before_native_effect(self):
-        import ce_machine_update
+        import om_machine_update
         plan = a_plan([SOURCE_CHANGE])
         plan.from_version, plan.to_version, plan.source_sha = '1', '2', 'b' * 40
         def promote(*args, **kwargs):
             self.installed.rename(self.rollback / 'kit-456')
             self.kit(self.installed, '2', 'b')
         def install_missing(*args):
-            tx = ce_release.Transaction.load()
+            tx = om_release.Transaction.load()
             self.assertEqual(tx.status, 'complete')
             self.assertEqual(tx.maintenance, 'requested')
             # Observe the guard before the external attempt can return or fail.
             self.assertEqual(lane._irreversible(tx), 'maintenance')
             return 0
-        with Harness(plan) as harness, patch.object(ce_machine_update, 'apply_missing', side_effect=install_missing) as missing:
+        with Harness(plan) as harness, patch.object(om_machine_update, 'apply_missing', side_effect=install_missing) as missing:
             self.no_op_reports(harness)
             harness.mocks['sync_source'].side_effect = promote
-            self.assertEqual(ce_release.apply('dev', missing=True), 0)
-            missing.assert_called_once_with(ce_release.KIT, 'dev')
-            self.assertEqual(ce_release.Transaction.load().maintenance, 'accepted')
+            self.assertEqual(om_release.apply('dev', missing=True), 0)
+            missing.assert_called_once_with(om_release.KIT, 'dev')
+            self.assertEqual(om_release.Transaction.load().maintenance, 'accepted')
             with patch.object(lane, 'acceptance', return_value=self.failed_checks()):
                 result = lane.accept('apply')
             self.assertEqual((result['status'], result['code']), ('HOLD', 'irreversible_effect:maintenance'))
@@ -1815,29 +1815,29 @@ class LaneTests(unittest.TestCase):
     def test_real_rendered_inventory_excludes_orca_service(self):
         original_open = pathlib.Path.open
         def repository_only(path, *args, **kwargs):
-            self.assertFalse(path.is_relative_to(ce_core.INSTALLED) or path.is_relative_to(ce_core.VAR))
+            self.assertFalse(path.is_relative_to(om_core.INSTALLED) or path.is_relative_to(om_core.VAR))
             return original_open(path, *args, **kwargs)
-        with patch.object(ce_release, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'hermes_admin_state', return_value=None), \
+        with patch.object(om_release, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'hermes_admin_state', return_value=None), \
                 patch.object(pathlib.Path, 'open', new=repository_only), \
-                patch.object(lane, 'INSTALLED', ce_core.INSTALLED):
+                patch.object(lane, 'INSTALLED', om_core.INSTALLED):
             inventory = self.actual_inventory()
             self.assertTrue(inventory)
-            self.assertIn(ce_release.RELAY_UNIT, inventory)
-            self.assertIn(ce_release.CERT_WINDOW_GUARD, inventory)
+            self.assertIn(om_release.RELAY_UNIT, inventory)
+            self.assertIn(om_release.CERT_WINDOW_GUARD, inventory)
             self.assertNotIn('orca-serve.service', inventory)
 
     def test_restore_restarts_exact_stored_forward_inventory_after_aliases(self):
         record = self.forward()
         self.tx.relay = {'state': 'failed'}
-        self.tx.browser = {'state': 'restarted', 'restarted_units': [ce_release.CERT_WINDOW_GUARD]}
+        self.tx.browser = {'state': 'restarted', 'restarted_units': [om_release.CERT_WINDOW_GUARD]}
         self.tx.browsers = {'advice': {'state': 'pending', 'units': ['extra@advice.service']}}
         self.tx.phases.append({'name': 'example', 'restarted_units': ['extra@z.service', 'package.service'],
                                'effect': {'restarted_units': ['extra@a.service', 'extra@z.service', 'orca-serve.service']}})
         self.tx.save()
-        units = sorted([ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD, 'extra@a.service', 'extra@z.service'])
-        inventory = {ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD, 'extra@.service'}
+        units = sorted([om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@a.service', 'extra@z.service'])
+        inventory = {om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'extra@.service'}
         def forward_inventory():
             self.assertEqual(lane.identity(self.installed), record['candidate'])
             return inventory
@@ -1870,12 +1870,12 @@ class LaneTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list],
                          [['systemctl', 'restart', unit] for unit in units])
         for call in run.call_args_list:
-            self.assertEqual(call.kwargs, {'timeout': ce_release.RELAY_RESTART_TIMEOUT, 'stdin': lane.subprocess.DEVNULL,
+            self.assertEqual(call.kwargs, {'timeout': om_release.RELAY_RESTART_TIMEOUT, 'stdin': lane.subprocess.DEVNULL,
                                           'stdout': lane.subprocess.DEVNULL, 'stderr': lane.subprocess.DEVNULL})
         swap.assert_called_once_with(self.installed, self.snapshot)
 
     def test_each_units_step_crash_resumes_at_first_unit_not_durably_done(self):
-        units = [ce_release.RELAY_UNIT, 'extra@one.service']
+        units = [om_release.RELAY_UNIT, 'extra@one.service']
         targets = [('checkpoint', None, after) for after in (False, True)]
         targets += [(stage, unit, after) for unit in units for stage in ('running', 'restart', 'done')
                     for after in (False, True)]
@@ -1942,7 +1942,7 @@ class LaneTests(unittest.TestCase):
     def test_unit_nonzero_timeout_and_errors_settle_failed_with_prior_live(self):
         failures = [7, lane.subprocess.TimeoutExpired('systemctl', 60), OSError('private exception'),
                     RuntimeError('private exception')]
-        units = [ce_release.RELAY_UNIT, 'extra@a.service', 'extra@z.service']
+        units = [om_release.RELAY_UNIT, 'extra@a.service', 'extra@z.service']
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as directory, \
                     self.subfixture(pathlib.Path(directory)):
@@ -1990,7 +1990,7 @@ class LaneTests(unittest.TestCase):
                     patch.object(lane, 'acceptance', return_value=self.failed_checks()):
                 with self.assertRaises(Interrupted):
                     lane.accept('apply')
-            self.assertEqual(lane.load()['restore']['unit_progress'], {ce_release.RELAY_UNIT: 'failed'})
+            self.assertEqual(lane.load()['restore']['unit_progress'], {om_release.RELAY_UNIT: 'failed'})
             result = lane.recover(self.tx.id, self.snapshot)
             self.assertEqual((result['status'], result['code']), ('FAILED', 'restore_failed'))
             self.assertEqual(lane.identity(self.installed), result['record']['prior'])
@@ -2054,9 +2054,9 @@ class LaneTests(unittest.TestCase):
                 record = self.forward()
                 self.assertEqual(record['baseline']['boundary'], prior)
                 with patch.object(lane, '_hermes_checks', new=self.actual_hermes), \
-                        patch.object(ce_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
-                        patch.object(ce_hermes_update, 'wait_healthy', return_value={'server': 'PASS'}), \
-                        patch.object(ce_hermes, 'boundary_state', side_effect=[('FAIL', 'ignored'), ('PASS', 'ignored')]):
+                        patch.object(om_hermes_update, 'pointer', return_value=self.root / 'hermes'), \
+                        patch.object(om_hermes_update, 'wait_healthy', return_value={'server': 'PASS'}), \
+                        patch.object(om_hermes, 'boundary_state', side_effect=[('FAIL', 'ignored'), ('PASS', 'ignored')]):
                     result = lane.accept('apply')
                 if prior == 'pass':
                     self.assertEqual(result['status'], 'FAILED_RESTORED')
@@ -2093,13 +2093,13 @@ class LaneTests(unittest.TestCase):
 
 
     def test_prepare_records_all_inventory_states_and_boot_bound_monotonic_start(self):
-        self.unit_state.side_effect = lambda unit: 'inactive' if unit == ce_release.CERT_WINDOW_GUARD else 'active'
+        self.unit_state.side_effect = lambda unit: 'inactive' if unit == om_release.CERT_WINDOW_GUARD else 'active'
         record = self.prepared()[0]
         facts = record['unit_baseline']
         self.assertEqual(facts['boot_id'], 'a' * 32)
         self.assertEqual(facts['monotonic_us'], 1000000)
         self.assertEqual(set(facts['states']), set(lane._observed_units(lane._kit_backed_units())))
-        self.assertEqual(facts['states'][ce_release.CERT_WINDOW_GUARD], 'inactive')
+        self.assertEqual(facts['states'][om_release.CERT_WINDOW_GUARD], 'inactive')
         self.assertIn('extra@instance.service', facts['states'])
         self.assertLessEqual(len(facts['states']), lane.MAX_UNITS)
         self.exchange.assert_not_called()
@@ -2116,7 +2116,7 @@ class LaneTests(unittest.TestCase):
                 self.exchange.assert_not_called()
 
     def test_missing_or_unreadable_preforward_state_holds_before_exchange(self):
-        for states in (None, {ce_release.RELAY_UNIT: 'unreadable'}, {}):
+        for states in (None, {om_release.RELAY_UNIT: 'unreadable'}, {}):
             with self.subTest(states=states), tempfile.TemporaryDirectory() as directory, self.subfixture(pathlib.Path(directory)):
                 record = self.forward()
                 record['unit_baseline']['states'] = states
@@ -2130,7 +2130,7 @@ class LaneTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_only_selected_preforward_active_units_restart_and_other_states_are_named(self):
-        inactive, failed, untouched = ce_release.CERT_WINDOW_GUARD, 'extra@one.service', 'extra@a.service'
+        inactive, failed, untouched = om_release.CERT_WINDOW_GUARD, 'extra@one.service', 'extra@a.service'
         self.unit_state.side_effect = lambda unit: {inactive: 'inactive', failed: 'failed'}.get(unit, 'active')
         self.forward()
         self.tx.relay = {'state': 'failed'}  # Candidate failed a restart of a previously active relay.
@@ -2141,24 +2141,24 @@ class LaneTests(unittest.TestCase):
             result = lane.accept('apply')
         self.assertEqual(result['status'], 'FAILED_RESTORED')
         restore = result['record']['restore']
-        self.assertEqual(restore['units'], [ce_release.RELAY_UNIT])
+        self.assertEqual(restore['units'], [om_release.RELAY_UNIT])
         self.assertEqual(restore['left_as_before'], {inactive: 'inactive', failed: 'failed'})
         self.assertNotIn(untouched, restore['units'])
         self.assertNotIn(untouched, restore['left_as_before'])
-        self.assertEqual([call.args[0] for call in run.call_args_list], [['systemctl', 'restart', ce_release.RELAY_UNIT]])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [['systemctl', 'restart', om_release.RELAY_UNIT]])
 
     def test_later_systemd_start_adds_hermes_without_a_receipt_and_inventory_renders_once(self):
-        inventory = {ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD, 'ce-hermes.service'}
+        inventory = {om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD, 'om-hermes.service'}
         with patch.object(lane, '_kit_backed_units', return_value=inventory) as render:
             self.forward()
             render.reset_mock()
-            self.unit_start.side_effect = lambda unit: 1000001 if unit == 'ce-hermes.service' else 1000000
+            self.unit_start.side_effect = lambda unit: 1000001 if unit == 'om-hermes.service' else 1000000
             with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]), \
                     patch.object(lane.subprocess, 'run', return_value=lane.subprocess.CompletedProcess([], 0)) as run:
                 result = lane.accept('apply')
         self.assertEqual(result['status'], 'FAILED_RESTORED')
-        self.assertEqual(result['record']['restore']['units'], ['ce-hermes.service'])
-        self.assertEqual(run.call_args.args[0], ['systemctl', 'restart', 'ce-hermes.service'])
+        self.assertEqual(result['record']['restore']['units'], ['om-hermes.service'])
+        self.assertEqual(run.call_args.args[0], ['systemctl', 'restart', 'om-hermes.service'])
         render.assert_called_once_with()
         self.assertEqual(self.unit_start.call_count, len(inventory))
 
@@ -2282,9 +2282,9 @@ class LaneTests(unittest.TestCase):
                 self.assertFalse(lane._unit_name_valid(unit))
 
     def test_restart_receipts_with_generated_config_hold_before_restore(self):
-        instance = ce_release.instances.MAIN
+        instance = om_release.instances.MAIN
         automatic = {instance.unit('-controller'), instance.unit('-display')}
-        with patch.object(lane, '_kit_backed_units', return_value={ce_release.RELAY_UNIT, *automatic}):
+        with patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT, *automatic}):
             self.forward()
             self.tx.changes = {'GENERATED_CONFIG': ['/etc/systemd/system/' + instance.unit('-controller')]}
             self.tx.phases.append({'name': 'browser-engine', 'restarted_units': sorted(automatic)})
@@ -2299,9 +2299,9 @@ class LaneTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_browser_restart_receipts_are_restored_on_failed_acceptance(self):
-        instance = ce_release.instances.MAIN
+        instance = om_release.instances.MAIN
         automatic = {instance.unit('-display'), instance.unit('-session'), instance.unit('-controller')}
-        inventory = {ce_release.RELAY_UNIT, *automatic}
+        inventory = {om_release.RELAY_UNIT, *automatic}
         with patch.object(lane, '_kit_backed_units', return_value=inventory):
             self.forward()
             self.tx.phases.append({'name': 'browser-engine', 'restarted_units': sorted(automatic)})
@@ -2313,43 +2313,43 @@ class LaneTests(unittest.TestCase):
             with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]), \
                     patch.object(lane.subprocess, 'run', return_value=lane.subprocess.CompletedProcess([], 0)) as run:
                 result = lane.accept('apply')
-        expected = sorted({ce_release.RELAY_UNIT, *automatic})
+        expected = sorted({om_release.RELAY_UNIT, *automatic})
         self.assertEqual(result['status'], 'FAILED_RESTORED')
         self.assertEqual(result['record']['restore']['units'], expected)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list], expected)
 
     def test_relay_and_lane_share_the_single_90_second_restart_timeout(self):
-        self.assertEqual(ce_release.RELAY_RESTART_TIMEOUT, 90)
+        self.assertEqual(om_release.RELAY_RESTART_TIMEOUT, 90)
         with Harness(a_plan(), relay=RELAY_RUNNING) as harness:
             harness.start_relay()
-            tx = ce_release.Transaction('fixture', 'dev', 'then',
-                                        relay_transition=ce_release._relay_preflight(None))
+            tx = om_release.Transaction('fixture', 'dev', 'then',
+                                        relay_transition=om_release._relay_preflight(None))
             harness.relay_unit.write_bytes(harness.relay_unit.read_bytes() + b'\n# changed unit\n')
             harness.relay_loaded_unit = harness.relay_unit.read_bytes()
             tx.begin('relay-restart')
-            with patch.object(ce_release, 'capture', wraps=ce_release.capture) as capture:
-                self.assertEqual(ce_release.restart_relay(tx)['state'], 'restarted')
+            with patch.object(om_release, 'capture', wraps=om_release.capture) as capture:
+                self.assertEqual(om_release.restart_relay(tx)['state'], 'restarted')
             restart, = [call for call in capture.call_args_list if call.args[0][1] == 'try-restart']
-            self.assertEqual(restart.args[0], ['systemctl', 'try-restart', ce_release.RELAY_UNIT])
-            self.assertEqual(restart.kwargs['timeout'], ce_release.RELAY_RESTART_TIMEOUT)
+            self.assertEqual(restart.args[0], ['systemctl', 'try-restart', om_release.RELAY_UNIT])
+            self.assertEqual(restart.kwargs['timeout'], om_release.RELAY_RESTART_TIMEOUT)
         self.forward()
         self.tx.relay = {'state': 'restarted'}
         self.tx.save()
         with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]), \
                 patch.object(lane.subprocess, 'run', return_value=lane.subprocess.CompletedProcess([], 0)) as run:
             self.assertEqual(lane.accept('apply')['status'], 'FAILED_RESTORED')
-        self.assertEqual(run.call_args.kwargs['timeout'], ce_release.RELAY_RESTART_TIMEOUT)
+        self.assertEqual(run.call_args.kwargs['timeout'], om_release.RELAY_RESTART_TIMEOUT)
 
     def test_restore_undoes_a_forward_relay_restart_with_unobserved_startup(self):
         with Harness(a_plan(), relay=RELAY_RUNNING) as harness:
-            tx = ce_release.Transaction('fixture', 'dev', 'then',
-                                        relay_transition=ce_release._relay_preflight(None))
+            tx = om_release.Transaction('fixture', 'dev', 'then',
+                                        relay_transition=om_release._relay_preflight(None))
             tx.begin('relay-restart')
             harness.on_relay_restart = lambda: harness.replace_relay(publish=False)
-            tx.relay = ce_release.restart_relay(tx)
+            tx.relay = om_release.restart_relay(tx)
             self.assertEqual(tx.relay['state'], 'pending')
             phase = harness.tx()['phases'][-1]
-            self.assertEqual(phase['restarted_units'], [ce_release.RELAY_UNIT])
+            self.assertEqual(phase['restarted_units'], [om_release.RELAY_UNIT])
 
         self.forward()
         self.tx.relay = tx.relay
@@ -2358,7 +2358,7 @@ class LaneTests(unittest.TestCase):
         with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]), \
                 patch.object(lane.subprocess, 'run', return_value=lane.subprocess.CompletedProcess([], 0)) as run:
             self.assertEqual(lane.accept('apply')['status'], 'FAILED_RESTORED')
-        self.assertEqual(run.call_args.args[0], ['systemctl', 'restart', ce_release.RELAY_UNIT])
+        self.assertEqual(run.call_args.args[0], ['systemctl', 'restart', om_release.RELAY_UNIT])
 
     def test_inactive_or_unreadable_restarted_unit_fails_before_reacceptance(self):
         for state in ('inactive', 'failed', 'activating', OSError('private')):
@@ -2372,8 +2372,8 @@ class LaneTests(unittest.TestCase):
                         patch.object(lane, 'acceptance', return_value=self.failed_checks()) as checks:
                     result = lane.accept('apply')
                 self.assertEqual((result['status'], result['code']), ('FAILED', 'restore_failed'))
-                self.assertEqual(result['record']['restore']['unit_progress'], {ce_release.RELAY_UNIT: 'failed'})
-                readback.assert_called_once_with(ce_release.RELAY_UNIT)
+                self.assertEqual(result['record']['restore']['unit_progress'], {om_release.RELAY_UNIT: 'failed'})
+                readback.assert_called_once_with(om_release.RELAY_UNIT)
                 checks.assert_called_once()
                 self.assertEqual(lane.identity(self.installed), record['prior'])
                 self.assertNotIn(b'private', lane.RECORD.read_bytes())
@@ -2385,7 +2385,7 @@ class LaneTests(unittest.TestCase):
     actual_loaded_units = staticmethod(lane._loaded_unit_names)
 
     def test_state_start_and_loaded_inventory_probes_are_bounded_and_validate_output(self):
-        unit = ce_release.RELAY_UNIT
+        unit = om_release.RELAY_UNIT
         for method, output, expected in ((self.actual_active_state, 'active\n', 'active'),
                                           (self.actual_unit_start, '1234\n', 1234),
                                           (self.actual_loaded_units, unit + ' loaded active running description\n', {unit})):
@@ -2434,19 +2434,19 @@ class LaneTests(unittest.TestCase):
     def test_real_inventory_prepare_and_intent_never_probe_bare_templates(self):
         original_open = pathlib.Path.open
         def repository_only(path, *args, **kwargs):
-            self.assertFalse(path.is_relative_to(ce_core.INSTALLED) or path.is_relative_to(ce_core.VAR))
+            self.assertFalse(path.is_relative_to(om_core.INSTALLED) or path.is_relative_to(om_core.VAR))
             return original_open(path, *args, **kwargs)
-        with patch.object(ce_release, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'visible_memory_gib', return_value=16), \
-                patch.object(ce_install, 'hermes_admin_state', return_value=None), \
+        with patch.object(om_release, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'visible_memory_gib', return_value=16), \
+                patch.object(om_install, 'hermes_admin_state', return_value=None), \
                 patch.object(pathlib.Path, 'open', new=repository_only), \
-                patch.object(lane, 'INSTALLED', ce_core.INSTALLED):
+                patch.object(lane, 'INSTALLED', om_core.INSTALLED):
             inventory = self.actual_inventory()
         templates = {unit for unit in inventory if unit.rsplit('.', 1)[0].endswith('@')}
         self.assertTrue(templates)
-        self.assertIn('ce-secrets-broker@.service', templates)
-        self.assertIn(ce_release.RELAY_UNIT, inventory)
-        self.assertIn(ce_release.CERT_WINDOW_GUARD, inventory)
+        self.assertIn('om-secrets-broker@.service', templates)
+        self.assertIn(om_release.RELAY_UNIT, inventory)
+        self.assertIn(om_release.CERT_WINDOW_GUARD, inventory)
         instances = {unit.replace('@.', '@connection.') for unit in templates}
         calls = []
         def systemctl(argv, **kwargs):
@@ -2492,7 +2492,7 @@ class LaneTests(unittest.TestCase):
 
     def test_stable_unit_health_is_durable_and_read_once_after_one_fixed_delay(self):
         self.forward()
-        units = sorted((ce_release.RELAY_UNIT, ce_release.CERT_WINDOW_GUARD))
+        units = sorted((om_release.RELAY_UNIT, om_release.CERT_WINDOW_GUARD))
         self.tx.phases.append({'name': 'example', 'restarted_units': units})
         self.tx.save()
         events = []
@@ -2549,7 +2549,7 @@ class LaneTests(unittest.TestCase):
             with self.subTest(name=name, immediate=immediate), tempfile.TemporaryDirectory() as directory, \
                     self.subfixture(pathlib.Path(directory)):
                 record = self.forward()
-                unit = ce_release.RELAY_UNIT
+                unit = om_release.RELAY_UNIT
                 self.tx.relay = {'state': 'restarted'}
                 self.tx.save()
                 reads = []
@@ -2582,7 +2582,7 @@ class LaneTests(unittest.TestCase):
 
     def test_recovery_uses_durable_restart_identity_without_restarting_done_units(self):
         self.forward()
-        unit = ce_release.RELAY_UNIT
+        unit = om_release.RELAY_UNIT
         self.tx.relay = {'state': 'restarted'}
         self.tx.save()
         with patch.object(lane, '_unit_health', self.actual_unit_health), \
@@ -2614,7 +2614,7 @@ class LaneTests(unittest.TestCase):
             for current in ('active', 'activating', 'reloading'):
                 with self.subTest(before=before, current=current), tempfile.TemporaryDirectory() as directory, \
                         self.subfixture(pathlib.Path(directory)):
-                    unit = ce_release.CERT_WINDOW_GUARD
+                    unit = om_release.CERT_WINDOW_GUARD
                     self.unit_state.side_effect = lambda name: before if name == unit else 'active'
                     record = self.forward()
                     self.unit_start.side_effect = lambda name: 1000001 if name == unit else 0
@@ -2691,14 +2691,14 @@ class LaneTests(unittest.TestCase):
                     self.subfixture(pathlib.Path(directory)):
                 managed = self.root / 'managed.yaml'
                 managed.write_text('unchanged\n')
-                with patch.object(ce_kit, 'INSTALLED', support.ROOT / 'kit'), \
-                        patch.object(ce_hermes_update, 'stage', return_value={'state': 'current', 'pending': False}), \
-                        patch.object(ce_hermes_update, 'account', return_value=object()), \
-                        patch.object(ce_hermes_paths, 'MANAGED', managed), \
-                        patch.object(ce_hermes_paths, 'read_admin_state', return_value=None), \
-                        patch.object(ce_hermes, 'ensure_settings', return_value={}), \
-                        patch.object(ce_hermes, 'write_managed', return_value=False) as write:
-                    self.tx.hermes = ce_release.stage_hermes([])
+                with patch.object(om_kit, 'INSTALLED', support.ROOT / 'kit'), \
+                        patch.object(om_hermes_update, 'stage', return_value={'state': 'current', 'pending': False}), \
+                        patch.object(om_hermes_update, 'account', return_value=object()), \
+                        patch.object(om_hermes_paths, 'MANAGED', managed), \
+                        patch.object(om_hermes_paths, 'read_admin_state', return_value=None), \
+                        patch.object(om_hermes, 'ensure_settings', return_value={}), \
+                        patch.object(om_hermes, 'write_managed', return_value=False) as write:
+                    self.tx.hermes = om_release.stage_hermes([])
                 write.assert_called_once_with({}, None)
                 self.assertIs(self.tx.hermes['managed_changed'], False)
                 self.tx.browser_engine = {'state': engine}
@@ -2725,11 +2725,11 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane._irreversible(self.tx), 'reconcile-config')
 
     def test_real_reconcile_config_unproven_writes_hold_without_generated_class(self):
-        import ce_manage
-        real_reconcile = ce_release.reconcile_config
+        import om_manage
+        real_reconcile = om_release.reconcile_config
         plan = a_plan([SOURCE_CHANGE])
         plan.from_version, plan.to_version, plan.source_sha = '1', '2', 'b' * 40
-        self.assertEqual(plan.by_class(ce_release.GENERATED_CONFIG), [])
+        self.assertEqual(plan.by_class(om_release.GENERATED_CONFIG), [])
         target = self.root / 'managed.conf'
         target.write_text('hand-edited drift\n')
         def promote(*args, **kwargs):
@@ -2737,22 +2737,22 @@ class LaneTests(unittest.TestCase):
             self.installed.rename(self.snapshot)
             self.kit(self.installed, '2', 'b')
         def configure(**kwargs):
-            ce_manage.managed_write(target, 'repaired\n')
+            om_manage.managed_write(target, 'repaired\n')
             return []
-        with Harness(plan) as harness, patch.object(ce_install, 'configure_editor'), \
-                patch.object(ce_install, 'configure_theme'), patch.object(ce_install, 'write_sudoers'), \
-                patch.object(ce_install, 'dev_configure', side_effect=configure), \
-                patch.object(ce_manage, 'STATE', self.root / 'install-files.json'), \
-                patch.object(ce_manage, 'ROLLBACK', self.rollback), \
-                patch.object(ce_manage, 'confirm') as confirm, contextlib.redirect_stderr(io.StringIO()):
+        with Harness(plan) as harness, patch.object(om_install, 'configure_editor'), \
+                patch.object(om_install, 'configure_theme'), patch.object(om_install, 'write_sudoers'), \
+                patch.object(om_install, 'dev_configure', side_effect=configure), \
+                patch.object(om_manage, 'STATE', self.root / 'install-files.json'), \
+                patch.object(om_manage, 'ROLLBACK', self.rollback), \
+                patch.object(om_manage, 'confirm') as confirm, contextlib.redirect_stderr(io.StringIO()):
             self.no_op_reports(harness)
             harness.mocks['reconcile_config'].side_effect = real_reconcile
             harness.mocks['sync_source'].side_effect = promote
-            self.assertEqual(ce_release.apply('dev'), 0)
+            self.assertEqual(om_release.apply('dev'), 0)
             confirm.assert_called_once()
             self.assertEqual(target.read_text(), 'repaired\n')
-            tx = ce_release.Transaction.load()
-            self.assertNotIn(ce_release.GENERATED_CONFIG, tx.changes)
+            tx = om_release.Transaction.load()
+            self.assertNotIn(om_release.GENERATED_CONFIG, tx.changes)
             phase = next(p for p in tx.phases if p['name'] == 'reconcile-config')
             self.assertEqual(phase['effect'], {'known': False, 'changed': True})
             with patch.object(lane, 'acceptance', return_value=self.failed_checks()):
@@ -2761,8 +2761,8 @@ class LaneTests(unittest.TestCase):
             self.exchange.assert_not_called()
 
     def test_real_password_manager_and_cert_guard_reports_control_acceptance(self):
-        import ce_pm_store
-        real_pm, real_guard = ce_release.migrate_password_manager, ce_release.migrate_cert_window_guard
+        import om_pm_store
+        real_pm, real_guard = om_release.migrate_password_manager, om_release.migrate_cert_window_guard
         for enable_relay in (False, True):
             with self.subTest(enable_relay=enable_relay), tempfile.TemporaryDirectory() as directory, \
                     self.subfixture(pathlib.Path(directory)):
@@ -2771,7 +2771,7 @@ class LaneTests(unittest.TestCase):
                 calls = []
                 def systemctl(argv, **kwargs):
                     calls.append(argv)
-                    if argv[1] == 'is-enabled' and argv[-1] == 'ce-secrets-relay.socket':
+                    if argv[1] == 'is-enabled' and argv[-1] == 'om-secrets-relay.socket':
                         return (1 if enable_relay else 0), ''
                     return 0, ''
                 def promote(*args, **kwargs):
@@ -2782,26 +2782,26 @@ class LaneTests(unittest.TestCase):
                     self.no_op_reports(harness)
                     harness.mocks['sync_source'].side_effect = promote
                     harness.mocks['pm_migrate'].side_effect = lambda **kwargs: real_pm(
-                        catalog={}, store=ce_pm_store.Store(self.root / 'pm'), run=systemctl, **kwargs)
+                        catalog={}, store=om_pm_store.Store(self.root / 'pm'), run=systemctl, **kwargs)
                     harness.mocks['guard_migrate'].side_effect = lambda **kwargs: real_guard(run=systemctl, **kwargs)
-                    self.assertEqual(ce_release.apply('dev'), 0)
-                    phase = next(p for p in ce_release.Transaction.load().phases if p['name'] == 'admin-migrate')
+                    self.assertEqual(om_release.apply('dev'), 0)
+                    phase = next(p for p in om_release.Transaction.load().phases if p['name'] == 'admin-migrate')
                     self.assertEqual((phase['effect']['known'], phase['effect']['changed']), (True, enable_relay))
-                    self.assertEqual(phase['effect']['restarted_units'], [ce_release.CERT_WINDOW_GUARD])
+                    self.assertEqual(phase['effect']['restarted_units'], [om_release.CERT_WINDOW_GUARD])
                     self.exchange.reset_mock()
                     with patch.object(lane, 'acceptance', side_effect=[self.failed_checks(), self.pass_checks()]), \
                             patch.object(lane.subprocess, 'run', return_value=MagicMock(returncode=0)) as run:
                         result = lane.accept('apply')
                     if enable_relay:
-                        self.assertIn(['systemctl', 'enable', '--now', 'ce-secrets-relay.socket'], calls)
+                        self.assertIn(['systemctl', 'enable', '--now', 'om-secrets-relay.socket'], calls)
                         self.assertEqual((result['status'], result['code']), ('HOLD', 'irreversible_effect:admin-migrate'))
                         self.exchange.assert_not_called()
                         run.assert_not_called()
                     else:
                         self.assertEqual(result['status'], 'FAILED_RESTORED')
                         self.exchange.assert_called_once_with(self.installed, self.snapshot)
-                        run.assert_called_once_with(['systemctl', 'restart', ce_release.CERT_WINDOW_GUARD],
-                                                    timeout=ce_release.RELAY_RESTART_TIMEOUT,
+                        run.assert_called_once_with(['systemctl', 'restart', om_release.CERT_WINDOW_GUARD],
+                                                    timeout=om_release.RELAY_RESTART_TIMEOUT,
                                                     stdin=lane.subprocess.DEVNULL, stdout=lane.subprocess.DEVNULL,
                                                     stderr=lane.subprocess.DEVNULL)
 
@@ -2813,21 +2813,21 @@ class UnreadableFixture(lane.Unreadable):
 
 class StageDReleaseLaneAcceptFenceTests(unittest.TestCase):
     def test_accept_apply_refuses_when_held_while_plan_stays_readable(self):
-        import ce_stage_d as stage_d
-        import ce_kit
+        import om_hold as stage_d
+        import om_kit
         from types import SimpleNamespace
 
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         hold.write_text('hold')
         spec_apply = SimpleNamespace(name='host update accept', path=('host', 'update', 'accept'))
         spec_plan = SimpleNamespace(name='host update accept plan', path=('host', 'update', 'accept', 'plan'))
-        with patch.object(ce_kit.os, 'geteuid', return_value=0), \
+        with patch.object(om_kit.os, 'geteuid', return_value=0), \
                 patch.object(lane, 'accept', return_value={'status': 'COMPLETE', 'code': None, 'recovery': None}) as acc, \
                 patch('builtins.print'):
             with self.assertRaises(stage_d.StageDHoldError):
-                ce_kit.host_update_accept(spec_apply, ['apply'], None)
+                om_kit.host_update_accept(spec_apply, ['apply'], None)
             acc.assert_not_called()
-            self.assertEqual(ce_kit.host_update_accept(spec_plan, ['plan'], None), 0)
+            self.assertEqual(om_kit.host_update_accept(spec_plan, ['plan'], None), 0)
             acc.assert_called_once_with('plan', json_output=False)
 
 

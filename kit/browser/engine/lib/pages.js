@@ -30,8 +30,8 @@ const { isIP } = require('node:net');
 const { refused, failed, invalid } = require('./rpc');
 const redact = require('./redact');
 
-const WORLD = 'ce-browser-engine';
-const OBJECT_GROUP = 'ce-browser-engine';
+const WORLD = 'om-browser-engine';
+const OBJECT_GROUP = 'om-browser-engine';
 const INSERT_TIMEOUT_MS = 20 * 60_000; // the controller's credential-flow limit
 // tel and number: one-time-code fields; the controller decides which value goes into which field.
 const FILL_TYPES = new Set(['text', 'email', 'password', 'tel', 'number']);
@@ -299,7 +299,7 @@ const FN_ANCESTORS = `/*ce:ancestors*/ function () {
 // fields, a password shown as text included) as its entry list is built (formdata). A page's own new FormData(form)
 // fires formdata too, during its handler or later, and keeps them: only the formdata that follows a submit event
 // dispatched to its end, uncancelled, with a GET submitter is the submission's. A page's own form.submit() fires no
-// submit event and is not guarded (docs/site/BROWSER.md, Limits). Either marks the form (data-ce-get-stopped), never with a
+// submit event and is not guarded (docs/browser/BROWSER.md, Limits). Either marks the form (data-om-get-stopped), never with a
 // value, so page.submit can say so; each new guard clears the mark.
 const FN_GUARD = `/*ce:guard*/ function () {${SECRET_FIELDS}
   const form = this.form;
@@ -307,8 +307,8 @@ const FN_GUARD = `/*ce:guard*/ function () {${SECRET_FIELDS}
   const read = (proto, name, el) => Object.getOwnPropertyDescriptor(proto, name).get.call(el);
   const method = submitter => submitter && Element.prototype.hasAttribute.call(submitter, 'formmethod')
     ? submitter.formMethod : read(HTMLFormElement.prototype, 'method', form);
-  const mark = () => Element.prototype.setAttribute.call(form, 'data-ce-get-stopped', '');
-  Element.prototype.removeAttribute.call(form, 'data-ce-get-stopped');
+  const mark = () => Element.prototype.setAttribute.call(form, 'data-om-get-stopped', '');
+  Element.prototype.removeAttribute.call(form, 'data-om-get-stopped');
   const root = Node.prototype.getRootNode.call(form);
   const end = root instanceof ShadowRoot ? root : window;
   let last = null;
@@ -330,7 +330,7 @@ const FN_GUARD = `/*ce:guard*/ function () {${SECRET_FIELDS}
 
 // Whether CE's guard stopped (or emptied) a GET submission of the field's form.
 const FN_STOPPED = `/*ce:stopped*/ function () {
-  return !!this.form && Element.prototype.hasAttribute.call(this.form, 'data-ce-get-stopped');
+  return !!this.form && Element.prototype.hasAttribute.call(this.form, 'data-om-get-stopped');
 }`;
 
 const FN_FOCUSED = `/*ce:focused*/ function () {

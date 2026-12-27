@@ -1,7 +1,7 @@
-"""OM Browser logins (kit/lib/ce_browser_ctl/login.py, #137 B3b and PES #149 R10, R12), mocked: a scripted site
+"""OM Browser logins (kit/lib/om_browser_ctl/login.py, #137 B3b and PES #149 R10, R12), mocked: a scripted site
 stands in for the engine (page.login_fields with each frame's remote address, page.fill_secret, page.submit,
 page.clear_field), a fake vault for the broker (pm.accounts, pm.fill, pm.totp, pm.login_result, with history entries,
-a Default and ce_pm_api's caller matrix) and a fake relay for Telegram (codes, human steps). Nothing reaches this
+a Default and om_pm_api's caller matrix) and a fake relay for Telegram (codes, human steps). Nothing reaches this
 machine's browser, vault or Telegram.
 
 What must hold: the tab's real origin decides, never the agent; nobody is asked before a saved-password login (OD3:
@@ -13,7 +13,7 @@ from the vault (or the owner's reply, or TOTP) straight into page.fill_secret an
 the page shows after the submit; codes are used once, exactly, for their own tab and document; waits that end
 (declined, expired, cancelled, navigated) end the login explicitly; nothing is retried or guessed.
 
-CE_LIVE_TESTS=1 adds LiveLoginTests: the real engine against Chromium 154 and local fixture sites, in scratch: a
+OM_LIVE_TESTS=1 adds LiveLoginTests: the real engine against Chromium 154 and local fixture sites, in scratch: a
 simple login, username first, a provider redirect, a cross-site frame, a failure, a leading-zero code, TOTP across a
 period boundary, an unsynchronized clock, an agent's login with no question, two code waits on two tabs (one in the
 background), a navigation that invalidates a pending fill, and a field too short for the password.
@@ -42,16 +42,16 @@ import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
 from celive import requires_live
 
-import ce_password_manager as pm
-import ce_pm_api
-import ce_secrets as s
-import ce_secrets_broker as secrets_broker
-import ce_browser_instances as instances
-from ce_browser_ctl import Config, engine, facade, files, fill, login, server
-from ce_browser_ctl.broker import Broker
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl.engine import EngineError, EngineUnavailable
-from ce_browser_ctl.peers import Principal
+import om_password_manager as pm
+import om_pm_api
+import om_secrets as s
+import om_secrets_broker as secrets_broker
+import om_browser_instances as instances
+from om_browser_ctl import Config, engine, facade, files, fill, login, server
+from om_browser_ctl.broker import Broker
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl.engine import EngineError, EngineUnavailable
+from om_browser_ctl.peers import Principal
 from test_browser_controller import Clock, FakeDesktop
 
 PASSWORD = 'S3ntinel-Pass-58Kq!'
@@ -70,7 +70,7 @@ LAN = 'http://192.168.99.20:8080'      # a device on the owner's network, by add
 NAS = 'http://nas.lan'                # one by name
 SECOND = 'S3ntinel-Second-Pass-33Lm'  # a history entry's password
 PROD = 'password-manager'
-CE_ID = 'mknacpmbegbabgjfeficomijcpacbidb'      # the Password Manager's id
+OM_ID = 'mknacpmbegbabgjfeficomijcpacbidb'      # the Password Manager's id
 DEV = 'password-manager-dev'
 
 
@@ -82,8 +82,8 @@ def P(kind):
 # The fake vault, relay and site
 # ======================================================================================================
 
-#: The controller's own cgroup: what the broker classifies it by (ce_pm_api.principal), whatever it says.
-CONTROLLER_CGROUP = '0::/ce.slice/ce-browser.slice/ce-browser-controller.service'
+#: The controller's own cgroup: what the broker classifies it by (om_pm_api.principal), whatever it says.
+CONTROLLER_CGROUP = '0::/om.slice/om-browser.slice/om-browser-controller.service'
 
 
 def entry_id() -> str:
@@ -92,7 +92,7 @@ def entry_id() -> str:
 
 class FakeVault:
     """The vault broker as the controller's Broker sees it, after PES #149: accounts with password history entries and
-    a Default, a revision per account, and the caller matrix and exact fields of ce_pm_api (the controller is served
+    a Default, a revision per account, and the caller matrix and exact fields of om_pm_api (the controller is served
     as owner_ui when it says so, else as controller). Values live here and in what the site was filled with; calls
     are recorded without value_b64."""
 
@@ -210,20 +210,20 @@ class FakeVault:
         raise s.Coded('refused')
 
     def check(self, request):
-        """ce_pm_api's table: the controller's principal for this on_behalf may make this operation, with exactly its
+        """om_pm_api's table: the controller's principal for this on_behalf may make this operation, with exactly its
         fields (label and on_behalf optional everywhere)."""
         op = request['operation']
-        spec = ce_pm_api.OPERATIONS.get(op)
-        who = ce_pm_api.principal(ce_pm_api.MODE_CONTROLLER, CONTROLLER_CGROUP, request.get('on_behalf'))
+        spec = om_pm_api.OPERATIONS.get(op)
+        who = om_pm_api.principal(om_pm_api.MODE_CONTROLLER, CONTROLLER_CGROUP, request.get('on_behalf'))
         if spec is None or who not in spec[2] or not isinstance(request.get('on_behalf'), str):
             raise s.Coded('refused')
         required, optional = spec[0], spec[1]
         if op == 'pm.write':
-            more = ce_pm_api.WRITE_FIELDS.get(request.get('action'))
+            more = om_pm_api.WRITE_FIELDS.get(request.get('action'))
             if more is None:
                 raise s.Coded('malformed')
             required, optional = required | more[0], more[1]
-        fields = set(request) - {'operation'} - ce_pm_api.COMMON_OPTIONAL
+        fields = set(request) - {'operation'} - om_pm_api.COMMON_OPTIONAL
         if not required <= fields or not fields <= required | optional:
             raise s.Coded('malformed')
 
@@ -278,7 +278,7 @@ class FakeRelay:
     async def request(self, payload):
         self.requests.append(payload)
         if self.down:
-            from ce_browser_ctl.auth import RelayUnavailable
+            from om_browser_ctl.auth import RelayUnavailable
             raise RelayUnavailable('down')
         if self.refuse and payload['op'] == 'auth.request':
             return {'ok': False, 'code': self.refuse}
@@ -322,7 +322,7 @@ class Site:
         self.on_event = None
         self.hooks = {}
         #: The browser's extensions (ext.list): the Password Manager, from its installed folder.
-        self.extensions = [{'id': CE_ID, 'name': 'Password Manager', 'path': str(files.CE_EXTENSION), 'enabled': True}]
+        self.extensions = [{'id': OM_ID, 'name': 'Password Manager', 'path': str(files.OM_EXTENSION), 'enabled': True}]
 
     def spawn(self, argv, env, on_event, log):
         self.on_event = on_event
@@ -628,9 +628,9 @@ class World:
         self.t = tempfile.TemporaryDirectory(prefix='ceb')
         self.d = pathlib.Path(self.t.name)
         self.home = self.d / 'home'
-        for sub in ('Downloads/ce-browser', '.local/state'):
+        for sub in ('Downloads/om-browser', '.local/state'):
             (self.home / sub).mkdir(parents=True)
-        self.config = Config(cert_window_reader=lambda: ([], 0.0), state=self.home / '.local/state/ce-browser', downloads=self.home / 'Downloads/ce-browser',
+        self.config = Config(cert_window_reader=lambda: ([], 0.0), state=self.home / '.local/state/om-browser', downloads=self.home / 'Downloads/om-browser',
                              home=self.home, guide=ROOT / 'kit/browser/guide.md', relay_socket=self.d / 'relay.sock')
         self.site = Site(PAGES, tabs or {'T1': 'login'})
         self.vault = FakeVault()
@@ -913,7 +913,7 @@ class LoginTests(Case):
             w.nowhere(self, PASSWORD)
         self.world(body, tabs={'T1': 'login-named', 'T2': 'login-unset'})
 
-    def test_a_login_whose_get_submission_ce_stopped_is_refused_and_emptied(self):
+    def test_a_login_whose_get_submission_om_stopped_is_refused_and_emptied(self):
         # VIEWER2-1: a form that names no method, with a submit handler that did not cancel the native submission:
         # CE's guard stopped it (page.submit says get_stopped), so the login ends get_form and empties what it filled.
         async def body(w):
@@ -2555,7 +2555,7 @@ class AutomaticLoginTests(Case):
             w.nowhere(self, PASSWORD, SECOND)
         self.world(body)
 
-    def test_without_an_account_ce_uses_the_one_account_that_lists_the_tabs_origin(self):
+    def test_without_an_account_om_uses_the_one_account_that_lists_the_tabs_origin(self):
         async def body(w):
             solo = w.vault.add('/web/solo/demo/', [SOLO], label='Solo')
             app = w.vault.add('/web/app/demo/', [APP], alias=PROD, label='App')
@@ -3292,7 +3292,7 @@ class Fixture:
 
 
 class FixtureVault(FakeVault):
-    """The fake vault for the live run; pm.totp computes the code with ce_password_manager.totp_code (python-pyotp
+    """The fake vault for the live run; pm.totp computes the code with om_password_manager.totp_code (python-pyotp
     stood in for by the RFC 6238 stand-in) on a fake clock, and refuses while the clock is not synced.
 
     The fake clock starts LIVE_TOTP_LEAD seconds before the period of RFC 6238's time 1111111111 begins, closer to
@@ -3323,20 +3323,20 @@ class FixtureVault(FakeVault):
 
 
 def live_engine_modules() -> pathlib.Path:
-    """The engine's node_modules for the live tests: CE_BROWSER_ENGINE_MODULES (the engine's own variable), else the
+    """The engine's node_modules for the live tests: OM_BROWSER_ENGINE_MODULES (the engine's own variable), else the
     installed tree the controller uses (Config.engine_modules). Never a task's scratch folder, which goes away."""
-    return pathlib.Path(os.environ.get('CE_BROWSER_ENGINE_MODULES') or Config().engine_modules)
+    return pathlib.Path(os.environ.get('OM_BROWSER_ENGINE_MODULES') or Config().engine_modules)
 
 
 class EngineModulesTests(unittest.TestCase):
     def test_the_live_login_test_finds_the_engine_by_its_variable_or_the_installed_tree(self):
-        # REL-5: never a hard-coded task scratch path, which would make CE_LIVE_TESTS=1 skip silently once cleaned.
-        with patch.dict(os.environ, {'CE_BROWSER_ENGINE_MODULES': '/opt/engine/node_modules'}):
+        # REL-5: never a hard-coded task scratch path, which would make OM_LIVE_TESTS=1 skip silently once cleaned.
+        with patch.dict(os.environ, {'OM_BROWSER_ENGINE_MODULES': '/opt/engine/node_modules'}):
             self.assertEqual(live_engine_modules(), pathlib.Path('/opt/engine/node_modules'))
         with patch.dict(os.environ):
-            os.environ.pop('CE_BROWSER_ENGINE_MODULES', None)
+            os.environ.pop('OM_BROWSER_ENGINE_MODULES', None)
             self.assertEqual(live_engine_modules(), Config().engine_modules)
-        self.assertNotIn('.cache/ce-dev/tasks', pathlib.Path(__file__).read_text().split('class LiveLoginTests')[1])
+        self.assertNotIn('.cache/om/tasks', pathlib.Path(__file__).read_text().split('class LiveLoginTests')[1])
 
 
 class BrowserLoginSourceTests(unittest.TestCase):
@@ -3360,17 +3360,17 @@ class BrowserLoginSourceTests(unittest.TestCase):
 class LiveLoginTests(unittest.TestCase):
     """The real engine (kit/browser/engine) against Chromium 154 on a scratch Xvfb, behind the engine's test launcher,
     driven by the real controller; local fixture sites; a fake vault and relay in this process (no real account,
-    site, vault or Telegram). The engine's modules: CE_BROWSER_ENGINE_MODULES, else the installed tree. Its folder is
-    under CE_LIVE_SCRATCH (or TMPDIR). Everything it starts is stopped; CE_LIVE_KEEP=1 keeps the folder."""
+    site, vault or Telegram). The engine's modules: OM_BROWSER_ENGINE_MODULES, else the installed tree. Its folder is
+    under OM_LIVE_SCRATCH (or TMPDIR). Everything it starts is stopped; OM_LIVE_KEEP=1 keeps the folder."""
     CHROMIUM = pathlib.Path('/usr/lib/chromium/chromium')
 
     def setUp(self):
         import shutil
         self.MODULES = live_engine_modules()
         if not (self.MODULES.is_dir() and self.CHROMIUM.exists() and shutil.which('Xvfb') and shutil.which('node')):
-            self.skipTest('needs the engine modules (CE_BROWSER_ENGINE_MODULES, or ' + str(self.MODULES)
+            self.skipTest('needs the engine modules (OM_BROWSER_ENGINE_MODULES, or ' + str(self.MODULES)
                           + '), Chromium, Xvfb and node')
-        self.work = pathlib.Path(tempfile.mkdtemp(prefix='live-', dir=os.environ.get('CE_LIVE_SCRATCH') or None))
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix='live-', dir=os.environ.get('OM_LIVE_SCRATCH') or None))
         self.procs, self.report = [], {}
 
     def tearDown(self):
@@ -3383,9 +3383,9 @@ class LiveLoginTests(unittest.TestCase):
                 except Exception:
                     proc.kill()
                     proc.wait()
-        if os.environ.get('CE_LIVE_REPORT'):
-            pathlib.Path(os.environ['CE_LIVE_REPORT']).write_text(json.dumps(self.report, indent=1))
-        if not os.environ.get('CE_LIVE_KEEP'):
+        if os.environ.get('OM_LIVE_REPORT'):
+            pathlib.Path(os.environ['OM_LIVE_REPORT']).write_text(json.dumps(self.report, indent=1))
+        if not os.environ.get('OM_LIVE_KEEP'):
             shutil.rmtree(self.work, ignore_errors=True)
 
     def spawn(self, argv, **kw):
@@ -3432,9 +3432,9 @@ class LiveLoginTests(unittest.TestCase):
         sock = self.work / 'cdp.sock'
         self.start_browser(sock)
         home = self.work / 'home'
-        for sub in ('Downloads/ce-browser', '.local/state'):
+        for sub in ('Downloads/om-browser', '.local/state'):
             (home / sub).mkdir(parents=True)
-        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/ce-browser', downloads=home / 'Downloads/ce-browser', home=home,
+        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/om-browser', downloads=home / 'Downloads/om-browser', home=home,
                         cdp_endpoint='ws+unix://' + str(sock) + ':/devtools/browser', node=pathlib.Path('/usr/bin/node'),
                         engine=ROOT / 'kit/browser/engine/engine.js', engine_modules=self.MODULES,
                         guide=ROOT / 'kit/browser/guide.md', relay_socket=self.work / 'relay.sock', connect_timeout_ms=20000,
@@ -3726,9 +3726,9 @@ class LiveLoginTests(unittest.TestCase):
         sock = self.work / 'cdp.sock'
         self.start_browser(sock)
         home = self.work / 'home'
-        for sub in ('Downloads/ce-browser', '.local/state'):
+        for sub in ('Downloads/om-browser', '.local/state'):
             (home / sub).mkdir(parents=True)
-        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/ce-browser', downloads=home / 'Downloads/ce-browser', home=home,
+        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/om-browser', downloads=home / 'Downloads/om-browser', home=home,
                         cdp_endpoint='ws+unix://' + str(sock) + ':/devtools/browser', node=pathlib.Path('/usr/bin/node'),
                         engine=ROOT / 'kit/browser/engine/engine.js', engine_modules=self.MODULES,
                         guide=ROOT / 'kit/browser/guide.md', relay_socket=self.work / 'relay.sock', connect_timeout_ms=20000,
@@ -3823,9 +3823,9 @@ class LiveLoginTests(unittest.TestCase):
         sock = self.work / 'cdp.sock'
         self.start_browser(sock)
         home = self.work / 'home'
-        for sub in ('Downloads/ce-browser', '.local/state'):
+        for sub in ('Downloads/om-browser', '.local/state'):
             (home / sub).mkdir(parents=True)
-        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/ce-browser', downloads=home / 'Downloads/ce-browser', home=home,
+        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/om-browser', downloads=home / 'Downloads/om-browser', home=home,
                         cdp_endpoint='ws+unix://' + str(sock) + ':/devtools/browser', node=pathlib.Path('/usr/bin/node'),
                         engine=ROOT / 'kit/browser/engine/engine.js', engine_modules=self.MODULES,
                         guide=ROOT / 'kit/browser/guide.md', relay_socket=self.work / 'relay.sock', connect_timeout_ms=20000,
@@ -4017,7 +4017,7 @@ class SharedExistingPMTests(Case):
                     'r8-human': {'origin': APP, 'fields': [], 'signals': {'passkey': True}},
                 }
                 mode = instance.controller_context
-                cgroup = '0::/ce.slice/' + instance.slice + '/' + instance.unit('-controller')
+                cgroup = '0::/om.slice/' + instance.slice + '/' + instance.unit('-controller')
                 peer = types.SimpleNamespace(kind=secrets_broker.BROKER,
                     initial={'mode': mode, 'cgroup': cgroup}, check=lambda: None)
 
@@ -4047,8 +4047,8 @@ class SharedExistingPMTests(Case):
 
         Only the terminator's root uid and owner-device whois are injected. No installed file or network is read.
         """
-        import ce_browser_tls as tls
-        from ce_browser_ui import server as ui_server
+        import om_browser_tls as tls
+        from om_browser_ui import server as ui_server
         from test_browser_ui import SETTINGS, OWNER_NODE, PEER, request_bytes, read_response
         instance = instances.MAIN
         doc = dict(SETTINGS, port=443, names=[instance.private_name])
@@ -4073,7 +4073,7 @@ class SharedExistingPMTests(Case):
                     login=None, forwarded_for=None, headers=[('Sec-Fetch-Site', 'none')]))
                 self.assertEqual(status, 200)
                 cookie = headers['set-cookie'][0].split(';')[0]
-                csrf = re.search(rb'name="ce-csrf" content="([^"]+)"', body).group(1).decode()
+                csrf = re.search(rb'name="om-csrf" content="([^"]+)"', body).group(1).decode()
                 status, _, body = await call(request_bytes('GET', '/api/pm/tree', host=host,
                     login=None, forwarded_for=None, cookie=cookie, csrf=csrf))
                 self.assertEqual(status, 200)
@@ -4182,13 +4182,13 @@ class SharedExistingPMTests(Case):
                     self.assertFalse(w.site.fills)
                 wrong = types.SimpleNamespace(kind=secrets_broker.BROKER, check=lambda: None,
                     initial={'mode': instances.MAIN.controller_context,
-                             'cgroup': '0::/ce.slice/ce-browser.slice/ce-browser.service'})
+                             'cgroup': '0::/om.slice/om-browser.slice/om-browser.service'})
                 request = {'operation': 'pm.fill', 'alias': PROD, 'account': self.existing['id'],
                            'field': 'PASSWORD', 'origin': APP, 'on_behalf': 'controller'}
                 self.store_case.refused('controller', request, 'refused', peer_obj=wrong)
                 good = types.SimpleNamespace(kind=secrets_broker.BROKER, check=lambda: None,
                     initial={'mode': instances.MAIN.controller_context,
-                             'cgroup': '0::/ce.slice/ce-browser.slice/ce-browser-controller.service'})
+                             'cgroup': '0::/om.slice/om-browser.slice/om-browser-controller.service'})
                 self.store_case.refused('controller', dict(request, instance='main'), 'refused', peer_obj=good)
                 self.assert_store_credentials_unchanged()
         run(go())
@@ -4422,9 +4422,9 @@ class TwoStepAnnouncementTests(unittest.TestCase):
         sock = self.work / 'cdp.sock'
         self.start_browser(sock)
         home = self.work / 'home'
-        downloads = home / 'Downloads/ce-browser'
+        downloads = home / 'Downloads/om-browser'
         downloads.mkdir(parents=True)
-        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/ce-browser',
+        config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/om-browser',
                         downloads=downloads, home=home, cdp_endpoint='ws+unix://' + str(sock) + ':/devtools/browser',
                         node=pathlib.Path('/usr/bin/node'), engine=ROOT / 'kit/browser/engine/engine.js',
                         engine_modules=self.MODULES, guide=ROOT / 'kit/browser/guide.md',

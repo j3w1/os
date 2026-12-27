@@ -3,10 +3,10 @@ engine's refusal of dependencies that are not the versions its package.json name
 
 The node suite (one process per test file: a fake browser behind the real engine; fill, submit,
 clear, refusals, redaction, the protocol) needs the engine's dependencies, which never live in the repository:
-CE_BROWSER_ENGINE_MODULES names them (the node_modules folder, or the folder npm ci ran in), else the tree a
-release installed, ~/.npm-global/ce-browser-engine/current/node_modules. Without either, or when they are not
+OM_BROWSER_ENGINE_MODULES names them (the node_modules folder, or the folder npm ci ran in), else the tree a
+release installed, ~/.npm-global/om-browser-engine/current/node_modules. Without either, or when they are not
 the locked versions, it is skipped and says why.
-CE_BROWSER_ENGINE_REQUIRED=1 turns that skip into a failure.
+OM_BROWSER_ENGINE_REQUIRED=1 turns that skip into a failure.
 
 The version refusal needs no Playwright: fake packages stand in for it, and nothing of this machine is read.
 """
@@ -28,9 +28,9 @@ ENGINE = ROOT / 'kit/browser/engine'
 SUITE = ENGINE / 'test'
 NODE = shutil.which('node')
 WANTED = json.loads((ENGINE / 'package.json').read_text())['dependencies']
-#: The fake browser listens on <tmp>/ce-engine-<name>-XXXXXX/cdp.sock (the longest name is 'nomods'), and sun_path
+#: The fake browser listens on <tmp>/om-engine-<name>-XXXXXX/cdp.sock (the longest name is 'nomods'), and sun_path
 #: holds 107 bytes; a few to spare.
-SOCKET_ROOM = 107 - len('/ce-engine-nomods-XXXXXX/cdp.sock') - 8
+SOCKET_ROOM = 107 - len('/om-engine-nomods-XXXXXX/cdp.sock') - 8
 # Start the measured long files first so a queued secrets/protocol file cannot set the tail.
 ENGINE_TEST_FILES = ('secrets.test.js', 'password-output.test.js', 'protocol.test.js', 'pages.test.js', 'certs.test.js',
                      'describe.test.js', 'downloads.test.js', 'extensions.test.js', 'live.test.js', 'mcp.test.js',
@@ -101,12 +101,12 @@ def node_major() -> int:
 
 def engine_modules() -> tuple:
     """(node_modules folder, None) to run the suite with, or (None, why it cannot run)."""
-    given = os.environ.get('CE_BROWSER_ENGINE_MODULES')
-    folder = pathlib.Path(given) if given else pathlib.Path.home() / '.npm-global/ce-browser-engine/current/node_modules'
+    given = os.environ.get('OM_BROWSER_ENGINE_MODULES')
+    folder = pathlib.Path(given) if given else pathlib.Path.home() / '.npm-global/om-browser-engine/current/node_modules'
     if given and folder.name != 'node_modules':
         folder = folder / 'node_modules'
     if not folder.is_dir():
-        return None, ('the engine dependencies are not installed: set CE_BROWSER_ENGINE_MODULES to a folder where npm ci '
+        return None, ('the engine dependencies are not installed: set OM_BROWSER_ENGINE_MODULES to a folder where npm ci '
                       '--ignore-scripts --omit=dev ran on kit/browser/engine/package-lock.json')
     for package, version in WANTED.items():
         try:
@@ -119,20 +119,20 @@ def engine_modules() -> tuple:
     return folder, None
 
 
-@unittest.skipUnless(node_major() >= 24 or os.environ.get('CE_BROWSER_ENGINE_REQUIRED') == '1',
+@unittest.skipUnless(node_major() >= 24 or os.environ.get('OM_BROWSER_ENGINE_REQUIRED') == '1',
                      'node 24 or newer is needed to run the engine suite')
 class EngineSuiteTests(unittest.TestCase):
     def run_node_file(self, filename):
         modules, why = engine_modules()
         if modules is None:
-            if os.environ.get('CE_BROWSER_ENGINE_REQUIRED') == '1':
+            if os.environ.get('OM_BROWSER_ENGINE_REQUIRED') == '1':
                 self.fail(why)
             self.skipTest(why)
         base = tempfile.gettempdir()
-        if len(os.fsencode(base)) + len('/ce-eng-XXXXXXXX') > SOCKET_ROOM:
+        if len(os.fsencode(base)) + len('/om-eng-XXXXXXXX') > SOCKET_ROOM:
             base = '/tmp'
-        with tempfile.TemporaryDirectory(prefix='ce-eng-', dir=base) as tmp:
-            env = dict(os.environ, CE_BROWSER_ENGINE_MODULES=str(modules), CE_ENGINE_TEST_TMP=tmp)
+        with tempfile.TemporaryDirectory(prefix='om-eng-', dir=base) as tmp:
+            env = dict(os.environ, OM_BROWSER_ENGINE_MODULES=str(modules), OM_ENGINE_TEST_TMP=tmp)
             return subprocess.run([NODE, '--test', '--test-reporter=tap', str(SUITE / filename)],
                                   cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=600)
@@ -141,13 +141,13 @@ class EngineSuiteTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, 'node --test ' + str(SUITE / filename) + ' failed:\n'
                          + (p.stdout + p.stderr)[-6000:])
         self.assertIn('# fail 0', p.stdout)
-        if filename == 'live.test.js' and os.environ.get('CE_LIVE_TESTS') != '1':
+        if filename == 'live.test.js' and os.environ.get('OM_LIVE_TESTS') != '1':
             # Node counts skipped suites separately: its summary says "skipped 0", but TAP
             # must explicitly mark all three live suites skipped for the existing live gate alone.
             skips = [line for line in p.stdout.splitlines() if '# SKIP' in line]
             self.assertEqual(len(skips), 3, p.stdout)
             for line in skips:
-                self.assertTrue(line.startswith('ok ') and line.endswith('# SKIP live test: set CE_LIVE_TESTS=1'), line)
+                self.assertTrue(line.startswith('ok ') and line.endswith('# SKIP live test: set OM_LIVE_TESTS=1'), line)
             self.assertIn('# pass 0', p.stdout)
         else:
             self.assertRegex(p.stdout, r'(?m)^# pass [1-9]\d*$')
@@ -170,10 +170,10 @@ class NodeSuiteContractTests(unittest.TestCase):
     def test_missing_dependencies_skip_only_when_the_suite_is_optional(self):
         case = EngineSuiteTests('test_certs')
         with patch(__name__ + '.engine_modules', return_value=(None, 'missing locked dependencies')):
-            with patch.dict(os.environ, {'CE_BROWSER_ENGINE_REQUIRED': '1'}):
+            with patch.dict(os.environ, {'OM_BROWSER_ENGINE_REQUIRED': '1'}):
                 with self.assertRaisesRegex(AssertionError, 'missing locked dependencies'):
                     case.run_node_file('certs.test.js')
-            with patch.dict(os.environ, {'CE_BROWSER_ENGINE_REQUIRED': '0'}):
+            with patch.dict(os.environ, {'OM_BROWSER_ENGINE_REQUIRED': '0'}):
                 with self.assertRaisesRegex(unittest.SkipTest, 'missing locked dependencies'):
                     case.run_node_file('certs.test.js')
 
@@ -206,26 +206,26 @@ class NodeSuiteContractTests(unittest.TestCase):
 
     def test_live_skips_are_only_the_existing_explicit_live_gate(self):
         case = EngineSuiteTests('test_live')
-        out = ('ok 1 - certificate regressions # SKIP live test: set CE_LIVE_TESTS=1\n'
-               'ok 2 - engine against Chromium # SKIP live test: set CE_LIVE_TESTS=1\n'
-               'ok 3 - restored tabs # SKIP live test: set CE_LIVE_TESTS=1\n# pass 0\n# fail 0\n')
-        with patch.dict(os.environ, {'CE_LIVE_TESTS': '0'}):
+        out = ('ok 1 - certificate regressions # SKIP live test: set OM_LIVE_TESTS=1\n'
+               'ok 2 - engine against Chromium # SKIP live test: set OM_LIVE_TESTS=1\n'
+               'ok 3 - restored tabs # SKIP live test: set OM_LIVE_TESTS=1\n# pass 0\n# fail 0\n')
+        with patch.dict(os.environ, {'OM_LIVE_TESTS': '0'}):
             case.check_node_result('live.test.js', subprocess.CompletedProcess([], 0, out, ''))
-            for bad in ('# pass 0\n# fail 0\n', out.replace('live test: set CE_LIVE_TESTS=1', 'another skip')):
+            for bad in ('# pass 0\n# fail 0\n', out.replace('live test: set OM_LIVE_TESTS=1', 'another skip')):
                 with self.subTest(out=bad), self.assertRaises(AssertionError):
                     case.check_node_result('live.test.js', subprocess.CompletedProcess([], 0, bad, ''))
-        with patch.dict(os.environ, {'CE_LIVE_TESTS': '1'}), self.assertRaises(AssertionError):
+        with patch.dict(os.environ, {'OM_LIVE_TESTS': '1'}), self.assertRaises(AssertionError):
             case.check_node_result('live.test.js', subprocess.CompletedProcess([], 0, out, ''))
 
     def test_each_process_has_a_private_socket_safe_temporary_root(self):
         case, roots = EngineSuiteTests('test_certs'), []
 
         def run(argv, **kw):
-            root = pathlib.Path(kw['env']['CE_ENGINE_TEST_TMP'])
+            root = pathlib.Path(kw['env']['OM_ENGINE_TEST_TMP'])
             self.assertTrue(root.is_dir())
             self.assertLessEqual(len(os.fsencode(root)), SOCKET_ROOM)
             self.assertEqual(root.parent, pathlib.Path('/tmp'))
-            self.assertEqual(kw['env']['CE_BROWSER_ENGINE_MODULES'], '/locked/node_modules')
+            self.assertEqual(kw['env']['OM_BROWSER_ENGINE_MODULES'], '/locked/node_modules')
             self.assertEqual(argv[-1], str(SUITE / 'certs.test.js'))
             roots.append(root)
             return subprocess.CompletedProcess(argv, 0, '# pass 1\n# fail 0\n', '')
@@ -266,13 +266,13 @@ def load_tests(loader, tests, pattern):
 
 
 def fake_package(root: pathlib.Path, name: str, version: str, files=('index.js',)):
-    """A package whose code, when loaded, writes its name into the file CE_FAKE_LOADED names."""
+    """A package whose code, when loaded, writes its name into the file OM_FAKE_LOADED names."""
     folder = root / name
     folder.mkdir(parents=True)
     (folder / 'package.json').write_text(json.dumps({'name': name, 'version': version, 'main': 'index.js'}))
     for rel in files:
         (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-        (folder / rel).write_text("require('node:fs').appendFileSync(process.env.CE_FAKE_LOADED, %s + '\\n');\n"
+        (folder / rel).write_text("require('node:fs').appendFileSync(process.env.OM_FAKE_LOADED, %s + '\\n');\n"
                                   "module.exports = {};\n" % json.dumps(name + '/' + rel))
 
 
@@ -296,7 +296,7 @@ class ModuleVersionTests(unittest.TestCase):
         return modules
 
     def env(self):
-        return dict(os.environ, CE_FAKE_LOADED=str(self.loaded))
+        return dict(os.environ, OM_FAKE_LOADED=str(self.loaded))
 
     def init(self, modules) -> tuple:
         """engine.init as the controller sends it, against the fake dependencies: (the answer, stderr)."""

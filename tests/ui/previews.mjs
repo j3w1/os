@@ -487,7 +487,7 @@ async function firstPaint() {
     let started;
     const requested = new Promise(resolve => { started = resolve; });
     const hold = new Promise(resolve => { release = resolve; });
-    await context.route('**/ce-previews.css', async route => {
+    await context.route('**/om-previews.css', async route => {
       started();
       await hold;
       await route.fallback();
@@ -505,7 +505,7 @@ async function firstPaint() {
       release();
     }
     await waitForPageReady(page);
-    assert.equal(await page.locator('head link[rel="stylesheet"][href$="/ce-previews.css"]').count(), 1);
+    assert.equal(await page.locator('head link[rel="stylesheet"][href$="/om-previews.css"]').count(), 1);
     assert.equal(await page.locator('.prev-grid').evaluate(grid => getComputedStyle(grid).display), 'grid');
     assert.deepEqual(diagnostics.all(), []);
   } finally {

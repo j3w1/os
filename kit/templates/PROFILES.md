@@ -27,8 +27,8 @@ Rules
 - [Pod profiles and Claude seat rules][r].
 - Coordinator fallback: auto, no cards [r].
 - [Normal review][r]: profile chain order (fresh session; Claude last in chain).
-- Browser/phone: scout/scout-deep --exclude-agent codex. [Browser](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing).
-- Cap: 1 Delegated round if narrow, no send/money/data/security risk. Repeat/growth/risk → card. [Review](/usr/local/lib/ce-dev/docs/agents/ROLES.md#owner-defaults)
+- Browser/phone: scout/scout-deep --exclude-agent codex. [Browser](/usr/local/lib/om/docs/browser/BROWSER.md#browser-scout-routing).
+- Cap: 1 Delegated round if narrow, no send/money/data/security risk. Repeat/growth/risk → card. [Review](/usr/local/lib/om/docs/agents/ROLES.md#owner-defaults)
 - dark-only j3w1 Theme for OS unless j3w1 overrides.
 
-[r]: /usr/local/lib/ce-dev/docs/agents/MODEL-STRATEGY.md
+[r]: /usr/local/lib/om/docs/agents/MODEL-STRATEGY.md

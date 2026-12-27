@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Installed PreToolUse adapter for OS-managed Claude questions."""
+import pathlib
+import json
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+mail_check = sys.argv[1:] == ['--mail-check']
+try:
+    import om_agent_questions  # noqa: E402
+    sys.exit(om_agent_questions.mail_main() if mail_check else om_agent_questions.main())
+except (KeyboardInterrupt, Exception):
+    if mail_check:
+        sys.exit(0)
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+        'permissionDecisionReason': 'The in-tab question is blocked: the adapter failed or was interrupted. '
+        'Admission may be unconfirmed. Check omctl tasks needs-you --json and report this failure to your caller; '
+        'preserve the same reference and revision when recovering an existing question.'}}))
+    sys.exit(0)

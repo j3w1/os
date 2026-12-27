@@ -16,12 +16,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import ce_browser
-import ce_browser_launch as launch
-import ce_core
-import ce_install as install
-import ce_release as release
-import ce_settings as settings
+import om_browser
+import om_browser_launch as launch
+import om_core
+import om_install as install
+import om_release as release
+import om_settings as settings
 from test_browser_launch import Layout, unlocked
 from test_settings import _write_toml
 
@@ -51,7 +51,7 @@ class SettingsInstallTests(unittest.TestCase):
                 machine['user_info'] = lambda _, home=home: (1000, home)
                 with self.subTest(action=action, reason=reason), \
                         patch.object(settings, 'load', wraps=settings.load) as load, \
-                        patch.object(ce_core, 'require_host') as host, \
+                        patch.object(om_core, 'require_host') as host, \
                         patch.object(install, 'run') as run, patch.object(release, 'transaction_lock') as lock:
                     if text is not None:
                         reader = patch.object(settings, '_read_file', return_value=text)
@@ -87,7 +87,7 @@ class SettingsInstallTests(unittest.TestCase):
                 patch.object(settings, 'check_not_invented'):
             for zone in ('Asia/Tokyo', 'America/Lima'):
                 data = dict(settings.fallback_values(), time_zone=zone)
-                with patch.object(settings, 'load', return_value=data), patch.object(ce_core, '_DEPLOY', data):
+                with patch.object(settings, 'load', return_value=data), patch.object(om_core, '_DEPLOY', data):
                     install.settings_preflight()
                     docs = release.generated_documents('dev')
                     timers.append({k: v for k, v in docs.items() if k.endswith('.timer')})
@@ -98,12 +98,12 @@ class SettingsInstallTests(unittest.TestCase):
         self.assertEqual(*timers)
 
     def test_update_plan_does_not_read_deployment_settings(self):
-        import ce_kit
+        import om_kit
 
-        with patch('ce_dev.cli.detect_role', return_value='dev'), \
+        with patch('omctl.cli.detect_role', return_value='dev'), \
                 patch.object(install, 'settings_preflight', side_effect=AssertionError('plan read settings')), \
                 patch.object(release, 'plan') as plan, patch.object(release, 'render_plan', return_value='PLAN'):
-            self.assertEqual(ce_kit.update_main(['plan'], here=self.folder), 0)
+            self.assertEqual(om_kit.update_main(['plan'], here=self.folder), 0)
             plan.assert_called_once()
 
     def test_step_2a_requires_a_gateway_for_deployment(self):
@@ -134,9 +134,9 @@ class SettingsInstallTests(unittest.TestCase):
     def test_empty_web_address_omits_bare_dot_from_browser_policy(self):
         data = dict(settings.fallback_values(), web_address='')
         with patch.object(settings, 'load_core', return_value=data) as load, \
-                patch.object(ce_browser.instances, 'UNIFIED_VIEWER_NAME', settings.viewer_name()), \
-                patch.object(ce_core, '_DEPLOY', data), patch.object(ce_core, 'VIEWER_NAME', ''), \
-                patch.object(ce_core, 'VIEWER_NAMES', ()), patch.dict(vars(launch)):
+                patch.object(om_browser.instances, 'UNIFIED_VIEWER_NAME', settings.viewer_name()), \
+                patch.object(om_core, '_DEPLOY', data), patch.object(om_core, 'VIEWER_NAME', ''), \
+                patch.object(om_core, 'VIEWER_NAMES', ()), patch.dict(vars(launch)):
             importlib.reload(launch)
             self.assertEqual(settings.display_time_zone(), data['time_zone'])
             load.assert_called_once_with()
@@ -240,7 +240,7 @@ class SettingsInstallTests(unittest.TestCase):
             launch.SETTINGS.write_text(json.dumps(dict(launch.DEFAULT_SETTINGS, native_host=custom)))
             read = launch.read_settings
             with patch.object(launch, 'read_settings', side_effect=lambda p: read(p, trusted_uid=os.getuid())), \
-                    patch.dict(ce_browser.instances.INSTANCES, {'main': ce_browser.instances.MAIN}, clear=True):
+                    patch.dict(om_browser.instances.INSTANCES, {'main': om_browser.instances.MAIN}, clear=True):
                 install.reconcile_browser_settings()
             current = read(launch.SETTINGS, trusted_uid=os.getuid())
             self.assertEqual(current['native_host'], custom)
@@ -249,7 +249,7 @@ class SettingsInstallTests(unittest.TestCase):
             launch.NATIVE_HOSTS.mkdir()
             manifest = install.NATIVE_MESSAGING_MANIFEST
             (launch.NATIVE_HOSTS / manifest.name).write_text(docs[str(manifest)])
-            self.assertEqual(json.loads(docs[str(manifest)])['name'], 'com.example.ce_browser')
+            self.assertEqual(json.loads(docs[str(manifest)])['name'], 'com.example.om_browser')
             with patch.object(launch, '_root_owned', return_value=True), patch.object(launch, 'keystore_state', unlocked):
                 with self.assertRaisesRegex(launch.Refusal, re.escape(custom)):
                     launch.preflight(current, trusted_uid=os.getuid())
@@ -257,16 +257,16 @@ class SettingsInstallTests(unittest.TestCase):
                 launch.preflight(current, trusted_uid=os.getuid())
 
     def test_configured_phone_id(self):
-        import ce_browser_ctl
+        import om_browser_ctl
         rows = [{'id': 'handset', 'address': '100.64.0.9', 'port': 5900,
                  'password_id': 'abcd1234-1234-4321-8123-123456789abc'}]
         # Device identity is bound at startup. Isolate those imports from other tests.
         self.enterContext(patch.dict(sys.modules))
-        self.enterContext(patch.dict(vars(ce_browser_ctl)))
-        for name in ('ce_phone_cards', 'ce_browser_ctl.fold', 'ce_browser_ctl.fold_adb'):
+        self.enterContext(patch.dict(vars(om_browser_ctl)))
+        for name in ('om_phone_cards', 'om_browser_ctl.fold', 'om_browser_ctl.fold_adb'):
             sys.modules.pop(name, None)
         with patch.object(settings, 'protected_json_file', return_value={'phones': rows}):
-            from ce_browser_ctl.fold import FoldPhone, FoldSpec
+            from om_browser_ctl.fold import FoldPhone, FoldSpec
         spec = FoldSpec.from_settings(rows)
         config = SimpleNamespace(state=self.folder, instance=SimpleNamespace(runtime=self.folder), fold=spec)
         phone = FoldPhone(config, None)
@@ -300,16 +300,16 @@ class SettingsInstallTests(unittest.TestCase):
             ('docs/secure/SECRETS.md', 'example.com', 1, 'Example Password Manager origin'),
             ('docs/secure/SECRETS.md', 'laptop-1', 1, 'Link to pinned Browser restore anchor'),
             ('docs/secure/SECRETS.md', 'laptop-2', 1, 'Example identity path'),
-            ('docs/site/BROWSER-UI.md', 'example.com', 3, 'Viewer settings and domain parsing examples'),
-            ('docs/site/BROWSER-UI.md', 'forge', 1, 'Viewer settings example'),
-            ('docs/site/BROWSER.md', 'laptop-1', 1, 'Pinned restore anchor'),
+            ('docs/browser/BROWSER-UI.md', 'example.com', 3, 'Viewer settings and domain parsing examples'),
+            ('docs/browser/BROWSER-UI.md', 'forge', 1, 'Viewer settings example'),
+            ('docs/browser/BROWSER.md', 'laptop-1', 1, 'Pinned restore anchor'),
             ('kit/browser/guide.md', '000000000001', 1, 'Example password record UUID'),
             ('kit/browser/guide.md', 'com.example.metaapp', 2, 'Example phone commands'),
-            ('kit/lib/ce_network.py', 'example.com', 1, 'public control zone'),
+            ('kit/lib/om_network.py', 'example.com', 1, 'public control zone'),
             ('tools/check-command-guidance.py', 'forge', 1, 'Retired command name tracked by the guidance checker'),
         )
         expected = Counter({(path, name): count for path, name, count, _ in retained})
-        schema = {'settings.example.toml', 'kit/lib/ce_settings.py'}
+        schema = {'settings.example.toml', 'kit/lib/om_settings.py'}
         files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=support.ROOT, text=True)
         found = Counter()
         for name in files.split('\0'):

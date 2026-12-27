@@ -1,4 +1,4 @@
-"""The OM Browser instance registry (ce_browser_instances, PES #194), mocked: pure data, no machine state.
+"""The OM Browser instance registry (om_browser_instances, PES #194), mocked: pure data, no machine state.
 
 What must hold: main keeps every name and path it had before instances existed. The instance comes
 only from an explicit `--instance NAME` (absent = main) and an unknown or repeated one is refused; templates render
@@ -17,14 +17,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import unittest
 
 import support  # noqa: F401
-import ce_browser_instances as I
+import om_browser_instances as I
 
 class TemplateIsolationTests(unittest.TestCase):
     def test_main_controller_cannot_connect_to_admission(self):
         import shlex
 
-        import ce_browser as B
-        from ce_telegram_relay import CONTROL_GROUP
+        import om_browser as B
+        from om_telegram_relay import CONTROL_GROUP
         from support import ROOT
 
         templates = ROOT / 'kit/templates'
@@ -32,7 +32,7 @@ class TemplateIsolationTests(unittest.TestCase):
         for instance in (I.MAIN,):
             docs = B.documents(templates, 62.8, instance=instance)
             unit = docs['/etc/systemd/system/' + instance.unit_prefix + '-controller.service']
-            self.assertNotIn('/run/ce-telegram/control.sock', unit)
+            self.assertNotIn('/run/om-telegram/control.sock', unit)
             groups = {line.partition('=')[2] for line in unit.splitlines() if line.startswith('Group=')}
             for line in unit.splitlines():
                 if line.startswith('SupplementaryGroups='):
@@ -40,7 +40,7 @@ class TemplateIsolationTests(unittest.TestCase):
             readers[instance.name] = groups
 
         self.assertNotIn(CONTROL_GROUP, readers['main'])
-        socket = (templates / 'ce-gov-admission.socket').read_text().splitlines()
+        socket = (templates / 'om-gov-admission.socket').read_text().splitlines()
         self.assertIn('SocketGroup=' + CONTROL_GROUP, socket)
         self.assertIn('SocketMode=0660', socket)
         hooks = [shlex.split(line.partition('=')[2]) for line in socket if line.startswith('ExecStartPost=')]
@@ -48,75 +48,75 @@ class TemplateIsolationTests(unittest.TestCase):
     def test_every_main_template_retains_the_frozen_text_with_explicit_process_view_correction(self):
         from support import ROOT
         templates = ROOT / 'kit/templates'
-        self.assertEqual({p.name for p in templates.glob('ce-browser*')}, set(FROZEN_MAIN_TEXT))
+        self.assertEqual({p.name for p in templates.glob('om-browser*')}, set(FROZEN_MAIN_TEXT))
         for name, expected in FROZEN_MAIN_TEXT.items():
             with self.subTest(template=name):
                 expected = (expected
-                            .replace('/usr/local/lib/ce-devbox/', '/usr/local/lib/ce-dev/')
-                            .replace('/etc/ce-devbox/', '/etc/ce-dev/')
-                            .replace('/.cache/ce-devbox/', '/.cache/ce-dev/')
+                            .replace('/usr/local/lib/ce-devbox/', '/usr/local/lib/om/')
+                            .replace('/etc/ce-devbox/', '/etc/om/')
+                            .replace('/.cache/ce-devbox/', '/.cache/om/')
                             .replace('ce-devbox', 'omctl'))
-                expected = expected.replace('CE Browser', 'OM Browser').replace('CE Hermes', 'OM Hermes')
-                if name in ('ce-browser-tls.socket', 'ce-browser-ui.socket'):
+                expected = expected.replace('OM Browser', 'OM Browser').replace('OM Hermes', 'OM Hermes')
+                if name in ('om-browser-tls.socket', 'om-browser-ui.socket'):
                     # #776 retargets the guide named in the frozen socket comments.
                     guide = 'BROWSER-UI.md'
-                    expected = expected.replace('docs/' + guide, 'docs/site/' + guide)
+                    expected = expected.replace('docs/' + guide, 'docs/browser/' + guide)
                 # Root35 corrects the literal byte freeze, retaining this original corpus as history.
                 # Only these exact process-view additions are allowed; every old security line stays.
-                if name in ('ce-browser.service', 'ce-browser-session.service', 'ce-browser-display.service'):
+                if name in ('om-browser.service', 'om-browser-session.service', 'om-browser-display.service'):
                     expected = expected.replace('PrivateTmp=yes\n', 'PrivateTmp=yes\nPrivatePIDs=yes\n')
-                if name == 'ce-browser-controller.service':
-                    expected = expected.replace('ReadWritePaths=/run/ce-browser\n',
-                                                'ReadWritePaths=/run/ce-browser -/run/ce-admin/om-refresh\n')
+                if name == 'om-browser-controller.service':
+                    expected = expected.replace('ReadWritePaths=/run/om-browser\n',
+                                                'ReadWritePaths=/run/om-browser -/run/om-admin/om-refresh\n')
                     # #681: main controller runs state-gated download-mount-check and binds Downloads mandatorily;
                     # mount unit Requires/After/RequiresMountsFor are added by committed drop-ins upon explicit migration.
                     expected = expected.replace(
-                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-controller\n',
-                        'ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check\n'
-                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-controller\n',
+                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-controller\n',
+                        'ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check\n'
+                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-controller\n',
                     ).replace(
-                        'BindPaths=-/home/j3w1/.local/state/ce-browser -/home/j3w1/Downloads/ce-browser\n',
-                        'BindPaths=-/home/j3w1/.local/state/ce-browser /home/j3w1/Downloads/ce-browser\n',
+                        'BindPaths=-/home/j3w1/.local/state/om-browser -/home/j3w1/Downloads/om-browser\n',
+                        'BindPaths=-/home/j3w1/.local/state/om-browser /home/j3w1/Downloads/om-browser\n',
                     )
                     # #787: each controller serves Evidence on its own Files origin.
                     expected = expected.replace(
                         'InaccessiblePaths=-/run/dbus -/run/user\n',
-                        'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/reports\n'
+                        'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports\n'
                         'InaccessiblePaths=-/run/dbus -/run/user\n',
                     )
-                if name == 'ce-browser.service':
+                if name == 'om-browser.service':
                     condition = ('# The fixed root entry proves the manager PID view before dropping privileges. Only namespace\n'
                                  '# kernel facts are read as root; the profile reader runs after permanent owner/capability drop.\n'
                                  'ExecCondition=+/usr/bin/python3 -I '
-                                 '/usr/local/lib/ce-dev/bin/ce-browser-launch profile-check\n')
+                                 '/usr/local/lib/om/bin/om-browser-launch profile-check\n')
                     expected = expected.replace('ExecStart=', condition + 'ExecStart=', 1)
                     # #681: main browser runs state-gated download-mount-check and binds Downloads mandatorily;
                     # mount unit Requires/After/RequiresMountsFor are added by committed drop-ins upon explicit migration.
                     expected = expected.replace(
-                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch browser\n',
-                        'ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check\n'
-                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch browser\n',
+                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch browser\n',
+                        'ExecStartPre=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check\n'
+                        'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch browser\n',
                     ).replace(
-                        'BindPaths=-/home/j3w1/.local/share/ce-browser -/home/j3w1/Downloads/ce-browser\n',
-                        'BindPaths=-/home/j3w1/.local/share/ce-browser /home/j3w1/Downloads/ce-browser\n',
+                        'BindPaths=-/home/j3w1/.local/share/om-browser -/home/j3w1/Downloads/om-browser\n',
+                        'BindPaths=-/home/j3w1/.local/share/om-browser /home/j3w1/Downloads/om-browser\n',
                     )
-                if name == 'ce-browser.slice':
+                if name == 'om-browser.slice':
                     # #44 documents the main browser's new memory budget in the shared slice.
                     expected = expected.replace(
-                        "# The limits come from the host's visible memory (ce_browser.memory_budget): MemoryMax is an eighth\n"
+                        "# The limits come from the host's visible memory (om_browser.memory_budget): MemoryMax is an eighth\n"
                         '# of it, at least 4G and at most 16G, and MemoryHigh is 1G below that. 62.8 GiB visible: 6G and 7G.\n',
                         '# MemoryMax is 15% of visible memory for the main browser and one eighth for other instances\n'
-                        '# (ce_browser.memory_budget). Round down to whole GiB, with a minimum of 4G and a maximum of 16G.\n'
+                        '# (om_browser.memory_budget). Round down to whole GiB, with a minimum of 4G and a maximum of 16G.\n'
                         '# MemoryHigh is 1G below MemoryMax.\n',
                     )
-                if name == 'ce-browser.tmpfiles':
+                if name == 'om-browser.tmpfiles':
                     # #335 corrects the freeze with exactly these lines: the 10-day private /tmp cleanup must never
                     # remove the X11 mountpoint folder of a unit that binds the display's sockets there.
                     expected += X11_CLEANUP_RULES_MAIN
                 self.assertEqual(I.render((templates / name).read_text(), I.MAIN).encode(), expected.encode())
 
     def test_main_templates_are_staged(self):
-        import ce_browser as B
+        import om_browser as B
         from support import ROOT
         folder = ROOT / 'kit/templates'
         main = B.documents(folder, 62.8)
@@ -127,40 +127,40 @@ class TemplateIsolationTests(unittest.TestCase):
 
 class AdmissionIsolationTests(unittest.TestCase):
     def test_config_for_instance_keeps_main_defaults(self):
-        from ce_browser_ctl import Config
+        from om_browser_ctl import Config
         self.assertEqual(Config(), Config.for_instance(I.MAIN))
 
 
     def test_native_host_classification_requires_isolation(self):
-        import ce_context
-        import ce_peer
-        from ce_browser_ctl import peers
-        uids = {'j3w1': 1000, 'ce-hermes': 999, 'ce-telegram': 998, 'root': 0}
+        import om_context
+        import om_peer
+        from om_browser_ctl import peers
+        uids = {'j3w1': 1000, 'om-hermes': 999, 'om-telegram': 998, 'root': 0}
         for instance in (I.MAIN,):
-            cgroup = '0::/ce.slice/' + instance.slice + '/' + instance.unit() + '/child'
+            cgroup = '0::/om.slice/' + instance.slice + '/' + instance.unit() + '/child'
             facts = {'uids': [1000] * 4, 'no_new_privileges': 1, 'cgroup': cgroup}
-            self.assertEqual(ce_context.classify(cgroup, 1, 1000), instance.context)
+            self.assertEqual(om_context.classify(cgroup, 1, 1000), instance.context)
             self.assertEqual(peers.principal_of(facts, uids, instance), 'native_host')
             facts['no_new_privileges'] = 0
-            with self.assertRaises(ce_peer.Refusal):
+            with self.assertRaises(om_peer.Refusal):
                 peers.principal_of(facts, uids, instance)
         self.assertNotIn('gateway', peers.AGENTS)
 
     def test_facts_rechecks_with_its_explicit_instance(self):
-        import ce_peer
-        from ce_browser_ctl import peers
+        import om_peer
+        from om_browser_ctl import peers
         facts = {'uids': [1000] * 4, 'no_new_privileges': 1,
-                 'cgroup': '0::/ce.slice/ce-browser.slice/ce-browser.service'}
-        with patch.object(ce_peer, 'proc_facts', return_value=facts.copy()):
+                 'cgroup': '0::/om.slice/om-browser.slice/om-browser.service'}
+        with patch.object(om_peer, 'proc_facts', return_value=facts.copy()):
             self.assertEqual(peers.Facts({'j3w1': 1000}, instance=I.MAIN)(123, 1000)['principal'], 'native_host')
-        with patch.object(ce_peer, 'proc_facts', return_value=dict(facts, no_new_privileges=0)):
-            with self.assertRaises(ce_peer.Refusal):
+        with patch.object(om_peer, 'proc_facts', return_value=dict(facts, no_new_privileges=0)):
+            with self.assertRaises(om_peer.Refusal):
                 peers.Facts({'j3w1': 1000})(123, 1000)
 
     def test_vault_label_helpers_are_anchored_and_certificate_windows_are_main_only(self):
-        import ce_pm_api as api
+        import om_pm_api as api
         for instance in (I.MAIN,):
-            cgroup = '0::/ce.slice/' + instance.slice + '/' + instance.unit('-controller')
+            cgroup = '0::/om.slice/' + instance.slice + '/' + instance.unit('-controller')
             self.assertEqual(api.principal(instance.controller_context, cgroup), api.CONTROLLER)
             self.assertEqual(api.principal(instance.controller_context, cgroup, 'owner_ui'), api.OWNER_UI)
             self.assertIs(api.controller_instance(instance.controller_context, cgroup), instance)
@@ -168,21 +168,21 @@ class AdmissionIsolationTests(unittest.TestCase):
             self.assertIsNone(api.controller_instance(instance.controller_context, '/other.service' + cgroup))
 
     def test_native_host_finds_only_its_own_anchored_browser_cgroup(self):
-        import ce_browser_native as N
+        import om_browser_native as N
         with tempfile.TemporaryDirectory() as d:
             proc = pathlib.Path(d)
             (proc / 'self').mkdir()
             for instance in (I.MAIN,):
-                (proc / 'self/cgroup').write_text('0::/ce.slice/' + instance.slice + '/' + instance.unit() + '/child')
+                (proc / 'self/cgroup').write_text('0::/om.slice/' + instance.slice + '/' + instance.unit() + '/child')
                 self.assertIs(N.instance_from_self(proc), instance)
-            for cgroup in ('0::/user.slice/ce-browser.service', '0::/other.service/ce.slice/ce-browser.slice/ce-browser.service',
-                           '0::/ce.slice/ce-browser.slice/ce-browser-controller.service'):
+            for cgroup in ('0::/user.slice/om-browser.service', '0::/other.service/om.slice/om-browser.slice/om-browser.service',
+                           '0::/om.slice/om-browser.slice/om-browser-controller.service'):
                 (proc / 'self/cgroup').write_text(cgroup)
                 with self.assertRaises(ValueError):
                     N.instance_from_self(proc)
 
     def test_native_entry_ignores_the_socket_environment_and_refuses_an_unknown_cgroup(self):
-        import ce_browser_native as N
+        import om_browser_native as N
         with patch.dict(os.environ, {N.SOCKET_ENV: '/synthetic/other.sock'}), \
                 patch.object(N, 'instance_from_self', return_value=I.MAIN), patch.object(N, 'serve', return_value=0) as serve:
             self.assertEqual(N.main([N.CALLER]), 0)
@@ -195,7 +195,7 @@ class AdmissionIsolationTests(unittest.TestCase):
 
 class HostInvocationTests(unittest.TestCase):
     def test_launcher_renders_private_bus_and_openbox_configs_for_each_instance(self):
-        import ce_browser_launch as L
+        import om_browser_launch as L
         from xml.dom import minidom
         with tempfile.TemporaryDirectory() as d:
             for instance in (I.MAIN,):
@@ -215,12 +215,12 @@ class MoreRegistryTests(unittest.TestCase):
     def test_main_keeps_messages_and_shared_executables_literal(self):
         text = 'OM Browser: omctl host browser restart apply'
         self.assertEqual(I.prose(text), text)
-        program = '/usr/local/lib/ce-dev/bin/ce-browser-launch'
+        program = '/usr/local/lib/om/bin/om-browser-launch'
         self.assertEqual(I.prose(program), program)
 
     def test_main_backup_branch_and_foreign_manifest_refusal(self):
-        import ce_browser_preserve as P
-        self.assertEqual(P.paths().BRANCH, 'ce-browser')
+        import om_browser_preserve as P
+        self.assertEqual(P.paths().BRANCH, 'om-browser')
         self.assertIn('another', P.manifest_problem({'kind': P.KIND, 'schema': 1, 'instance': 'other'}))
 
 
@@ -231,19 +231,19 @@ class RegistryTests(unittest.TestCase):
             (m.unit_prefix, m.slice, m.group, str(m.runtime), str(m.api), m.display, str(m.data), str(m.state),
              str(m.downloads), m.mcp_name, m.hermes_name, str(m.settings), str(m.ui_settings), str(m.policies),
              str(m.credential), m.context, m.controller_context, m.tls_port, m.cookie_suffix, m.argv),
-            ('ce-browser', 'ce-browser.slice', 'ce-browser', '/run/ce-browser', '/run/ce-browser-api', ':47',
-             '/home/j3w1/.local/share/ce-browser', '/home/j3w1/.local/state/ce-browser', '/home/j3w1/Downloads/ce-browser',
-             'ce-browser', 'CE-Browser', '/etc/ce-dev/browser.json', '/etc/ce-dev/browser-ui.json',
-             '/etc/ce-dev/browser-policies', '/etc/ce-dev/browser/keyring.cred', 'CE BROWSER',
+            ('om-browser', 'om-browser.slice', 'om-browser', '/run/om-browser', '/run/om-browser-api', ':47',
+             '/home/j3w1/.local/share/om-browser', '/home/j3w1/.local/state/om-browser', '/home/j3w1/Downloads/om-browser',
+             'om-browser', 'om-browser', '/etc/om/browser.json', '/etc/om/browser-ui.json',
+             '/etc/om/browser-policies', '/etc/om/browser/keyring.cred', 'CE BROWSER',
              'CE BROWSER CONTROLLER', 443, '', ''))
-        self.assertEqual(str(m.control_socket), '/run/ce-browser-api/control.sock')
-        self.assertEqual((m.unit(), m.unit('-display'), m.file_name('ce-browser-controller.socket')),
-                         ('ce-browser.service', 'ce-browser-display.service', 'ce-browser-controller.socket'))
+        self.assertEqual(str(m.control_socket), '/run/om-browser-api/control.sock')
+        self.assertEqual((m.unit(), m.unit('-display'), m.file_name('om-browser-controller.socket')),
+                         ('om-browser.service', 'om-browser-display.service', 'om-browser-controller.socket'))
 
     def test_main_matches_the_modules_that_still_spell_it_out(self):
-        import ce_browser_launch as launch
-        import ce_browser_agents as agents
-        from ce_browser_ctl import Config
+        import om_browser_launch as launch
+        import om_browser_agents as agents
+        from om_browser_ctl import Config
         m, c = I.MAIN, Config()
         self.assertEqual((launch.RUNTIME, launch.DISPLAY, launch.DATA, launch.STATE, launch.DOWNLOADS),
                          (m.runtime, m.display, m.data, m.state, m.downloads))
@@ -278,7 +278,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_file_names(self):
         with self.assertRaises(ValueError):
-            I.MAIN.file_name('chromium-policy-ce-browser.json')
+            I.MAIN.file_name('chromium-policy-om-browser.json')
 
     def test_context_labels_name_one_instance(self):
         self.assertIs(I.of_context('CE BROWSER'), I.MAIN)
@@ -383,18 +383,18 @@ FROZEN_MAIN_TEXT = json.loads(zlib.decompress(base64.b85decode(
 
 
 
-#: What #335 adds to main's frozen ce-browser.tmpfiles, rendered for main.
+#: What #335 adds to main's frozen om-browser.tmpfiles, rendered for main.
 X11_CLEANUP_RULES_MAIN = (
     '# systemd-tmpfiles-clean empties each unit\'s private /tmp after 10 days (systemd\'s own tmp.conf), and an\n'
     '# empty folder there that a bind is mounted on goes too: with /tmp/.X11-unix gone, no new X client of that\n'
     '# unit (xclip, xdotool) reaches the display (#335). Excluded for every OM Browser unit that binds it; %b is the\n'
     '# boot ID in the private folder\'s name.\n'
-    'x /tmp/systemd-private-%b-ce-browser.service-*/tmp/.X11-unix\n'
-    'x /tmp/systemd-private-%b-ce-browser-display.service-*/tmp/.X11-unix\n'
-    'x /tmp/systemd-private-%b-ce-browser-controller.service-*/tmp/.X11-unix\n')
+    'x /tmp/systemd-private-%b-om-browser.service-*/tmp/.X11-unix\n'
+    'x /tmp/systemd-private-%b-om-browser-display.service-*/tmp/.X11-unix\n'
+    'x /tmp/systemd-private-%b-om-browser-controller.service-*/tmp/.X11-unix\n')
 
 #: The audit (#335): every CE unit with PrivateTmp=yes that binds something into its private /tmp.
-TMP_BIND_UNITS = {'ce-browser.service', 'ce-browser-display.service', 'ce-browser-controller.service'}
+TMP_BIND_UNITS = {'om-browser.service', 'om-browser-display.service', 'om-browser-controller.service'}
 BOOT_ID = '0123456789abcdef0123456789abcdef'
 
 
@@ -449,13 +449,13 @@ def uncovered_tmp_binds(docs: dict) -> dict:
 
 def every_unit_document() -> dict:
     """Rendered main documents and every other kit template, as installed paths."""
-    import ce_browser
+    import om_browser
     from support import ROOT
     docs = {}
     for inst in I.INSTANCES.values():
-        docs.update(ce_browser.documents(ROOT / 'kit/templates', 62.8, instance=inst))
+        docs.update(om_browser.documents(ROOT / 'kit/templates', 62.8, instance=inst))
     for path in sorted((ROOT / 'kit/templates').iterdir()):
-        if path.is_file() and not path.name.startswith('ce-browser'):
+        if path.is_file() and not path.name.startswith('om-browser'):
             if path.name.endswith('.service'):
                 docs['/etc/systemd/system/' + path.name] = path.read_text()
             elif path.name.endswith('.tmpfiles'):
@@ -474,17 +474,17 @@ class PrivateTmpCleanupTests(unittest.TestCase):
         self.assertEqual(uncovered_tmp_binds(docs), {})
 
     def test_the_rendered_rules_name_each_unit_of_each_instance_exactly(self):
-        import ce_browser
-        main = ce_browser.documents(visible_gib=62.8)['/etc/tmpfiles.d/ce-browser.conf']
+        import om_browser
+        main = om_browser.documents(visible_gib=62.8)['/etc/tmpfiles.d/om-browser.conf']
         self.assertTrue(main.endswith(X11_CLEANUP_RULES_MAIN))
         for line in main.splitlines():
-            self.assertNotIn('ce-browser*', line, 'one exact rule per unit, never a prefix glob')
+            self.assertNotIn('om-browser*', line, 'one exact rule per unit, never a prefix glob')
 
     def test_the_check_fails_for_an_uncovered_bind_and_for_each_removed_rule(self):
         docs = every_unit_document()
-        extra = dict(docs, **{'/etc/systemd/system/ce-new.service':
+        extra = dict(docs, **{'/etc/systemd/system/om-new.service':
                               '[Service]\nPrivateTmp=yes\nBindPaths=-/run/x:/tmp/.new-sock\n'})
-        self.assertEqual(uncovered_tmp_binds(extra), {'ce-new.service': ['/tmp/.new-sock']})
+        self.assertEqual(uncovered_tmp_binds(extra), {'om-new.service': ['/tmp/.new-sock']})
         for dest, text in docs.items():
             if not dest.startswith('/etc/tmpfiles.d/'):
                 continue
@@ -495,24 +495,24 @@ class PrivateTmpCleanupTests(unittest.TestCase):
                     self.assertIn(unit, uncovered_tmp_binds(cut))
 
     def test_the_glob_matches_as_tmpfiles_does(self):
-        rule = ['x /tmp/systemd-private-%b-ce-browser.service-*/tmp/.X11-unix'.split()[1]]
+        rule = ['x /tmp/systemd-private-%b-om-browser.service-*/tmp/.X11-unix'.split()[1]]
         base = '/tmp/systemd-private-' + BOOT_ID + '-'
-        self.assertTrue(tmpfiles_ignores(rule, base + 'ce-browser.service-Ab3xYz/tmp/.X11-unix'))
-        self.assertTrue(tmpfiles_ignores(rule, base + 'ce-browser.service-Ab3xYz/tmp/.X11-unix/X47'), 'contents too')
-        for other in ('ce-browser-controller.service-Ab3xYz/tmp/.X11-unix',     # another unit
-                      'ce-browser.service-Ab3xYz/tmp/other',
-                      'ce-browser.service-Ab/c/tmp/.X11-unix'):                    # * never crosses a slash
+        self.assertTrue(tmpfiles_ignores(rule, base + 'om-browser.service-Ab3xYz/tmp/.X11-unix'))
+        self.assertTrue(tmpfiles_ignores(rule, base + 'om-browser.service-Ab3xYz/tmp/.X11-unix/X47'), 'contents too')
+        for other in ('om-browser-controller.service-Ab3xYz/tmp/.X11-unix',     # another unit
+                      'om-browser.service-Ab3xYz/tmp/other',
+                      'om-browser.service-Ab/c/tmp/.X11-unix'):                    # * never crosses a slash
             self.assertFalse(tmpfiles_ignores(rule, base + other), other)
-        self.assertFalse(tmpfiles_ignores(rule, '/tmp/systemd-private-' + 'f' * 32 + '-ce-browser.service-A/tmp/.X11-unix'),
+        self.assertFalse(tmpfiles_ignores(rule, '/tmp/systemd-private-' + 'f' * 32 + '-om-browser.service-A/tmp/.X11-unix'),
                          '%b is this boot only')
 
 
 class StagedDocumentTests(unittest.TestCase):
     def test_every_staged_document_is_fully_rendered(self):
         import re
-        import ce_browser
+        import om_browser
         for inst in I.INSTANCES.values():
-            docs = ce_browser.documents(visible_gib=62.8, instance=inst)
+            docs = om_browser.documents(visible_gib=62.8, instance=inst)
             self.assertTrue(docs)
             for dest, text in docs.items():
                 with self.subTest(instance=inst.name, dest=dest):
@@ -525,7 +525,7 @@ class ControllerEntryBindingTests(unittest.TestCase):
     OWNER_UID = os.getuid() or 1000
 
     def test_entrypoint_binds_config_from_argv_only(self):
-        from ce_browser_ctl import server
+        from om_browser_ctl import server
         for argv, instance in (([], I.MAIN), (['--instance', 'main'], I.MAIN)):
             controller = Mock(run=AsyncMock(return_value=0))
             with self.subTest(instance=instance.name), patch.object(server.os, 'geteuid', return_value=self.OWNER_UID), \
@@ -539,7 +539,7 @@ class ControllerEntryBindingTests(unittest.TestCase):
                 settings.assert_called_once_with()
 
     def test_main_with_a_missing_or_unreadable_phone_list_still_starts_the_browser_controller(self):
-        from ce_browser_ctl import server
+        from om_browser_ctl import server
         for result, error in (({}, None), ({'phones': {'invalid': 'list'}}, None),
                               (None, server.launch.Refusal(10, 'unreadable settings'))):
             with self.subTest(result=result, error=error), patch.object(server.os, 'geteuid', return_value=self.OWNER_UID), \
@@ -554,7 +554,7 @@ class ControllerEntryBindingTests(unittest.TestCase):
                 self.assertIsNone(config.fold)
 
     def test_kernel_peer_classification_uses_the_bound_instance(self):
-        from ce_browser_ctl import server, Config
+        from om_browser_ctl import server, Config
         for instance in (I.MAIN,):
             controller = server.Controller.__new__(server.Controller)
             controller.config, controller._facts = Config.for_instance(instance), None
@@ -569,59 +569,59 @@ class ControllerEntryBindingTests(unittest.TestCase):
 class StageDControllerSocketTemplateTests(unittest.TestCase):
     def test_main_controller_socket_has_no_stage_d_conditions(self):
         from support import ROOT
-        template = (ROOT / 'kit/templates/ce-browser-controller.socket').read_text()
+        template = (ROOT / 'kit/templates/om-browser-controller.socket').read_text()
         main = I.render(template, I.MAIN)
-        self.assertNotIn('ce-dev-stage-d', main)
+        self.assertNotIn('om-hold', main)
         self.assertNotIn('ConditionPath', main)
 
     def test_main_controller_service_preserves_restart_policy(self):
         from support import ROOT
-        from ce_browser_ctl import server as ctl_server
-        template = (ROOT / 'kit/templates/ce-browser-controller.service').read_text()
+        from om_browser_ctl import server as ctl_server
+        template = (ROOT / 'kit/templates/om-browser-controller.service').read_text()
         main = I.render(template, I.MAIN)
         self.assertIn(f'RestartPreventExitStatus={ctl_server.EXIT_ROOT} {ctl_server.EXIT_NO_SOCKET}\n', main)
         self.assertNotIn(' 23\n', main)
 
     def test_download_cap_mount_on_main(self):
-        import ce_browser as B
-        import ce_browser_download_cap as cap
+        import om_browser as B
+        import om_browser_download_cap as cap
         from support import ROOT
         templates = ROOT / 'kit/templates'
         main_docs = B.documents(templates, 62.8, instance=I.MAIN)
         self.assertIn(str(cap.MOUNT_UNIT_PATH), main_docs)
         self.assertIn(str(cap.UDEV_RULE_PATH), main_docs)
-        self.assertNotIn(cap.MOUNT_UNIT, main_docs['/etc/systemd/system/ce-browser.service'])
-        self.assertNotIn(cap.MOUNT_UNIT, main_docs['/etc/systemd/system/ce-browser-controller.service'])
-        self.assertIn('download-mount-check', main_docs['/etc/systemd/system/ce-browser.service'])
-        self.assertIn('download-mount-check', main_docs['/etc/systemd/system/ce-browser-controller.service'])
+        self.assertNotIn(cap.MOUNT_UNIT, main_docs['/etc/systemd/system/om-browser.service'])
+        self.assertNotIn(cap.MOUNT_UNIT, main_docs['/etc/systemd/system/om-browser-controller.service'])
+        self.assertIn('download-mount-check', main_docs['/etc/systemd/system/om-browser.service'])
+        self.assertIn('download-mount-check', main_docs['/etc/systemd/system/om-browser-controller.service'])
         self.assertNotIn(str(cap.BROWSER_DROPIN_PATH), main_docs)
         self.assertNotIn(str(cap.CONTROLLER_DROPIN_PATH), main_docs)
         dp = cap.dropin_text()
         self.assertIn('Requires=' + cap.MOUNT_UNIT + '\n', dp)
         self.assertIn('After=' + cap.MOUNT_UNIT + '\n', dp)
-        self.assertIn('RequiresMountsFor=/home/j3w1/Downloads/ce-browser\n', dp)
+        self.assertIn('RequiresMountsFor=/home/j3w1/Downloads/om-browser\n', dp)
 
     def test_stage_d_hold_blocks_release_apply(self):
-        import ce_stage_d
-        import ce_release
+        import om_hold
+        import om_release
 
-        with (patch.object(ce_release, 'require_host'),
-              patch.object(ce_stage_d, 'probe',
-                           return_value=ce_stage_d.HoldState(False, 'hold-present'))):
-            with self.assertRaises(ce_stage_d.StageDHoldError) as rel_ctx:
-                ce_release.apply('dev')
+        with (patch.object(om_release, 'require_host'),
+              patch.object(om_hold, 'probe',
+                           return_value=om_hold.HoldState(False, 'hold-present'))):
+            with self.assertRaises(om_hold.StageDHoldError) as rel_ctx:
+                om_release.apply('dev')
             self.assertEqual('hold-present', rel_ctx.exception.reason)
             self.assertEqual('release.apply', rel_ctx.exception.boundary)
 
     def test_release_2_records_endpoint_symlink_and_custody_guards(self):
         import stat
-        import ce_stage_d
+        import om_hold
         expected_conditions = (
             'ConditionPathIsSymbolicLink=!/home/j3w1',
             'ConditionPathIsSymbolicLink=!/home/j3w1/.local',
             'ConditionPathIsSymbolicLink=!/home/j3w1/.local/state',
         )
-        ctl_tpl = (support.ROOT / 'kit/templates/ce-browser-controller.service').read_text()
+        ctl_tpl = (support.ROOT / 'kit/templates/om-browser-controller.service').read_text()
         main_ctl = I.render(ctl_tpl, I.MAIN)
         for cond in expected_conditions:
             self.assertNotIn(cond, main_ctl)
@@ -636,7 +636,7 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             uid = os.geteuid()
 
             # Absent optional endpoints admitted.
-            ce_stage_d.assert_records_endpoints_custody(
+            om_hold.assert_records_endpoints_custody(
                 records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
             )
 
@@ -645,7 +645,7 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             (home / '.local').mkdir(mode=0o700)
             (home / '.local' / 'state').mkdir(mode=0o700)
             records_state.mkdir(mode=0o700)
-            ce_stage_d.assert_records_endpoints_custody(
+            om_hold.assert_records_endpoints_custody(
                 records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
             )
 
@@ -667,27 +667,27 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
                     return st
                 return _fake_fstat
 
-            with patch.object(ce_stage_d.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=0, mode_bits=0o755)):
-                ce_stage_d.assert_records_endpoints_custody(
+            with patch.object(om_hold.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=0, mode_bits=0o755)):
+                om_hold.assert_records_endpoints_custody(
                     records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                 )
-            with patch.object(ce_stage_d.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=uid + 1, mode_bits=0o755)):
-                with self.assertRaises(ce_stage_d.StageDHoldError) as local_foreign_ctx:
-                    ce_stage_d.assert_records_endpoints_custody(
+            with patch.object(om_hold.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=uid + 1, mode_bits=0o755)):
+                with self.assertRaises(om_hold.StageDHoldError) as local_foreign_ctx:
+                    om_hold.assert_records_endpoints_custody(
                         records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                     )
             self.assertEqual('records-endpoint-foreign-custody', local_foreign_ctx.exception.reason)
-            with patch.object(ce_stage_d.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=0, mode_bits=0o775)):
-                with self.assertRaises(ce_stage_d.StageDHoldError) as local_write_ctx:
-                    ce_stage_d.assert_records_endpoints_custody(
+            with patch.object(om_hold.os, 'fstat', side_effect=spoof_ino(dot_local_ino, spoof_uid=0, mode_bits=0o775)):
+                with self.assertRaises(om_hold.StageDHoldError) as local_write_ctx:
+                    om_hold.assert_records_endpoints_custody(
                         records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                     )
             self.assertEqual('records-endpoint-writable-custody', local_write_ctx.exception.reason)
 
             # Foreign owner on final endpoint refused (while home ancestor stays admissible).
-            with patch.object(ce_stage_d.os, 'fstat', side_effect=spoof_ino(records_ino, spoof_uid=uid + 1)):
-                with self.assertRaises(ce_stage_d.StageDHoldError) as foreign_ctx:
-                    ce_stage_d.assert_records_endpoints_custody(
+            with patch.object(om_hold.os, 'fstat', side_effect=spoof_ino(records_ino, spoof_uid=uid + 1)):
+                with self.assertRaises(om_hold.StageDHoldError) as foreign_ctx:
+                    om_hold.assert_records_endpoints_custody(
                         records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                     )
             self.assertEqual('records-endpoint-foreign-custody', foreign_ctx.exception.reason)
@@ -695,8 +695,8 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             # Group-writable endpoint refused.
             os.chmod(records_root, 0o770)
             try:
-                with self.assertRaises(ce_stage_d.StageDHoldError) as write_ctx:
-                    ce_stage_d.assert_records_endpoints_custody(
+                with self.assertRaises(om_hold.StageDHoldError) as write_ctx:
+                    om_hold.assert_records_endpoints_custody(
                         records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                     )
                 self.assertEqual('records-endpoint-writable-custody', write_ctx.exception.reason)
@@ -706,8 +706,8 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             # Regular file at endpoint refused.
             records_root.rmdir()
             records_root.write_text('not-a-dir')
-            with self.assertRaises(ce_stage_d.StageDHoldError) as file_ctx:
-                ce_stage_d.assert_records_endpoints_custody(
+            with self.assertRaises(om_hold.StageDHoldError) as file_ctx:
+                om_hold.assert_records_endpoints_custody(
                     records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                 )
             self.assertEqual('records-endpoint-non-directory', file_ctx.exception.reason)
@@ -717,8 +717,8 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             outside.mkdir(mode=0o700)
             records_root.unlink()
             records_root.symlink_to(outside)
-            with self.assertRaises(ce_stage_d.StageDHoldError) as link_ctx:
-                ce_stage_d.assert_records_endpoints_custody(
+            with self.assertRaises(om_hold.StageDHoldError) as link_ctx:
+                om_hold.assert_records_endpoints_custody(
                     records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                 )
             self.assertEqual('records-endpoint-symlink', link_ctx.exception.reason)
@@ -729,8 +729,8 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
             records_state.rmdir()
             (home / '.local' / 'state').rmdir()
             (home / '.local' / 'state').symlink_to(outside)
-            with self.assertRaises(ce_stage_d.StageDHoldError) as anc_ctx:
-                ce_stage_d.assert_records_endpoints_custody(
+            with self.assertRaises(om_hold.StageDHoldError) as anc_ctx:
+                om_hold.assert_records_endpoints_custody(
                     records_root, records_state, boundary='test', owner_uid=uid, home_root=home,
                 )
             self.assertEqual('records-endpoint-symlink', anc_ctx.exception.reason)

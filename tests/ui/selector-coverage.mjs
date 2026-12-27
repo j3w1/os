@@ -1,4 +1,4 @@
-// R5 / PoD#3b selector reachability and dead-selector guard for ce-ui.css (v3.2.1).
+// R5 / PoD#3b selector reachability and dead-selector guard for om-ui.css (v3.2.1).
 //
 // Usage:
 //   node tests/ui/selector-coverage.mjs [--json] [--self-test]
@@ -16,7 +16,7 @@
 // - Verifies all 69 retained selectors (73 CSS rule-selector instances).
 //   through real CEUI helper calls, real CEAM AgentMap engine calls, the checker form, live
 //   DOM states, and real document.startViewTransition() computed styles.
-// - Fails whenever any selector in ce-ui.css matches neither approved synthetic frame markup
+// - Fails whenever any selector in om-ui.css matches neither approved synthetic frame markup
 //   nor a helper/engine/kept-state fixture.
 
 import { readFileSync } from 'node:fs';
@@ -164,16 +164,16 @@ async function startFixtureServer({
     if (pathname === '/fixtures/selector-states.html') {
       return send(200, 'text/html; charset=utf-8', htmlWithIcons);
     }
-    if (pathname === '/static/ce-ui.css') {
+    if (pathname === '/static/om-ui.css') {
       return send(200, 'text/css; charset=utf-8', cssText);
     }
-    if (pathname === '/static/ce-font.css') {
+    if (pathname === '/static/om-font.css') {
       return send(200, 'text/css; charset=utf-8', fontCssText);
     }
-    if (pathname === '/static/ce-ui.js') {
+    if (pathname === '/static/om-ui.js') {
       return send(200, 'text/javascript; charset=utf-8', helpersText);
     }
-    if (pathname === '/static/ce-agent-map.js') {
+    if (pathname === '/static/om-agent-map.js') {
       return send(200, 'text/javascript; charset=utf-8', agentMapText);
     }
     if (pathname === '/ui/selector-states.mjs') {
@@ -211,11 +211,11 @@ async function startFixtureServer({
  * Runs the full R5 / PoD#3b selector reachability and dead-selector check in Chromium.
  */
 export async function runSelectorCoverage({
-  cssPath = join(STATIC_DIR, 'ce-ui.css'),
-  helpersPath = join(STATIC_DIR, 'ce-ui.js'),
+  cssPath = join(STATIC_DIR, 'om-ui.css'),
+  helpersPath = join(STATIC_DIR, 'om-ui.js'),
   agentMapPath = CARRIED_AGENT_MAP,
-  iconsPath = join(STATIC_DIR, 'ce-icons.svg'),
-  fontCssPath = join(STATIC_DIR, 'ce-font.css'),
+  iconsPath = join(STATIC_DIR, 'om-icons.svg'),
+  fontCssPath = join(STATIC_DIR, 'om-font.css'),
   fixtureHtmlPath = FIXTURE_HTML_PATH,
   statesModulePath = STATES_MODULE_PATH,
   specPath = SPEC_PATH,
@@ -268,10 +268,10 @@ export async function runSelectorCoverage({
       await page.goto(`${srv.baseUrl}/fixtures/selector-states.html`, { waitUntil: 'load', timeout: 30000 });
       await page.evaluate(() => document.fonts.ready);
 
-      // Step 1: Extract every CSSStyleRule from ce-ui.css via browser CSSOM.
+      // Step 1: Extract every CSSStyleRule from om-ui.css via browser CSSOM.
       const extracted = await page.evaluate(() => {
-        const targetSheet = [...document.styleSheets].find(s => s.href && s.href.endsWith('/static/ce-ui.css'));
-        if (!targetSheet) throw new Error('ce-ui.css stylesheet not loaded');
+        const targetSheet = [...document.styleSheets].find(s => s.href && s.href.endsWith('/static/om-ui.css'));
+        if (!targetSheet) throw new Error('om-ui.css stylesheet not loaded');
         const rules = [];
         const nested = [];
         function walk(list) {
@@ -433,7 +433,7 @@ export async function runSelectorCoverage({
         }
         document.documentElement.dataset.amPlay = 'on';
 
-        // Step 4: Full ce-ui.css reachability guard across the entire mounted page.
+        // Step 4: Full om-ui.css reachability guard across the entire mounted page.
         const unmatchedSelectors = nested.map(({ selector, parent }) => ({
           selector, reason: `unsupported CSS nesting under ${parent}`,
         }));
@@ -586,7 +586,7 @@ export async function runSelectorCoverage({
       if (keptInstanceFaults.length) faults.push(`kept CSS instance mismatches: ${keptInstanceFaults.join('; ')}`);
       if (countFaults.length) faults.push(`count mismatches: ${countFaults.join('; ')}`);
       if (postKept.unmatchedSelectors.length) {
-        faults.push(`unmatched ce-ui.css selectors (${postKept.unmatchedSelectors.length}): ${postKept.unmatchedSelectors.map(x => x.selector).slice(0, 20).join(', ')}`);
+        faults.push(`unmatched om-ui.css selectors (${postKept.unmatchedSelectors.length}): ${postKept.unmatchedSelectors.map(x => x.selector).slice(0, 20).join(', ')}`);
       }
 
       return {
@@ -630,33 +630,33 @@ export async function runSelectorCoverage({
 export const NEGATIVE_PROBES = Object.freeze([
   {
     name: 'standalone_dead',
-    css: '.ce-never-used-selector { color: var(--danger); }',
-    expectUnmatched: '.ce-never-used-selector',
+    css: '.om-never-used-selector { color: var(--danger); }',
+    expectUnmatched: '.om-never-used-selector',
   },
   {
     name: 'grouped_dead_sibling',
-    css: '.btn, .ce-never-used-grouped { color: var(--danger); }',
-    expectUnmatched: '.ce-never-used-grouped',
+    css: '.btn, .om-never-used-grouped { color: var(--danger); }',
+    expectUnmatched: '.om-never-used-grouped',
   },
   {
     name: 'hover_pseudo_dead_host',
-    css: '.ce-never-used-hover:hover { color: var(--danger); }',
-    expectUnmatched: '.ce-never-used-hover:hover',
+    css: '.om-never-used-hover:hover { color: var(--danger); }',
+    expectUnmatched: '.om-never-used-hover:hover',
   },
   {
     name: 'pseudo_element_dead_host',
-    css: '.ce-never-used-after::after { content: ""; }',
-    expectUnmatched: '.ce-never-used-after::after',
+    css: '.om-never-used-after::after { content: ""; }',
+    expectUnmatched: '.om-never-used-after::after',
   },
   {
     name: 'attribute_state_dead',
-    css: '.btn[data-ce-never-used="1"] { color: var(--danger); }',
-    expectUnmatched: '.btn[data-ce-never-used="1"]',
+    css: '.btn[data-om-never-used="1"] { color: var(--danger); }',
+    expectUnmatched: '.btn[data-om-never-used="1"]',
   },
   {
     name: 'disabled_state_dead',
-    css: '.btn.ce-never-used-dis:disabled { opacity: 0.5; }',
-    expectUnmatched: '.btn.ce-never-used-dis:disabled',
+    css: '.btn.om-never-used-dis:disabled { opacity: 0.5; }',
+    expectUnmatched: '.btn.om-never-used-dis:disabled',
   },
   {
     name: 'link_state_on_non_link',
@@ -665,18 +665,18 @@ export const NEGATIVE_PROBES = Object.freeze([
   },
   {
     name: 'media_nested_dead',
-    css: '@media (prefers-reduced-motion: reduce) { .ce-never-used-media { animation: none; } }',
-    expectUnmatched: '.ce-never-used-media',
+    css: '@media (prefers-reduced-motion: reduce) { .om-never-used-media { animation: none; } }',
+    expectUnmatched: '.om-never-used-media',
   },
   {
     name: 'container_nested_dead',
-    css: '@container vp (max-width: 599px) { .btn, .ce-never-used-container { display: block; } }',
-    expectUnmatched: '.ce-never-used-container',
+    css: '@container vp (max-width: 599px) { .btn, .om-never-used-container { display: block; } }',
+    expectUnmatched: '.om-never-used-container',
   },
   {
     name: 'style_rule_nested_dead',
-    css: '.btn { &.ce-never-used-nested { color: var(--danger); } }',
-    expectUnmatched: '&.ce-never-used-nested',
+    css: '.btn { &.om-never-used-nested { color: var(--danger); } }',
+    expectUnmatched: '&.om-never-used-nested',
   },
   {
     name: 'unlisted_pseudo_element_dead',

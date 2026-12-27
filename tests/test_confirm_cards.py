@@ -1,4 +1,4 @@
-"""OS OM confirmation cards (#403 WP5), mocked end to end.
+"""OS status confirmation cards (#403 WP5), mocked end to end.
 
 Flow A through the real code: a verified role agent proposes on the typed endpoint (Admin.internal ->
 operation_internal -> propose_card), root records one `confirm` decision row, the relay's own endpoints claim, bind
@@ -22,26 +22,26 @@ from functools import partial
 from unittest.mock import patch
 
 import support
-import ce_admin as adm
-import ce_admin_callers as callers
-import ce_admin_capabilities as caps
-import ce_admin_store as st
-import ce_decisions as decisions
-import ce_owner_requests as q
-import ce_telegram_results as work
-from ce_roles_thin import RoleRecords, lifecycle as real_role_lifecycle
+import om_admin as adm
+import om_admin_callers as callers
+import om_admin_capabilities as caps
+import om_admin_store as st
+import om_decisions as decisions
+import om_owner_requests as q
+import om_telegram_results as work
+from om_roles_thin import RoleRecords, lifecycle as real_role_lifecycle
 import test_admin
 import test_admin_callers as admin_callers
 
 
 def real_status(roles, role, project=None, *, route=None):
-    import ce_roles_thin as ce_roles
+    import om_roles_thin as om_roles
     record = roles.get(role, project=project)
-    return ce_roles._result('status', role, project, record, native_state='live',
+    return om_roles._result('status', role, project, record, native_state='live',
                             effective_route=dict(route or support.role_route(role)), observed_at=time.time())
 
 OWNER = int(test_admin.OWNER_TG)
-RELAY = {'kind': 'relay', 'peer': 'relay', 'unit': 'ce-telegram-relay.service'}
+RELAY = {'kind': 'relay', 'peer': 'relay', 'unit': 'om-telegram-relay.service'}
 REASON = 'Kernel 6.18.61 is installed; 6.18.60 runs.'
 PROJECT_ADD = {'argv': ['omctl', 'projects', 'add', 'new-repo', 'apply'], 'as': 'root'}
 #: Planners that read this machine (package state, Orca) answer fixed facts here; every other planner is real.
@@ -96,12 +96,12 @@ class CardCase(test_admin.AdminCase):
         launcher = adm.families.launcher
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch('ce_roles_thin.lifecycle', side_effect=self.status))
+        stack.enter_context(patch('om_roles_thin.lifecycle', side_effect=self.status))
         stack.enter_context(patch.object(q.Service, '_native', lambda service, project: self.native))
         def mail(native, to, subject, body, *, retry_request=None, sender_handle=None):
             self.native.sent.append((to, body))
             return {'state': 'verified', 'to': to, 'message': 'msg_card', 'read': False}
-        stack.enter_context(patch('ce_admin_fam_pod.send_to_run', side_effect=mail))
+        stack.enter_context(patch('om_admin_fam_pod.send_to_run', side_effect=mail))
         stack.enter_context(patch.object(adm.families, 'planner', side_effect=lambda cap_id: (
             (lambda args, ctx: dict(PLANNED[cap_id])) if cap_id in PLANNED else planner(cap_id))))
         stack.enter_context(patch.object(adm.families, 'launcher', side_effect=lambda cap_id: (
@@ -114,7 +114,7 @@ class CardCase(test_admin.AdminCase):
 
     def launch(self, admin, op, cap):
         """owner.exec at its native process seam: the exact command the unit would run, never run."""
-        import ce_admin_fam_owner as owner
+        import om_admin_fam_owner as owner
         self.launched.append(owner._command(op)[0])
         return {'op': admin.view(op), 'run': 'native-fixture'}
 
@@ -181,7 +181,7 @@ class MailFollowupTests(CardCase):
             if args[:2] == ('orchestration', 'request-show'):
                 return {'ok': False}
             return orig_orca(*args, **kw)
-        with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}) as send, \
+        with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}) as send, \
                 patch.object(self.native, 'orca', side_effect=orca):
             self.deliver(row['id'])
             self.assertEqual(send.call_args.args[2], 'CE confirmation outcome: ' + row['id'])
@@ -192,7 +192,7 @@ class MailFollowupTests(CardCase):
 
     def test_replacing_confirmation_supersedes_old_card(self):
         row = self.approved('dev.reboot')
-        with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}):
+        with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}):
             pending = self.deliver(row['id'])
             self.propose('dev.reboot', client_ref='replacement')
             final = self.requests.get(row['id'])
@@ -255,7 +255,7 @@ class ProposalTests(CardCase):
         capability = 'dev.roles.switch'
         extra = 1900 - len(decisions.operation_line(capability, args))
         targets[-1]['model'] += 'm' * extra
-        from ce_roles_thin import placement
+        from om_roles_thin import placement
         template = self.roles.get('lead', 'pod')
         for index, project in enumerate(projects):
             saved = dict(template, **placement('lead', project), terminal=f'term_large-{index}',
@@ -483,8 +483,8 @@ class AdmissionTests(CardCase):
         self.assertEqual(self.card_ops(), [])
 
     def test_the_retired_director_branch_card_is_neither_listed_nor_planned(self):
-        import ce_admin_capabilities as caps
-        import ce_roles_thin as rt
+        import om_admin_capabilities as caps
+        import om_roles_thin as rt
         args = {'role': 'director', 'branch': 'orca/ce-director'}
         with self.assertRaisesRegex(adm.Refusal, 'Unknown input: branch'):
             self.propose('dev.roles.reconcile', args)
@@ -672,7 +672,7 @@ class AdmissionTests(CardCase):
                 r['decision'], capability='owner.exec', args={'argv': ['true'], 'as': 'root'})),
             'new arguments under the old seal': lambda r: r.update(decision=dict(r['decision'], args={'consequence': 'x'})),
             'another decision type': lambda r: r['decision'].update(type='default'),
-            'an agent-written origin': lambda r: r.update(decision_origin='ce-derived'),
+            'an agent-written origin': lambda r: r.update(decision_origin='om-derived'),
             'an answer that was not a card tap': lambda r: r.update(answer_source={'kind': 'chat'}),
             'a typed answer': lambda r: r.update(answer_option=None),
             'another Telegram message': lambda r: r['answer_source'].update(message_id=1),
@@ -746,8 +746,8 @@ class AdmissionTests(CardCase):
         self.assertEqual(self.launched, [['sudo', '-n', '--', 'omctl', 'projects', 'add', 'new-repo', 'apply']])
 
     def test_route_options_on_a_card_are_j3w1s_choice_for_the_role_admission(self):
-        import ce_roles_thin as ce_roles
-        self.assertEqual(ce_roles.OWNER_ADMITTED, ('owner', 'owner-card'))
+        import om_roles_thin as om_roles
+        self.assertEqual(om_roles.OWNER_ADMITTED, ('owner', 'owner-card'))
         args = {'role': 'lead', 'project': 'pod', 'agent': 'claude', 'model': 'claude-sonnet-5-5', 'effort': 'high'}
         done = self.deliver(self.approved('dev.roles.resume', args)['id'])
         op = self.store.read(done['confirm_operation'])
@@ -795,14 +795,14 @@ class AdmissionRaceTests(CardCase):
         row = self.approved('dev.roles.switch', args)
         ident = self.deliver(row['id'])['confirm_operation']
         self.roles.change('lead', 'pod', lambda current: current.update(incarnation='inc-replacement'))
-        with patch('ce_admin.Admin', return_value=self.admin), patch('ce_roles_thin.lifecycle') as lifecycle:
+        with patch('om_admin.Admin', return_value=self.admin), patch('om_roles_thin.lifecycle') as lifecycle:
             result = self.admin.run_front(ident)
         lifecycle.assert_not_called()
         self.assertEqual(result['op']['state'], 'failed')
         self.assertEqual([target['outcome'] for target in result['role_result']['results']], ['held', 'held'])
 
     def test_switch_front_records_unknown_close_and_leaves_director_available(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import RunWriterNative
 
         lead = self.roles.change('lead', 'pod', lambda row: row.update(
@@ -812,7 +812,7 @@ class AdmissionRaceTests(CardCase):
         args = {'targets': [{'role': 'director'}, {'role': 'lead', 'project': 'pod'}]}
         card = self.approved('dev.roles.switch', args)
         ident = self.deliver(card['id'])['confirm_operation']
-        with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+        with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle)):
             result = self.admin.run_front(ident)
         self.assertFalse(result['ok'])
@@ -824,7 +824,7 @@ class AdmissionRaceTests(CardCase):
         self.assertEqual(native.mutations(), [('terminal', 'close')])
 
     def test_switch_batch_records_mixed_results_and_runs_later_leads(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         projects = ('pod', 'os', 'example.com')
         overrides = {'agent': 'claude', 'model': 'claude-sonnet-5-5', 'effort': 'high'}
@@ -847,7 +847,7 @@ class AdmissionRaceTests(CardCase):
                         self.assertEqual({key: kwargs[key] for key in overrides}, overrides)
                     return roles._result(action, role, project, None)
 
-                with patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'lifecycle', side_effect=run):
+                with patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'lifecycle', side_effect=run):
                     result = self.admin.run_front(operation)
                 saved = self.store.read(operation)
                 self.assertEqual(saved['state'], state)
@@ -857,7 +857,7 @@ class AdmissionRaceTests(CardCase):
                                  list(zip(projects, ('succeeded', 'held' if failure == 'store' else failure, 'succeeded'))))
 
     def test_switch_card_stop_fences_later_targets_and_preserves_the_completed_prefix(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         args = {'targets': [{'role': 'lead', 'project': 'pod'}, {'role': 'director'}]}
         card = self.approved('dev.roles.switch', args)
@@ -867,7 +867,7 @@ class AdmissionRaceTests(CardCase):
             self.admin.stop('fixture', 'The owner stopped administration.')
             return roles._result(action, role, project, None)
 
-        with patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'lifecycle', side_effect=run) as lifecycle:
+        with patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'lifecycle', side_effect=run) as lifecycle:
             result = self.admin.run_front(operation)
         lifecycle.assert_called_once()
         self.assertEqual(result['op']['state'], 'safely-stopped')
@@ -875,7 +875,7 @@ class AdmissionRaceTests(CardCase):
 
     def test_approved_first_run_switch_checks_authority_and_record_at_every_write(self):
         support.role_folders(self)
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import FakeNative
 
         args = {'targets': [{'role': 'lead', 'project': 'pod'}]}
@@ -906,7 +906,7 @@ class AdmissionRaceTests(CardCase):
                         self.admin.stop('fixture', 'The owner stopped after the native write.')
                     return reply
 
-                with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+                with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
                       patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(roles, '_role_launch_spec', side_effect=prepare),
                       patch.object(roles, '_local_role_call', side_effect=call)):
                     result = self.admin.run_front(operation)
@@ -931,11 +931,11 @@ class AdmissionRaceTests(CardCase):
                     if stop_after == 'competing_record':
                         self.assertIs(row['advisor_enabled'], False)
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_1304_a_first_start_by_card_with_a_lost_create_reply_is_cleared_and_then_starts_once(self):
         """R1.11: this start saved neither session nor Orca start, so nothing could ever clear it."""
         support.role_folders(self)
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import FakeNative
 
         self.roles.change('lead', 'pod', lambda row: row.update(
@@ -958,7 +958,7 @@ class AdmissionRaceTests(CardCase):
                     patch.object(roles.time, 'time', return_value=time.time() + seconds):
                 return real_role_lifecycle('reconcile', 'lead', 'pod', store=self.admin.store, native=native, rebind=True)
 
-        with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+        with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(native, 'orca', side_effect=reply)):
             self.assertEqual(switch('first-lost')['code'], 'role_create_unverified')
             self.assertFalse(switch('first-blocked')['ok'])
@@ -992,13 +992,13 @@ class AdmissionRaceTests(CardCase):
             self.assertTrue(switch('second-again')['ok'])
             self.assertEqual(native.creates, 3)
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_1304_what_becomes_of_a_first_start_by_card_that_stopped_at_its_run(self):
         """R1.11 a1.3: the card saved neither a refused Run request nor the new Run, so reconcile could settle neither.
 
         Orca answers for a closed tab until it restarts, frees that tab's Run, and never marks a Run as ended."""
         support.role_folders(self)
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import FakeNative, release_run_holder
 
         change, pending = roles._RoleLaunch.change, 'role_launch_pending'
@@ -1038,7 +1038,7 @@ class AdmissionRaceTests(CardCase):
                         return real_role_lifecycle('reconcile', 'lead', 'pod', store=self.admin.store, native=native,
                                                    rebind=True)['code']
 
-                with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+                with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
                       patch.object(roles, 'lifecycle', real_role_lifecycle)):
                     with patch.object(roles._RoleLaunch, 'change', stopped if name == 'created' else change):
                         self.assertFalse(switch('first')['ok'])
@@ -1062,8 +1062,8 @@ class AdmissionRaceTests(CardCase):
 
     def test_first_role_switch_clears_only_its_own_definitively_refused_create(self):
         support.role_folders(self)
-        import ce_roles_thin as roles
-        from ce_admin_fam_pod import parse_orca
+        import om_roles_thin as roles
+        from om_admin_fam_pod import parse_orca
         from test_roles_thin import FakeNative
 
         args = {'targets': [{'role': 'lead', 'project': 'pod'}]}
@@ -1096,7 +1096,7 @@ class AdmissionRaceTests(CardCase):
                             pending=dict(row['pending'], attempt='a' * 32), advisor_enabled=False))
                     return reply
 
-                with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+                with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
                       patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(native, 'orca', side_effect=create_reply),
                       patch.object(roles, '_local_role_call', side_effect=call)):
                     result = self.admin.run_front(operation)
@@ -1119,16 +1119,16 @@ class AdmissionRaceTests(CardCase):
                     self.assertIsNone(native.pane)
                     retry = self.approved('dev.roles.switch', args, client_ref='first-create-retry')
                     retry_operation = self.deliver(retry['id'])['confirm_operation']
-                    with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+                    with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
                           patch.object(roles, 'lifecycle', real_role_lifecycle)):
                         retried = self.admin.run_front(retry_operation)
                     self.assertTrue(retried['ok'], retried['role_result'])
                     self.assertEqual(self.roles.get('lead', 'pod')['run'], native.next_run_id)
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def bring_back_card(self, problem=None, *, exit_evidence='pane', release_run=False, reconcile=None):
-        import ce_roles_thin as roles
-        from ce_hermes_broker import Refusal as BrokerRefusal
+        import om_roles_thin as roles
+        from om_hermes_broker import Refusal as BrokerRefusal
         from test_roles_thin import RunWriterNative
 
         session = '11111111-2222-3333-4444-555555555555'
@@ -1268,17 +1268,17 @@ class AdmissionRaceTests(CardCase):
             return reply
 
         (self.store.root / 'empty-proc').mkdir(exist_ok=True)
-        with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+        with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle), patch.object(roles, '_reopened_provider', side_effect=provider),
               patch.object(roles, 'standing_role_process', return_value=None),
               patch.object(roles, '_prove_session_absent',
                            partial(roles._prove_session_absent, proc=self.store.root / 'empty-proc')),
               patch.object(roles, 'read_status_file', side_effect=provider_status),
               patch.object(roles, '_local_role_call', side_effect=native_call),
-              patch.object(roles, 'orca_service_group_before', return_value=(111, '/ce.slice/ce-workloads.slice/orca-serve.service')), patch.object(roles, 'process_stat', return_value={}),
+              patch.object(roles, 'orca_service_group_before', return_value=(111, '/om.slice/om-workloads.slice/orca-serve.service')), patch.object(roles, 'process_stat', return_value={}),
               patch.object(roles.c, 'uidgid', return_value=(1000, 1000)),
               patch.object(roles, '_rebind_live_process', return_value=saved['provider_process'] if problem == 'live' else None),
-              patch('ce_orca_proc.session_file', return_value=problem != 'file') as session_file):
+              patch('om_orca_proc.session_file', return_value=problem != 'file') as session_file):
             result = self.admin.run_front(operation)
             if reconcile is not None:
                 recovering = True
@@ -1430,7 +1430,7 @@ class AdmissionRaceTests(CardCase):
                 self.assertEqual(self.roles.get('lead', 'pod')['pending']['pane']['terminal'], native.new['handle'])
 
     def test_standing_reconcile_only_reads_back_dispatched_bring_back_run_use(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         for problem in ('stop_after_create', 'bind_lost'):
             with self.subTest(problem=problem):
@@ -1524,9 +1524,9 @@ class AdmissionRaceTests(CardCase):
 
                 self.bring_back_card('bind_lost', reconcile=refuse)
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_bring_back_card_handles_running_live_shell_only_and_unfenced_panes(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import RunWriterNative
 
         session = '11111111-2222-3333-4444-555555555555'
@@ -1544,7 +1544,7 @@ class AdmissionRaceTests(CardCase):
             sid = pid if sess is None else sess
             fg = grp if foreground is None else foreground
             (path / 'stat').write_text(f'{pid} (p) S {parent} {grp} {sid} {tty} {fg}' + ' 0' * 11 + ' 1 0 550')
-            (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+            (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
             (path / 'cwd').symlink_to(cwd, target_is_directory=True)
             (path / 'exe').symlink_to(exe)
             (path / 'cmdline').write_bytes(b'\0'.join(os.fsencode(a) for a in cmdline) + b'\0')
@@ -1576,7 +1576,7 @@ class AdmissionRaceTests(CardCase):
                                cmdline=[str(claude_bin), '--model', route['model'], '--effort', route['effort'],
                                         '--name', roles.launch_title(saved), '--resume', session,
                                         '--settings', '{}', *roles.role_mcp_flags('lead', 'claude')],
-                               environ=[*pane_env, 'CE_BROWSER_SCOPE=none'], cwd=saved['worktree'],
+                               environ=[*pane_env, 'OM_BROWSER_SCOPE=none'], cwd=saved['worktree'],
                                group=201, sess=200, foreground=201)
                 elif case == 'unfenced':
                     write_proc(proc_root, 200, 100, exe=shell_bin, cmdline=['-zsh'], environ=pane_env,
@@ -1607,18 +1607,18 @@ class AdmissionRaceTests(CardCase):
                 operation = self.deliver(card['id'])['confirm_operation']
                 real_inspect = roles._inspect_live_role_pane
 
-                with (patch('ce_admin.Admin', return_value=self.admin),
+                with (patch('om_admin.Admin', return_value=self.admin),
                       patch.object(roles, 'Native', return_value=native),
                       patch.object(roles, 'lifecycle', real_role_lifecycle),
                       patch.object(roles, 'agent_executable', return_value=str(claude_bin)),
-                      patch.object(roles, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')),
+                      patch.object(roles, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')),
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
                       patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
-                      patch('ce_orca_proc.session_file', return_value=True)):
+                      patch('om_orca_proc.session_file', return_value=True)):
                     result = self.admin.run_front(operation)
 
                 target, = result['role_result']['results']
@@ -1645,9 +1645,9 @@ class AdmissionRaceTests(CardCase):
                                      (native.new['handle'], saved['run'], 5 if case == 'shell_only' else 4, session))
                     self.assertEqual(row['runtime_history'][-1]['exit']['kind'], 'terminal_close')
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_bring_back_card_accepts_verified_stale_retire_proof_and_refuses_incomplete_receipts(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import RunWriterNative
 
         session = '11111111-2222-3333-4444-555555555555'
@@ -1691,8 +1691,8 @@ class AdmissionRaceTests(CardCase):
         args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'bring-back'}]}
         bad_card = self.approved('dev.roles.switch', args, client_ref='bb-stale-forged')
         bad_op = self.deliver(bad_card['id'])['confirm_operation']
-        with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
-              patch.object(roles, 'lifecycle', real_role_lifecycle), patch('ce_orca_proc.session_file', return_value=True)):
+        with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+              patch.object(roles, 'lifecycle', real_role_lifecycle), patch('om_orca_proc.session_file', return_value=True)):
             bad_res = self.admin.run_front(bad_op)
         self.assertEqual((bad_res['role_result']['results'][0]['outcome'], bad_res['role_result']['results'][0]['code']),
                          ('held', 'retained_exit_unproved'))
@@ -1711,13 +1711,13 @@ class AdmissionRaceTests(CardCase):
         native.overrides[('terminal', 'create')] = create
         good_card = self.approved('dev.roles.switch', args, client_ref='bb-stale-verified')
         good_op = self.deliver(good_card['id'])['confirm_operation']
-        with (patch('ce_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
+        with (patch('om_admin.Admin', return_value=self.admin), patch.object(roles, 'Native', return_value=native),
               patch.object(roles, 'lifecycle', real_role_lifecycle),
               patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
               patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=empty_proc)),
               patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
               patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
-              patch('ce_orca_proc.session_file', return_value=True)):
+              patch('om_orca_proc.session_file', return_value=True)):
             good_res = self.admin.run_front(good_op)
         self.assertEqual(good_res['op']['state'], 'succeeded', good_res['role_result'])
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
@@ -2071,7 +2071,7 @@ class SettlementTests(CardCase):
         row = self.approved('admin.resolve', self.settle(op))
         self.assertEqual(self.store.read(op)['state'], 'unknown')
         self.store.update(op, lambda o: o.setdefault('steps', []).append(
-            {'n': 2, 'kind': 'readback', 'unit': 'ce-govx-readback.service', 'state': 'failed'}))   # a later readback step
+            {'n': 2, 'kind': 'readback', 'unit': 'om-govx-readback.service', 'state': 'failed'}))   # a later readback step
         done = self.deliver(row['id'])
         record = self.store.read(op)
         self.assertEqual((record['state'], done['confirm_operation']), ('failed', op))
@@ -2079,7 +2079,7 @@ class SettlementTests(CardCase):
                          ('owner-card', row['id'], 'No comment by this operation on #62.'))
         self.assertEqual(self.card_ops(), [])                        # a settlement creates no operation
         self.assertIn('OS settled ' + op + ' as failed.', self.native.sent[0][1])
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
         self.assertIn('<b>Result</b> Approved; settled <code>' + op + '</code> as failed',
                       telegram.Relay._owner_text(done).splitlines())
         before = self.store.read(op)
@@ -2247,11 +2247,11 @@ class ReadersTests(CardCase):
             lines = [n for n, line in enumerate(path.read_text().splitlines(), 1) if made.search(line)]
             if lines:
                 found[path.name] = lines
-        self.assertEqual(set(found), {'ce_admin.py'})
-        source = (LIB / 'ce_admin.py').read_text().splitlines()
+        self.assertEqual(set(found), {'om_admin.py'})
+        source = (LIB / 'om_admin.py').read_text().splitlines()
         start = next(n for n, line in enumerate(source, 1) if line.startswith('    def admit_card('))
         end = next(n for n, line in enumerate(source, 1) if n > start and line.startswith('    def '))
-        self.assertTrue(found['ce_admin.py'] and all(start < n < end for n in found['ce_admin.py']), found)
+        self.assertTrue(found['om_admin.py'] and all(start < n < end for n in found['om_admin.py']), found)
 
     def test_no_request_field_or_peer_becomes_the_owner_card_principal(self):
         """The public entries derive `who` from the pinned peer; a claimed card principal admits nothing."""
@@ -2266,7 +2266,7 @@ class ReadersTests(CardCase):
         self.assertEqual(self.changing(), [])
 
     def test_the_card_as_the_relay_renders_it(self):
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
         row = self.requests.get(self.propose('dev.roles.retire', {'role': 'director'})['card'])
         text = telegram.Relay._owner_text(row)
         lines = text.split('\n')
@@ -2398,16 +2398,16 @@ class DrainCardTests(CardCase):
     """End-to-end verified card tap tests for DRAINED exercising real window/grant/resume boundaries."""
 
     def setUp(self):
-        import ce_roles_thin
-        self.real_role_lifecycle = ce_roles_thin.lifecycle
+        import om_roles_thin
+        self.real_role_lifecycle = om_roles_thin.lifecycle
         real_planner = adm.families.planner
         super().setUp()
         import os
-        import ce_orca
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
-        import ce_orca_update
-        import ce_orca_window as ow
+        import om_orca
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
+        import om_orca_update
+        import om_orca_window as ow
         self.real_cgroup_census = om._cgroup_session_census
         self._os = os
         self.orca = _FakeOrcaDrain()
@@ -2430,7 +2430,7 @@ class DrainCardTests(CardCase):
                     for agent, hold in holds.items()}
 
         def pod_models(argv, **kwargs):
-            from ce_orca_window import utc
+            from om_orca_window import utc
             words = argv[argv.index('models') + 1:]
             self.pod_commands.append(words)
             if words == ['status', '--json']:
@@ -2482,39 +2482,39 @@ class DrainCardTests(CardCase):
         stack.enter_context(patch.object(ow, '_boot_id', return_value='boot-test-1'))
         stack.enter_context(patch.object(ow, 'executor_identity',
                                          side_effect=lambda store, op_id: {'uid': 0, 'op': op_id,
-                                                                           'unit': 'ce-govr-' + op_id[3:] + '-1.service',
+                                                                           'unit': 'om-govr-' + op_id[3:] + '-1.service',
                                                                            'invocation': 'a' * 32, 'boot': 'boot-test-1'}))
         stack.enter_context(patch.object(resume, 'ROOT', self.store.root / 'orca-resume'))
         stack.enter_context(patch.object(resume, '_OWNER_UID', os.geteuid()))
         stack.enter_context(patch.object(resume, '_directory', side_effect=_dir_open))
-        stack.enter_context(patch.object(ce_orca_update, 'read_journal', return_value={
+        stack.enter_context(patch.object(om_orca_update, 'read_journal', return_value={
             'id': 'tx-drain-1', 'selected': {'version': '1.6.0'}, 'previous': '1.5.0',
             'policy': 'pol-1', 'launchers': {}, 'allow_pending': True,
         }))
-        stack.enter_context(patch.object(ce_orca, 'latest_ready', side_effect=lambda: {'runtimeId': self.orca.runtime}))
-        stack.enter_context(patch('ce_stage_d.assert_no_hold'))
+        stack.enter_context(patch.object(om_orca, 'latest_ready', side_effect=lambda: {'runtimeId': self.orca.runtime}))
+        stack.enter_context(patch('om_hold.assert_no_hold'))
         self.drain_list_dir = self.tmp / 'drain-lists'
         self.drain_list_dir.mkdir(exist_ok=True)
         stack.enter_context(patch.object(om, 'DRAIN_LIST_DIR', self.drain_list_dir))
 
     def _one_tap(self, seats, *, failed_source=None, runtime=None, reason=REASON, client_ref='card-1'):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         sources = {name: {'ok': name != failed_source, 'code': None, 'detail': None}
                    for name in ('roles', 'terminals', 'worktrees', 'pod', 'analysts', 'claude_launch_settings')}
         complete = not failed_source and all(s['status'] != 'UNKNOWN' for s in seats)
         report = {'runtime': runtime or self.orca.runtime, 'seats': seats, 'sources': sources,
                   'ok': complete, 'complete': complete}
-        with (patch('ce_seat_report.build_report', return_value=report),
-              patch('ce_maintenance_inputs.load_plan', return_value={'plan': {}}),
+        with (patch('om_seat_report.build_report', return_value=report),
+              patch('om_maintenance_inputs.load_plan', return_value={'plan': {}}),
               patch.object(om, '_read_pod_implement_hold', return_value=None),
-              patch('ce_neighbour_restart.restart_blocker', return_value=None),
+              patch('om_neighbour_restart.restart_blocker', return_value=None),
               patch.object(adm.families, 'planner', return_value=lambda args, ctx: dict(PLANNED['dev.system.maintain']))):
             return self.propose('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'reboot': True},
                                 reason=reason, client_ref=client_ref)
 
     def test_settled_restart_cards_do_not_block_a_reader_with_the_old_binding_keys(self):
-        import ce_seat_report as sr
-        from ce_work.status import _live_owner_card
+        import om_seat_report as sr
+        from om_work.status import _live_owner_card
 
         parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
                                    [], set(), None, None, self.admin.registered)
@@ -2550,8 +2550,8 @@ class DrainCardTests(CardCase):
                     self.assertEqual(self.requests.get(card)['decision'], saved['decision'])
 
     def test_one_tap_claim_publishes_when_package_count_pushes_names_over_limit(self):
-        import ce_orca_maintenance as om
-        import ce_seat_report as sr
+        import om_orca_maintenance as om
+        import om_seat_report as sr
         parked = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
                                    [], set(), None, None, self.admin.registered)
         self.orca.terminals = [
@@ -2561,7 +2561,7 @@ class DrainCardTests(CardCase):
         self.cgroup_census.update(tty_sessions=50, fg_agents=50)
         card = self._one_tap([parked], reason='Update.')['card']
         self.assertFalse(om.drain_names_need_workboard(self.requests.get(card)))
-        with patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['tool'] * 12}}):
+        with patch('om_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['tool'] * 12}}):
             sent, _ = self._deliver_card_via_relay(card)
         self.assertIn('12 packages', sent[0]['body'])
         self.assertIn('All names: Workboard', sent[0]['body'])
@@ -2571,8 +2571,8 @@ class DrainCardTests(CardCase):
         self.assertEqual(data['names'], self.requests.get(card)['decision']['binding']['names'])
 
     def test_one_tap_names_inactive_seats_separately_from_live_sessions(self):
-        import ce_seat_report as sr
-        import ce_telegram_relay as telegram
+        import om_seat_report as sr
+        import om_telegram_relay as telegram
         leads = [sr._classify_role(dict(self.roles.get('lead', project), state=state),
                                    [], set(), None, None, self.admin.registered)
                  for project, state in (('os', 'parked'), ('example.com', 'retired'))]
@@ -2591,7 +2591,7 @@ class DrainCardTests(CardCase):
         self.assertEqual(self._one_tap([])['card'], reply['card'])
 
     def test_one_tap_refuses_live_or_unproved_seats(self):
-        import ce_seat_report as sr
+        import om_seat_report as sr
         parked = sr._classify_role(dict(self.roles.get('lead', 'os'), state='parked'),
                                    [], set(), None, None, self.admin.registered)
         live = sr._classify_role(dict(self.roles.get('lead', 'pod'), state='parked'),
@@ -2611,10 +2611,10 @@ class DrainCardTests(CardCase):
         self.assertEqual(self.cards(), [])
 
     def test_one_tap_long_notice_keeps_the_complete_list_on_workboard(self):
-        import ce_browser_ui.server as ui
-        import ce_orca_maintenance as om
-        import ce_seat_report as sr
-        import ce_telegram_relay as telegram
+        import om_browser_ui.server as ui
+        import om_orca_maintenance as om
+        import om_seat_report as sr
+        import om_telegram_relay as telegram
         seats = [sr._seat('analyst', f'analyst:{i}', f'analyst <{i}> ' + 'example ' * 7, 'OWED',
                           worktree='/work/lab', run=f'run_{i}', run_state='live') for i in range(80)]
         row = self.requests.get(self._one_tap(seats)['card'])
@@ -2631,11 +2631,11 @@ class DrainCardTests(CardCase):
 
     def _run_real_maintain_step(self, op_id, *, systemctl_calls, update_calls=None, before_ready=None,
                                 native_ports=False, update_runner=None):
-        """Exercise real maintain_step, real ce_orca_window.unit/begin/LifecycleGrant/ce_orca_resume."""
-        import ce_orca
-        import ce_orca_maintenance as om
-        import ce_orca_update as update
-        import ce_orca_window as ow
+        """Exercise real maintain_step, real om_orca_window.unit/begin/LifecycleGrant/om_orca_resume."""
+        import om_orca
+        import om_orca_maintenance as om
+        import om_orca_update as update
+        import om_orca_window as ow
         op = self.store.read(op_id)
         self.store.update(op_id, lambda o: o.update(state='running'))
         step = {'op': op_id, 'n': 1, 'capability': op['capability'], 'args': op['args'],
@@ -2677,7 +2677,7 @@ class DrainCardTests(CardCase):
             return 0, ''
 
         def real_restart_adapter(gate):
-            # Uses real ce_orca_window.control + ce_orca_window.unit + real LifecycleGrant!
+            # Uses real om_orca_window.control + om_orca_window.unit + real LifecycleGrant!
             gate.check()
             with ow.control(gate.window):
                 res = ow.unit('restart', runner=fake_systemctl, window=gate.window)
@@ -2707,21 +2707,21 @@ class DrainCardTests(CardCase):
             return {'action': 'updated', 'version': '1.6.0', 'runtime': {'invocation_id': self.orca.runtime}}
 
         with contextlib.ExitStack() as stack:
-            stack.enter_context(patch.object(ce_orca, 'latest_ready', side_effect=lambda: {'runtimeId': self.orca.runtime}))
+            stack.enter_context(patch.object(om_orca, 'latest_ready', side_effect=lambda: {'runtimeId': self.orca.runtime}))
             stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                         'invocation_changed': True, 'terminals_after': 2}))
             stack.enter_context(patch.object(om, 'already', return_value=None))
             stack.enter_context(patch.object(om, 'drain_census', side_effect=after_census))
             stack.enter_context(patch.object(ow, 'lifecycle_check', side_effect=check_lifecycle))
             if native_ports:
-                stack.enter_context(patch.object(ce_orca, 'management', side_effect=contextlib.nullcontext))
-                stack.enter_context(patch.object(ce_orca, 'lifecycle_guard'))
-                stack.enter_context(patch.object(ce_orca, '_guard'))
-                stack.enter_context(patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}))
-                stack.enter_context(patch.object(ce_orca, 'status', return_value={'inspected': True, 'errors': []}))
-                stack.enter_context(patch.object(ce_orca, 'pending', return_value=False))
-                stack.enter_context(patch.object(ce_orca, 'record_generation'))
-                stack.enter_context(patch.object(ce_orca, '_native_run', side_effect=fake_systemctl))
+                stack.enter_context(patch.object(om_orca, 'management', side_effect=contextlib.nullcontext))
+                stack.enter_context(patch.object(om_orca, 'lifecycle_guard'))
+                stack.enter_context(patch.object(om_orca, '_guard'))
+                stack.enter_context(patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}))
+                stack.enter_context(patch.object(om_orca, 'status', return_value={'inspected': True, 'errors': []}))
+                stack.enter_context(patch.object(om_orca, 'pending', return_value=False))
+                stack.enter_context(patch.object(om_orca, 'record_generation'))
+                stack.enter_context(patch.object(om_orca, '_native_run', side_effect=fake_systemctl))
                 stack.enter_context(patch.object(om, '_version', return_value='1.5.0'))
                 stack.enter_context(patch.object(update, 'apply_governed', side_effect=update_runner or update_transaction))
                 stack.enter_context(patch.object(update, 'service', side_effect=lambda: dict(self.service_state)))
@@ -2741,7 +2741,7 @@ class DrainCardTests(CardCase):
 
     def test_open_drain_card_holds_governed_dispatches_and_discloses_last_moment_gap(self):
         """Hold governed dispatches and disclose that a terminal opened in the last moment before the stop may also end."""
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True},
                             reason='Drain with dispatch hold.', client_ref='drain-hold-dispatches-1')
         row = self.requests.get(prop['card'])
@@ -2760,15 +2760,15 @@ class DrainCardTests(CardCase):
         self.admin._gate(caps.get('dev.roles.start'))
         self.admin._gate(caps.get('work.handover'))
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_real_unit_window_grant_preserves_two_real_seats_launch_ops_and_owed_manifest(self):
         """Exercise real unit/window/grant/_authority/resume; snapshot 2 real seats, launch ops & owed entries."""
         support.role_folders(self)
-        import ce_admin_fam_pod as pod
-        import ce_orca_resume as resume
-        import ce_orca_window as ow
-        import ce_roles_thin as roles
-        import ce_telegram_relay as telegram
+        import om_admin_fam_pod as pod
+        import om_orca_resume as resume
+        import om_orca_window as ow
+        import om_roles_thin as roles
+        import om_telegram_relay as telegram
         from test_roles_thin import FakeNative
 
         # Confirm shared Pod OWNER_SOURCES was NOT widened to include owner-card.
@@ -2847,7 +2847,7 @@ class DrainCardTests(CardCase):
         self.assertEqual(systemctl_calls, [['systemctl', 'restart', 'orca-serve.service']])
         self.assertIn('Orca restarted', result['verdict'])
 
-        # Verify real window event and real ce_orca_resume owed manifest entries exist and authenticate!
+        # Verify real window event and real om_orca_resume owed manifest entries exist and authenticate!
         events = ow._events(self.store.root / 'orca-windows')
         self.assertEqual(len(events), 1)
         ev = events[0]
@@ -2881,7 +2881,7 @@ class DrainCardTests(CardCase):
         self.assertEqual(u_calls, [['systemctl', 'stop', 'orca-serve.service'], ['systemctl', 'start', 'orca-serve.service']])
         self.assertIn('Orca updated', u_res['verdict'])
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_executor_running_during_systemd_run_already_has_durable_card_binding(self):
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='fast-executor')
         row = self.tap(self.shown(prop['card']))
@@ -2923,24 +2923,24 @@ class DrainCardTests(CardCase):
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-hold')
         row = self.shown(prop['card'])
         expected = ['--drain', 'codex', '--drain', 'claude', '--drain', 'antigravity',
-                    '--owner', 'ce-dev-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
+                    '--owner', 'om-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
         self.assertIn(expected, self.pod_commands)
         self.pod_paused['codex'] = {'reason': 'an independent owner pause'}
         self.pod_drained.pop('codex')
         declined = self.tap(row, option=1)
-        with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}):
+        with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}):
             self.deliver(declined['id'])
-        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'ce-dev-drained'],
+        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'om-drained'],
                       self.pod_commands)
         self.assertIn('codex', self.pod_paused)
         self.admin._gate(caps.get('dev.roles.start'))
 
     def test_existing_pod_hold_counts_as_held_and_is_never_changed(self):
         # #1297: a quota or owner pause on one provider refused every DRAINED card.
-        import ce_orca_maintenance as om
-        from ce_orca_window import utc
+        import om_orca_maintenance as om
+        from om_orca_window import utc
 
-        hold = {'owner': 'ce-quota', 'reason': 'quota pause', 'ttl': 600, 'until': utc(self.now + 600)}
+        hold = {'owner': 'om-quota', 'reason': 'quota pause', 'ttl': 600, 'until': utc(self.now + 600)}
         self.pod_paused['claude'] = dict(hold)
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-conflict')
         row = self.shown(prop['card'])
@@ -2972,8 +2972,8 @@ class DrainCardTests(CardCase):
 
     def test_sleeping_tab_is_named_apart_and_ends_nothing(self):
         # #1297: one sleeping Sample job tab refused the card; after an Orca restart 59 of 60 tabs sleep.
-        import ce_decisions
-        import ce_orca_maintenance as om
+        import om_decisions
+        import om_orca_maintenance as om
 
         base = om.drain_census(self.orca, store=self.store, include_snapshot=True)
         desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
@@ -2984,7 +2984,7 @@ class DrainCardTests(CardCase):
         census = om.drain_census(self.orca, store=self.store, include_snapshot=True)
         self.assertEqual((census['count'], census['live_handles']), (3, base['live_handles']))
         self.assertNotEqual(census['digest'], base['digest'])
-        live, asleep = ce_decisions.drain_names(census)
+        live, asleep = om_decisions.drain_names(census)
         self.assertEqual((live, asleep), (base['names'], ['sleeping: Claude in desk (Sample job)']))
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='sleeping')
         question = self.shown(prop['card'])['question']
@@ -3021,7 +3021,7 @@ class DrainCardTests(CardCase):
         refuses('active Orca worker has no observed live terminal')
 
     def test_pod_applied_hold_can_be_reconciled_after_failed_readback(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         pool_hold = {'owner': 'independent', 'reason': 'an unrelated pool hold'}
         self.pod_drained['agy-claude'] = pool_hold
@@ -3048,7 +3048,7 @@ class DrainCardTests(CardCase):
         self.assertIsNone(om._pod_hold_record(self.store))
 
     def test_pod_owner_fence_rejects_foreign_hold_changed_after_readback(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-fence')
         row = self.shown(prop['card'])
@@ -3094,8 +3094,8 @@ class DrainCardTests(CardCase):
         self.assertFalse(self.pod_drained)
 
     def test_lost_automation_pause_reply_keeps_uncertain_effect_without_compensating_it(self):
-        import ce_orca_maintenance as om
-        from ce_admin_exec import StepError
+        import om_orca_maintenance as om
+        from om_admin_exec import StepError
 
         approved = self.approved('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='lost-pause')
         op_id = self.deliver(approved['id'])['confirm_operation']
@@ -3119,7 +3119,7 @@ class DrainCardTests(CardCase):
 
     def test_drain_census_enforces_complete_local_identity_cgroup_reconciliation_ordering_and_labels(self):
         """Verify Finding 2 & 3: complete local inventory, cgroup detached Claude refusal, label binding, read order."""
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         # 1. Read order: terminal list runs AFTER worker-list and automations list. Old Runs are never read (#1297).
         self.orca.calls.clear()
         base = om.drain_census(self.orca, store=self.store, include_snapshot=True)
@@ -3185,8 +3185,8 @@ class DrainCardTests(CardCase):
         self.cgroup_census['tty_sessions'] = 2
 
     def test_real_proc_census_detects_background_agents_with_and_without_controlling_tty(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
+        import om_orca_maintenance as om
+        import om_orca_window as ow
         from test_orca_maintenance import stat_line
 
         proc = self.tmp / 'proc'
@@ -3211,8 +3211,8 @@ class DrainCardTests(CardCase):
 
     def test_claudes_search_tool_is_no_session_but_every_other_claude_still_is(self):
         # #1297: a file search in any Claude tab refused the card as a hidden background session.
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
+        import om_orca_maintenance as om
+        import om_orca_window as ow
         from test_orca_maintenance import stat_line
 
         program = '/home/j3w1/.local/share/claude/versions/2.1.357'
@@ -3241,8 +3241,8 @@ class DrainCardTests(CardCase):
         self.assertEqual({int(row.rsplit(':', 1)[1]) for row in census['detached_agents']}, {4311, 4312, 4313, 4314, 4315, 4316})
 
     def test_real_proc_census_attributes_sudo_use_pty_adopted_seat_and_refuses_unattributed_sudo(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
+        import om_orca_maintenance as om
+        import om_orca_window as ow
 
         def write_proc(proc, pid, comm, *, parent, pgrp, session, tty, tpgid, start=100,
                        state='S', euid=1000, ruid=1000, argv=None, exe=None, write_status=True):
@@ -3517,8 +3517,8 @@ class DrainCardTests(CardCase):
         self.assertEqual(verified_two['count'], 2)
 
     def test_real_proc_census_attributes_agent_child_ptys_while_refusing_detached_and_in_pgrp_agents(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
+        import om_orca_maintenance as om
+        import om_orca_window as ow
 
         def write_proc(proc, pid, comm, *, parent, pgrp, session, tty, tpgid, start=100, state='S'):
             zeros = ' '.join(['0'] * 13)
@@ -3590,7 +3590,7 @@ class DrainCardTests(CardCase):
         self.assertEqual(census_plain['tty_sessions'], 3)
 
     def test_drain_census_settles_transient_helpers_and_refuses_persistent_detached_agents(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         # 1. Transient helpers (Orca model/ACP probes or agy usage) exit within settle window -> census succeeds.
         now = [100.0]
@@ -3680,7 +3680,7 @@ class DrainCardTests(CardCase):
                             sleep=sleep_starts_pod, clock=lambda: now[0])
 
     def test_down_drain_port_never_sends_stop_or_restart_to_a_future_invocation(self):
-        import ce_orca_window as ow
+        import om_orca_window as ow
 
         self.service_state.update(ActiveState='inactive', MainPID='0', ControlGroup='')
         calls = []
@@ -3695,9 +3695,9 @@ class DrainCardTests(CardCase):
         self.assertEqual(calls, [])
 
     def test_drain_update_going_down_after_the_gate_cannot_promote_or_start(self):
-        import ce_orca_update as update
-        import ce_orca_window as ow
-        from ce_admin_exec import StepError
+        import om_orca_update as update
+        import om_orca_window as ow
+        from om_admin_exec import StepError
 
         approved = self.approved('dev.orca.maintain', {'action': 'update', 'target': 'reviewed', 'drain': True})
         op_id = self.deliver(approved['id'])['confirm_operation']
@@ -3745,12 +3745,12 @@ class DrainCardTests(CardCase):
         self.assertIsNone(self.store.read(op_id).get('orca_lifecycle'))
         self.assertFalse(ow._events(ow.ROOT))
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_post_crossing_compensation_refuses_live_sessions_and_separates_interrupted_recovery(self):
         """Verify Finding 4: interrupted recovery rejected for drain:true; crossed compensation refuses live panes."""
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
-        from ce_admin_exec import StepError
+        import om_orca_maintenance as om
+        import om_orca_window as ow
+        from om_admin_exec import StepError
 
         # 1. Interrupted update cannot be chained with drain:true.
         done = self.deliver(self.tap(self.shown(
@@ -3799,12 +3799,12 @@ class DrainCardTests(CardCase):
         # Only the first authorized stop ran; the second stop on the replacement runtime with live panes did NOT run!
         self.assertEqual(len(stops), 1)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_post_crossing_compensation_stops_a_replacement_with_only_sleeping_tabs(self):
         # #1297: after the first stop every restored tab sleeps, and the rollback's second stop refused them as live.
-        import ce_orca_maintenance as om
-        import ce_orca_window as ow
-        from ce_admin_exec import StepError
+        import om_orca_maintenance as om
+        import om_orca_window as ow
+        from om_admin_exec import StepError
 
         op_id = self.deliver(self.tap(self.shown(
             self.propose('dev.orca.maintain', {'action': 'update', 'target': 'reviewed', 'drain': True},
@@ -3844,8 +3844,8 @@ class DrainCardTests(CardCase):
 
     def test_pause_phase_compensation_on_mid_hold_and_pre_stop_tap_expiry(self):
         """Verify Finding 6: tap expiry after 1 real pause and before stop re-enables self-paused automations."""
-        import ce_orca_maintenance as om
-        from ce_admin_exec import StepError
+        import om_orca_maintenance as om
+        from om_admin_exec import StepError
 
         # Case A: Tap expires AFTER auto-1 is disabled and BEFORE auto-2's root_binding check.
         done = self.deliver(self.tap(self.shown(
@@ -3891,8 +3891,8 @@ class DrainCardTests(CardCase):
 
     def test_drain_card_refuses_delayed_delivery_delayed_recording_changed_sessions_and_forged_taps(self):
         """Verify Finding 5 (delayed first delivery + delayed recording) plus session drift and forging."""
-        from ce_admin_exec import StepError
-        import ce_telegram_relay as telegram
+        from om_admin_exec import StepError
+        import om_telegram_relay as telegram
 
         args = {'action': 'restart', 'drain': True}
         # 1. Delayed first delivery: card sent at T, relay offline 16m, Telegram delivers callback at T+960 -> card_stale!
@@ -3974,7 +3974,7 @@ class DrainCardTests(CardCase):
         return {'down': False, 'runtime': runtime, 'count': len(names), 'names': list(names), 'digest': digest}
 
     def _deliver_card_via_relay(self, card_id, *, fail_part_index=None, fail_uncertain=False):
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
 
         relay_dir = self.tmp / ('relay-paged-' + card_id)
         relay_dir.mkdir(parents=True, exist_ok=True)
@@ -4017,9 +4017,9 @@ class DrainCardTests(CardCase):
         return sent, self.requests.get(card_id)
 
     def test_drain_card_pages_complete_list_for_23_and_80_plus_rows_and_refuses_drift(self):
-        import ce_orca_maintenance as om
-        import ce_owner_requests as owner_requests
-        import ce_telegram_relay as telegram
+        import om_orca_maintenance as om
+        import om_owner_requests as owner_requests
+        import om_telegram_relay as telegram
 
         cases = [
             (23, '23-rows', [f'Claude in worktree-tab-{i:03d} (issue-{1150 + i} complete-list drain row with long path /home/j3w1/worktrees/os/t{i:03d})' for i in range(1, 24)]),
@@ -4105,8 +4105,8 @@ class DrainCardTests(CardCase):
         self.assertEqual(mailed[0][0], prop_fail['card'])
 
     def test_drain_card_partial_page_delivery_refuses_approve_and_retires_refused(self):
-        import ce_orca_maintenance as om
-        import ce_telegram_relay as telegram
+        import om_orca_maintenance as om
+        import om_telegram_relay as telegram
 
         names = [f'Claude in worktree-tab-{i:03d} (issue-{3000 + i} drain row /home/j3w1/worktrees/os/task-{i:03d})' for i in range(1, 86)]
         census = self._census_for_names(names, runtime='rt-partial-1')
@@ -4143,11 +4143,11 @@ class ReplaceCardTests(CardCase):
         super().setUp()
         import hashlib
         import os
-        import ce_hermes
-        import ce_install as inst
-        import ce_manage as mg
-        import ce_orca
-        import ce_release as rel
+        import om_hermes
+        import om_install as inst
+        import om_manage as mg
+        import om_orca
+        import om_release as rel
         self._os = os
         self.root_fs = self.tmp / 'managed-fs'
         self.etc_dir = self.root_fs / 'etc'
@@ -4160,14 +4160,14 @@ class ReplaceCardTests(CardCase):
             d.mkdir(parents=True, exist_ok=True)
         self.profile_path = self.profile_dir / 'omctl.sh'
         self.zshrc_path = self.home_dir / '.zshrc'
-        self.sudoers_path = self.sudoers_dir / '20-ce-owner'
-        self.retired_path = self.etc_dir / 'ce-retired.conf'
+        self.sudoers_path = self.sudoers_dir / '20-om-owner'
+        self.retired_path = self.etc_dir / 'om-retired.conf'
 
-        self.target_profile = '# kit profile\nexport CE_MODE=clean\n'
+        self.target_profile = '# kit profile\nexport OM_MODE=clean\n'
         self.target_zshrc = '# kit zshrc\nexport ZSH_THEME=ce\n'
         self.target_sudoers = 'j3w1 ALL=(ALL) NOPASSWD: ALL\n'
 
-        self.edited_profile = '# hand-edited profile\nexport CE_MODE=custom\n'
+        self.edited_profile = '# hand-edited profile\nexport OM_MODE=custom\n'
         self.edited_zshrc = '# hand-edited zshrc\nexport MY_ALIAS=1\n'
         self.edited_sudoers = '# hand-edited sudoers\nj3w1 ALL=(ALL) ALL\n'
         self.edited_retired = '# hand-edited retired config\nlegacy=true\n'
@@ -4234,15 +4234,15 @@ class ReplaceCardTests(CardCase):
         stack.enter_context(patch.object(inst, 'shells_target', return_value={}))
         stack.enter_context(patch.object(inst, 'php_ini_target', return_value=(self.root_fs / 'no-php.ini', '')))
         stack.enter_context(patch.object(inst, 'non_symlink_aliases', return_value=[]))
-        stack.enter_context(patch.object(ce_hermes, 'managed_targets', return_value={}))
-        stack.enter_context(patch.object(ce_orca, 'replace_targets', return_value=({}, {})))
+        stack.enter_context(patch.object(om_hermes, 'managed_targets', return_value={}))
+        stack.enter_context(patch.object(om_orca, 'replace_targets', return_value=({}, {})))
         stack.enter_context(patch.object(rel, 'generated_documents', side_effect=lambda role: dict(self.docs)))
         stack.enter_context(patch.object(rel, 'active_managed_paths',
                                          side_effect=lambda role, *, ledger=(): frozenset(self.docs)))
         stack.enter_context(patch.object(rel, 'transaction_lock', side_effect=lambda role: contextlib.nullcontext()))
-        stack.enter_context(patch('ce_kit.installed_release', return_value={'source_commit': 'a' * 40, 'version': '5.0.112'}))
-        stack.enter_context(patch('ce_stage_d.assert_no_hold'))
-        stack.enter_context(patch('ce_orca.ORCA_ROOT', self.root_fs / 'no-orca'))
+        stack.enter_context(patch('om_kit.installed_release', return_value={'source_commit': 'a' * 40, 'version': '5.0.112'}))
+        stack.enter_context(patch('om_hold.assert_no_hold'))
+        stack.enter_context(patch('om_orca.ORCA_ROOT', self.root_fs / 'no-orca'))
 
     FIFO_TIMEOUT_S = 5.0
 
@@ -4271,7 +4271,7 @@ class ReplaceCardTests(CardCase):
                 signal.setitimer(signal.ITIMER_REAL, remaining, prev_interval)
 
     def _run_replace_step(self, op_id):
-        import ce_admin_fam_dev as fam_dev
+        import om_admin_fam_dev as fam_dev
         op = self.store.read(op_id)
         self.store.update(op_id, lambda o: o.update(state='running'))
         step = {'op': op_id, 'n': 1, 'capability': op['capability'], 'args': op['args'],
@@ -4281,8 +4281,8 @@ class ReplaceCardTests(CardCase):
     def test_valid_replace_tap_uses_fd_fchown_and_replies_directly_to_attachment(self):
         """Verify valid REPLACE flow uses fd-pinned fchown (not path chown), persists progress, and links card."""
         import hashlib
-        import ce_admin_fam_dev as fam_dev
-        import ce_telegram_relay as telegram
+        import om_admin_fam_dev as fam_dev
+        import om_telegram_relay as telegram
 
         prop = self.propose('dev.config.replace', {}, reason='Reconcile hand-edited managed files.',
                             client_ref='replace-1')
@@ -4316,8 +4316,8 @@ class ReplaceCardTests(CardCase):
     def test_diff_formatting_edge_cases_fifo_no_hang_and_crlf_detection(self):
         """Verify Findings 8 & 9: no-newline marker, empty retired file, --/++ counts, FIFO no-hang, CRLF conflict."""
         import hashlib
-        import ce_manage as mg
-        import ce_release as rel
+        import om_manage as mg
+        import om_release as rel
 
         # 1. No-newline marker: old without trailing LF -> new\n MUST NOT become '-old+new'.
         diff_nl = mg.unified_diff_text('old', 'new\n', '/etc/test.conf')
@@ -4362,21 +4362,21 @@ class ReplaceCardTests(CardCase):
         """Verify Finding 7: /etc/shells, PHP INI, Hermes, retired Orca drop-in covered; unsupported fails closed."""
         import hashlib
         import types
-        import ce_hermes
-        import ce_hermes_paths as hp
-        import ce_install as inst
-        import ce_orca
-        import ce_release as rel
+        import om_hermes
+        import om_hermes_paths as hp
+        import om_install as inst
+        import om_orca
+        import om_release as rel
 
         shells_f = self.etc_dir / 'shells'
-        php_f = self.etc_dir / '60-ce-dev.ini'
+        php_f = self.etc_dir / '60-om.ini'
         hermes_dir = self.etc_dir / 'hermes'
         hermes_dir.mkdir(parents=True, exist_ok=True)
         hermes_cfg = hermes_dir / 'config.yaml'
         hermes_env = hermes_dir / 'managed.env'
         drop_dir = self.etc_dir / 'systemd/system/orca-serve.service.d'
         drop_dir.mkdir(parents=True, exist_ok=True)
-        retired_dropin = drop_dir / '10-ce-security.conf'
+        retired_dropin = drop_dir / '10-om-security.conf'
         orca_unit = self.etc_dir / 'systemd/system/orca-serve.service'
 
         shells_f.write_text('/bin/bash\n# custom\n')
@@ -4394,14 +4394,14 @@ class ReplaceCardTests(CardCase):
 
         with (patch.object(inst, 'shells_target', return_value={str(shells_f): '/bin/bash\n/usr/bin/zsh\n'}),
               patch.object(inst, 'php_ini_target', return_value=(php_f, '; Managed OS\nextension=zip\n')),
-              patch.object(ce_hermes, 'managed_targets', return_value={
+              patch.object(om_hermes, 'managed_targets', return_value={
                   str(hermes_cfg): 'managed: true\n', str(hermes_env): 'MANAGED=1\n'}),
               patch.object(hp, 'MANAGED_DIR', hermes_dir),
               patch.object(hp, 'MANAGED', hermes_cfg),
               patch.object(hp, 'MANAGED_ENV', hermes_env),
-              patch.object(ce_orca, 'DROP', drop_dir),
-              patch.object(ce_orca, 'UNIT', orca_unit),
-              patch.object(ce_orca, 'replace_targets', return_value=({}, {str(retired_dropin): {'0' * 64}})),
+              patch.object(om_orca, 'DROP', drop_dir),
+              patch.object(om_orca, 'UNIT', orca_unit),
+              patch.object(om_orca, 'replace_targets', return_value=({}, {str(retired_dropin): {'0' * 64}})),
               patch('pwd.getpwnam', return_value=types.SimpleNamespace(pw_gid=999))):
             plan = rel.replace_plan_data('dev')
             paths = {e['path']: e['kind'] for e in plan['entries']}
@@ -4427,7 +4427,7 @@ class ReplaceCardTests(CardCase):
     def test_competing_concurrent_edit_preserved_by_rename_exchange(self):
         """Verify Finding 11: competing concurrent edit during commit is preserved, never silently overwritten."""
         import hashlib
-        import ce_manage as mg
+        import om_manage as mg
 
         cur_sha = hashlib.sha256(self.edited_zshrc.encode()).hexdigest()
         tgt_sha = hashlib.sha256(self.target_zshrc.encode()).hexdigest()
@@ -4448,8 +4448,8 @@ class ReplaceCardTests(CardCase):
         self.assertEqual(self.zshrc_path.read_bytes(), competing_bytes)
 
     def test_retire_race_preserves_atomic_editor_replacement_and_ledger(self):
-        import ce_manage as mg
-        import ce_release as rel
+        import om_manage as mg
+        import om_release as rel
 
         entries = [e for e in rel.replace_plan_data('dev')['entries'] if e['kind'] == 'retire']
         ledger = self.state_file.read_bytes()
@@ -4468,8 +4468,8 @@ class ReplaceCardTests(CardCase):
         self.assertEqual(self.state_file.read_bytes(), ledger)
 
     def test_ledger_io_fault_after_exchange_retains_mutation_and_rollback_receipts(self):
-        import ce_manage as mg
-        from ce_admin_exec import StepError
+        import om_manage as mg
+        from om_admin_exec import StepError
 
         op_id = self.deliver(self.approved('dev.config.replace', client_ref='ledger-fault')['id'])['confirm_operation']
         stock_write = mg.atomic
@@ -4490,8 +4490,8 @@ class ReplaceCardTests(CardCase):
         self.assertFalse(applied['complete'])
 
     def test_sysctl_load_uses_pinned_bytes_and_rejects_competing_live_identity(self):
-        import ce_install as inst
-        import ce_release as rel
+        import om_install as inst
+        import om_release as rel
 
         sysctl = self.profile_path
         text = 'kernel.sysrq = 0\n'
@@ -4521,10 +4521,10 @@ class ReplaceCardTests(CardCase):
 
     def test_stale_unit_refusal_keeps_unit_and_reports_dispatched_effect(self):
         import hashlib
-        import ce_install as inst
-        import ce_release as rel
+        import om_install as inst
+        import om_release as rel
 
-        stale = self.etc_dir / 'ce-stale.service'
+        stale = self.etc_dir / 'om-stale.service'
         stale.write_text('[Service]\n# edited\n')
         self.state_file.write_text(json.dumps({str(stale): hashlib.sha256(b'old stock\n').hexdigest()}))
         calls = []
@@ -4617,14 +4617,14 @@ class ReplaceCardTests(CardCase):
         self.assertEqual(len(self.uploads), 1)
 
     def test_replace_render_limit_is_checked_before_upload(self):
-        import ce_release as rel
+        import om_release as rel
 
         plan = rel.replace_plan_data('dev')
         entry = plan['entries'][0]
         entries = [{**entry, 'path': '/' + str(i) + '/'} for i in range(5)]
         plan['entries'] = entries
         binding = {k: plan[k] for k in ('diff_sha256', 'entries', 'live_effects', 'installed_commit')}
-        binding['document'] = {'filename': 'ce-replace-' + plan['diff_sha256'][7:19] + '.diff',
+        binding['document'] = {'filename': 'om-replace-' + plan['diff_sha256'][7:19] + '.diff',
                                'sha256': plan['diff_sha256'][7:], 'size': len(plan['diff_bytes']),
                                'message_id': 1, 'file_unique_id': 'fixture', 'file_size': len(plan['diff_bytes'])}
         value = {'type': 'confirm', 'capability': 'dev.config.replace', 'args': {},
@@ -4645,7 +4645,7 @@ class ReplaceCardTests(CardCase):
         self.assertFalse(self.requests.rows())
 
     def test_replace_upstream_502_stays_ambiguous_across_notice_expiry(self):
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
 
         state = self.tmp / 'relay-502'
         state.mkdir()
@@ -4682,16 +4682,16 @@ class ReplaceCardTests(CardCase):
     def test_scoped_sysctl_stale_unit_ordering_partial_batch_and_strict_readback(self):
         """Verify Findings 12 & 13: sysctl --load (not --system), timer-before-service, partial progress & readback."""
         import hashlib
-        import ce_admin_fam_dev as fam_dev
-        import ce_install as inst
-        import ce_release as rel
-        from ce_admin_exec import StepError
+        import om_admin_fam_dev as fam_dev
+        import om_install as inst
+        import om_release as rel
+        from om_admin_exec import StepError
 
         systemd_dir = self.etc_dir / 'systemd/system'
         systemd_dir.mkdir(parents=True, exist_ok=True)
-        stale_timer = systemd_dir / 'ce-old.timer'
-        stale_service = systemd_dir / 'ce-old.service'
-        sysctl_file = self.etc_dir / '60-ce-dev.conf'
+        stale_timer = systemd_dir / 'om-old.timer'
+        stale_service = systemd_dir / 'om-old.service'
+        sysctl_file = self.etc_dir / '60-om.conf'
         stale_timer.write_text('[Timer]\n# edited\n')
         stale_service.write_text('[Service]\n# edited\n')
         sysctl_file.write_text('fs.inotify.max_user_watches = 1024\n')
@@ -4715,13 +4715,13 @@ class ReplaceCardTests(CardCase):
             plan = rel.replace_plan_data('dev')
             # Live effects are disclosed on the plan!
             self.assertTrue(any('sysctl' in e for e in plan['live_effects']))
-            self.assertTrue(any('stop and disable retired unit ce-old.timer' in e for e in plan['live_effects']))
-            self.assertTrue(any('stop and disable retired unit ce-old.service' in e for e in plan['live_effects']))
+            self.assertTrue(any('stop and disable retired unit om-old.timer' in e for e in plan['live_effects']))
+            self.assertTrue(any('stop and disable retired unit om-old.service' in e for e in plan['live_effects']))
             self.assertIn('systemctl daemon-reload', plan['live_effects'])
 
             res = rel.apply_replace_plan(plan['entries'], check=lambda: events_log.append(('check', None)), role='dev')
             stop_order = [name for kind, name in events_log if kind == 'stop']
-            self.assertEqual(stop_order, ['ce-old.timer', 'ce-old.service'])
+            self.assertEqual(stop_order, ['om-old.timer', 'om-old.service'])
             self.assertIn(('sysctl_load', str(sysctl_file)), events_log)
             self.assertIn(('run', ['systemctl', 'daemon-reload']), events_log)
             self.assertTrue(res['complete'])
@@ -4755,8 +4755,8 @@ class ReplaceCardTests(CardCase):
 
     def test_proposal_fences_cap_before_send_unknown_replay_and_relay_document_dedupe(self):
         """Verify Finding 10: cap check precedes sendDocument, unknown upload fenced, relay typed dedupe & reply link."""
-        import ce_delivery
-        import ce_telegram_relay as telegram
+        import om_delivery
+        import om_telegram_relay as telegram
 
         # 1. Card cap (3 distinct open confirm cards) refuses BEFORE calling sendDocument (zero uploads)!
         self.propose('dev.roles.start', {'role': 'director'}, reason='Fill cap 0', client_ref='cap-0')
@@ -4819,7 +4819,7 @@ class ReplaceCardTests(CardCase):
         relay._notices['doc-key-1'] = (55, self.now)
         payload = b'--- a\n+++ b\n'
         sha = __import__('hashlib').sha256(payload).hexdigest()
-        fd1 = ce_delivery.sealed(payload)
+        fd1 = om_delivery.sealed(payload)
         try:
             r1 = relay._op_document({'op': 'document.send', 'sha256': sha, 'size': len(payload),
                                      'filename': 'test.diff', 'dedupe_key': 'doc-key-1'}, [fd1])
@@ -4829,7 +4829,7 @@ class ReplaceCardTests(CardCase):
         self.assertEqual(r1['message_id'], 911)
         self.assertEqual(r1['sha256'], sha)
         # Second identical request returns persisted receipt without calling upstream again!
-        fd2 = ce_delivery.sealed(payload)
+        fd2 = om_delivery.sealed(payload)
         try:
             r2 = relay._op_document({'op': 'document.send', 'sha256': sha, 'size': len(payload),
                                      'filename': 'test.diff', 'dedupe_key': 'doc-key-1'}, [fd2])
@@ -4841,7 +4841,7 @@ class ReplaceCardTests(CardCase):
 
         # Uncertain upload failure fences replay in relay!
         up.fail_next = True
-        fd3 = ce_delivery.sealed(payload)
+        fd3 = om_delivery.sealed(payload)
         try:
             with self.assertRaises(telegram.Unreachable):
                 relay._op_document({'op': 'document.send', 'sha256': sha, 'size': len(payload),
@@ -4849,7 +4849,7 @@ class ReplaceCardTests(CardCase):
         finally:
             self._os.close(fd3)
         up.fail_next = False
-        fd4 = ce_delivery.sealed(payload)
+        fd4 = om_delivery.sealed(payload)
         try:
             r4 = relay._op_document({'op': 'document.send', 'sha256': sha, 'size': len(payload),
                                      'filename': 'test.diff', 'dedupe_key': 'doc-key-unk'}, [fd4])
@@ -4898,9 +4898,9 @@ class ReplaceCardTests(CardCase):
 
     def test_replace_card_refuses_delayed_delivery_delayed_recording_stale_forged_and_secrets(self):
         """Verify Finding 5 for REPLACE plus forged taps, credentials, and terminal safeguards."""
-        from ce_admin_exec import StepError
-        import ce_admin_fam_dev as fam_dev
-        import ce_manage as mg
+        from om_admin_exec import StepError
+        import om_admin_fam_dev as fam_dev
+        import om_manage as mg
 
         # Delayed first delivery (> 15m from known card time while < 1h card expiry) refused as card_stale!
         prop = self.propose('dev.config.replace', {}, reason='Delayed REPLACE delivery.', client_ref='rep-delayed-1')
@@ -4939,7 +4939,7 @@ class ReplaceCardTests(CardCase):
 
 
 class RecoverCardTests(CardCase):
-    """End-to-end /ce_recover tests through real writers, CONFIRM cards, and #682/#687/#764 guards (#684)."""
+    """End-to-end /os_recover tests through real writers, CONFIRM cards, and #682/#687/#764 guards (#684)."""
 
     def setUp(self):
         real_planner = adm.families.planner
@@ -4961,7 +4961,7 @@ class RecoverCardTests(CardCase):
                  'reason': None, 'handle': None},
             ],
         }
-        self.enterContext(patch('ce_seat_report.build_report', return_value=self.seat_report))
+        self.enterContext(patch('om_seat_report.build_report', return_value=self.seat_report))
 
     def _relay_call(self, req, *, who=None):
         return self.admin.internal(req, who or {'kind': 'relay', 'peer': 'relay'})
@@ -5036,9 +5036,9 @@ class RecoverCardTests(CardCase):
         self.assertEqual(cm.exception.code, 'stopped')
 
     def test_recover_card_without_viewer_keeps_the_cli_report_in_both_states(self):
-        import ce_telegram_relay
+        import om_telegram_relay
 
-        with patch.object(ce_telegram_relay, 'WORKBOARD', ''):
+        with patch.object(om_telegram_relay, 'WORKBOARD', ''):
             active = self._open_recover()
             self.admin.stop('owner', 'test stop')
             stopped = self._open_recover(bind=False)
@@ -5050,9 +5050,9 @@ class RecoverCardTests(CardCase):
             self.assertNotIn('Post-boot seat report (Agent Map)', result['reply_html'])
             self.assertIn('<code>sudo omctl tasks roles report</code>', result['reply_html'])
 
-    @patch('ce_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
+    @patch('om_admin_store.boot_id', new=lambda: '12345678-1234-4234-8234-123456789abc')
     def test_recover_director_bring_back_uses_retained_session_and_764_guards_with_director_down(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         from test_roles_thin import RunWriterNative
 
         session = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -5070,7 +5070,7 @@ class RecoverCardTests(CardCase):
             sid = pid if sess is None else sess
             fg = grp if foreground is None else foreground
             (path / 'stat').write_text(f'{pid} (p) S {parent} {grp} {sid} {tty} {fg}' + ' 0' * 11 + ' 1 0 550')
-            (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+            (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
             (path / 'cwd').symlink_to(cwd, target_is_directory=True)
             (path / 'exe').symlink_to(exe)
             (path / 'cmdline').write_bytes(b'\0'.join(os.fsencode(a) for a in cmdline) + b'\0')
@@ -5135,19 +5135,19 @@ class RecoverCardTests(CardCase):
                 self.assertNotIn('run', op['source'])
 
                 real_inspect = roles._inspect_live_role_pane
-                with (patch('ce_admin.Admin', return_value=self.admin),
+                with (patch('om_admin.Admin', return_value=self.admin),
                       patch.object(roles, 'Native', return_value=native),
                       patch.object(roles, 'lifecycle', real_role_lifecycle),
                       patch.object(roles, 'standing_role_process', return_value=None),
                       patch.object(roles, 'agent_executable', return_value=str(claude_bin)),
-                      patch.object(roles, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')),
+                      patch.object(roles, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')),
                       patch.object(roles.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
                       patch.object(roles, '_inspect_live_role_pane',
                                    side_effect=lambda a, r, p, rec, rt_arg: real_inspect(a, r, p, rec, rt_arg, proc=proc_root)),
                       patch.object(roles, '_prove_session_absent', partial(roles._prove_session_absent, proc=proc_root)),
                       patch.object(roles, '_reopened_provider', side_effect=lambda pane, *, role: ({'pid': 43, 'start_ticks': '2'}, list(command))),
                       patch.object(roles, 'read_status_file', return_value={'schema': 1, 'observed_at': time.time(), 'session_id': session}),
-                      patch('ce_orca_proc.session_file', return_value=True)):
+                      patch('om_orca_proc.session_file', return_value=True)):
                     result = self.admin.run_front(op_id)
 
                 target, = result['role_result']['results']
@@ -5166,7 +5166,7 @@ class RecoverCardTests(CardCase):
                     self.assertEqual(native.mutations(), [])
 
     def test_recover_drain_restart_uses_complete_list_drained_and_refuses_changed_sessions(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         census_a = {
             'down': False, 'runtime': 'rt-drain-1', 'count': 2,
@@ -5239,9 +5239,9 @@ class RecoverCardTests(CardCase):
             self.assertEqual(op['drain_card']['binding']['digest'], census_a['digest'])
 
     def test_recover_reboot_scoped_guard_distinguishes_existing_callers_and_blocks_late_busy_or_unreadable_census(self):
-        import ce_admin_exec as ex
-        import ce_admin_fam_dev as fam_dev
-        import ce_orca_maintenance as om
+        import om_admin_exec as ex
+        import om_admin_fam_dev as fam_dev
+        import om_orca_maintenance as om
         import subprocess
 
         idle_inv = {'complete': True, 'orca_complete': True, 'busy': [], 'unknown': [], 'waiting': [],
@@ -5288,7 +5288,7 @@ class RecoverCardTests(CardCase):
                 self.assertNotIn('recover_idle_guard', (owner_op.get('plan') or {}).get('facts') or {})
                 self.store.update(owner_op['id'], lambda o: o.update(state='succeeded'))
 
-            # 2) /ce_recover reboot fails closed at proposal when Orca is busy, unproved, or hung.
+            # 2) /os_recover reboot fails closed at proposal when Orca is busy, unproved, or hung.
             for label, inv in (('busy', busy_inv), ('unproved', unproved_inv)):
                 with self.subTest(propose=label), patch.object(om, 'inventory', return_value=inv), \
                         patch.object(om, 'broker_reader', return_value=lambda *w: {'ok': True, 'result': {}}):
@@ -5337,7 +5337,7 @@ class RecoverCardTests(CardCase):
                         with self.assertRaises(adm.Refusal) as cm:
                             self.admin.effect_binding(op, caps.get('dev.reboot'), replan=True)
                         self.assertEqual(cm.exception.code, 'binding')
-                        with patch.object(fam_dev, '_run') as run_cmd, patch('ce_admin_exec.dispatch') as disp:
+                        with patch.object(fam_dev, '_run') as run_cmd, patch('om_admin_exec.dispatch') as disp:
                             with self.assertRaises(ex.StepError) as se:
                                 fam_dev.reboot(rec_step, store=self.store, read=lambda *w: {'ok': True, 'result': {}})
                             self.assertEqual((se.exception.code, se.exception.definite), ('busy', True))
@@ -5377,8 +5377,8 @@ class RecoverCardTests(CardCase):
                     self.assertEqual(cm.exception.code, 'card_changed')
 
     def test_recover_restart_idle_reuses_wait_to_idle_and_never_cuts_off_busy_sessions(self):
-        import ce_admin_exec as ex
-        import ce_orca_maintenance as om
+        import om_admin_exec as ex
+        import om_orca_maintenance as om
 
         busy_inv = {'complete': True, 'orca_complete': True, 'busy': ['active worker term_9'], 'unknown': [],
                     'waiting': [], 'idle': [], 'terminals': 1, 'automations': []}
@@ -5419,8 +5419,8 @@ class RecoverCardTests(CardCase):
         now[0] = 2000.0
         with (patch.object(om, 'root_binding', return_value=None),
               patch.object(om, 'interrupted', return_value=False),
-              patch('ce_orca_update.read_journal', return_value=None),
-              patch('ce_orca_window.step', return_value=None),
+              patch('om_orca_update.read_journal', return_value=None),
+              patch('om_orca_window.step', return_value=None),
               patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                        'terminals_after': 1, 'invocation_changed': True}),
               patch.object(om, 'inventory', side_effect=lambda *a, **k: next(seq, idle_inv)),
@@ -5440,8 +5440,8 @@ class RecoverCardTests(CardCase):
         self.assertIn('restarted', result['verdict'].lower())
 
     def test_recover_card_retention_prunes_stale_closed_records_while_preserving_inflight_and_replay(self):
-        import ce_admin_fam_dev as fam_dev
-        import ce_orca_maintenance as om
+        import om_admin_fam_dev as fam_dev
+        import om_orca_maintenance as om
 
         # Create an old card (> 1 day ago), then advance clock and open a fresh card -> old superseded card pruned.
         old = self._open_recover()
@@ -5478,8 +5478,8 @@ class RecoverCardTests(CardCase):
         self.assertTrue((rec_dir / (last['card']['id'] + '.json')).exists())
 
     def test_recover_refuses_spoof_agent_cross_chat_stale_replay_and_changed_plan(self):
-        import ce_admin_fam_dev as fam_dev
-        import ce_orca_maintenance as om
+        import om_admin_fam_dev as fam_dev
+        import om_orca_maintenance as om
 
         idle_inv = {'complete': True, 'orca_complete': True, 'busy': [], 'unknown': [], 'waiting': [],
                     'idle': [], 'terminals': 0, 'automations': [], 'down': True}
@@ -5525,7 +5525,7 @@ class RecoverCardTests(CardCase):
 
             # Changed plan_digest before Approve refuses admission!
             row = self.requests.get(first['card'])
-            with patch('ce_core.boot_id', return_value='different-boot-id'):
+            with patch('om_core.boot_id', return_value='different-boot-id'):
                 ref_plan = self._approve_and_deliver(row['id'])
             self.assertNotIn('confirm_operation', ref_plan)
             self.assertIn('no longer matches the operation plan', ref_plan['confirm_refused'])
@@ -5537,7 +5537,7 @@ class RecoverCardTests(CardCase):
             self.assertNotIn('confirm_operation', ref_dir)
             self.assertIn('card_changed', ref_dir['confirm_refused'])
 
-            # Stale (>15m) tap on /ce_recover card refuses.
+            # Stale (>15m) tap on /os_recover card refuses.
             self.now += decisions.CONFIRM_TAP_SECONDS + 1
             with self.assertRaises(adm.Refusal) as cm:
                 self._propose_action(opened, 'reboot')
@@ -5558,8 +5558,8 @@ class RecoverCardTests(CardCase):
                 )
 
     def test_recover_drain_restart_pages_80_plus_rows_and_refuses_drift(self):
-        import ce_orca_maintenance as om
-        import ce_telegram_relay as telegram
+        import om_orca_maintenance as om
+        import om_telegram_relay as telegram
 
         names = [f'Claude in recover-tab-{i:03d} (issue-{4000 + i} /home/j3w1/worktrees/os/rec-{i:03d})' for i in range(1, 86)]
         census_a = {
@@ -5630,7 +5630,7 @@ class RecoverCardTests(CardCase):
             self.assertIn('confirm_operation', done)
             op = self.store.read(done['confirm_operation'])
             self.assertEqual(op['drain_card']['binding']['digest'], census_a['digest'])
-            import ce_owner_requests as owner_requests
+            import om_owner_requests as owner_requests
             loaded = om.read_drain_list(owner_requests.workboard_card_id(prop2['card']), directory=recover_list_dir)
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded['names'], names)

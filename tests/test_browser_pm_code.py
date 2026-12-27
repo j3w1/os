@@ -1,10 +1,10 @@
 """The viewer panel's two server reads for #530, mocked: which tab is in front (/api/fill/tabs `active`) and an
 account's live TOTP code (/api/pm/code) that never carries the seed.
 
-The code is read end to end through the real pieces: the private UI (ce_browser_ui.serve on a Unix socket in a
+The code is read end to end through the real pieces: the private UI (om_browser_ui.serve on a Unix socket in a
 temporary folder, test_browser_ui's harness: Tailscale headers, a session and its CSRF token), the controller's
-facade (ce_browser_ctl.facade.UiFacade) and broker client, and the real broker (ce_secrets_broker.handle and
-ce_password_manager on test_pm_store's temporary local store). The tab check drives fill.OwnerFill with a scripted
+facade (om_browser_ctl.facade.UiFacade) and broker client, and the real broker (om_secrets_broker.handle and
+om_password_manager on test_pm_store's temporary local store). The tab check drives fill.OwnerFill with a scripted
 engine. Nothing of this machine is read: sockets, folders and the store are in the test folder.
 
 What must hold: no answer of /api/pm/code (a code, a refusal, a malformed request) and no log line, journal entry,
@@ -23,11 +23,11 @@ import uuid
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_password_manager as pm
-from ce_browser_ctl import fill
-from ce_browser_ctl.control import Refused
-from ce_browser_ctl.engine import EngineError, EngineUnavailable
-from ce_browser_ctl.facade import UiFacade
+import om_password_manager as pm
+from om_browser_ctl import fill
+from om_browser_ctl.control import Refused
+from om_browser_ctl.engine import EngineError, EngineUnavailable
+from om_browser_ctl.facade import UiFacade
 from test_password_manager import fake_pyotp
 import test_browser_ui as U
 import test_pm_store as PS
@@ -172,7 +172,7 @@ class CodeRoute(U.Harness, PS.StoreCase):
     async def test_the_route_is_guarded_exactly_as_the_value_read(self):
         cookie, csrf = await self.session()
         denials = {'no csrf': dict(csrf=None), 'wrong csrf': dict(csrf=csrf[:-2] + 'xx'),
-                   'no session': dict(cookie=None), 'forged session': dict(cookie='__Host-ce-browser=forged'),
+                   'no session': dict(cookie=None), 'forged session': dict(cookie='__Host-om-browser=forged'),
                    'no origin': dict(origin=None),
                    'other origin': dict(origin='https://evil.example'), 'other login': dict(login='other@example.com')}
         asked = len(self.answers)
@@ -248,7 +248,7 @@ class FacadeCode(PS.StoreCase):
                 except asyncio.CancelledError as e:   # this one went through pm_code's frame: look while it is held
                     caught.append(frames_hold(e, SEED))
                     raise
-            with patch('ce_browser_ctl.facade.asyncio.to_thread', to_thread):
+            with patch('om_browser_ctl.facade.asyncio.to_thread', to_thread):
                 task = asyncio.ensure_future(code())
                 await started.wait()
                 task.cancel()

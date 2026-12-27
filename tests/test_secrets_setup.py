@@ -8,8 +8,8 @@ import stat
 import tempfile
 import unittest
 from unittest.mock import Mock,patch
-import ce_secrets as s
-import ce_secrets_setup as setup
+import om_secrets as s
+import om_secrets_setup as setup
 from test_secrets import catalog
 
 
@@ -38,10 +38,10 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE((p/'catalog.json').stat().st_mode),0o644)
                 # Both sockets: the broker's and the Telegram relay's confirmations (PES #149), each enabled and checked.
                 self.assertEqual([c.args[0] for c in run.call_args_list],
-                                 [['systemctl','enable','--now','ce-secrets-broker.socket'],
-                                  ['systemctl','is-active','--quiet','ce-secrets-broker.socket'],
-                                  ['systemctl','enable','--now','ce-secrets-relay.socket'],
-                                  ['systemctl','is-active','--quiet','ce-secrets-relay.socket']])
+                                 [['systemctl','enable','--now','om-secrets-broker.socket'],
+                                  ['systemctl','is-active','--quiet','om-secrets-broker.socket'],
+                                  ['systemctl','enable','--now','om-secrets-relay.socket'],
+                                  ['systemctl','is-active','--quiet','om-secrets-relay.socket']])
                 (p/'.configure.pending').write_text('{}')
                 run.reset_mock()
                 with self.assertRaises(FileExistsError):setup.configure('/synthetic',True)
@@ -112,15 +112,15 @@ class SetupTests(unittest.TestCase):
                     patch.object(setup,'transact',return_value={'catalog_changes':True}), \
                     patch.object(setup,'run') as run,patch('builtins.print') as printed:
                 self.assertEqual(setup.bind_password_manager(project,with_dev,apply),0)
-                self.assertEqual(run.call_args_list,[unittest.mock.call(['systemctl','start','ce-pm-adopt.service'],timeout=1000)]
+                self.assertEqual(run.call_args_list,[unittest.mock.call(['systemctl','start','om-pm-adopt.service'],timeout=1000)]
                                  if starts else [])
                 summary=json.loads(printed.call_args.args[0])
-                self.assertEqual(summary['adoption'],{'unit':'ce-pm-adopt.service','ok':True} if starts else None)
+                self.assertEqual(summary['adoption'],{'unit':'om-pm-adopt.service','ok':True} if starts else None)
         import subprocess
         for error,detail in ((subprocess.CalledProcessError(1,['systemctl']),'exit 1'),(OSError('synthetic: no systemctl'),'OSError'),(FileNotFoundError(2,'missing'),'FileNotFoundError'),
                              (subprocess.TimeoutExpired(['systemctl'],1000),'TimeoutExpired')):
             with self.subTest(error=type(error).__name__),patch.object(setup,'run',side_effect=error):
-                self.assertEqual(setup.start_adoption(),{'unit':'ce-pm-adopt.service','ok':False,'detail':detail})
+                self.assertEqual(setup.start_adoption(),{'unit':'om-pm-adopt.service','ok':False,'detail':detail})
 
     def test_setup_bundle_rejects_unknown_fields(self):
         for data in [[],{'catalog':catalog(),'bootstrap':{},'command':'id'},{'catalog':catalog(),'bootstrap':{'clientId':'synthetic','clientSecret':''}}]:

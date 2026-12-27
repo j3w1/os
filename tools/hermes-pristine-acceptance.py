@@ -24,7 +24,7 @@ import time
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH_ROOT = Path('/home/j3w1/.cache/ce-dev/tasks/os/pes-220-hermes-unpatched')
+SCRATCH_ROOT = Path('/home/j3w1/.cache/om/tasks/os/pes-220-hermes-unpatched')
 EVIDENCE_ROOT = Path('/home/j3w1/evidence/os/pes-220-hermes-unpatched')
 SYNTHETIC_ROOT = Path('/run/ce220-synthetic')
 CONFIRMATION_ROOT = Path('/run/ce220-confirmation')
@@ -83,8 +83,8 @@ def preflight(args):
     require(os.getpid() == 1)
     require({name for _, name in socket.if_nameindex()} == {'lo'})
     require(not Path('/run/systemd/private').exists() and not Path('/run/dbus/system_bus_socket').exists())
-    require(not Path('/run/ce-admin/admission.sock').exists())
-    require(not Path('/home/ce-hermes/.hermes').exists())
+    require(not Path('/run/om-admin/admission.sock').exists())
+    require(not Path('/home/om-hermes/.hermes').exists())
     scratch = plain_path(args.scratch)
     require(scratch.is_relative_to(SCRATCH_ROOT) and scratch != SCRATCH_ROOT)
     require(not any(scratch.iterdir()) and not scratch.stat().st_mode & 0o077)
@@ -106,8 +106,8 @@ def preflight(args):
     # object-verified protected-copy record and verify the candidate's manifest.
     sealed(ROOT)
     sys.path.insert(0, str(ROOT / 'kit/lib'))
-    import ce_kit
-    source = ce_kit.protected_identity(ROOT)
+    import om_kit
+    source = om_kit.protected_identity(ROOT)
     require(source is not None and source['commit'] == args.candidate
             and source.get('state') in ('copied', 'verified'))
     verified = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/verify-release.py')],
@@ -118,19 +118,19 @@ def preflight(args):
     info = LEGACY_RELAY.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
     require(hashlib.sha256(LEGACY_RELAY.read_bytes()).hexdigest() == LEGACY_RELAY_SHA256)
-    import ce_hermes_update as update
-    import ce_hermes_paths as paths
+    import om_hermes_update as update
+    import om_hermes_paths as paths
     data = update.pristine(release)
     old = update.marker(legacy)
     require(data['build'] == paths.BUILD and old['build'] < data['build'])
-    require('ce_patch' in old or (legacy / 'src/.ce-patches.json').is_file())
+    require('om_patch' in old or (legacy / 'src/.om-patches.json').is_file())
     reviewed_pin = paths.pin_of(json.loads((ROOT / 'kit/templates/toolchain.json').read_text()))
     require(reviewed_pin is not None and data['pin'] == reviewed_pin and data['pin'] == old['pin'])
     stamp = json.loads((release / 'src/install-stamp.json').read_text())
     require(stamp.get('dirty') is False and stamp.get('commit') == data['pin']['commit'])
     identity = {'candidate': args.candidate, 'tree': source['source_tree'],
                 'native_commit': data['pin']['commit'], 'native_build': data['build'],
-                'legacy_build': old['build'], 'legacy_ce_commit': '884207769a130ff4960eb312908277d7afdb3d1b'}
+                'legacy_build': old['build'], 'legacy_om_commit': '884207769a130ff4960eb312908277d7afdb3d1b'}
     return release, legacy, synthetic, output, identity
 
 
@@ -145,7 +145,7 @@ def save_report(path, report):
 
 
 def fixture_module():
-    spec = importlib.util.spec_from_file_location('ce_pristine_fixture', ROOT / 'tests/hermes_pristine_fixture.py')
+    spec = importlib.util.spec_from_file_location('om_pristine_fixture', ROOT / 'tests/hermes_pristine_fixture.py')
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

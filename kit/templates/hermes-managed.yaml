@@ -1,6 +1,6 @@
-# Managed by omctl: rendered from kit/templates/hermes-managed.yaml and /etc/ce-dev/hermes.json.
+# Managed by omctl: rendered from kit/templates/hermes-managed.yaml and /etc/om/hermes.json.
 # Hermes merges these keys over its own configuration on every read and refuses to change them.
-# Change a setting in /etc/ce-dev/hermes.json, then run: sudo omctl host hermes restart apply
+# Change a setting in /etc/om/hermes.json, then run: sudo omctl host hermes restart apply
 model:
   provider: openai-codex
   # Any other base_url is the Codex route's proxy override, which would receive its OAuth token.
@@ -48,7 +48,7 @@ auth:
   adopt_external_logins: false
 unauthorized_dm_behavior: ignore
 # Telegram Bot API, long polling (no listener): the bot token stays root-only in
-# /etc/ce-dev/hermes/telegram.env, and only telegram_user_id is answered.
+# /etc/om/hermes/telegram.env, and only telegram_user_id is answered.
 telegram:
   enabled: @@TELEGRAM_ENABLED@@
   unauthorized_dm_behavior: ignore
@@ -79,8 +79,8 @@ agent:
   # Its start-up toolchain probe runs python3 -c, python3 -m pip and the system pip in the working
   # directory, a workspace Hermes writes, where a module there would shadow the real one.
   environment_probe: false
-# Owner preferences from hermes.json (ce_hermes_paths.PREFERENCES): bounded, never unlimited (0 ticks would
-# be unlimited for a /loop). A scheduled turn acts only on a verifiable owner instruction, and /ce_stop
+# Owner preferences from hermes.json (om_hermes_paths.PREFERENCES): bounded, never unlimited (0 ticks would
+# be unlimited for a /loop). A scheduled turn acts only on a verifiable owner instruction, and /os_stop
 # stops every CE action it asks for.
 cron:
   allow_agent_scheduling: @@cron.allow_agent_scheduling@@
@@ -127,7 +127,7 @@ display:
 skills:
   # CE's operating guide (mounted read-only from the installed release) and Hermes's own notes beside it
   # are part of every session, not index lines the model may skip.
-  auto_load: [ce-operator, ce-operator-notes]
+  auto_load: [om-operator, om-operator-notes]
 mcp_servers:
   # The key is the label Hermes shows ("CE · observe host check"); it capitalises only the first letter.
   CE:
@@ -135,12 +135,12 @@ mcp_servers:
     # -I: Hermes starts it with its own environment and HOME, whose ~/.local it can write.
     args: [-I, @@MCP@@]
     timeout: 900
-  # OM Browser (docs/site/BROWSER.md): the browser controller decides what Hermes may do from this process's own uid
+  # OM Browser (docs/browser/BROWSER.md): the browser controller decides what Hermes may do from this process's own uid
   # and cgroup. Not `browser`: Hermes aliases a server's name to a toolset of that name, and the browser toolset
   # is switched off above, which would switch this server off with it.
-  CE-Browser:
+  om-browser:
     command: /usr/bin/python3
     args: [-I, @@BROWSER_MCP@@]
-    env: @@CE-Browser_ENV@@
+    env: @@om-browser_ENV@@
     timeout: 300
 @@MCP_EXTRA@@

@@ -1,0 +1,20 @@
+[Unit]
+Description=OS status slow inputs cache refresh (GitHub and Git)
+PartOf=om-projection-inputs.timer
+After=network-online.target om-monitor.timer
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+Environment=LANG=C.UTF-8
+ExecCondition=/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor active
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor refresh-inputs
+TimeoutStartSec=180s
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+Nice=15
+IOSchedulingClass=idle

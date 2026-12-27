@@ -1,5 +1,5 @@
 """The owner-level family (X), mocked: owner.exec runs one command or script as the owner in a transient
-ce-admin unit (the CE ADMIN AGENT unit ce_agent builds), with a consequence told to the owner first when
+om-admin unit (the CE ADMIN AGENT unit om_agent builds), with a consequence told to the owner first when
 the command looks destructive; the unit's own exit settles it (exit 0 succeeds, a clean nonzero exit
 fails, a kill or a timeout is unknown). Owner output is retained privately with resource/size bounds;
 only its existing redacted tail reaches agents. Reconcile reads the unit's own result.
@@ -20,17 +20,17 @@ from unittest.mock import Mock, patch
 import support  # noqa: F401
 from test_admin import AdminCase
 from test_secrets_admission import v3
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_exec as ex
-import ce_admin_families as families
-import ce_admin_fam_owner as fam
-import ce_agent
-import ce_context
-import ce_core as c
-import ce_secrets as s
-import ce_secrets_broker as broker
-import ce_telegram_relay as relay
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_exec as ex
+import om_admin_families as families
+import om_admin_fam_owner as fam
+import om_agent
+import om_context
+import om_core as c
+import om_secrets as s
+import om_secrets_broker as broker
+import om_telegram_relay as relay
 
 INVOCATION = '0123456789abcdef0123456789abcdef'
 SUCCESS = {'SERVICE_RESULT': 'success', 'EXIT_CODE': 'exited', 'EXIT_STATUS': '0'}
@@ -103,7 +103,7 @@ ORDINARY = ('bash -c "echo reboot"', 'sudo -u root cat /var/run/reboot-required'
             'test -f /run/reboot-required && echo yes', 'cat /var/run/reboot-required', 'grep shutdown /var/log/syslog',
             'echo halt', 'journalctl -b -1 | grep -i reboot',
             # scratch: a recursive delete under /tmp, /var/tmp, the cache or $TMPDIR is housekeeping
-            'rm -rf /tmp/ce-build-1234', 'rm -rf /var/tmp/x', 'rm -r ~/.cache/pip', 'rm -rf /home/j3w1/.cache/uv',
+            'rm -rf /tmp/om-build-1234', 'rm -rf /var/tmp/x', 'rm -r ~/.cache/pip', 'rm -rf /home/j3w1/.cache/uv',
             'rm -rf "$TMPDIR/x"', 'rm -rf ${HOME}/.cache/x', 'find /tmp/old -type f -delete',
             # the safe forms of the new patterns
             'git branch -d agent/merged', 'gh api repos/j3w1/x/issues', 'gh api -X POST repos/j3w1/x/issues')
@@ -254,18 +254,18 @@ class PlanTests(unittest.TestCase):
 # ---------- the unit ----------
 
 class UnitTests(Case):
-    def test_the_unit_is_the_ce_admin_agent_unit_as_the_owner(self):
+    def test_the_unit_is_the_om_admin_agent_unit_as_the_owner(self):
         op = {'id': 'op-0123456789ab', 'capability': 'owner.exec'}
         argv = fam.unit_argv(self.admin, op, ['gh', 'issue', 'list'], cwd='/home/j3w1/dev', minutes=45)
-        unit = 'ce-admin-0123456789ab'
-        for flag in ('--no-block', '--collect', '--unit=' + unit, '--uid=j3w1', '--gid=j3w1', '--slice=ce-workloads.slice',
+        unit = 'om-admin-0123456789ab'
+        for flag in ('--no-block', '--collect', '--unit=' + unit, '--uid=j3w1', '--gid=j3w1', '--slice=om-workloads.slice',
                      '--working-directory=/home/j3w1/dev', '--service-type=exec', '--expand-environment=no',
                      '--description=CE ADMIN AGENT owner.exec'):
             self.assertIn(flag, argv)
         for interactive in ('--pty', '--wait', '--pipe'):
             self.assertNotIn(interactive, argv)
         p = props(argv)
-        for prop in ce_agent.admin_props():          # the very unit `agents admin` starts: unconfined by design
+        for prop in om_agent.admin_props():          # the very unit `agents admin` starts: unconfined by design
             self.assertIn(prop, p)
         self.assertIn('NoNewPrivileges=no', p)
         self.assertEqual([x for x in p if x.startswith('RuntimeMaxSec=')], ['RuntimeMaxSec=' + str(45 * 60)])
@@ -273,24 +273,24 @@ class UnitTests(Case):
         self.assertIn('StandardInput=null', p)
         self.assertIn('StandardOutput=append:' + str(log), p)
         self.assertIn('StandardError=append:' + str(log), p)
-        for env in ('CE_CONTEXT=admin', 'CE_ADMIN_AGENT=1', 'CE_AGENT_UNIT=' + unit, 'CE_ADMIN_OP=' + op['id'],
+        for env in ('OM_CONTEXT=admin', 'OM_ADMIN_AGENT=1', 'OM_AGENT_UNIT=' + unit, 'OM_ADMIN_OP=' + op['id'],
                     'HOME=' + str(c.HOME)):
             self.assertIn('--setenv=' + env, argv)
-        self.assertFalse([a for a in argv if a.startswith('--setenv=CE_AGENT_REPO=')], 'it belongs to no project')
+        self.assertFalse([a for a in argv if a.startswith('--setenv=OM_AGENT_REPO=')], 'it belongs to no project')
         self.assertEqual(command(argv), ['gh', 'issue', 'list'])
-        # The same builder `agents admin` uses, so the unit is what ce_context recognizes.
-        built = ce_agent.unit_argv(unit, 'owner.exec', None, '/home/j3w1/dev', admin=True,
+        # The same builder `agents admin` uses, so the unit is what om_context recognizes.
+        built = om_agent.unit_argv(unit, 'owner.exec', None, '/home/j3w1/dev', admin=True,
                                    options=('--no-block', '--service-type=exec', '--expand-environment=no'),
-                                   props=[x for x in p if x not in ce_agent.admin_props() and not x.startswith(
-                                       ('ExecStartPre=', 'BindPaths=')) and not ('ce-owner-pts' in x)],
-                                   env={'CE_ADMIN_OP': op['id']})
+                                   props=[x for x in p if x not in om_agent.admin_props() and not x.startswith(
+                                       ('ExecStartPre=', 'BindPaths=')) and not ('om-owner-pts' in x)],
+                                   env={'OM_ADMIN_OP': op['id']})
         self.assertEqual(built, argv[:argv.index('--')])
 
     def test_the_unit_is_classified_as_the_full_owner_privilege_admin_agent(self):
-        cgroup = '0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service'
-        self.assertEqual(ce_context.classify(cgroup, 0, 1000), 'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
-        self.assertEqual(ce_context.classify(cgroup, 1, 1000), 'CE ADMIN AGENT — BROKEN (NNP set; sudo cannot work)')
-        mode = ce_context.classify(cgroup, 0, 1000)
+        cgroup = '0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service'
+        self.assertEqual(om_context.classify(cgroup, 0, 1000), 'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
+        self.assertEqual(om_context.classify(cgroup, 1, 1000), 'CE ADMIN AGENT — BROKEN (NNP set; sudo cannot work)')
+        mode = om_context.classify(cgroup, 0, 1000)
         self.assertIn(mode, s.OWNER_MODES)            # omctl secrets get works in owner.exec
         self.assertIn(mode, broker.OWNER_MODES)
         self.assertEqual(broker.audiences(mode), {s.CODING, s.ADMIN})
@@ -304,12 +304,12 @@ class UnitTests(Case):
         words = settle[len('ExecStopPost=+'):].split(' ')
         self.assertEqual(words[:3], ['/usr/bin/env', '-i', 'PATH=/usr/bin'])
         self.assertEqual(words[words.index('/usr/bin/python3'):], ['/usr/bin/python3', '-I',
-                                                                  str(c.INSTALLED / 'lib/ce_admin_fam_owner.py'),
+                                                                  str(c.INSTALLED / 'lib/om_admin_fam_owner.py'),
                                                                   'settle', op['id'], '1'])
         before = words[:words.index('/usr/bin/python3')]
         self.assertEqual(sorted(w.split('=', 1)[0] for w in before[2:]),
                          ['EXIT_CODE', 'EXIT_STATUS', 'LANG', 'PATH', 'SERVICE_RESULT'])
-        for leaked in ('HOME', 'XDG_', 'GIT_', 'CLAUDE_', 'CE_'):
+        for leaked in ('HOME', 'XDG_', 'GIT_', 'CLAUDE_', 'OM_'):
             self.assertFalse([w for w in before if w.startswith(leaked)], leaked)
 
     def test_env_dash_i_passes_on_only_what_it_names(self):
@@ -481,13 +481,13 @@ class LaunchTests(Case):
 
     def test_a_cancel_or_a_stop_of_all_administration_stops_the_unit_and_its_outcome_is_unknown_until_read(self):
         first = self.run_owner({'argv': ['gh', 'issue', 'list']})['op']['id']
-        reply = self.admin.stop('telegram-owner', '/ce_stop')
+        reply = self.admin.stop('telegram-owner', '/os_stop')
         self.assertNotIn('left_running', reply)
         self.assertEqual(self.store.read(first)['state'], 'cancel-requested')
         self.assertEqual(self.stops(), [['systemctl', 'stop', '--no-block', fam.UNIT + first[3:] + '.service']])
         self.assertEqual(self.settle(first, SERVICE_RESULT='signal', EXIT_CODE='killed', EXIT_STATUS='TERM')['state'],
                          'unknown', 'stopped mid-way: what it did is read back, never assumed')
-        self.admin.resume('telegram-owner', '/ce_resume')
+        self.admin.resume('telegram-owner', '/om_resume')
         second = self.run_owner({'argv': ['git', 'status']})['op']['id']
         self.admin.cancel(second, self.hermes())
         self.assertEqual(self.stops()[-1], ['systemctl', 'stop', '--no-block', fam.UNIT + second[3:] + '.service'])
@@ -500,22 +500,22 @@ class LaunchTests(Case):
     def test_a_package_transaction_is_never_killed_by_a_stop_or_a_cancel(self):
         first = self.run_owner({'script': 'sudo pacman -Syu --noconfirm', 'as': 'owner'})['op']['id']
         self.hold_pacman_lock()
-        reply = self.admin.stop('telegram-owner', '/ce_stop')
+        reply = self.admin.stop('telegram-owner', '/os_stop')
         self.assertEqual(reply['left_running'], [first])
         self.assertEqual(self.stops(), [])
         record = self.store.read(first)
         self.assertEqual(record['state'], 'cancel-requested')
         self.assertIn('pacman', record['cancel']['left_running'])
-        self.assertIn('stop: /ce_stop', record['cancel']['reason'])          # the stop's own record is kept
+        self.assertIn('stop: /os_stop', record['cancel']['reason'])          # the stop's own record is kept
         self.assertEqual(self.settle(first, '\n' + record['exec_marker'] + '\n', **SUCCESS)['state'],
                          'completed-after-cancel')
-        self.admin.resume('telegram-owner', '/ce_resume')
+        self.admin.resume('telegram-owner', '/om_resume')
         second = self.run_owner({'argv': ['git', 'status']})['op']['id']
         self.assertEqual(self.admin.cancel(second, self.hermes())['state'], 'cancel-requested')
         self.assertEqual(self.stops(), [])
         self.assertIn('pacman', self.store.read(second)['cancel']['left_running'])
         self.pacman_lock.unlink()                       # the transaction ended: the next stop stops the unit
-        self.assertNotIn('left_running', self.admin.stop('telegram-owner', '/ce_stop'))
+        self.assertNotIn('left_running', self.admin.stop('telegram-owner', '/os_stop'))
         self.assertEqual(self.stops(), [['systemctl', 'stop', '--no-block', fam.UNIT + second[3:] + '.service']])
 
 
@@ -526,7 +526,7 @@ class SettleTests(Case):
         return self.run_owner(args or {'argv': ['gh', 'issue', 'list']})['op']['id']
 
     def test_full_output_is_redacted_and_private_without_changing_the_agent_result(self):
-        from ce_redact import sanitize
+        from om_redact import sanitize
         op_id = self.started()
         output = ('head-marker\n' + FAKE_TOKEN + '\n' + 'ordinary output\n' * 6000
                   + '-----BEGIN PRIVATE KEY-----\nprivate material\n-----END PRIVATE KEY-----\n'
@@ -553,7 +553,7 @@ class SettleTests(Case):
         self.assertFalse(raw.exists())
 
     def test_saved_output_cap_keeps_first_and_last_redacted_bytes_and_counts_the_cut(self):
-        from ce_redact import sanitize
+        from om_redact import sanitize
         op_id = self.started()
         output = 'head-marker\n' + ('ordinary output\n' * 200) + FAKE_TOKEN + '\ntail-marker\n'
         clean = sanitize(output)[0].encode()
@@ -581,7 +581,7 @@ class SettleTests(Case):
         self.assertNotIn(FAKE_TOKEN, saved.read_text())
 
     def test_retention_write_failure_deletes_raw_input_and_settles_the_real_outcome(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         op_id = self.started({'script': 'echo diagnostic'})
         script, raw = fam.paths(self.admin, op_id)
         raw.write_text('diagnostic output\n')
@@ -1037,10 +1037,10 @@ class ReadInputTests(unittest.TestCase):
     """The owner's protected input: a refusal carries no trace of the bytes (#137 review, PM-7 class)."""
 
     def test_bytes_that_are_not_utf8_leave_nothing_in_the_exception_chain(self):
-        import ce_delivery
-        from ce_admin_exec import StepError
+        import om_delivery
+        from om_admin_exec import StepError
         secret = b'SENTINEL-OWNER-INPUT-\xff\xfe'
-        fd = ce_delivery.sealed(secret)
+        fd = om_delivery.sealed(secret)
         try:
             with self.assertRaises(StepError) as caught:
                 fam.read_input(fd)
@@ -1052,8 +1052,8 @@ class ReadInputTests(unittest.TestCase):
         self.assertNotIn('SENTINEL', repr(e) + str(e))
 
     def test_valid_input_is_returned_exactly(self):
-        import ce_delivery
-        fd = ce_delivery.sealed('  Ünïcode ${x}  '.encode('utf-8'))
+        import om_delivery
+        fd = om_delivery.sealed('  Ünïcode ${x}  '.encode('utf-8'))
         try:
             self.assertEqual(fam.read_input(fd), '  Ünïcode ${x}  ')
         finally:

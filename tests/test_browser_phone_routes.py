@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401
 
-from ce_browser_ctl import Config, tools
-from ce_browser_ctl.control import Refused
-from ce_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec
-from ce_browser_ctl.mcp import FoldReadResult, McpConnection
-from ce_browser_ctl.phone import NAME as DEV, PhoneRoutes
-from ce_browser_ctl.phone_view import PhoneView
-from ce_browser_ctl.server import Controller
+from om_browser_ctl import Config, tools
+from om_browser_ctl.control import Refused
+from om_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec
+from om_browser_ctl.mcp import FoldReadResult, McpConnection
+from om_browser_ctl.phone import NAME as DEV, PhoneRoutes
+from om_browser_ctl.phone_view import PhoneView
+from om_browser_ctl.server import Controller
 from test_browser_phone import PNG, actor
 from test_browser_fold import adb_admit, display_listing, display_row
 from test_browser_ui import Harness
@@ -142,7 +142,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(phone=phone, value=value, version=version), self.assertRaises(Refused) as err:
                 routes.save_vnc_quality(phone, value, expected_version=version)
             self.assertEqual(err.exception.code, 'invalid')
-        with patch('ce_browser_ctl.phone.files.atomic_json', side_effect=OSError), self.assertRaises(Refused) as failed:
+        with patch('om_browser_ctl.phone.files.atomic_json', side_effect=OSError), self.assertRaises(Refused) as failed:
             routes.save_vnc_quality(FOLD, 'mq', expected_version=2)
         self.assertEqual(failed.exception.code, 'phone_quality_save')
         self.assertEqual(routes.vnc_quality(FOLD), 'hq')
@@ -186,7 +186,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
             routes.save_vnc_quality(FOLD, 'lq', expected_version=max_safe - 1)
         self.assertEqual(stale.exception.code, 'stale_quality')
         before_bytes = path.read_bytes()
-        with patch('ce_browser_ctl.phone.files.atomic_json', side_effect=AssertionError('must refuse before write')), \
+        with patch('om_browser_ctl.phone.files.atomic_json', side_effect=AssertionError('must refuse before write')), \
                 self.assertRaises(Refused) as limit:
             routes.save_vnc_quality(FOLD, 'lq', expected_version=max_safe)
         self.assertEqual(limit.exception.code, 'phone_quality_save')
@@ -594,7 +594,7 @@ class PhoneRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_persistence_failure_leaves_the_old_route(self):
         await self.save(META, DEV, 'adb')
-        with patch('ce_browser_ctl.phone.files.atomic_json', side_effect=OSError('mock write failure')):
+        with patch('om_browser_ctl.phone.files.atomic_json', side_effect=OSError('mock write failure')):
             with self.assertRaises(Refused):
                 await self.save(META, FOLD, 'vnc')
         self.assertEqual((await self.owner('route', package=META))['phone'], DEV)
@@ -1056,7 +1056,7 @@ class PhoneRoutesHTTPTests(Harness):
         self.assertEqual((status, stale['code']), (409, 'stale_quality'))
 
         before_bytes = store_path.read_bytes()
-        with patch('ce_browser_ctl.phone.files.atomic_json', side_effect=AssertionError('must refuse before write')):
+        with patch('om_browser_ctl.phone.files.atomic_json', side_effect=AssertionError('must refuse before write')):
             status, _, refused = await self.api(
                 'POST', '/api/phone', {'action': 'set_quality', 'phone': FOLD, 'quality': 'lq',
                                        'expected_version': max_safe},

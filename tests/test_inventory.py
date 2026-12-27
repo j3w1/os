@@ -13,8 +13,8 @@ from unittest.mock import patch
 import support  # noqa: F401
 import idle_clock
 from support import ROOT
-import ce_install as inst
-import ce_inventory as inv
+import om_install as inst
+import om_inventory as inv
 
 
 class InventoryTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class InventoryTests(unittest.TestCase):
                     self.assertTrue(str(c[field]).strip(), field)
                 self.assertIn(c['need'], (inv.REQUIRED, inv.OPTIONAL))
 
-    def test_what_ce_commands_run_is_declared_for_the_role_that_runs_it(self):
+    def test_what_om_commands_run_is_declared_for_the_role_that_runs_it(self):
         # Runtime prerequisites of CE's own commands, not an exhaustive package list.
         dev = {'polkit': 'pkcheck (Hermes observation bus guard)', 'age': 'Hermes preservation',
                'zstd': 'Hermes preservation', 'git-lfs': 'Hermes preservation', 'nodejs': 'node',
@@ -139,7 +139,7 @@ class AuthoritativeInventoryTests(unittest.TestCase):
         self.assertIn("SERVICES['dev']", dev)
 
     def test_missing_and_the_toolchain_report_read_the_same_tools(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         self.assertEqual(tc.TOOLS, tuple(inv.TOOLS))
         for tool, d in inv.TOOLS.items():
             with self.subTest(tool):
@@ -158,7 +158,7 @@ class AuthoritativeInventoryTests(unittest.TestCase):
         self.assertNotIn('node', inv.pinned_tools(), 'node arrives as a package')
 
     def test_missing_wants_exactly_the_pinned_tools(self):
-        import ce_machine_update as update, ce_toolchain as tc
+        import om_machine_update as update, om_toolchain as tc
         with patch.object(inst, 'missing_packages', return_value=[]), \
              patch.object(tc, 'observations', return_value={t: tc.missing('absent') for t in inv.TOOLS}):
             found = update.missing_components(ROOT / 'kit', 'dev')
@@ -170,7 +170,7 @@ class AuthoritativeInventoryTests(unittest.TestCase):
         for s in inv.SETUP:
             self.assertEqual(s['role'], inv.DEV)
             self.assertNotIn(s['id'], inv.TOOLS)
-        import inspect, ce_machine_update as update
+        import inspect, om_machine_update as update
         self.assertNotIn('SETUP', inspect.getsource(update.missing_components))
 
     def test_every_component_has_a_known_kind(self):
@@ -188,11 +188,11 @@ class AuthoritativeInventoryTests(unittest.TestCase):
 
     def test_the_optional_viewer_units_are_installer_inputs_and_never_always_on(self):
         import fnmatch
-        expected = {'ce-browser-ui-tls.socket': 'disabled', 'ce-browser-tls.socket': 'disabled',
-                    'ce-browser-tls.service': 'static', 'ce-browser-tls-renew.service': 'static',
-                    'ce-browser-tls-renew.timer': 'disabled'}
+        expected = {'om-browser-ui-tls.socket': 'disabled', 'om-browser-tls.socket': 'disabled',
+                    'om-browser-tls.service': 'static', 'om-browser-tls-renew.service': 'static',
+                    'om-browser-tls-renew.timer': 'disabled'}
         self.assertEqual(inv.BROWSER_VIEWER_UNITS, expected)
-        paths = ['kit/templates/' + name for name in expected] + ['kit/lib/ce_browser_tls.py', 'kit/bin/ce-browser-tls']
+        paths = ['kit/templates/' + name for name in expected] + ['kit/lib/om_browser_tls.py', 'kit/bin/om-browser-tls']
         for path in paths:
             self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in inv.INSTALL_SENSITIVE), path)
         self.assertFalse(set(expected) & set(inv.SERVICES[inv.DEV]), 'only explicit setup/enable owns these units')
@@ -202,7 +202,7 @@ class AuthoritativeInventoryTests(unittest.TestCase):
 
 class DoctorInstallRowTests(unittest.TestCase):
     def test_the_doctor_reports_installation_completeness_from_the_inventory(self):
-        import ce_doctor as d, ce_machine_update as update
+        import om_doctor as d, om_machine_update as update
         empty = {'packages': [], 'targets': [], 'package_blocked': None, 'tools': [], 'conflicts': [], 'not_inspectable': []}
         with patch.object(update, 'missing_components', return_value=empty):
             self.assertEqual(d.install_row(ROOT / 'kit')[0], 'PASS')
@@ -219,7 +219,7 @@ class DoctorInstallRowTests(unittest.TestCase):
 
 class InstallSplitInventoryTests(unittest.TestCase):
     def test_install_kit_includes_delegated_pod_verifier(self):
-        self.assertIn('bin/ce-pod-verifier', inst.source_files(ROOT / 'kit'))
+        self.assertIn('bin/om-pod-verifier', inst.source_files(ROOT / 'kit'))
 
     def test_closed_lists_partition_the_reviewed_existing_paths_without_runtime_globs(self):
         import ast
@@ -232,17 +232,17 @@ class InstallSplitInventoryTests(unittest.TestCase):
         for name in ('runtime', 'exempt'):
             self.assertEqual(tuple(sorted(set(policy[name]))), policy[name])
             self.assertFalse(any(any(c in path for c in '*?[') for path in policy[name]))
-        for path in ('kit/lib/ce_install.py', 'kit/lib/ce_inventory.py', 'tools/verify-release.py',
-                     'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/site/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md'):
+        for path in ('kit/lib/om_install.py', 'kit/lib/om_inventory.py', 'tools/verify-release.py',
+                     'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/browser/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md'):
             self.assertIn(path, policy['structure'])
         self.assertEqual(policy['structure_globs'], ('kit/00-*', 'kit/templates/**'))
         self.assertTrue(all(not any(fnmatch.fnmatchcase(p, pattern) for pattern in policy['structure_globs'])
                             and p not in policy['structure'] for p in policy['runtime']))
         self.assertEqual(inv.INSTALL_SENSITIVE, ('install.sh', 'kit/**',
-                         'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/site/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md',
+                         'docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md', 'docs/browser/BROWSER.md', 'docs/agents/MODEL-STRATEGY.md',
                      'docs/run/PROJECTS.md', 'docs/run/MAINTAIN.md', 'docs/run/PREVIEWS.md', 'docs/secure/SECRETS.md', 'docs/run/TRAPS.md', 'docs/agents/ORCA.md',
                          ))
-        source = (ROOT / 'kit/lib/ce_inventory.py').read_text()
+        source = (ROOT / 'kit/lib/om_inventory.py').read_text()
         nodes = {n.targets[0].id: n.value for n in ast.parse(source).body if isinstance(n, ast.Assign)
                  and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
         self.assertEqual(ast.dump(nodes['INSTALLED_RUNTIME_PATHS']),
@@ -267,11 +267,11 @@ class InstallSplitInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
             for rel in (
-                'kit/bin/ce-demo',
-                'kit/lib/ce_demo.py',
-                'kit/lib/ce_install.py',
-                'kit/lib/__pycache__/ce_demo.cpython-313.pyc',
-                'kit/templates/ce-demo.service',
+                'kit/bin/om-demo',
+                'kit/lib/om_demo.py',
+                'kit/lib/om_install.py',
+                'kit/lib/__pycache__/om_demo.cpython-313.pyc',
+                'kit/templates/om-demo.service',
                 'kit/00-demo.sh',
                 'kit/browser/engine/test/demo.test.js',
                 'kit/browser/extension/test/demo.test.js',
@@ -280,9 +280,9 @@ class InstallSplitInventoryTests(unittest.TestCase):
                 p = root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('x')
-            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/ce-demo', 'kit/lib/ce_demo.py'))
-            (root / 'kit/lib/ce_demo.py').unlink()
-            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/ce-demo',))
+            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/om-demo', 'kit/lib/om_demo.py'))
+            (root / 'kit/lib/om_demo.py').unlink()
+            self.assertEqual(inv.installed_runtime_paths(root), ('kit/bin/om-demo',))
 
 
 #: What a source tree holds that Git never tracks here: Git's own entry and interpreter caches (.gitignore).
@@ -301,7 +301,7 @@ def source_tree(root):
 
 
 def install_split_drift(root=ROOT):
-    """#395: how the closed install-split lists differ from the source tree and ce_install.source_files, Git-free:
+    """#395: how the closed install-split lists differ from the source tree and om_install.source_files, Git-free:
     {'runtime_unlisted', 'runtime_not_installed', 'exempt_unlisted', 'exempt_installed', 'listed_missing'}."""
     import fnmatch
     tree = set(source_tree(root))
@@ -324,7 +324,7 @@ class InstallSplitDriftTests(unittest.TestCase):
     def test_the_tree_walk_and_the_installed_mapping_see_the_known_files(self):
         tree = source_tree(ROOT)
         self.assertEqual(tree, sorted(set(tree)))
-        for path in ('kit/lib/ce_install.py', 'kit/bin/omctl', 'tests/test_inventory.py', 'docs/agents/ROLES.md'):
+        for path in ('kit/lib/om_install.py', 'kit/bin/omctl', 'tests/test_inventory.py', 'docs/agents/ROLES.md'):
             self.assertIn(path, tree)
         self.assertFalse([p for p in tree if p.startswith('.git/') or p == '.git' or '__pycache__' in p.split('/')])
         drift = install_split_drift()
@@ -332,11 +332,11 @@ class InstallSplitDriftTests(unittest.TestCase):
                                       'exempt_installed', 'listed_missing'})
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
-            for path in ('kit/lib/ce_new.py', 'tests/test_new.py', '.git', 'kit/lib/__pycache__/x.pyc'):
+            for path in ('kit/lib/om_new.py', 'tests/test_new.py', '.git', 'kit/lib/__pycache__/x.pyc'):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text('')
             fake = install_split_drift(root)
-            self.assertIn('kit/lib/ce_new.py', fake['runtime_unlisted'])
+            self.assertIn('kit/lib/om_new.py', fake['runtime_unlisted'])
             self.assertIn('tests/test_new.py', fake['exempt_unlisted'])
             self.assertIn(inv.INSTALLED_RUNTIME_PATHS[0], fake['listed_missing'])
         # Informational while the split is off: the drift is printed, never failed.
@@ -345,7 +345,7 @@ class InstallSplitDriftTests(unittest.TestCase):
             print(f'\ninstall-split drift (informational, #395): {json.dumps(found, sort_keys=True)}', file=sys.stderr)
 
 
-VERIFIER = ROOT / 'kit/bin/ce-pod-verifier'
+VERIFIER = ROOT / 'kit/bin/om-pod-verifier'
 REQUEST = {'schema': 'pod-authorization/v1', 'action': 'delegated',
            'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round'}
 
@@ -369,7 +369,7 @@ class PodVerifierTests(unittest.TestCase):
         stdout = io.StringIO()
         with (
             patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': sender['handle'], 'ORCA_PANE_KEY': sender['pane']}),
-            patch('ce_telegram_relay.exchange', return_value={'ok': True, 'window': window}) as exchange,
+            patch('om_telegram_relay.exchange', return_value={'ok': True, 'window': window}) as exchange,
             patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))),
             patch('sys.stdout', stdout),
         ):
@@ -434,7 +434,7 @@ class PodVerifierTests(unittest.TestCase):
         import importlib.util
         from unittest import mock
 
-        loader = importlib.machinery.SourceFileLoader('ce_pod_verifier_mod', str(VERIFIER))
+        loader = importlib.machinery.SourceFileLoader('om_pod_verifier_mod', str(VERIFIER))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
@@ -447,7 +447,7 @@ class PodVerifierTests(unittest.TestCase):
 
         binding = {**REQUEST, 'card': 'oq-' + 'a' * 24, 'failed_reviews': ['acme--widgets/widget#17']}
         with (mock.patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_1', 'ORCA_PANE_KEY': 'tab:leaf'}),
-              mock.patch('ce_telegram_relay.exchange', side_effect=fake_exchange)):
+              mock.patch('om_telegram_relay.exchange', side_effect=fake_exchange)):
             self.assertEqual(mod.live_afk_window(binding), window)
         self.assertEqual(sent[-1]['failed_reviews'], ['acme--widgets/widget#17'])
 
@@ -500,7 +500,7 @@ class PodVerifierTests(unittest.TestCase):
 
 class OrphanDropVerifierTests(unittest.TestCase):
     def setUp(self):
-        from ce_roles_thin import placement
+        from om_roles_thin import placement
 
         self.handle = 'term_lead'
         self.runtime = '9b7abb19-e8bd-4d50-bad9-5f46f62a68ed'
@@ -547,12 +547,12 @@ class OrphanDropVerifierTests(unittest.TestCase):
         stdout = io.StringIO()
         with (
             patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.handle, 'ORCA_PANE_KEY': self.pane}),
-            patch('ce_release_jobs.LocalOrca.orca', side_effect=orca),
-            patch('ce_coordinator_launch.direct_worktree', return_value=('os', 'lead')),
-            patch('ce_coordinator_launch.analyst_pane_matches', return_value=True),
-            patch('ce_coordinator_launch.identity', return_value=self.provider),
-            patch('ce_hermes_broker.canonical_origin_repository', return_value=REQUEST['repository']),
-            patch('ce_roles_thin.descendant', return_value=process_matches),
+            patch('om_release_jobs.LocalOrca.orca', side_effect=orca),
+            patch('om_coordinator_launch.direct_worktree', return_value=('os', 'lead')),
+            patch('om_coordinator_launch.analyst_pane_matches', return_value=True),
+            patch('om_coordinator_launch.identity', return_value=self.provider),
+            patch('om_hermes_broker.canonical_origin_repository', return_value=REQUEST['repository']),
+            patch('om_roles_thin.descendant', return_value=process_matches),
             patch('subprocess.run', return_value=status_result),
             patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))),
             patch('sys.stdout', stdout),

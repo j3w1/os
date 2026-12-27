@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_agent_questions as hook
-import ce_install as inst
-import ce_owner_request_cli as cli
+import om_agent_questions as hook
+import om_install as inst
+import om_owner_request_cli as cli
 import test_owner_requests as requests_fixture
 
 
@@ -82,7 +82,7 @@ class QuestionHookTests(unittest.TestCase):
         for suffix in ('', 'orca orchestration check | head -40'):
             with self.subTest(suffix=suffix):
                 data = dict(payload(), tool_name='Bash', tool_input={'command': script + suffix})
-                result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'kit/bin/ce-agent-question-hook'),
+                result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'kit/bin/om-agent-question-hook'),
                                          '--mail-check'], env=ORCA, input=json.dumps(data),
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0)
@@ -128,15 +128,15 @@ class QuestionHookTests(unittest.TestCase):
         self.reason(output)
 
     def test_owner_bypasses_before_reading_even_broken_input(self):
-        for env in ({}, {**ORCA, 'CE_DEV_OWNER_SESSION': '1'},
-                    {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'}):
+        for env in ({}, {**ORCA, 'OM_OWNER_SESSION': '1'},
+                    {'OM_CONTEXT': 'coding', 'OM_OWNER_SESSION': '1'}):
             with self.subTest(env=env):
                 code, output, run = self.invoke(env=env, raw='invalid')
                 self.assertEqual((code, output), (0, None))
                 run.assert_not_called()
 
-    def test_non_orca_ce_agent_returns_question_to_caller_without_sending(self):
-        for env in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'ce-agent-fixture'}):
+    def test_non_orca_om_agent_returns_question_to_caller_without_sending(self):
+        for env in ({'OM_CONTEXT': 'coding'}, {'OM_AGENT_UNIT': 'om-agent-fixture'}):
             with self.subTest(env=env):
                 _, output, run = self.invoke(env=env)
                 self.assertIn('final result to your caller', self.reason(output))
@@ -184,11 +184,11 @@ class QuestionHookTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_shell_metacharacters_are_literal_argv(self):
-        question = dict(QUESTION, question='Use $(touch /tmp/ce-never) or `false`?',
+        question = dict(QUESTION, question='Use $(touch /tmp/om-never) or `false`?',
                         options=[{'label': '--json', 'description': 'Literal option'}, QUESTION['options'][1]])
         _, output, run = self.invoke(payload(question))
         wire, visible = cli.render_owner_html(run.call_args.args[0][4])
-        self.assertIn('Use $(touch /tmp/ce-never) or false?', visible)
+        self.assertIn('Use $(touch /tmp/om-never) or false?', visible)
         self.assertIn('<code>false</code>', wire)
         self.assertIn('--option=--json', run.call_args.args[0])
         self.reason(output)
@@ -278,7 +278,7 @@ class QuestionHookTests(unittest.TestCase):
         self.assertNotIn('untrusted CLI detail', reason)
 
     def test_an_untyped_question_during_afk_names_the_flags_to_add(self):
-        from ce_owner_requests import AFK_TERMS_REQUIRED
+        from om_owner_requests import AFK_TERMS_REQUIRED
 
         result = subprocess.CompletedProcess([], 3, json.dumps({'ok': False, 'error': 'owner_request',
                                              'message': AFK_TERMS_REQUIRED}), '')
@@ -301,9 +301,9 @@ class QuestionHookTests(unittest.TestCase):
             with self.subTest(error=error):
                 fake = types.SimpleNamespace(main=lambda: (_ for _ in ()).throw(error))
                 output = io.StringIO()
-                with patch.dict(sys.modules, {'ce_agent_questions': fake}), contextlib.redirect_stdout(output), \
+                with patch.dict(sys.modules, {'om_agent_questions': fake}), contextlib.redirect_stdout(output), \
                         self.assertRaises(SystemExit) as ended:
-                    runpy.run_path(str(ROOT / 'kit/bin/ce-agent-question-hook'))
+                    runpy.run_path(str(ROOT / 'kit/bin/om-agent-question-hook'))
                 self.assertEqual(ended.exception.code, 0)
                 reason = self.reason(json.loads(output.getvalue()))
                 self.assertIn('tasks needs-you', reason)
@@ -311,15 +311,15 @@ class QuestionHookTests(unittest.TestCase):
 
     def test_entrypoint_import_failure_returns_denial_without_loading_adapter(self):
         output = io.StringIO()
-        with patch.dict(sys.modules, {'ce_agent_questions': None}), contextlib.redirect_stdout(output), \
+        with patch.dict(sys.modules, {'om_agent_questions': None}), contextlib.redirect_stdout(output), \
                 self.assertRaises(SystemExit) as ended:
-            runpy.run_path(str(ROOT / 'kit/bin/ce-agent-question-hook'))
+            runpy.run_path(str(ROOT / 'kit/bin/om-agent-question-hook'))
         self.assertEqual(ended.exception.code, 0)
         self.assertIn('tasks needs-you', self.reason(json.loads(output.getvalue())))
 
     def test_isolated_entrypoint_denies_non_orca_without_touching_native_services(self):
-        result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'kit/bin/ce-agent-question-hook')],
-                                env={'CE_CONTEXT': 'coding'}, input=json.dumps(payload()),
+        result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'kit/bin/om-agent-question-hook')],
+                                env={'OM_CONTEXT': 'coding'}, input=json.dumps(payload()),
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0)
         self.assertIn('final result to your caller', self.reason(json.loads(result.stdout)))
@@ -339,8 +339,8 @@ class QuestionHookInstallTests(unittest.TestCase):
             home = pathlib.Path(tmp)
             settings = home / '.local/state/claude/settings.json'
             settings.parent.mkdir(parents=True)
-            for before, after in (({}, {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')}),
-                                  ({'env': {'A': 'b'}}, {'A': 'b', 'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')}),
+            for before, after in (({}, {'CLAUDE_CODE_TMPDIR': str(home / '.cache/om/claude')}),
+                                  ({'env': {'A': 'b'}}, {'A': 'b', 'CLAUDE_CODE_TMPDIR': str(home / '.cache/om/claude')}),
                                   ({'env': {'CLAUDE_CODE_TMPDIR': '/tmp'}}, {'CLAUDE_CODE_TMPDIR': '/tmp'})):
                 with self.subTest(before=before):
                     settings.write_text(json.dumps(before))
@@ -377,7 +377,7 @@ class QuestionHookInstallTests(unittest.TestCase):
             self.assertEqual(added['hooks'][0]['onFailure'], 'block')
             self.assertEqual(added['hooks'][0]['timeout'], 45)
             self.assertTrue(codex.read_text().startswith('Keep my own instructions.\n'))
-            for word in ('CE_DEV_OWNER_SESSION=1', 'Orca mail', 'final result to your caller', 'request_user_input'):
+            for word in ('OM_OWNER_SESSION=1', 'Orca mail', 'final result to your caller', 'request_user_input'):
                 self.assertIn(word, codex.read_text())
             before = [path.read_bytes() for path in (claude, codex)]
             stamps = [path.stat().st_mtime_ns for path in (claude, codex)]
@@ -388,7 +388,7 @@ class QuestionHookInstallTests(unittest.TestCase):
     def test_owner_guard_does_not_execute_missing_adapter_or_parse_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             command = hook.settings()['hooks'][0]['command'].replace(hook.ENTRYPOINT, str(pathlib.Path(tmp) / 'missing'))
-            for env in ({}, {**ORCA, 'CE_DEV_OWNER_SESSION': '1'}):
+            for env in ({}, {**ORCA, 'OM_OWNER_SESSION': '1'}):
                 with self.subTest(env=env):
                     result = subprocess.run(['/bin/sh', '-c', command], env=env, input='bad input',
                                             capture_output=True, text=True, timeout=5)
@@ -453,10 +453,10 @@ class QuestionHookInstallTests(unittest.TestCase):
             owner = {'type': 'command', 'command': 'owner-check'}
             previous = dict(hook.settings()['hooks'][0], command=': ce-dev-managed-question-hook; /earlier/entrypoint')
             # Exact unmarked command shipped in 4.6.196 (bd23a38).
-            legacy_command = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
-                              'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
-                              '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
-                              '/usr/local/lib/ce-dev/bin/ce-agent-question-hook; fi')
+            legacy_command = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
+                              'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
+                              '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                              '/usr/local/lib/om/bin/om-agent-question-hook; fi')
             legacy = dict(hook.settings()['hooks'][0], command=legacy_command)
             group = dict(hook.settings(), hooks=[owner, previous, legacy])
             claude.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))
@@ -516,7 +516,7 @@ class QuestionHookInstallTests(unittest.TestCase):
             home = pathlib.Path(tmp)
             codex = home / '.local/state/codex/AGENTS.md'
             codex.parent.mkdir(parents=True)
-            old_pointer = b'Read /etc/ce-dev/AGENTS.md before any task. It owns machine-level paths and deployment rules.'
+            old_pointer = b'Read /etc/om/AGENTS.md before any task. It owns machine-level paths and deployment rules.'
             prefix = old_pointer + b' See my notes.\r\n'
             codex.write_bytes(prefix + old_pointer + b'\r\n')
             self.configure(home)
@@ -544,9 +544,9 @@ class QuestionHookInstallTests(unittest.TestCase):
                 with self.assertRaises(Reached):
                     inst.dev_configure()
             policy.assert_called_once_with()
-        entry = (ROOT / 'kit/bin/ce-agent-question-hook').read_text()
+        entry = (ROOT / 'kit/bin/om-agent-question-hook').read_text()
         self.assertIn("parents[1] / 'lib'", entry)
-        self.assertIn('ce_agent_questions.main()', entry)
+        self.assertIn('om_agent_questions.main()', entry)
 
 
 class QuestionAdmissionTests(unittest.TestCase):

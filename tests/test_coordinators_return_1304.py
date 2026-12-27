@@ -15,15 +15,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin  # noqa: E402
-import ce_admin_fam_pod as pod  # noqa: E402
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_orca_maintenance as maintenance  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_seat_report as report  # noqa: E402
-import ce_start_ready as ready  # noqa: E402
+import om_admin  # noqa: E402
+import om_admin_fam_pod as pod  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_orca_maintenance as maintenance  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_seat_report as report  # noqa: E402
+import om_start_ready as ready  # noqa: E402
 import test_coordinator_recovery_1166 as before  # noqa: E402
 from test_coordinator_recovery_1166 import (  # noqa: E402
     CLAUDE, OLD, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv,
@@ -386,7 +386,7 @@ class ImplementHoldTests(CoordinatorDesk):
         parked = (pod_reads.Wait('issue-1166', 'parked', 'later', 1),)
         for name, stop in (
                 ('parked', lambda: self.desk.rows.__setitem__(0, dataclasses.replace(self.desk.rows[0], waits=parked))),
-                ('on hold', lambda: self.desk.issues[1166].update(labels=[{'name': 'on-hold:j3w1'}])),
+                ('on hold', lambda: self.desk.issues[1166].update(labels=[{'name': 'on-hold:owner'}])),
                 ('objective closed', lambda: self.desk.rows.clear())):
             for hold in ([], [self.HOLD]):
                 with self.subTest(name, hold=bool(hold)):
@@ -427,7 +427,7 @@ class SharedNameWaitTests(CoordinatorDesk):
             waits=[wait('issue-7', 'parked', 'later'), wait('issue-8', 'issue', '#9')]))
 
     def test_a_wait_in_doubt_holds_its_own_name_and_no_other_coordinator(self):
-        import ce_resume_stopped as stopped
+        import om_resume_stopped as stopped
 
         unreadable = {'objective': 'issue-5', 'repository': 'j3w1--theme', 'problem': 'log_unreadable'}
         for broken in ((), (unreadable,)):
@@ -522,7 +522,7 @@ class FourAtOnceTests(CoordinatorDesk):
 
         def one(_adapter, _guard, row, _view, _item, **_options):
             seen.append(row.objective)
-            raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+            raise om_admin.Refusal('administration_stopped', 'Stopped.')
 
         with patch.object(cl, '_recover_coordinator', one):
             out = cl.recover_restored_coordinators(self.desk)

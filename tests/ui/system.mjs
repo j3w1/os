@@ -49,7 +49,7 @@ function chinaHmToEpoch(hm) {
   return Date.parse(`2026-12-03T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00+08:00`) / 1000;
 }
 
-// Build on-request /api/system fixture payloads matching kit/lib/ce_browser_ui/system_view.py and v3.2.4 fixtures.json.
+// Build on-request /api/system fixture payloads matching kit/lib/om_browser_ui/system_view.py and v3.2.4 fixtures.json.
 export function buildSystemPayload({ variant = 'default' } = {}) {
   const GiB = 1024 ** 3;
   const MiB = 1024 ** 2;
@@ -328,9 +328,9 @@ function renderPages() {
     'import json, pathlib, sys',
     'root = pathlib.Path(sys.argv[1])',
     'sys.path.insert(0, str(root / "kit/lib"))',
-    'from ce_browser_ui import server, web',
+    'from om_browser_ui import server, web',
     'assets = server.Assets()',
-    'if assets.static(assets.prefix + "app/ce-site.js") is None:',
+    'if assets.static(assets.prefix + "app/om-site.js") is None:',
     '    raise SystemExit("System proof requires the served renovation template")',
     'pages = {path: assets.page(name, "fixture-csrf", "owner@example.com", path=path).decode()',
     '         for path, name in server.SYSTEM_ROUTES.items()}',
@@ -358,7 +358,7 @@ export async function startServer({ env = process.env, port = 0, variant = 'defa
 
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
-    hits.push({ method: req.method, path: url.pathname, query: url.search, csrf: req.headers['x-ce-csrf'] || '' });
+    hits.push({ method: req.method, path: url.pathname, query: url.search, csrf: req.headers['x-om-csrf'] || '' });
 
     const gate = () => {
       const g = requireFixtureOptIn(req.url || '/', env);
@@ -371,7 +371,7 @@ export async function startServer({ env = process.env, port = 0, variant = 'defa
       return;
     }
     if (url.pathname === '/api/status' || url.pathname === '/api/om' && ['now', 'board'].includes(url.searchParams.get('view'))) {
-      if (!fixtureGateStatus(env).allowed || req.headers['x-ce-csrf'] !== 'fixture-csrf') {
+      if (!fixtureGateStatus(env).allowed || req.headers['x-om-csrf'] !== 'fixture-csrf') {
         return send(res, 403, 'application/json', '{"error":"fixture refused"}');
       }
       const board = {
@@ -399,7 +399,7 @@ export async function startServer({ env = process.env, port = 0, variant = 'defa
     }
     if (url.pathname === '/api/system') {
       if (!fixtureGateStatus(env).allowed) return send(res, 403, 'application/json', '{"error":"fixture refused"}');
-      if (req.headers['x-ce-csrf'] !== 'fixture-csrf') return send(res, 403, 'application/json', '{"error":"csrf"}');
+      if (req.headers['x-om-csrf'] !== 'fixture-csrf') return send(res, 403, 'application/json', '{"error":"csrf"}');
       const machineOnly = url.search === '?view=machine';
       if (url.search && !machineOnly) return send(res, 400, 'application/json', '{"error":"unexpected query"}');
       const sendSnapshot = () => {
@@ -429,7 +429,7 @@ export async function startServer({ env = process.env, port = 0, variant = 'defa
       if (target.startsWith(STATIC_DIR + '/') && isRegularFile(target)) {
         const serveAsset = () => send(res, 200, MIME[target.slice(target.lastIndexOf('.'))] || 'application/octet-stream',
           readFileSync(target));
-        if (m[1] === 'ce-ui.css' && kitSheet) {
+        if (m[1] === 'om-ui.css' && kitSheet) {
           const gateObj = kitSheet;
           kitSheet = null;
           gateObj.markRequested();
@@ -794,7 +794,7 @@ export async function runFirstPaint() {
         await waitForPageReady(page);
         const after = await page.evaluate(() => {
           const sheet = [...document.querySelectorAll('head link[rel="stylesheet"]')]
-            .find(link => link.href.endsWith('/ce-ui.css'));
+            .find(link => link.href.endsWith('/om-ui.css'));
           return { styled: Boolean(sheet?.sheet?.cssRules.length), inline: document.querySelectorAll('style').length };
         });
         if (!after.styled || after.inline) faults.push(path + ': first render did not use only the served stylesheet');
@@ -938,7 +938,7 @@ export async function runBehavior() {
           apiWorkingText: document.querySelector('a.utb-ctl-main')?.textContent.trim() || '',
           agentTabBadge: document.querySelectorAll('.sub-tabs a.sub-tab[href="/agents"] .cnt').length,
           drawerText: document.querySelector('aside.drw')?.textContent.replace(/\s+/g, ' ') || '',
-          bodyText: document.querySelector('[data-ce-mount]')?.textContent.replace(/\s+/g, ' ') || '',
+          bodyText: document.querySelector('[data-om-mount]')?.textContent.replace(/\s+/g, ' ') || '',
         }));
         const apiHitsAfter = srv.hits.filter(h => h.path === '/api/system').length;
         if (apiHitsAfter !== apiHitsBefore + 1) faults.push('Refresh did not issue exactly one /api/system call');
@@ -1380,7 +1380,7 @@ export async function runBehavior() {
           faults.push(`#856 pending pressure/scan check failed: ${JSON.stringify(pendCheck)}`);
         }
 
-        // #856 slice 2: Memory by service (cgroup) and Memory by tool (summed RSS), both on ce-monitor 5-min cadence.
+        // #856 slice 2: Memory by service (cgroup) and Memory by tool (summed RSS), both on om-monitor 5-min cadence.
         const memSlice = buildSystemPayload({ variant: 'findings-clear' });
         memSlice.storage = {
           available: true, status: 'complete', reason: '', sweep_at: memSlice.monitor_findings.sweep_at,
@@ -1392,11 +1392,11 @@ export async function runBehavior() {
             total_groups: 10, other_bytes: 256 * 1024 ** 2, other_count: 1,
             items: [
               { name: 'orca-serve.service', bytes: 12 * 1024 ** 3 },
-              { name: 'ce-browser.service', bytes: 4 * 1024 ** 3 },
-              { name: 'ce-monitor.service', bytes: 2 * 1024 ** 3 },
+              { name: 'om-browser.service', bytes: 4 * 1024 ** 3 },
+              { name: 'om-monitor.service', bytes: 2 * 1024 ** 3 },
               { name: 'svc<escape>&".service', bytes: 1 * 1024 ** 3 },
               { name: 'machine.slice', bytes: 900 * 1024 ** 2 },
-              { name: 'ce-hermes.service', bytes: 600 * 1024 ** 2 },
+              { name: 'om-hermes.service', bytes: 600 * 1024 ** 2 },
               { name: 'user.slice', bytes: 400 * 1024 ** 2 },
               { name: 'tailscaled.service', bytes: 200 * 1024 ** 2 },
               { name: 'sshd.service', bytes: 100 * 1024 ** 2 },
@@ -1660,7 +1660,7 @@ async function runServedIsolation({ socketPath, host, login, peer, keys, publish
   const hits = [];
   const proxy = createServer((req, res) => {
     const headers = { host, 'tailscale-user-login': login, 'x-forwarded-for': peer };
-    for (const name of ['cookie', 'x-ce-csrf', 'accept-encoding']) {
+    for (const name of ['cookie', 'x-om-csrf', 'accept-encoding']) {
       if (req.headers[name]) headers[name] = req.headers[name];
     }
     const upstream = httpRequest({ socketPath, method: req.method, path: req.url, headers }, reply => {

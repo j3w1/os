@@ -15,7 +15,7 @@ import {
 const { html, prefix, csp, mainRoutes } = JSON.parse(execFileSync('python3', ['-I', '-c', `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'kit', 'lib'))})
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 assets = server.Assets()
 name = server.MAIN_ROUTES['/']
 csp = dict(web.security_headers({'origin': ''}))['Content-Security-Policy']
@@ -319,8 +319,8 @@ function dashboardFixtureReads() {
 }
 
 const files = new Map([
-  ['ce-font.css', 'text/css'], ['ce-ui.css', 'text/css'], ['ce-dashboard.css', 'text/css'],
-  ['ce-ui.js', 'text/javascript'], ['ce-site.js', 'text/javascript'], ['ce-work-read.js', 'text/javascript'], ['ce-work-pages.js', 'text/javascript'], ['ce-dashboard.js', 'text/javascript'],
+  ['om-font.css', 'text/css'], ['om-ui.css', 'text/css'], ['om-dashboard.css', 'text/css'],
+  ['om-ui.js', 'text/javascript'], ['om-site.js', 'text/javascript'], ['om-work-read.js', 'text/javascript'], ['om-work-pages.js', 'text/javascript'], ['om-dashboard.js', 'text/javascript'],
   ['fonts/SourceCodeVF-Upright.ttf.woff2', 'font/woff2'],
 ]);
 
@@ -339,7 +339,7 @@ const server = createServer(async (request, response) => {
   const controlReply = () => send(response, 200, 'application/json', JSON.stringify({ ok: true, stop_control: stopControl }));
   if (url.pathname === '/api/status' && request.method === 'GET') return controlReply();
   if (url.pathname === '/api/control/stop' || url.pathname === '/api/control/resume') {
-    if (request.method !== 'POST' || request.headers['x-ce-csrf'] !== 'fixture-csrf') {
+    if (request.method !== 'POST' || request.headers['x-om-csrf'] !== 'fixture-csrf') {
       return send(response, 403, 'text/plain', 'Forbidden');
     }
     const stopped = url.pathname.endsWith('/stop');
@@ -360,10 +360,10 @@ const server = createServer(async (request, response) => {
     return send(response, 200, 'text/html; charset=utf-8', buildAlignmentSpecimen());
   }
   if (ALLOWED_DESTINATIONS.has(url.pathname) && url.pathname !== '/') {
-    return send(response, 200, 'text/html', `<!doctype html><head><style>${landingTransition}</style><link rel="stylesheet" href="${prefix}app/ce-ui.css"><title>${url.pathname}</title></head><body><main data-route-landing="${url.pathname}">${url.pathname}</main></body>`, { 'Content-Security-Policy': landingCsp });
+    return send(response, 200, 'text/html', `<!doctype html><head><style>${landingTransition}</style><link rel="stylesheet" href="${prefix}app/om-ui.css"><title>${url.pathname}</title></head><body><main data-route-landing="${url.pathname}">${url.pathname}</main></body>`, { 'Content-Security-Policy': landingCsp });
   }
   if (url.pathname === '/api/om') {
-    if (request.headers['x-ce-csrf'] !== 'fixture-csrf') return send(response, 403, 'text/plain', 'Forbidden');
+    if (request.headers['x-om-csrf'] !== 'fixture-csrf') return send(response, 403, 'text/plain', 'Forbidden');
     apiRequests.push(url.pathname + url.search);
     const view = url.searchParams.get('view');
     if (view === 'board' || view === 'now') {
@@ -437,7 +437,7 @@ async function checkSettledOperation(browser) {
       status: 'Done', closed_at: closedAt, url: issueUrl },
   ];
   const timeline = runProducer(`
-from ce_work import board
+from om_work import board
 
 closed_at = ${JSON.stringify(closedAt)}
 operation = {'state': 'failed', 'history': [
@@ -1056,31 +1056,31 @@ async function checkCardRows(browser) {
 
     // Detached & unknown sleeping states + real producer _page_catalog dropping Orca rows (a11.8) + following /releases link
     const fittedCatalog = runProducer(`
-from ce_work import board as ob
+from om_work import board as ob
 day = ${JSON.stringify(DAY)}
-ce_rows = [
+om_rows = [
     {'id': 'omctl:' + r['v'], 'product': 'OS', 'version': r['v'], 'summary': r['iss'], 'date': day, 'publication': 'published'}
     for r in json.loads(${JSON.stringify(JSON.stringify(fixture.dashboard.releases.slice(0, 6)))})
 ]
-ce_rows[0] = {
-    **ce_rows[0],
+om_rows[0] = {
+    **om_rows[0],
     'title': 'Unified top bar alignment',
     'summary': 'Multi-line changelog prose that must not render when issue_names is present.',
     'issues': ['#762', '#763'],
     'issue_names': {'#762': 'Status line aligned'},
 }
-ce_rows[1] = {
-    **ce_rows[1],
+om_rows[1] = {
+    **om_rows[1],
     'summary': 'Unnamed ref changelog prose that must not render on Dashboard.',
     'issues': ['#755'],
 }
-ce_rows[2] = {
-    **ce_rows[2],
+om_rows[2] = {
+    **om_rows[2],
     'summary': 'Missing metadata changelog prose that must not render on Dashboard.',
     'issues': [],
 }
-ce_rows[3] = {
-    **ce_rows[3],
+om_rows[3] = {
+    **om_rows[3],
     'summary': '#748 (Agent Map legend (below))',
     'issues': [],
 }
@@ -1088,8 +1088,8 @@ orca_rows = [
     {'id': f'orca:1.{20 - i}.0', 'product': 'Orca', 'version': f'1.{20 - i}.0', 'summary': 'Orca update ' + ('x' * 200), 'date': day}
     for i in range(15)
 ]
-room = ob._page_extra_size({'release_rows': ce_rows, 'release_rows_omitted': 15}) + 20
-print(json.dumps(ob._page_catalog(ce_rows + orca_rows, room)))
+room = ob._page_extra_size({'release_rows': om_rows, 'release_rows_omitted': 15}) + 20
+print(json.dumps(ob._page_catalog(om_rows + orca_rows, room)))
 `);
     assert.equal(fittedCatalog.release_rows.filter(r => r.product === 'OS').length, 6);
     assert.ok(fittedCatalog.release_rows_omitted > 0, 'Real _page_catalog must drop Orca rows');
@@ -1174,7 +1174,7 @@ print(json.dumps(ob._page_catalog(ce_rows + orca_rows, room)))
 
     // a11.9: real producer fitter (_attach_sleeping_work) omitting sleeping_work under tight budget also shows unavailable
     const fittedOutBoard = runProducer(`
-from ce_work import projection as proj
+from om_work import projection as proj
 section = {'work': [], 'agents': [], 'steps': [], 'build': [{'stale': False}]}
 sw = {'total': 3, 'complete': True, 'rows': [{'repo': 'os', 'worktree': 'w', 'branch': 'b', 'ahead': 1, 'behind': 0, 'verdict': 'to_land'}]}
 proj._attach_sleeping_work(section, sw, budget=10, compact=True)
@@ -1213,9 +1213,9 @@ async function checkWaiting(browser, screen, hasTouch) {
   const produced = runProducer(`
 import pathlib, tempfile, types
 from unittest.mock import patch
-import ce_admin_store as st
-from ce_owner_requests import Requests
-from ce_work import board as ob, status
+import om_admin_store as st
+from om_owner_requests import Requests
+from om_work import board as ob, status
 
 now = ${NOW_SEC}
 owner = 123456789
@@ -1239,7 +1239,7 @@ with tempfile.TemporaryDirectory() as d:
         return reqs, row
 
     # 1. A stored older card retains its shell-command copy button across refreshes.
-    with patch('ce_owner_requests._check_new_card_wording'):
+    with patch('om_owner_requests._check_new_card_wording'):
         reqs1, r1 = mk_req(now - 300, 'Open card fixture?', card_parts=parts)
     r1 = reqs1.bind_card(r1['id'], nonce=r1['card']['nonce'], message_id=101, owner=owner, destination_verified=True)
 
@@ -1266,7 +1266,7 @@ with tempfile.TemporaryDirectory() as d:
         mk_ans(now - 20 - i * 5, f'Answered question {i + 1}?', 210 + i, f'Answer {i + 1}')
     snap_old = mk_ans(now - 90, 'Answered beyond five fixture?', 220, 'Oldest hidden answer')
 
-    with patch('ce_admin.owner_telegram_id', return_value=str(owner)):
+    with patch('om_admin.owner_telegram_id', return_value=str(owner)):
         answers_doc = status.stored_owner_answers(store, clock=lambda: now)
         sources = status.Sources(types.SimpleNamespace(store=store))
         sources.page_owner_requests = [r1, r2, snap_long, snap_del, snap_old]
@@ -1864,7 +1864,7 @@ async function checkDataProjections(browser) {
   // a11.6: Source chronology directly from the real Python timeline producer
   const producedTimeline = runProducer(`
 import types
-from ce_work import board as ob
+from om_work import board as ob
 
 day = ${JSON.stringify(DAY)}
 now = ${NOW_SEC}
@@ -1967,7 +1967,7 @@ print(json.dumps(ob._view_timeline(raw_tl, work, stale=False, observed=now)))
 
     // a11.4: Real producer-fitted Board (board.page_reply) dropping work rows -> Flow & Queue counts are partial lower bounds, zero != complete
     const fittedBoard = runProducer(`
-from ce_work import board as ob
+from om_work import board as ob
 view = {
     'work': [
         {'id': f'os#{100 + i}', 'repo': 'os', 'number': 100 + i,
@@ -2077,9 +2077,9 @@ finally:
 function buildAlignmentSpecimen() {
   const head = /<head>[\s\S]*?<\/head>/.exec(html)[0].replace('</head>', `<script>${frozenClockScript()}</script></head>`);
   const sprite = /<body>\s*(<svg[\s\S]*?<\/svg>)\s*<div class="vp"/.exec(html)[1];
-  const uiJs = /<script src="([^"]+ce-ui\.js)">/.exec(html)[1];
-  const siteJs = /<script src="([^"]+ce-site\.js)">/.exec(html)[1];
-  const dashJs = /<script type="module" src="([^"]+ce-dashboard\.js)">/.exec(html)[1];
+  const uiJs = /<script src="([^"]+om-ui\.js)">/.exec(html)[1];
+  const siteJs = /<script src="([^"]+om-site\.js)">/.exec(html)[1];
+  const dashJs = /<script type="module" src="([^"]+om-dashboard\.js)">/.exec(html)[1];
   const frames = allScreens.map(([w]) => {
     const isTouch = touch.some(([tw]) => tw === w);
     return `<figure data-frame="K.${w}"><div class="vp" data-w="${w}"${isTouch ? ' data-touch' : ''} style="width:${w}px"><div class="page"><div class="dash-mount" data-dash-specimen="1"></div></div></div></figure>`;
@@ -2091,10 +2091,10 @@ function buildAlignmentSpecimen() {
 <script type="module">
 import { buildDashboardModel, renderDashboardMarkup, syncTopBar } from ${JSON.stringify(dashJs)};
 await document.fonts.ready;
-const csrf = (document.querySelector('meta[name="ce-csrf"]') || {}).content || '';
+const csrf = (document.querySelector('meta[name="om-csrf"]') || {}).content || '';
 const [boardRes, answersRes] = await Promise.all([
-  fetch('/api/om?view=board', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-CE-CSRF': csrf } }),
-  fetch('/api/om?view=answers', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-CE-CSRF': csrf } }),
+  fetch('/api/om?view=board', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-OM-CSRF': csrf } }),
+  fetch('/api/om?view=answers', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-OM-CSRF': csrf } }),
 ]);
 const [boardPayload, answersPayload] = await Promise.all([boardRes.json(), answersRes.json()]);
 const model = buildDashboardModel(boardPayload, answersPayload, Date.now());
@@ -2237,7 +2237,7 @@ async function checkDashboardSurfaces(browser) {
       try {
         const posted = page.waitForRequest(r => r.url().endsWith('/api/control/stop') && r.method() === 'POST');
         await stopBtn.click();
-        assert.equal((await posted).headers()['x-ce-csrf'], 'fixture-csrf');
+        assert.equal((await posted).headers()['x-om-csrf'], 'fixture-csrf');
         assert.equal(await stopBtn.isDisabled(), true, 'Stop is disarmed while the controller is replying');
         assert.equal(await resumeBtn.count(), 0, 'Resume waits for a controller-confirmed stop');
       } finally {
@@ -2462,7 +2462,7 @@ async function checkDashboardSurfaces(browser) {
         boardRead = nextBoard;
         const { page: p2, context: c2, diagnostics: d2 } = await openPage(browser, [1440, 900], false);
         try {
-          await c2.addCookies([{ name: 'ce_workboard_last_looked', value: String(baselineMs), url: origin }]);
+          await c2.addCookies([{ name: 'om_workboard_last_looked', value: String(baselineMs), url: origin }]);
           await assertDashboard(p2, pageUrl + '&load=' + suffix);
           return { p2, c2, d2 };
         } catch (err) {

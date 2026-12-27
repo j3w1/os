@@ -16,13 +16,13 @@ export const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
 export const STATIC_DIR = join(REPO_ROOT, 'kit', 'browser', 'ui', 'static');
 export const RENOVATION_DIR = join(REPO_ROOT, 'kit', 'browser', 'ui', 'pages', 'renovation');
-export const CARRIED_AGENT_MAP = join(STATIC_DIR, 'ce-agent-map.js');
+export const CARRIED_AGENT_MAP = join(STATIC_DIR, 'om-agent-map.js');
 export const FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'ui-v3');
 export const THEME_TOKENS_PATH = join(REPO_ROOT, 'vendor', 'j3w1-theme', 'exports', 'tokens.css');
-export const REGISTRY_PATH = join(REPO_ROOT, 'kit', 'lib', 'ce_dev', 'registry.py');
+export const REGISTRY_PATH = join(REPO_ROOT, 'kit', 'lib', 'omctl', 'registry.py');
 
 export const FIXTURE_VERSION = 'v3.2.1';
-export const FIXTURE_ENV_VAR = 'CE_UI_V3_FIXTURE_MODE';
+export const FIXTURE_ENV_VAR = 'OM_UI_V3_FIXTURE_MODE';
 export const TRUSTED_FIXTURE_MODES = Object.freeze(new Set(['test', 'dev-preview']));
 export const FIXTURE_CLOCK = Object.freeze({
   display: '16:18',
@@ -255,15 +255,15 @@ export function attachPageDiagnostics(page, { originViolations = [], ignoreConso
 export function resolveEngineModulesDir(env = process.env) {
   const candidates = [
     env.MODULES,
-    env.CE_BROWSER_ENGINE_MODULES,
-    join(homedir(), '.npm-global', 'ce-browser-engine', 'current', 'node_modules'),
+    env.OM_BROWSER_ENGINE_MODULES,
+    join(homedir(), '.npm-global', 'om-browser-engine', 'current', 'node_modules'),
   ].filter(Boolean);
   for (const dir of candidates) {
     if (existsSync(join(dir, 'playwright-core'))) return dir;
     if (existsSync(join(dir, 'node_modules', 'playwright-core'))) return join(dir, 'node_modules');
   }
   throw new Error(
-    'playwright-core not found in OM Browser engine modules (set MODULES or CE_BROWSER_ENGINE_MODULES)',
+    'playwright-core not found in OM Browser engine modules (set MODULES or OM_BROWSER_ENGINE_MODULES)',
   );
 }
 
@@ -306,7 +306,7 @@ export async function assertInformativeTooltips(page) {
         ['aria-describedby', description],
       ]) {
         if (normalize(tooltip) !== label) continue;
-        // Designer-owned exception from the byte-pinned ce-ui.js btnIc .btn.to-ic branch.
+        // Designer-owned exception from the byte-pinned om-ui.js btnIc .btn.to-ic branch.
         if (attribute === 'data-tip' && tooltip === 'Refresh' && label === 'refresh'
             && /^\/previews(?:\/[^/]+)?\/?$/.test(location.pathname)
             && element.matches('button.btn.to-ic[data-prev-refresh][aria-label="Refresh"]')
@@ -408,7 +408,7 @@ export function frozenClockScript(clock = FIXTURE_CLOCK) {
       },
     });
     window.Date = FrozenDate;
-    window.__CE_FIXTURE_CLOCK = ${JSON.stringify(clock)};
+    window.__OM_FIXTURE_CLOCK = ${JSON.stringify(clock)};
   })();`;
 }
 
@@ -445,10 +445,10 @@ function kitSpecimenHtml(
 <html lang="en" data-expect-ready="1">
 <head>
 <meta charset="utf-8">
-<meta name="ce-deployment" content='{"dev":"forge","edge":"ce-edge","workstations":["laptop-1","laptop-2"]}'>
+<meta name="om-deployment" content='{"dev":"forge","edge":"ce-edge","workstations":["laptop-1","laptop-2"]}'>
 <title>OS UI ${FIXTURE_VERSION} Fixture Harness</title>
-<link rel="stylesheet" href="/static/ce-font.css">
-<link rel="stylesheet" href="/static/ce-ui.css">
+<link rel="stylesheet" href="/static/om-font.css">
+<link rel="stylesheet" href="/static/om-ui.css">
 ${missingAssetTag}
 <style>
   html, body { margin: 0; padding: 0; background: #000000; color: var(--text); color-scheme: dark; }
@@ -465,8 +465,8 @@ ${wsProbeScript}
 ${iconsSvg}
 <main id="app"></main>
 <div id="am-fit-host" style="position:absolute;left:-99999px;top:0"></div>
-<script src="/static/ce-ui.js"></script>
-<script src="/static/ce-agent-map.js"></script>
+<script src="/static/om-ui.js"></script>
+<script src="/static/om-agent-map.js"></script>
 <script>
 (() => {
   const C = window.CEUI;
@@ -727,16 +727,16 @@ function agentMapHarnessHtml(iconsSvg) {
 <head>
 <meta charset="utf-8">
 <title>Agent Map Harness</title>
-<link rel="stylesheet" href="/static/ce-font.css">
-<link rel="stylesheet" href="/static/ce-ui.css">
+<link rel="stylesheet" href="/static/om-font.css">
+<link rel="stylesheet" href="/static/om-ui.css">
 <style>html, body { margin: 0; padding: 0; background: #000000; color: var(--text); }</style>
 <script>${frozenClockScript()}</script>
 </head>
 <body>
 ${iconsSvg}
 <div id="host" style="position:absolute;left:-99999px;top:0"></div>
-<script src="/static/ce-ui.js"></script>
-<script src="/static/ce-agent-map.js"></script>
+<script src="/static/om-ui.js"></script>
+<script src="/static/om-agent-map.js"></script>
 <script>
 (() => {
   const C = window.CEUI;
@@ -798,7 +798,7 @@ export async function startHarnessServer({
   port = 0,
 } = {}) {
   const fixturesRaw = readFileSync(join(fixturesDir, 'fixtures.json'), 'utf8');
-  const iconsSvg = readFileSync(join(staticDir, 'ce-icons.svg'), 'utf8');
+  const iconsSvg = readFileSync(join(staticDir, 'om-icons.svg'), 'utf8');
   const send = (res, status, contentType, body, extraHeaders = {}) => {
     res.writeHead(status, {
       'Content-Type': contentType,
@@ -822,7 +822,7 @@ export async function startHarnessServer({
       return send(res, 302, 'text/plain', 'Redirecting\n', { Location: redirectMap[pathname] });
     }
 
-    if (pathname === '/static/ce-agent-map.js') {
+    if (pathname === '/static/om-agent-map.js') {
       if (!isRegularFile(carriedAgentMap)) return send(res, 404, 'text/plain', 'Not found\n');
       return send(res, 200, 'text/javascript; charset=utf-8', readFileSync(carriedAgentMap));
     }
@@ -963,7 +963,7 @@ export function renderWorkRoutes(pageExprs) {
     .map(([key, expr]) => `  ${JSON.stringify(key)}: assets.page(${expr}, 'test-csrf', 'owner@example.com').decode('utf-8'),`)
     .join('\n');
   return runPythonWriter(`
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 assets = server.Assets()
 csp = dict(web.security_headers({'origin': ''}))['Content-Security-Policy']
 print(json.dumps({

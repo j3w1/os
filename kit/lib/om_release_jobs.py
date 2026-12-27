@@ -1,0 +1,825 @@
+"""Detached development release installation and receipt recovery."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+
+if __name__ == '__main__':
+    lib = pathlib.Path(__file__).resolve().parent
+    if lib.name == 'lib':
+        sys.path.insert(0, str(lib))
+    else:
+        # Python puts the job archive first, including its frozen completion dependencies.
+        sys.path.append('/usr/local/lib/om/lib')
+
+import om_core as core
+
+KINDS = ('install',)
+PENDING = ('queued', 'running')
+COMMIT = re.compile(r'[0-9a-f]{40}\Z')
+JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
+INSTALL = '/usr/local/bin/omctl'
+PROJECT = 'os'
+
+
+class TransactionChanged(ValueError):
+    pass
+
+
+class InstallLockBusy(ValueError):
+    # The protected installer uses this exit code to queue a pre-install retry.
+    exit_code = 77
+
+
+def _management_holder(path, *, proc=pathlib.Path('/proc')):
+    from om_roles_thin import _read_bounded_nul_words, process_stat
+
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        device = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+        for line in (proc / 'locks').read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 8 or fields[1:4] != ['FLOCK', 'ADVISORY', 'WRITE']:
+                continue
+            major, minor, inode = fields[5].split(':')
+            if (int(major, 16), int(minor, 16), int(inode)) != device:
+                continue
+            pid = int(fields[4])
+            first = process_stat(pid, proc=proc)
+            directory = proc / str(pid)
+            cgroup = (directory / 'cgroup').read_text()
+            units = re.findall(r'(?:^|/)([\w@.\\:-]+\.(?:service|scope))(?=/|\n|$)', cgroup)
+            comm = (directory / 'comm').read_text().strip()
+            operation = comm if re.fullmatch(r'[\w.-]+', comm) else 'unavailable'
+            try:
+                words = _read_bounded_nul_words(directory / 'cmdline', 8192)
+                # Report known operation names without copying arbitrary arguments into the log.
+                for index, word in enumerate(words):
+                    executable = pathlib.PurePath(word).name
+                    command = tuple(words[index + 1:index + 4])
+                    if executable == 'om-monitor' and command[:1] == ('sweep',):
+                        operation = 'om-monitor sweep'
+                        break
+                    if executable == 'omctl' and command in {
+                        ('host', 'update', 'apply'), ('host', 'orca', 'update'), ('host', 'orca', 'update-recover'),
+                        ('host', 'orca', 'restart'), ('host', 'orca', 'activate'), ('host', 'orca', 'resume-owed'),
+                    }:
+                        operation = ' '.join((executable, *command))
+                        break
+            except (OSError, ValueError):
+                pass
+            if process_stat(pid, proc=proc) == first:
+                return pid, first['start_ticks'], units[-1] if units else 'unavailable', operation
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@contextlib.contextmanager
+def management_lock():
+    """Acquire Orca's management lock for a detached release step."""
+    from om_orca_update import LOCK, management
+
+    previous, first_seen = None, 0.0
+    with contextlib.ExitStack() as stack:
+        for _ in range(10):
+            holder = _management_holder(LOCK)
+            if holder != previous:
+                previous, first_seen = holder, time.monotonic()
+            try:
+                stack.enter_context(management(timeout=60))
+                break
+            except core.LockBusy:
+                continue
+        else:
+            holder = _management_holder(LOCK)
+            detail = 'holder unavailable'
+            if holder:
+                pid, _, unit, operation = holder
+                age = f'observed over {int(time.monotonic() - first_seen)}s' if holder == previous else 'duration unavailable'
+                detail = f'unit {unit}, PID {pid}, operation {operation}, {age}'
+            raise InstallLockBusy(f'Another operation holds {LOCK} after ten minutes ({detail}).')
+        yield
+
+
+@contextlib.contextmanager
+def install_lock(expected_base=None):
+    with management_lock():
+        if expected_base is not None and clean_install_base() != expected_base:
+            raise TransactionChanged('The prior installed release changed before the detached retry acquired the lock.')
+        yield
+
+
+def clean_install_base(target=None):
+    """Fingerprint the installed identity and its completed transaction for retry admission."""
+    from om_kit import installed_release
+    from om_installed_release import SweepEnv, completed_dev_release
+
+    release = installed_release()
+    commit = release.get('source_commit')
+    if (release.get('state') != 'ok' or not isinstance(commit, str)
+            or not COMMIT.fullmatch(commit) or commit == target):
+        return None
+    receipt = completed_dev_release(SweepEnv(), release)
+    if receipt is None or not receipt.get('id'):
+        return None
+    return hashlib.sha256(json.dumps([release, receipt], sort_keys=True).encode()).hexdigest()
+
+
+def sudo_lead_run():
+    """Recover the invoking Orca pane across sudo's environment and PTY boundary."""
+    from om_admin_callers import _verified_standing_caller
+    from om_admin_fam_pod import Native
+    from om_admin_store import Store
+    from om_orca_restart import MAX_ENV
+    from om_owner_requests import answer_run, caller_facts, verify_sender
+    from om_roles_thin import RoleRecords, _read_bounded_nul_words, admitted_route, process_stat
+
+    owner = core.uidgid()[0]
+    pid = os.getppid()
+    for _ in range(8):
+        row = process_stat(pid)
+        if row['uid'] == owner:
+            break
+        if row['uid'] != 0 or row['parent'] <= 1:
+            raise ValueError('Start the detached release step from the bound OS lead pane.')
+        pid = row['parent']
+    else:
+        raise ValueError('Could not identify the owner process invoking the detached release step.')
+    facts = caller_facts(pid, owner)
+    if facts['who']['kind'] != 'orca-question' or facts['nnp']:
+        raise ValueError('Start the detached release step from the bound OS lead pane.')
+    words = _read_bounded_nul_words(pathlib.Path('/proc') / str(pid) / 'environ', MAX_ENV)
+    handle, pane = ([word[len(key):] for word in words if word.startswith(key)]
+                    for key in ('ORCA_TERMINAL_HANDLE=', 'ORCA_PANE_KEY='))
+    if len(handle) != 1 or not re.fullmatch(r'term_[A-Za-z0-9-]{1,96}', handle[0]) or len(pane) != 1:
+        raise ValueError('The invoking process has no exact Orca pane identity.')
+    store = Store()
+    roles = RoleRecords(store)
+    lead = roles.get('lead', PROJECT, strict=True)
+    if not lead or lead.get('state') != 'running' or lead.get('terminal') != handle[0]:
+        raise ValueError('The invoking pane is not the recorded os lead.')
+    native = Native(PROJECT)
+    shown = verify_sender({'handle': handle[0], 'pane': pane[0]}, native)
+    run = answer_run(native, handle[0])
+    route = admitted_route(lead, store)
+    if (not run or lead.get('run') != run or lead.get('host') != 'local'
+            or lead.get('worktree') != shown['worktreePath']
+            or (lead.get('incarnation') and lead['incarnation'] != shown['incarnationId'])
+            or lead.get('effective_route') != route or route.get('agent') != shown['agentIdentity']):
+        raise ValueError('The invoking pane is no longer the live lead with a bound Orca Run.')
+    _verified_standing_caller(lead, peer_pid=pid, pane=pane[0])
+    if roles.get('lead', PROJECT, strict=True) != lead or process_stat(pid) != row:
+        raise ValueError('The lead or invoking process changed during release job admission.')
+    return run
+
+
+def _directory(kind):
+    if kind not in KINDS:
+        raise ValueError('Unknown release job kind.')
+    base = core.VAR
+    return base / 'release-jobs' / kind
+
+
+def _record(kind, ident):
+    if not JOB.fullmatch(ident):
+        raise ValueError('Invalid release job id.')
+    return _directory(kind) / (ident + '.json')
+
+
+def is_install_worker(argv):
+    """Recognize the archive invocation used by the detached install unit."""
+    if len(argv) != 5 or argv[1:3] != ['run', 'install'] or not JOB.fullmatch(argv[3]):
+        return False
+    return pathlib.Path(argv[0]) == _record('install', argv[3]).with_suffix('.pyz')
+
+
+def _read(path):
+    with path.open() as stream:
+        return json.load(stream)
+
+
+def _save(job, **changes):
+    job.update(changes)
+    path = _record(job['kind'], job['id'])
+    core.atomic(path, json.dumps(job) + '\n', 0o640)
+    os.chown(path, 0, core.uidgid()[1])
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unit(kind):
+    return 'om-release-' + kind + '.service'
+
+
+def _active(kind):
+    result = subprocess.run(
+        ['/usr/bin/systemctl', 'show', _unit(kind), '--property=LoadState,ActiveState,Job,Description', '--all'],
+        capture_output=True,
+        text=True, timeout=10)
+    unit = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    state = unit.get('ActiveState')
+    if not unit.get('Job') and (unit.get('LoadState') == 'not-found'
+                                or (result.returncode == 0 and state in ('inactive', 'failed'))):
+        return None
+    if result.returncode or (not unit.get('Job') and state not in ('activating', 'active', 'deactivating', 'reloading')):
+        raise ValueError('Cannot determine the release job unit state.')
+    identity = unit.get('Description', '').removeprefix('OS release job ')
+    if not JOB.fullmatch(identity):
+        raise ValueError('Cannot identify the active release job receipt.')
+    return identity
+
+
+def _jobs(kind, commit='*'):
+    return sorted((_read(path) for path in _directory(kind).glob(f'{commit}-*.json')),
+                  key=lambda job: job['created'], reverse=True)
+
+
+def _reported(job, active):
+    if job['state'] == 'queued' and job['id'] == active:
+        return {**job, 'state': 'starting'}
+    if job['state'] == 'running' and job['id'] != active:
+        current = _read(_record(job['kind'], job['id']))
+        if current['state'] not in PENDING:
+            return current
+        return {**job, 'state': 'interrupted'}
+    return job
+
+
+def status(kinds=KINDS):
+    rows = []
+    for kind in kinds:
+        jobs = _jobs(kind)
+        if any(job['state'] in PENDING for job in jobs):
+            try:
+                active = _active(kind)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                rows.extend({**job, 'unit_state': 'unavailable'} for job in jobs)
+            else:
+                rows.extend(_reported(job, active) for job in jobs)
+        else:
+            rows.extend(jobs)
+    return rows
+
+
+@contextlib.contextmanager
+def _admission(kind):
+    path = _directory(kind)
+    path.mkdir(parents=True, exist_ok=True, mode=0o750)
+    # The owner can read root receipts and logs. Only root controls the system unit and its input.
+    gid = core.uidgid()[1]
+    os.chown(path.parent, 0, gid)
+    path.parent.chmod(0o750)
+    os.chown(path, 0, gid)
+    path.chmod(0o2750)
+    fd = os.open(path / 'start.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f'Another detached {kind} start is being admitted. Check status.') from None
+        yield
+
+
+def _unit_args(kind, ident, run, action):
+    script = _record(kind, ident).with_suffix('.pyz')
+    entry = ['/usr/bin/python3', '-IB', str(script)]
+    stop = ' '.join([*entry, 'finish', kind, ident, run])
+    return ['/usr/bin/systemd-run', '--quiet', '--no-block', '--collect',
+            '--service-type=exec', '--unit=' + _unit(kind), '--slice=om-workloads.slice',
+            '--description=OS release job ' + ident,
+            '--working-directory=/', '--property=StandardInput=null', '--property=UMask=0022',
+            '--property=ExecStopPost=' + stop,
+            '--', *entry, action, kind, ident, run]
+
+
+def _submit(job, action='run'):
+    kind, ident, run = (job[key] for key in ('kind', 'id', 'run'))
+    argv = _unit_args(kind, ident, run, action)
+    try:
+        result = subprocess.run(argv, check=False, timeout=30)
+    except subprocess.TimeoutExpired:
+        return {'ok': False, 'reason': 'Unit start reply was lost. Check status.', 'job': job}
+    if result.returncode:
+        return {'ok': False, 'reason': 'systemd did not confirm unit admission. Check status.', 'job': job}
+    return {'ok': True, 'job': job}
+
+
+def _snapshot(script):
+    source = pathlib.Path(__file__).resolve().parent
+    with tempfile.NamedTemporaryFile(dir=script.parent, prefix='.release-worker-', delete=False) as f:
+        temporary = pathlib.Path(f.name)
+        try:
+            with zipfile.ZipFile(f, 'w', compression=zipfile.ZIP_DEFLATED) as worker:
+                worker.write(__file__, '__main__.py')
+                for name in ('om_core', 'om_settings', 'om_browser_instances', 'om_agents', 'om_admin_fam_pod', 'om_redact'):
+                    worker.write(source / (name + '.py'), name + '.py')
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temporary, script)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _queue(kind, commit, run, **details):
+    ident = commit + '-' + uuid.uuid4().hex
+    log = _record(kind, ident).with_suffix('.log')
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    try:
+        os.fchmod(fd, 0o640)
+    finally:
+        os.close(fd)
+    job = {'id': ident, 'kind': kind, 'commit': commit, 'run': run, 'log': str(log),
+           'created': time.time(), 'state': 'queued', 'step': 'unit start', **details}
+    # Pin the code for this service and its exit hook before an install can replace the kit.
+    _snapshot(_record(kind, ident).with_suffix('.pyz'))
+    _save(job)
+    return job
+
+
+def queue_install_relaunch(commit, ident, base):
+    """Stage an unclaimed retry when the protected child refused the lock."""
+    if (not base or not commit or not COMMIT.fullmatch(commit)
+            or not ident or not JOB.fullmatch(ident) or not ident.startswith(commit + '-')):
+        return False
+    with _admission('install'):
+        previous = _jobs('install', commit)
+        if (not previous or previous[0]['id'] != ident or _active('install') != ident
+                or previous[0]['state'] != 'running' or previous[0]['step'] != 'install'
+                or previous[0].get('resumes') or clean_install_base(commit) != base):
+            return False
+        # The next detached install request can pick up the queued launch.
+        # The old worker is still responsible for finishing and mailing its own failed receipt.
+        _queue('install', commit, previous[0]['run'], expected_base=base)
+        return True
+
+
+def start(kind, commit, run, *, retry=None):
+    if not COMMIT.fullmatch(commit):
+        raise ValueError('Supply the full release commit.')
+    if not re.fullmatch(r'run_[A-Za-z0-9_-]{1,96}', run):
+        raise ValueError('The caller has no verified Orca Run.')
+    if kind not in KINDS:
+        raise ValueError('Unknown release job kind.')
+    if os.geteuid() != 0:
+        raise ValueError('Run detached install with sudo.')
+    with _admission(kind):
+        active = _active(kind)
+        jobs = _jobs(kind, commit)
+        previous = jobs[0] if jobs else None
+        if active:
+            return {'ok': False, 'reason': f'A detached {kind} job already owns the unit.',
+                    'job': _read(_record(kind, active))}
+        if previous and (not retry or previous.get('resumes') == retry):
+            previous = _read(_record(kind, previous['id']))
+            if previous['state'] == 'queued':
+                # The worker must durably claim the receipt before any effect. An
+                # earlier submission reaching PID 1 late can only claim it once.
+                return _submit(previous)
+            if previous['state'] == 'passed':
+                receipt = _installed_transaction(commit)
+                if not receipt or not previous.get('transaction') or previous['transaction'] != receipt.get('id'):
+                    return {'ok': False, 'reason': 'Cannot verify the previous job against the current installation.',
+                            'job': {**previous, 'state': 'superseded' if receipt else 'unverified'}}
+            if _needs_mail(previous):
+                return _submit(previous, 'finish')
+            return {'ok': previous['state'] == 'passed', 'job': _reported(previous, None)}
+        if retry:
+            if (kind != 'install' or not previous or previous['id'] != retry
+                    or previous.get('retry') != _retry_command(previous)):
+                raise ValueError('Resume the exact latest detached install that reports pending work.')
+        details = {}
+        if retry:
+            details.update(resumes=retry, transaction=previous['transaction'],
+                           controller_units=previous.get('controller_units', []),
+                           projects_checked=previous.get('projects_checked', False))
+            if details['projects_checked'] and previous.get('project_advisory'):
+                details['project_advisory'] = previous['project_advisory']
+        return _submit(_queue(kind, commit, run, **details))
+
+
+def _execute(job, step, argv, *, env=None):
+    _save(job, step=step)
+    print('Release job step ' + step, flush=True)
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+
+
+def _retry_command(job):
+    return (f"sudo omctl host update apply --no-pull --commit {job['commit']} --yes --detach "
+            f"--resume-job {job['id']}")
+
+
+def _installed_transaction(commit):
+    from om_kit import installed_release
+    from om_installed_release import SweepEnv, completed_dev_release
+
+    release = installed_release()
+    if release.get('state') != 'ok' or release.get('source_commit') != commit:
+        return None
+    receipt = completed_dev_release(SweepEnv(), release)
+    if receipt and str(release.get('version')).startswith('0.'):
+        # A detached OS install must read back the same archive the transaction promoted.
+        digest = release.get('manifest_digest')
+        if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or receipt.get('manifest_sha256') != digest):
+            return None
+    return receipt
+
+
+def _install(job):
+    from om_release import CONTROLLER_UNITS
+    from om_hold import StageDHoldError
+
+    commit = job['commit']
+    receipt = _installed_transaction(commit)
+    if job.get('expected_base') and receipt is not None:
+        raise TransactionChanged('The requested release was installed before the detached retry started.')
+    if not job.get('resumes') and receipt is None:
+        expected = job.get('expected_base')
+        env = {**os.environ, 'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': job['id']}
+        env.pop('OM_RELEASE_RETRY_BASE', None)
+        if expected is not None:
+            env['OM_RELEASE_RETRY_BASE'] = expected
+        rc = _execute(job, 'install', [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes'],
+                      env=env)
+        if rc:
+            _install_failure(job, rc)
+            return rc
+    _save(job, step='release.json readback')
+    if job.get('resumes'):
+        _require_transaction(receipt, job['transaction'])
+    elif receipt is None:
+        receipt = _installed_transaction(commit)
+        for _ in range(5):
+            if receipt is not None:
+                break
+            time.sleep(1)
+            receipt = _installed_transaction(commit)
+    if receipt is None:
+        raise ValueError('The installed release or its D24 completion marker did not match the requested commit.')
+    pinned = job.get('transaction') or receipt['id']
+    _require_transaction(receipt, pinned)
+    print(f"Installed release {receipt['to_version']} at {commit}.", flush=True)
+    controllers = set(CONTROLLER_UNITS)
+    owed = _controller_debt(receipt, controllers)
+    retry_units = sorted(set(job.get('controller_units', [])).intersection(owed)) if job.get('resumes') else owed
+    _save(job, transaction=pinned, controller_units=retry_units, retry=_retry_command(job))
+    if _hermes_pending(job, receipt):
+        if owed:
+            print('Also awaiting controller activation: ' + ', '.join(owed), flush=True)
+        return 1
+    if job.get('resumes') and retry_units:
+        _save(job, step='controller restart')
+        try:
+            _retry_controllers(job)
+        except StageDHoldError as error:
+            _save(job, state='held')
+            print(str(error), flush=True)
+            return 1
+        receipt = _installed_transaction(commit)
+        _require_transaction(receipt, pinned)
+        owed = _controller_debt(receipt, controllers)
+        _save(job, controller_units=owed)
+    if owed:
+        step = owed[0] + ' restart'
+        services = receipt['services']
+        state = 'failed' if any(services[unit]['state'] == 'failed' for unit in owed) else 'held'
+        _save(job, state=state, step=step)
+        for unit in owed:
+            print(services[unit].get('detail') or f'{unit} activation is outstanding.', flush=True)
+        return 1
+    for unit, result in (receipt.get('browser_controllers') or {}).items():
+        if result.get('state') in ('pending', 'unknown'):
+            print(f"{unit} controller age: {result.get('detail') or result['state']}", flush=True)
+            if result.get('command'):
+                print('When ready: ' + result['command'], flush=True)
+    if not job.get('projects_checked'):
+        rc = _check_projects(job)
+        if rc:
+            return rc
+        _save(job, projects_checked=True)
+    rc = _check_capabilities(job)
+    if rc:
+        return rc
+    _save(job, step='release.json and transaction recheck')
+    _require_transaction(_installed_transaction(commit), pinned)
+    _save(job, retry=None)
+    return 0
+
+
+def _controller_debt(receipt, controllers):
+    services = receipt.get('services') or {}
+    return sorted(unit for unit in controllers if services.get(unit, {}).get('state') in ('deferred', 'pending', 'failed'))
+
+
+def _require_transaction(receipt, expected):
+    if receipt is None or receipt.get('id') != expected:
+        raise TransactionChanged('The installed release transaction changed. Inspect release status.')
+
+
+def _hermes_pending(job, receipt):
+    hermes = receipt.get('hermes') or {}
+    if not hermes.get('pending'):
+        if hermes.get('state') in ('current', 'newer-installed'):
+            print('Hermes unchanged.', flush=True)
+        return False
+    if job.get('resumes') and _hermes_activation_verified(receipt):
+        return False
+    _save(job, state='held', step='Hermes activation')
+    print('HERMES ACTIVATION PENDING. Use the existing maintenance procedure.', flush=True)
+    return True
+
+
+def _hermes_activation_verified(receipt):
+    from datetime import datetime
+    from om_hermes_update import _started_at, installed, management, read_journal, running, staged
+
+    try:
+        with management():
+            journal = read_journal()
+            current = installed() or {}
+            live = running()
+            expected = receipt['hermes'].get('identity') or current.get('identity')
+            staged_at = next((phase['finished_at'] for phase in receipt.get('phases', [])
+                              if phase['name'] == 'hermes-stage' and phase.get('finished_at')), receipt['completed_at'])
+            return (bool(expected) and current.get('identity') == expected == live.get('identity')
+                    and live.get('state') == 'active' and staged() is None
+                    and (journal is None or journal['phase'] == 'accepted')
+                    and _started_at(live['pid']) >= datetime.fromisoformat(staged_at).timestamp())
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
+def _retry_controllers(job):
+    from om_release import (Transaction, activate_changed_services, browser_controller_restarts,
+                            _record_controller_activation)
+    from om_hold import assert_no_hold
+
+    with management_lock():
+        assert_no_hold('release.controller.retry')
+        receipt = _installed_transaction(job['commit'])
+        tx = Transaction.load()
+        _require_transaction(receipt, job['transaction'])
+        if tx is None or tx.id != job['transaction']:
+            raise TransactionChanged('The install receipt changed. Inspect release status.')
+        # Keep the completed install and its D24 marker. Only outstanding service activations are attempted.
+        owed = set(job['controller_units'])
+        eligible = {unit for unit in owed if tx.services.get(unit, {}).get('state') != 'restarted'}
+        prev_detached = os.environ.get('OM_DETACHED_RELEASE')
+        prev_job_id = os.environ.get('OM_RELEASE_JOB_ID')
+        job_id = job.get('id') if isinstance(job, dict) else None
+        try:
+            os.environ['OM_DETACHED_RELEASE'] = '1'
+            if isinstance(job_id, str) and job_id:
+                os.environ['OM_RELEASE_JOB_ID'] = job_id
+            else:
+                os.environ.pop('OM_RELEASE_JOB_ID', None)
+            activate_changed_services(tx, [], None, only=eligible)
+        finally:
+            if prev_detached is None:
+                os.environ.pop('OM_DETACHED_RELEASE', None)
+            else:
+                os.environ['OM_DETACHED_RELEASE'] = prev_detached
+            if prev_job_id is None:
+                os.environ.pop('OM_RELEASE_JOB_ID', None)
+            else:
+                os.environ['OM_RELEASE_JOB_ID'] = prev_job_id
+        tx.browser_controllers = browser_controller_restarts()
+        _record_controller_activation(tx, only=eligible)
+        tx.save()
+
+
+def _install_failure(job, code):
+    from om_manage import DetachedConfirmationRequired
+
+    for phrase, exit_code in DetachedConfirmationRequired.exit_codes.items():
+        if code == exit_code:
+            _save(job, state='held', step=phrase)
+            return
+
+
+def _check_projects(job):
+    from om_project_contract import ADVISORY, FAIL, SEVERITY, Finding, render
+    from om_redact import sanitize
+
+    _save(job, step='projects check')
+    print('Release job step projects check', flush=True)
+    result = subprocess.run(core.as_owner([INSTALL, 'projects', 'check', '--json']), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, text=True, check=False)
+    try:
+        report = json.loads(result.stdout)
+        if report['schema_version'] != 2 or not isinstance(report['findings'], list):
+            raise ValueError('unexpected report schema')
+        findings = [Finding(**row) for row in report['findings']]
+        print(render(findings), flush=True)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'The project check did not return a usable report (exit {result.returncode}).') from error
+
+    blocked = next((finding for finding in findings if finding.status == FAIL or finding.blocks), None)
+    if blocked is not None:
+        scope = ' (blocks ' + ', '.join(blocked.blocks) + ')' if blocked.blocks else ''
+        detail = sanitize(f'{blocked.id}: {blocked.detail}{scope}')[0]
+        _save(job, first_failure=' '.join(detail.split())[:300])
+        return result.returncode if result.returncode >= 1 else 1
+    if result.returncode not in (0, 1):
+        return result.returncode
+    if result.returncode == 1:
+        advisory = next((finding for finding in findings
+                         if finding.domain != ADVISORY and SEVERITY[finding.status] == 1), None)
+        if advisory is not None:
+            detail = sanitize(f'{advisory.status} {advisory.id}: {advisory.detail}')[0]
+            _save(job, project_advisory=' '.join(detail.split())[:300])
+        print('Project check reported advisories. Continuing to lead capability readback.', flush=True)
+    return 0
+
+
+def _check_capabilities(job):
+    from om_owner_requests import SOCKET
+    from om_release import RECORD, RECORD_LIMIT, _seat_admission_peer, read_release_receipt
+    from om_telegram_relay import exchange
+
+    _save(job, step='tasks operation capabilities')
+    with management_lock():
+        _require_transaction(_installed_transaction(job['commit']), job['transaction'])
+        # The worker may have imported om_release before the install replaced it.
+        # Preserve every field written by the installed transaction writer.
+        tx = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
+        _require_transaction(tx, job['transaction'])
+        tx['seat_admission_peer'] = {**_seat_admission_peer(os.getpid()), 'lead_run': job['run']}
+        core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
+        try:
+            result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
+        except (OSError, ValueError):
+            result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
+        finally:
+            tx['seat_admission_peer'] = None
+            core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
+    if result.get('ok') is not True or not isinstance(result.get('capabilities'), list):
+        print(result.get('message') or 'The installed socket refused lead capabilities.', file=sys.stderr, flush=True)
+        return 1
+    print(json.dumps(result, indent=2), flush=True)
+    print(f"Lead capability readback passed ({len(result['capabilities'])} capabilities).", flush=True)
+    return 0
+
+
+def _tail(job):
+    try:
+        with open(job['log'], 'rb') as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
+            text = log.read(4096).decode(errors='replace')
+    except OSError:
+        return 'Log tail unavailable.'
+    from om_redact import sanitize
+    return sanitize(text)[0][-1500:].strip()
+
+
+def _mail_summary(job, state):
+    lines = [f"{job['kind']} {job['commit']} {state} at {job['step']}."]
+    first_failure = job.get('first_failure')
+    if first_failure:
+        lines.append('First FAIL: ' + first_failure)
+    elif state == 'failed':
+        detail = _log_summary(job)
+        if detail:
+            lines.append('First FAIL: ' + detail)
+    if job.get('project_advisory'):
+        lines.append('Project check: ' + job['project_advisory'])
+    return '\n'.join(lines)
+
+
+def _log_summary(job):
+    from om_redact import ANSI, sanitize
+
+    marker = r'^\s*(?:=+\s*)?(?:FAIL(?:ED)?|ERROR)(?=[:\s])'
+    try:
+        with open(job['log'], encoding='utf-8', errors='replace') as log:
+            for line in log:
+                line = ANSI.sub('', line).strip()
+                if re.match(marker, line):
+                    return sanitize(line.strip('= '))[0][:300]
+    except OSError:
+        pass  # The outcome and step remain available from the receipt.
+    return ''
+
+
+def _run(job):
+    if job['state'] != 'queued':
+        # A repeated submission can arrive after the original unit already
+        # finished. Its stop hook still uses the same completion receipt.
+        return 0
+    _save(job, state='running')
+    try:
+        if job['kind'] != 'install':
+            raise ValueError('Unknown release job kind.')
+        code = _install(job)
+    except TransactionChanged as error:
+        print(str(error), file=sys.stderr, flush=True)
+        _save(job, retry=None)
+        code = 1
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        code = 1
+    if job['state'] == 'running':
+        job['state'] = 'passed' if code == 0 else 'failed'
+    _save(job, exit=code)
+    return code
+
+
+def _needs_mail(job):
+    return job['state'] != 'queued' and job.get('mail') in (None, 'sending', 'unconfirmed')
+
+
+def reconcile_mail(kind):
+    """Retry one stranded stop-hook send without replaying the release step."""
+    if not _directory(kind).is_dir():
+        return
+    with _admission(kind):
+        if _active(kind):
+            return
+        pending = [job for job in _jobs(kind) if _needs_mail(job)]
+        if pending:
+            job = min(pending, key=lambda row: row.get('mail_attempt', row['created']))
+            _finish(job, timeout=5)
+
+
+def _finish(job, *, timeout=30):
+    # ExecStopPost runs even when the worker is killed. Mark the send before dispatch,
+    # and use the job UUID as Orca's request id so a replay describes the same mail.
+    mail = job.get('mail')
+    if mail and mail not in ('sending', 'unconfirmed'):
+        return 0
+    state = 'interrupted' if job['state'] in PENDING else job['state']
+    notice = job.get('notice')
+    if notice is None:
+        retry = '\nRetry when clear: ' + job['retry'] if job.get('retry') else ''
+        notice = {'subject': f"OS {job['kind']} {state}",
+                  'body': (f"{_mail_summary(job, state)}\n"
+                           f"Log: {job['log']}{retry}\n\nLog tail:\n{_tail(job)}")}
+    supplied = job['id'].rsplit('-', 1)[1]
+    now = time.time()
+    _save(job, state=state, mail='sending', mail_attempt=now, finished=job.get('finished') or now, notice=notice)
+    from om_admin_fam_pod import send_to_run
+    try:
+        result = send_to_run(LocalOrca(timeout=timeout), job['run'], notice['subject'], notice['body'],
+                             retry_request=str(uuid.UUID(supplied)),
+                             require_message_receipt=True, wake=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        result = {'code': type(error).__name__}
+    if not result.get('message'):
+        print('Completion mail unconfirmed: ' + (result.get('code') or 'missing receipt'),
+              file=sys.stderr, flush=True)
+    _save(job, mail=result.get('message') or 'unconfirmed')
+    return 0 if result.get('message') else 1
+
+
+class LocalOrca:
+    def __init__(self, *, timeout=30):
+        self.timeout = timeout
+
+    def orca(self, *words, write=False):
+        from om_admin_fam_pod import parse_orca
+
+        def run(argv):
+            try:
+                reply = subprocess.run(core.as_owner(argv), stdin=subprocess.DEVNULL, capture_output=True,
+                                       env={**core.env_values(), 'PATH': '/usr/local/bin:/usr/bin'},
+                                       timeout=self.timeout, check=False)
+                return reply.returncode, reply.stdout, reply.stderr
+            except (OSError, subprocess.SubprocessError) as error:
+                return 1, b'', str(error).encode()
+
+        result = core.orca_run(run, '/usr/local/bin/orca-ide', (*words, '--environment', 'local'))
+        return parse_orca(*result, orchestration=words[:1] == ('orchestration',))
+
+
+if __name__ == '__main__':
+    action, kind, ident, run = sys.argv[1:]
+    if kind != 'install' or os.geteuid() != 0:
+        sys.exit('Wrong privilege for the release job.')
+    cgroup = pathlib.Path('/proc/self/cgroup').read_text().strip()
+    if not os.environ.get('INVOCATION_ID') or not cgroup.endswith('/' + _unit(kind)):
+        sys.exit('Start the release job through its systemd unit.')
+    job = _read(_record(kind, ident))
+    if job['run'] != run:
+        sys.exit('The job Run differs from the admitted Run.')
+    fd = os.open(_record(kind, ident).with_suffix('.log'), os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+    try:
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+    finally:
+        os.close(fd)
+    sys.exit({'run': _run, 'finish': _finish}[action](job))

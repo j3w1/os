@@ -13,9 +13,9 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_admin_store as st
-import ce_core as c
-import ce_owner_requests as q
+import om_admin_store as st
+import om_core as c
+import om_owner_requests as q
 
 OWNER = 1000000001
 NOW = 1792238400
@@ -95,7 +95,7 @@ def install_mail_transport(self):
         if retry_request:
             self.native.ledger[retry_request] = {'state': 'pending'}
         return {'state': 'uncertain', 'message': 'answer recorded; mail delivery is unproved'}
-    stack.enter_context(patch('ce_admin_fam_pod.send_to_run', side_effect=send))
+    stack.enter_context(patch('om_admin_fam_pod.send_to_run', side_effect=send))
 
 
 
@@ -142,7 +142,7 @@ class RequestCase(unittest.TestCase):
                     source={'kind': 'telegram', 'update_id': mid + 100, 'message_id': mid, 'date': NOW}, option=option, **kw)
 
     def test_director_card_projects_open_requests_verified_words_and_current_approval(self):
-        import ce_decisions as decisions
+        import om_decisions as decisions
 
         director = {'role': 'director', 'project': 'os'}
         ask = self.create('director-open', _role_seat_stamp=lambda _: director)
@@ -190,7 +190,7 @@ class RequestCase(unittest.TestCase):
 
     def test_director_card_socket_requires_current_director_and_keeps_other_sources_on_read_failure(self):
         request = {'v': 1, 'op': 'owner.director_card', 'sender': ATTRIBUTION}
-        with patch('ce_admin_callers._role_sender') as role, patch.object(
+        with patch('om_admin_callers._role_sender') as role, patch.object(
                 self.service.requests, 'rows', side_effect=OSError), patch.object(
                 self.service, '_read_ingress', return_value=[]):
             with self.assertRaises(q.Refused):
@@ -218,7 +218,7 @@ class RequestCase(unittest.TestCase):
         self.assertTrue(result['recent_words']['items'][0].endswith(words))
 
     def threaded_reply(self, *, provenance=True, action='q', tap_provenance=True, **kwargs):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
 
         self.admin.state = self.store.state
         self.admin.policy = {'owner': 'fixture'}
@@ -228,7 +228,7 @@ class RequestCase(unittest.TestCase):
         self.reply_identity = self.base / 'identity.json'
         bot_id = 123456789
         st.write_atomic(self.reply_identity, st.canonical({'id': bot_id, 'username': 'test_bot'}))
-        for override in (patch('ce_hermes_paths.SETTINGS', self.reply_settings), patch.object(relay, 'STATE', self.base)):
+        for override in (patch('om_hermes_paths.SETTINGS', self.reply_settings), patch.object(relay, 'STATE', self.base)):
             override.start()
             self.addCleanup(override.stop)
         parent = self.card(self.create(epoch=1, **kwargs))
@@ -810,7 +810,7 @@ class RequestCase(unittest.TestCase):
             q._check_new_card_wording(exec_visible, exec_wire, ['Yes', 'No'], None)
 
     def test_expandable_blockquote_eligibility_persistence_and_legacy_preservation(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
 
         def bind_html_card(row, mid=10):
             self.requests.claim_card(row['id'], use_html=True)
@@ -908,7 +908,7 @@ class RequestCase(unittest.TestCase):
         self.assertIn('&lt;blockquote expandable&gt;', reply_fields['text'])
 
     def test_prerelease_html_question_readback_and_queued_reply_claim_preserve_legacy_rendering(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
 
         # a2.2: pre-release HTML owner question with raw backslash before & renders and reads back unchanged.
         q_text = r'<b>Ship check</b>' + '\n' + r'Keep A \& B and path C:\\temp on release?'
@@ -1133,7 +1133,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual(self.requests.root.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.requests.root / (row['id'] + '.json')).stat().st_mode & 0o777, 0o600)
 
-    def test_only_unattempted_ce_notices_of_settled_operations_are_superseded(self):
+    def test_only_unattempted_om_notices_of_settled_operations_are_superseded(self):
         op = self.store.create({'capability': 'owner.exec', 'state': 'succeeded'})
         def notice(reference, **kw):
             return self.requests.create(thread={'project': 'fixture', 'task': 'Fixture', 'route': 'admin', 'op': op['id']},
@@ -1550,15 +1550,15 @@ class RequestCase(unittest.TestCase):
                                                    'question': question, 'options': options}, WHO, Peer())['ok'])
 
     def test_owner_cli_mails_only_command_name_exit_and_time_to_the_recorded_run(self):
-        from ce_dev import cli
+        from omctl import cli
 
         row = self.service.internal({
             'v': 1, 'op': 'owner.ask', 'sender': ATTRIBUTION, 'reference': 'command-receipt',
             'question': 'Which rollout plan should we use?', 'options': ['Dev', 'Staging'],
         }, WHO, Peer())['request']
         command = ['host', 'admin', 'show', 'op-0123456789ab']
-        with (patch('ce_admin.owner_principal') as owner, patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal') as owner, patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=1)) as child,
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], *command]), 1)
@@ -1569,17 +1569,17 @@ class RequestCase(unittest.TestCase):
             self.assertIn('run_asker', [args[3] for args, _ in self.native.calls if args[:2] == ('orchestration', 'send')])
 
     def test_owner_cli_refuses_a_non_owner_or_unknown_request_before_running(self):
-        import ce_admin
-        from ce_dev import cli
+        import om_admin
+        from omctl import cli
 
         argv = ['--for-request', 'oq-' + '0' * 24, 'host', 'admin', 'status']
-        with (patch('ce_admin.owner_principal') as owner, patch('ce_admin_store.Store', return_value=self.store),
+        with (patch('om_admin.owner_principal') as owner, patch('om_admin_store.Store', return_value=self.store),
               patch.object(cli, 'detect_role', return_value='dev'), patch('subprocess.run') as child,
               contextlib.redirect_stderr(io.StringIO()) as err):
             self.assertEqual(cli.run([*argv, '--help']), 2)
             self.assertIn('without help', err.getvalue())
             owner.assert_not_called()
-            owner.side_effect = ce_admin.Refusal('principal', 'Run this with sudo from your SSH session.')
+            owner.side_effect = om_admin.Refusal('principal', 'Run this with sudo from your SSH session.')
             self.assertEqual(cli.run(argv), 3)
             self.assertIn('SSH session', err.getvalue())
             owner.side_effect = None
@@ -1589,15 +1589,15 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(self.native.bodies, {})
 
     def test_owner_cli_autoclose_closes_matching_step_and_records_failure_and_unmatched(self):
-        from ce_dev import cli
-        from ce_work import board
+        from omctl import cli
+        from om_work import board
 
         row = self.service.internal({
             'v': 1, 'op': 'owner.ask', 'sender': ATTRIBUTION, 'reference': 'autoclose-single',
             'question': 'Which rollout plan should we use?', 'options': ['Dev', 'Staging'],
         }, WHO, Peer())['request']
         admin = types.SimpleNamespace(store=self.store)
-        with patch('ce_admin.owner_principal'):
+        with patch('om_admin.owner_principal'):
             for ident, parts in (
                 ('step-ok', [{'kind': 'command', 'where': 'on dev', 'text': 'sudo omctl host admin show op-0123456789ab'}]),
                 ('step-fail', [{'kind': 'command', 'where': 'on dev', 'text': 'sudo omctl host admin status'}]),
@@ -1610,8 +1610,8 @@ class RequestCase(unittest.TestCase):
                 }, now=self.now)
 
         # Success on matching command + args closes only step-ok with the safe receipt as note.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'show', 'op-0123456789ab']), 0)
@@ -1623,8 +1623,8 @@ class RequestCase(unittest.TestCase):
         self.assertEqual((steps['step-instr']['status'], steps['step-instr']['note']), ('open', ''))
 
         # Failure keeps step-fail open and records exit error in note; manual done still closes it.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=1)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'status']), 1)
@@ -1632,7 +1632,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual((steps['step-fail']['status'], steps['step-fail']['note']),
                          ('open', 'omctl host admin exited with status 1 at 20:00.'))
         self.assertEqual(board._page_step(steps['step-fail'])['notes'], 'omctl host admin exited with status 1 at 20:00.')
-        with patch('ce_admin.owner_principal'):
+        with patch('om_admin.owner_principal'):
             manual = board.owner_change(admin, {
                 'v': 1, 'op': 'board.step', 'action': 'done', 'sender': ATTRIBUTION,
                 'id': 'step-fail', 'note': 'closed manually',
@@ -1641,8 +1641,8 @@ class RequestCase(unittest.TestCase):
                          ('done', 'done', 'closed manually'))
 
         # Unmatched command (different op id, same registry name) leaves step-other untouched.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'show', 'op-abcdef012345']), 0)
@@ -1650,15 +1650,15 @@ class RequestCase(unittest.TestCase):
         self.assertEqual((steps['step-other']['status'], steps['step-other']['note']), ('open', ''))
 
     def test_a_plain_command_of_j3w1_settles_its_step_and_an_agents_never_does(self):
-        import ce_admin
-        from ce_dev import cli
-        from ce_work import board
+        import om_admin
+        from omctl import cli
+        from om_work import board
 
         admin = types.SimpleNamespace(store=self.store)
         command = ['secrets', 'backup', 'apply']
 
         def add(ident):
-            with patch('ce_admin.owner_principal'):
+            with patch('om_admin.owner_principal'):
                 board.owner_change(admin, {
                     'v': 1, 'op': 'board.step', 'action': 'add', 'sender': ATTRIBUTION,
                     'step': {'id': ident, 'title': 'Back up ' + ident, 'why': 'Test step', 'parts': [
@@ -1666,7 +1666,7 @@ class RequestCase(unittest.TestCase):
 
         def run(words, *, status=0, principal=None):
             """The exit status, the child's arguments (None without one) and whether the command ran here as always."""
-            with (patch('ce_admin.owner_principal', side_effect=principal), patch('ce_admin_store.Store', return_value=self.store),
+            with (patch('om_admin.owner_principal', side_effect=principal), patch('om_admin_store.Store', return_value=self.store),
                   patch.object(cli, 'detect_role', return_value='dev'), patch.dict('os.environ', {'SUDO_UID': '1000'}),
                   patch.object(cli, 'public_dispatch', return_value=status) as here,
                   patch('subprocess.run', return_value=types.SimpleNamespace(returncode=status)) as child,
@@ -1679,7 +1679,7 @@ class RequestCase(unittest.TestCase):
 
         add('one')
         # An agent's command, another command and omctl's own child run as always and settle nothing.
-        self.assertEqual(run(command, principal=ce_admin.Refusal('principal', 'Not from the login session.')), (None, True))
+        self.assertEqual(run(command, principal=om_admin.Refusal('principal', 'Not from the login session.')), (None, True))
         self.assertEqual(run(['secrets', 'backup']), (None, True))
         self.assertEqual(run(['--owner-child', *command]), (None, True))
         self.assertEqual(steps(), {'one': ('open', '')})
@@ -1687,7 +1687,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual((child[-4:], here), (['--owner-child', *command], False))
         self.assertEqual(steps(), {'one': ('open', 'omctl secrets backup exited with status 1 at 20:00.')})
         # The command succeeds but closing fails: its exit status stays 0 and the step stays open and visible.
-        with patch('ce_work.board.apply_owner_command_result', side_effect=OSError('disk full')) as closing:
+        with patch('om_work.board.apply_owner_command_result', side_effect=OSError('disk full')) as closing:
             self.assertFalse(run(command)[1])
             closing.assert_called_once()
         self.assertEqual(steps()['one'][0], 'open')
@@ -1703,14 +1703,14 @@ class RequestCase(unittest.TestCase):
         shown = self.service.internal({'v': 1, 'op': 'owner.needs_you'}, WHO, Peer())
         self.assertEqual([(step['id'], step['title']) for step in shown['steps']],
                          [('two', 'Back up two'), ('three', 'Back up three')])
-        import ce_owner_request_cli
+        import om_owner_request_cli
         (self.store.root / 'board.json').write_text('{')
         broken = self.service.internal({'v': 1, 'op': 'owner.needs_you'}, WHO, Peer())
         for reply, text in ((shown, 'Open Workboard steps: 2\ntwo · Back up two\n'),
                             (broken, 'Open Workboard steps: could not be read\n')):
-            with patch.object(ce_owner_request_cli, 'exchange', return_value=reply), \
+            with patch.object(om_owner_request_cli, 'exchange', return_value=reply), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(ce_owner_request_cli.main(['needs-you']), 0)
+                self.assertEqual(om_owner_request_cli.main(['needs-you']), 0)
             self.assertIn(text, out.getvalue())
 
     def test_ctrl_c_leaves_the_command_to_finish_its_own_rollback(self):
@@ -1720,7 +1720,7 @@ class RequestCase(unittest.TestCase):
 
         command = ('import sys, time\ntry:\n    print("ready", flush=True)\n    time.sleep(20)\n'
                    'except KeyboardInterrupt:\n    time.sleep(0.6)\n    print("rolled back", flush=True)\n    sys.exit(7)\n')
-        parent = ('import sys\nimport ce_owner_requests as q\n'
+        parent = ('import sys\nimport om_owner_requests as q\n'
                   'print(q._run_owner_child("omctl x", [sys.executable, "-c", sys.argv[1]])[0])\n')
         # Its own process group, as in a terminal: Ctrl+C reaches the command and the waiting omctl.
         with subprocess.Popen([sys.executable, '-c', parent, command], stdout=subprocess.PIPE, text=True,
@@ -1730,15 +1730,15 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(run.stdout.read(), 'rolled back\n7\n')
 
     def test_owner_cli_autoclose_multipart_ambiguous_and_unverified_delivery(self):
-        from ce_dev import cli
-        from ce_work import board
+        from omctl import cli
+        from om_work import board
 
         row = self.service.internal({
             'v': 1, 'op': 'owner.ask', 'sender': ATTRIBUTION, 'reference': 'autoclose-multi',
             'question': 'Which rollout plan should we use?', 'options': ['Dev', 'Staging'],
         }, WHO, Peer())['request']
         admin = types.SimpleNamespace(store=self.store)
-        with patch('ce_admin.owner_principal'):
+        with patch('om_admin.owner_principal'):
             board.owner_change(admin, {
                 'v': 1, 'op': 'board.step', 'action': 'add', 'sender': ATTRIBUTION,
                 'step': {
@@ -1760,8 +1760,8 @@ class RequestCase(unittest.TestCase):
                 }, now=self.now)
 
         # First command part exits 0 -> step stays open with progress note.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'update', 'plan']), 0)
@@ -1770,9 +1770,9 @@ class RequestCase(unittest.TestCase):
                          ('open', 'Command 1/2: omctl host update plan exited with status 0 at 20:00.'))
 
         # Unverified mail delivery keeps original exit status, prints warning, and does not close step.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native),
-              patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native),
+              patch('om_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}),
               patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO()) as err):
@@ -1782,8 +1782,8 @@ class RequestCase(unittest.TestCase):
         self.assertEqual(steps['multi-step']['status'], 'open')
 
         # Last command part exits 0 with verified delivery -> closes step.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'update', 'apply']), 0)
@@ -1792,8 +1792,8 @@ class RequestCase(unittest.TestCase):
                          ('done', 'j3w1', 'omctl host update apply exited with status 0 at 20:00.'))
 
         # Ambiguous match across two open steps leaves both open and unchanged.
-        with (patch('ce_admin.owner_principal'), patch('ce_admin_store.Store', return_value=self.store),
-              patch('ce_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
+        with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
+              patch('om_admin_fam_pod.Native', return_value=self.native), patch.object(cli, 'detect_role', return_value='dev'),
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'check']), 0)
@@ -1802,14 +1802,14 @@ class RequestCase(unittest.TestCase):
             self.assertEqual((steps[ident]['status'], steps[ident]['note']), ('open', ''))
 
     def test_owner_ask_cli_refuses_literal_and_explicit_html_shell_commands(self):
-        import ce_admin
-        import ce_owner_request_cli as cli
+        import om_admin
+        import om_owner_request_cli as cli
 
         def exchange(_path, request, timeout):
             try:
-                return ce_admin.Admin.internal(self.admin, request, WHO, Peer())
-            except ce_admin.Refusal as error:
-                return ce_admin.internal_refusal(error, request)
+                return om_admin.Admin.internal(self.admin, request, WHO, Peer())
+            except om_admin.Refusal as error:
+                return om_admin.internal_refusal(error, request)
 
         for question, flags in (('Please run `true`.', []),
                                 ('<b>Could you run</b> <code>pytest</code>?', ['--html'])):
@@ -1878,14 +1878,14 @@ class RequestCase(unittest.TestCase):
                 self.assertEqual((row['question'], row['options']), (question, options))
 
     def test_sign_in_refusal_guidance_survives_cli_serialization(self):
-        import ce_admin
-        import ce_owner_request_cli as cli
+        import om_admin
+        import om_owner_request_cli as cli
 
         def exchange(_path, request, timeout):
             try:
-                return ce_admin.Admin.internal(self.admin, request, WHO, Peer())
-            except ce_admin.Refusal as error:
-                return ce_admin.internal_refusal(error, request)
+                return om_admin.Admin.internal(self.admin, request, WHO, Peer())
+            except om_admin.Refusal as error:
+                return om_admin.internal_refusal(error, request)
 
         with patch.object(q, 'Service', return_value=self.service), patch.object(cli, 'exchange', side_effect=exchange), \
                 patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': ATTRIBUTION['handle'], 'ORCA_PANE_KEY': ATTRIBUTION['pane']}), \
@@ -2314,7 +2314,7 @@ class RequestCase(unittest.TestCase):
         # a36.4 (6): owner.answer rechecks current administration mode and exact ship card epoch inside
         # the locked mutation before any ship receipt is written, rejecting obsolete taps when Stop (or
         # Stop + Resume) intervenes after card lookup, while leaving ordinary questions unchanged.
-        import ce_decisions as decisions
+        import om_decisions as decisions
         cand, base = 'a' * 40, 'b' * 40
 
         def make_ship(ref):
@@ -2351,7 +2351,7 @@ class RequestCase(unittest.TestCase):
                             self.store.set_mode('normal', by='fixture', reason='resume after lookup ' + case)
                     return _orig(ident, change)
 
-                with patch('ce_admin.owner_telegram_id', return_value=str(OWNER)), \
+                with patch('om_admin.owner_telegram_id', return_value=str(OWNER)), \
                         patch.object(self.service.requests, 'update', side_effect=intervene_before_decide), \
                         self.assertRaises(q.Refused):
                     self.service.internal({
@@ -2378,7 +2378,7 @@ class RequestCase(unittest.TestCase):
     def test_owner_card_edited_refuses_correction_sending_and_corrected_for_ship_cards_only(self):
         # a36/a37 (3): owner.card.edited refuses fallback correction statuses on ship cards while keeping
         # ordinary card fallback statuses and ship card edited/failed/unknown receipts intact.
-        import ce_decisions as decisions
+        import om_decisions as decisions
         cand, base = 'c' * 40, 'd' * 40
         decision = {
             'type': 'confirm', 'capability': decisions.SHIP_CAPABILITY,
@@ -2437,7 +2437,7 @@ class RequestCase(unittest.TestCase):
     def test_F9_old_epoch_card_is_retired_before_answer_and_is_never_an_unknown_send(self):
         row = self.card(self.create(epoch=2))
         self.admin.state = lambda: {'setup': True, 'mode': 'normal', 'epoch': 3}
-        with patch('ce_admin.owner_telegram_id', return_value=str(OWNER)), self.assertRaises(q.Refused):
+        with patch('om_admin.owner_telegram_id', return_value=str(OWNER)), self.assertRaises(q.Refused):
             self.service.internal({'v': 1, 'op': 'owner.answer', 'nonce': row['card']['nonce'],
                 'message_id': 10, 'owner': OWNER, 'chat': OWNER, 'option': 0,
                 'source': {'kind': 'telegram', 'update_id': 110, 'message_id': 10, 'date': NOW}}, {'kind': 'relay'})
@@ -2507,7 +2507,7 @@ class RequestCase(unittest.TestCase):
                          {row['delivery']['retry_id']})
 
     def test_F19_telegram_source_allows_only_the_documented_clock_skew(self):
-        with patch('ce_admin.owner_telegram_id', return_value=str(OWNER)):
+        with patch('om_admin.owner_telegram_id', return_value=str(OWNER)):
             for delta in (-61, -60, -1, 0, 86400, 86401):
                 row = self.card(self.create('clock-' + str(delta)))
                 req = {'v': 1, 'op': 'owner.answer', 'nonce': row['card']['nonce'], 'message_id': 10,
@@ -2535,7 +2535,7 @@ class RequestCase(unittest.TestCase):
             self.service.internal({'v': 1, 'op': 'owner.close', 'id': row['id'], 'sender': ATTRIBUTION}, WHO, Peer())
 
     def test_verified_role_successor_needs_the_exact_asking_slot_exit(self):
-        from ce_roles_thin import RoleRecords, placement
+        from om_roles_thin import RoleRecords, placement
 
         place = placement('lead', 'fixture')
         old = dict(SENDER, worktreePath=place['worktree'])
@@ -2548,9 +2548,9 @@ class RequestCase(unittest.TestCase):
                     state='running', host='local', route_observation=self.now)
         binding = {'runtime': {'terminal': role['terminal'], 'incarnation': role['incarnation']}}
         with patch.object(RoleRecords, 'get', return_value=role), patch.object(RoleRecords, 'get_locked', return_value=role) as latest, \
-             patch('ce_admin_callers.recipient_binding', return_value=binding), patch('ce_admin_callers._native_check'), \
+             patch('om_admin_callers.recipient_binding', return_value=binding), patch('om_admin_callers._native_check'), \
              patch.object(q, 'answer_run', return_value='run_lead'), \
-             patch('ce_roles_thin.slot_exited', return_value=False) as exited:
+             patch('om_roles_thin.slot_exited', return_value=False) as exited:
             with self.assertRaises(q.Refused):
                 self.service.internal(req, WHO, Peer())
             self.assertEqual(self.requests.get(row['id']), row)
@@ -2628,8 +2628,8 @@ class RequestCase(unittest.TestCase):
                              (applied, expected))
 
     def test_delivered_route_notice_folds_when_the_verified_route_changed(self):
-        from ce_roles_thin import RoleRecords
-        from ce_roles_thin import label
+        from om_roles_thin import RoleRecords
+        from om_roles_thin import label
 
         prior = {'agent': 'codex', 'effort': 'xhigh', 'model': 'old-fixture'}
         current = {'agent': 'claude', 'effort': 'high', 'model': 'fixture'}
@@ -2663,7 +2663,7 @@ class RequestCase(unittest.TestCase):
         ]), [])
 
     def test_needs_you_keeps_historical_owner_report_notices(self):
-        # ce_roles.owner_report and _send_role_notice at 49cf00d persisted these bindings and delivery states.
+        # om_roles.owner_report and _send_role_notice at 49cf00d persisted these bindings and delivery states.
         epoch = self.store.state()['epoch']
         legacy_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'ultra'}
         for role, project, subject in (('supervisor', 'os', 'Director'),
@@ -2975,7 +2975,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual({row['id'] for row in restarted.rows()}, {parent['id'], job_id})
 
     def test_other_options_append_supports_decision_option_and_exact_first_cards(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
 
         exact = 'I authorize Codex to review the exact candidate while Gemini is unavailable.'
         src = {'kind': 'orca', 'supplied': ATTRIBUTION, 'observed': SENDER}
@@ -3022,7 +3022,7 @@ class RequestCase(unittest.TestCase):
         optionless = self.card(self.requests.create(
             thread=dict(THREAD), source=src, reference='optionless', question='Which fixture?', options=[], epoch=1,
         ), mid=22)
-        import ce_decisions as decisions
+        import om_decisions as decisions
         cand, base = 'a' * 40, 'b' * 40
         ship_decision = {
             'type': 'confirm', 'capability': decisions.SHIP_CAPABILITY,
@@ -3242,7 +3242,7 @@ class ConsultationRoutingTests(unittest.TestCase):
     setUp = RequestCase.setUp
 
     def role(self, state='running'):
-        from ce_roles_thin import RoleRecords, placement
+        from om_roles_thin import RoleRecords, placement
         row = {'schema': 'ce-role/v1', **placement('lead', 'fixture'), 'state': state,
                'terminal': 'term_lead', 'incarnation': 'inc-lead', 'host': 'local', 'run': 'run_lead'}
         return RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=row)
@@ -3285,7 +3285,7 @@ class ConsultationRoutingTests(unittest.TestCase):
         self.assertEqual(row['id'], ident)
 
     def test_lead_parks_while_consultation_is_pending(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         self.role()
         ident = self.stored()
         RoleRecords(self.store).change('lead', 'fixture', lambda r: r.update(state='parked'))
@@ -3299,7 +3299,7 @@ class UpgradeTests(unittest.TestCase):
 
     def test_upgrade_enables_every_administration_unit_once_and_preserves_stop(self):
         """The 5.0.0 cutover left the credential and admission sockets disabled; an upgrade turns them back on."""
-        import ce_admin_setup as setup
+        import om_admin_setup as setup
         self.store.update_state(lambda s: s.update(setup={'by': 'fixture'}, mode='stopped',
                                                    monitoring={'state': 'active'}))
         before = self.store.state()
@@ -3319,13 +3319,13 @@ class UpgradeTests(unittest.TestCase):
                          sorted(wanted))
         self.assertEqual(setup.migrate_admin_units(unit_dir=units, systemctl=run, state_store=self.store), [])
         enables = [call for call in calls if call[0] == 'enable']
-        self.assertIn(('enable', '--now', 'ce-gov-credential.socket'), enables)
-        self.assertIn(('enable', 'ce-gov-reconcile.service'), enables)          # at boot, not now
+        self.assertIn(('enable', '--now', 'om-gov-credential.socket'), enables)
+        self.assertIn(('enable', 'om-gov-reconcile.service'), enables)          # at boot, not now
         self.assertEqual(len(enables), len(wanted))
         self.assertEqual(self.store.state(), before)                           # stopped stays stopped
 
     def test_upgrade_missing_unit_or_enable_failure_is_visible_and_bootstrap_starts_nothing(self):
-        import ce_admin_setup as setup
+        import om_admin_setup as setup
         from unittest.mock import Mock
         run = Mock(return_value=(1, ''))
         self.assertEqual(setup.migrate_admin_units(unit_dir=self.base, systemctl=run, state_store=self.store), [])
@@ -3341,13 +3341,13 @@ class UpgradeTests(unittest.TestCase):
 
     def test_upgrade_keeps_a_stopped_hermes_broker_and_the_secrets_sockets_off(self):
         """host hermes stop disables the broker socket; the secrets sockets are vault configure's."""
-        import ce_admin_setup as setup
+        import om_admin_setup as setup
         self.store.update_state(lambda s: s.update(setup={'by': 'fixture'}))
         units = self.base / 'units'
         units.mkdir()
         for name in setup.ADMIN_UNITS_NOW + setup.ADMIN_UNITS_AT_BOOT + (setup.HERMES_BROKER_SOCKET,
-                                                                         'ce-secrets-broker.socket',
-                                                                         'ce-secrets-relay.socket'):
+                                                                         'om-secrets-broker.socket',
+                                                                         'om-secrets-relay.socket'):
             (units / name).write_text('[Unit]\n')
 
         def systemctl(hermes):
@@ -3363,7 +3363,7 @@ class UpgradeTests(unittest.TestCase):
         enabled = setup.migrate_admin_units(unit_dir=units, systemctl=run, state_store=self.store)
         self.assertEqual(sorted(enabled), sorted(setup.ADMIN_UNITS_NOW + setup.ADMIN_UNITS_AT_BOOT))
         touched = {call[-1] for call in calls if call[0] == 'enable'}
-        for unit in (setup.HERMES_BROKER_SOCKET, 'ce-secrets-broker.socket', 'ce-secrets-relay.socket'):
+        for unit in (setup.HERMES_BROKER_SOCKET, 'om-secrets-broker.socket', 'om-secrets-relay.socket'):
             self.assertNotIn(unit, touched)
         run, calls = systemctl(hermes=True)                  # Hermes meant to run: its broker comes back
         self.assertIn(setup.HERMES_BROKER_SOCKET,
@@ -3437,7 +3437,7 @@ class SharedReusePredicateTests(unittest.TestCase):
 
 
 class _RoleLifecycleNative:
-    """Synthetic native Orca adapter supporting both real ce_roles_thin.lifecycle and verify_sender/answer_run."""
+    """Synthetic native Orca adapter supporting both real om_roles_thin.lifecycle and verify_sender/answer_run."""
 
     def __init__(self):
         self.calls = []
@@ -3571,7 +3571,7 @@ class RoleAnswerCase(unittest.TestCase):
         )
 
     def _read_cli(self, handle, ident, *, json_flag=True):
-        import ce_owner_request_cli as cli
+        import om_owner_request_cli as cli
 
         attr = self._sender_attr(handle)
         buf = io.StringIO()
@@ -3585,7 +3585,7 @@ class RoleAnswerCase(unittest.TestCase):
 
 class RoleAnswerReadbackTests(RoleAnswerCase):
     def test_open_request_readback_refusal_does_not_call_it_answered(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
         handle = lead['terminal']
@@ -3597,7 +3597,7 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
         self.assertEqual(self.requests.get(row['id']), row)
 
     def test_role_seat_ask_answer_real_lifecycle_transition_and_new_handle_readback(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         started = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native,
                                agent='claude', model='claude-sonnet-5-5', effort='medium')
@@ -3689,7 +3689,7 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
                                    'sender': self._sender_attr(new_handle)}, WHO, Peer())
 
     def test_prefeature_card_requires_native_role_history_and_fails_closed_on_missing_or_ambiguous_evidence(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         started = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
         old_handle, old_inc, old_run = started['terminal'], started['incarnation'], started['run']
@@ -3761,7 +3761,7 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
                                    'sender': self._sender_attr(new_handle)}, WHO, Peer())
 
     def test_show_request_excludes_decisions_protected_input_followups_and_non_eligible_states(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
         handle = lead['terminal']
@@ -3779,8 +3779,8 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
                                    'sender': self._sender_attr(handle)}, WHO, Peer())
 
         # 2) Decision card -> refused.
-        import ce_decisions as decisions
-        import ce_telegram_results as work
+        import om_decisions as decisions
+        import om_telegram_results as work
 
         director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
         dec_row = self.requests.create(
@@ -3811,7 +3811,7 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
                                    'sender': self._sender_attr(handle)}, WHO, Peer())
 
         # 2c) Malformed ID refused by CLI parser before touching the socket.
-        import ce_owner_request_cli as cli
+        import om_owner_request_cli as cli
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as bad_cli:
             cli.main(['show-request', 'not-an-oq-id', '--json'])
         self.assertEqual(bad_cli.exception.code, 2)
@@ -3876,7 +3876,7 @@ class RoleAnswerReadbackTests(RoleAnswerCase):
                                    'sender': self._sender_attr('term_task-b')}, WHO, Peer())
 
     def test_reused_handle_new_incarnation_preserves_stamped_role_answer_with_send_fence(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
         handle = lead['terminal']
@@ -3917,7 +3917,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
     card = RequestCase.card
 
     def test_question_card_accepts_validates_and_projects_typed_parts(self):
-        from ce_work import status as om_status
+        from om_work import status as om_status
 
         parts = [
             {'kind': 'instruction', 'text': 'Confirm the rollout plan on Telegram.'},
@@ -4014,8 +4014,8 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
                     om_status._live_owner_card(leaked, 1, self.now + 1)
 
         # Innocuous text and previously accepted strings (URL/HTML escapes, escaped regexes, repo paths and env vars)
-        # stay projected on the bound card, matching published release ce_redact.credential_literals unchanged.
-        from ce_redact import credential_literals
+        # stay projected on the bound card, matching published release om_redact.credential_literals unchanged.
+        from om_redact import credential_literals
 
         innocuous_parts = [
             {'kind': 'instruction', 'text': 'Check status at https://example.com/a%20b?x=1&amp;y=2 first.'},
@@ -4161,7 +4161,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
             }, WHO, Peer())
 
         # Admitted astral question + parts stays a single Telegram message
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         astral_ok = self.service.internal({
             'v': 1, 'op': 'owner.ask', 'reference': 'astral-fits',
             'question': '\U0001f680' * 550,
@@ -4447,7 +4447,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
 
     @contextlib.contextmanager
     def _allow_standing_peer(self):
-        import ce_admin_callers as callers
+        import om_admin_callers as callers
         with patch.object(callers, '_verified_standing_caller', return_value=None):
             yield
 
@@ -4530,10 +4530,10 @@ class OrphanedAnswerTests(RoleAnswerCase):
                         acknowledge()
                         return {'state': 'verified', 'message': 'msg_answer'}
 
-                    with patch('ce_admin_fam_pod.send_to_run', side_effect=send):
+                    with patch('om_admin_fam_pod.send_to_run', side_effect=send):
                         settled = self.service.deliver(row['id'])
                 else:
-                    with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}):
+                    with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}):
                         pending = self.service.deliver(row['id'])
                     self.assertEqual(pending['state'], 'unknown')
                     original = self.native.orca
@@ -4647,8 +4647,8 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self._check_afk_retirement(claim_during_sweep=True)
 
     def _check_afk_retirement(self, *, claim_during_sweep):
-        import ce_afk
-        import ce_roles_thin as rt
+        import om_afk
+        import om_roles_thin as rt
 
         director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
         lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
@@ -4670,9 +4670,9 @@ class OrphanedAnswerTests(RoleAnswerCase):
                 }, WHO, self._pinned_peer())['request']
 
         self.now += q.POD_AFK_DELAY
-        ce_afk.transition(self.store, now=self.now, source='switch', words='AFK')
+        om_afk.transition(self.store, now=self.now, source='switch', words='AFK')
         with self.store.lock():
-            window = ce_afk.delegated_window_locked(self.store, clock=lambda: self.now)
+            window = om_afk.delegated_window_locked(self.store, clock=lambda: self.now)
         card = self.requests.select_pod_afk(row['id'], revision=row['revision'], window_id=window['id'],
                                             selector=lead['terminal'], epoch=self.epoch, check=lambda item: None)
         sweep_started = self.now
@@ -4717,7 +4717,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertEqual(retire(), result)
 
     def test_director_retire_orphaned_answer_with_proof_and_refusals(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
         dir_handle = director['terminal']
@@ -4805,7 +4805,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertEqual(stored['state'], 'superseded')
         self.assertTrue(stored['delivery'].get('final'))
         self.assertFalse(q.is_orphaned_answer(stored))
-        from ce_work import status as om_status
+        from om_work import status as om_status
         self.assertEqual(om_status._owner_answer_delivery(stored, stored['answered_at'], self.now + 3600), 'retired')
         self.assertEqual(q.needs_you(self.requests.rows(), now=self.now), [])
 
@@ -4840,7 +4840,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertEqual(self.service.internal(again, WHO, Peer())['error'], 'earlier_answers_found')
 
     def test_a_role_successor_retires_its_seats_unanswered_card_hours_after_the_switch(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         def close(row, handle):
             return self.service.internal({'v': 1, 'op': 'owner.close', 'id': row['id'],
@@ -4869,9 +4869,9 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertEqual(self.requests.get(answered['id']), answered)
 
     def test_successor_takeover_for_role_and_objective_and_refusals(self):
-        import ce_owner_request_cli as cli
-        import ce_roles_thin as rt
-        from ce_work import status as om_status
+        import om_owner_request_cli as cli
+        import om_roles_thin as rt
+        from om_work import status as om_status
 
         # 1) Role successor takeover (lead switches to new terminal, old terminal removed from census).
         old_lead = rt.lifecycle('start', 'lead', 'fixture', store=self.store, native=self.native)['record']
@@ -4974,8 +4974,8 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertEqual(bad.exception.code, 2)
 
     def test_standing_role_peer_guard_photo_answers_and_frozen_unsent_recovery(self):
-        import ce_admin_callers as callers
-        import ce_roles_thin as rt
+        import om_admin_callers as callers
+        import om_roles_thin as rt
 
         director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
         dir_handle = director['terminal']
@@ -5025,7 +5025,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         photo_row = self.requests.answer(
             nonce=photo_ask['card']['nonce'], message_id=81, owner=OWNER, chat=OWNER,
             source={'kind': 'telegram', 'update_id': 181, 'message_id': 82, 'date': NOW},
-            answer='', media_paths=['/home/j3w1/.local/state/ce-dev/inbox/photo.jpg'],
+            answer='', media_paths=['/home/j3w1/.local/state/om/inbox/photo.jpg'],
         )
         switched = rt.lifecycle('switch', 'lead', 'fixture', store=self.store, native=self.native,
                                 model='claude-opus-5-5', effort='high')['record']
@@ -5039,7 +5039,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
             }, WHO, pinned_peer)
         self.assertTrue(taken_photo['ok'])
         self.assertEqual(taken_photo['request']['state'], 'delivered')
-        self.assertEqual(taken_photo['request']['answer_media_paths'], ['/home/j3w1/.local/state/ce-dev/inbox/photo.jpg'])
+        self.assertEqual(taken_photo['request']['answer_media_paths'], ['/home/j3w1/.local/state/om/inbox/photo.jpg'])
 
         # 3) Frozen unknown/final row with proved no-send (request_not_found / failed+missing_mail)
         #    enters orphaned lifecycle; uncertain (pending) stays fenced (a1.6).
@@ -5123,7 +5123,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
             tab='tab-rec1', leaf='leaf-rec1', run_id='run_rec-1',
         )
         rec_row = self._bind_and_answer(self._ask('term_rec-1', ref='intent-rec-rnf')['request'], option=0, mid=86)
-        from ce_admin_fam_pod import _sha
+        from om_admin_fam_pod import _sha
         rid_rec = rec_row['delivery']['retry_id']
         expected_body = (
             'CE owner answer for ' + rec_row['id'] + ' / ' + rec_row['reference'] + ' revision '
@@ -5172,7 +5172,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         race_rec = self._bind_and_answer(self._ask('term_race-1', ref='race-recovery-rnf')['request'], option=0, mid=88)
 
         # Interleaving A: epoch rollover runs during send_to_run -> returns run_not_found.
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
         orig_send = fam_pod.send_to_run
 
         def rollover_during_send(*args, **kwargs):
@@ -5416,8 +5416,8 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.native.runs[new_run] = row
 
     def test_rebound_run_delivers_theme_lead_fixtures_and_carries_pending_cards(self):
-        import ce_roles_thin as rt
-        from ce_work.status import _owner_answer_delivery
+        import om_roles_thin as rt
+        from om_work.status import _owner_answer_delivery
 
         lead = rt.lifecycle('start', 'lead', 'theme', store=self.store, native=self.native)['record']
         handle = lead['terminal']
@@ -5486,8 +5486,8 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.assertEqual(ack['request']['delivery']['receipt']['stage'], 'asker_acknowledged')
 
     def test_rebound_run_delivers_theme_c2_coordinator_fixture(self):
-        import ce_pod_reads as pod_reads
-        from ce_work.status import _owner_answer_delivery
+        import om_pod_reads as pod_reads
+        from om_work.status import _owner_answer_delivery
 
         # Fixture 3 (oq-8959562e / theme C2-05): theme job-c2-coordinator asks on run_fd3aae62f59a,
         # then switches to run_e62cf9572ed0 (Theme 5.0 C2).
@@ -5526,7 +5526,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
 
     def test_rebound_run_delivers_to_another_job_of_the_same_tab_and_folder(self):
         """#1349: one tab works on two Pod objectives in one folder."""
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
 
         def ask(name, mid, *, seat='docs-pages', folder=None):
             wt = str(c.HOME / 'worktrees/theme' / seat)
@@ -5576,8 +5576,8 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
                 self.assertEqual(mails(card), [])
 
     def test_rebound_run_fails_closed_with_named_reasons_on_seat_mismatch(self):
-        import ce_pod_reads as pod_reads
-        import ce_roles_thin as rt
+        import om_pod_reads as pod_reads
+        import om_roles_thin as rt
 
         # 1) Recorded Run now held by a different terminal -> fail closed (run_moved_to_other_terminal).
         h1 = 'term_c2-moved'
@@ -5991,7 +5991,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.assertIsNone(res6['delivery']['receipt'])
 
     def test_frozen_run_not_found_recovers_to_verified_current_run_and_preserves_uncertain_intent(self):
-        import ce_admin_fam_pod as fam_pod
+        import om_admin_fam_pod as fam_pod
 
         h = 'term_recover'
         wt = str(c.HOME / 'worktrees/theme/job-c2-coordinator')
@@ -6155,7 +6155,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.assertNotIn('rebound_from_run', deliv_sib['delivery'])
 
     def test_followup_reply_succeeds_after_rebound_run_delivery(self):
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
 
         h = 'term_followup-rebound'
         wt = str(c.HOME / 'worktrees/theme/job-c2-coordinator')
@@ -6193,7 +6193,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.assertEqual(delivered_child['state'], 'delivered')
         self.assertEqual(delivered_child['delivery']['receipt']['to'], 'run:run_fu-new')
         # Immutable source equality is preserved so owner.reply succeeds after rebound delivery.
-        with patch('ce_admin.owner_telegram_id', return_value=str(OWNER)):
+        with patch('om_admin.owner_telegram_id', return_value=str(OWNER)):
             replied = self.service.internal({
                 'v': 1, 'op': 'owner.reply', 'id': child['id'],
                 'text': 'Because it preserves backward compatibility.',

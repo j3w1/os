@@ -4,24 +4,24 @@ The first integration (test_pm_integration) wired the CLI, the broker, the store
 left two seams faked on each side; this module wires both.
 
 1. **The relay and the broker** (contract section 5). An agent's pm.propose reaches the real broker, whose real
-   relay_control and ce_telegram_relay.control send confirm.request with its sealed memory file to the real relay's
+   relay_control and om_telegram_relay.control send confirm.request with its sealed memory file to the real relay's
    control socket. The relay sends the message to a fake Telegram and checks Telegram's copy exactly. The owner's
    reply goes through the relay's real interception, its request record and its broker client (SCM_CREDENTIALS on
    every message) to the broker's relay socket. There each connection is one instance of the real broker in relay
    mode (receive, handle, answer, then the deferred follow-up sync) against the real store and FakeInfisical.
-2. **Hermes's rows and the broker** (contract section 7). Each row is admitted by the real admission (ce_admin.Admin)
-   and runs as its root step (ce_admin_exec.main, in this process, as systemd-run --wait --pipe would). The row
-   (ce_admin_fam_owner) sends ce_pm_api.call requests to the real broker, which classifies the step from its kernel
+2. **Hermes's rows and the broker** (contract section 7). Each row is admitted by the real admission (om_admin.Admin)
+   and runs as its root step (om_admin_exec.main, in this process, as systemd-run --wait --pipe would). The row
+   (om_admin_fam_owner) sends om_pm_api.call requests to the real broker, which classifies the step from its kernel
    facts as principal hermes. Values travel only by the ephemeral path, and secrets.reveal goes through the real relay.
 
 Fake only:
-- each context's kernel facts (test_pm_integration's Kernel), read by the real ce_secrets_broker.facts,
-  ce_context.classify and ce_pm_api.principal;
+- each context's kernel facts (test_pm_integration's Kernel), read by the real om_secrets_broker.facts,
+  om_context.classify and om_pm_api.principal;
 - the broker's main socket: a socketpair per request, as test_pm_integration has it;
 - the listener of the broker's relay socket: a unix socket in a temporary folder whose server is this test's uid, so
   the relay's broker_uids names it, and SO_PASSCRED on as the broker sets it;
 - Telegram (fake_telegram), Infisical (test_password_manager's FakeInfisical), and the owner reading an import file
-  (the bytes ce_delivery would read are the file's);
+  (the bytes om_delivery would read are the file's);
 - the gateway's fresh idle runtime and recorded logical-user counts, through the relay's synthetic custody probes.
 
 Every test ends with a value scan of everything CE keeps or says that is not a value's route (PoD#18):
@@ -47,13 +47,13 @@ import unittest
 import urllib.parse
 from unittest.mock import patch
 
-import ce_admin as adm
-import ce_admin_fam_owner as fam
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_secrets as s
-import ce_secrets_broker as b
-import ce_telegram_relay as r
+import om_admin as adm
+import om_admin_fam_owner as fam
+import om_password_manager as pm
+import om_pm_api as api
+import om_secrets as s
+import om_secrets_broker as b
+import om_telegram_relay as r
 import test_admin
 import test_admin_capabilities_pm as tacp
 import test_pm_integration as tpi
@@ -68,7 +68,7 @@ RELAY_CLIENT = r.control
 OTHER = '/web/other-test/user2/'
 OTHER_NAME = 'OTHER_TEST_USER2'
 #: Contexts that are not the relay, each refused on the relay socket.
-NOT_RELAY = ('owner', 'admin_agent', 'orca_agent', 'coding_worker', 'hermes', 'controller', 'browser', 'ce-hermes')
+NOT_RELAY = ('owner', 'admin_agent', 'orca_agent', 'coding_worker', 'hermes', 'controller', 'browser', 'om-hermes')
 
 
 # ---------- the parts: the broker, its relay socket, the relay ----------
@@ -76,7 +76,7 @@ NOT_RELAY = ('owner', 'admin_agent', 'orca_agent', 'coding_worker', 'hermes', 'c
 class BrokerSide(tpi.Wiring):
     """test_pm_integration's wiring as a part of a test rather than its base class: the real broker, store and engines
     in a temporary state folder with a clock the test moves, FakeInfisical, the kernel facts and the main socket. The
-    test case gives the assertions and cleanups. `who` is the context ce_secrets.exchange connects from."""
+    test case gives the assertions and cleanups. `who` is the context om_secrets.exchange connects from."""
 
     def __init__(self, case):
         self.case = case
@@ -115,7 +115,7 @@ class BrokerSide(tpi.Wiring):
 
 
 class RelaySocket:
-    """/run/ce-secrets/relay.sock as systemd serves it (Accept=yes): each connection is one instance of the real broker
+    """/run/om-secrets/relay.sock as systemd serves it (Accept=yes): each connection is one instance of the real broker
     in relay mode (BrokerSide.serve_one: SO_PASSCRED on, receive, handle, answer, then the deferred work). The
     connector's kernel facts are those of `who`: the relay, unless a test says otherwise."""
 
@@ -162,7 +162,7 @@ class RelaySocket:
 
 class RelaySide:
     """The real relay: its control socket (the broker's confirm.request and Hermes's secret.send reach it through the
-    real ce_telegram_relay.control), a fake Telegram, and its broker client to RelaySocket. One clock for Telegram,
+    real om_telegram_relay.control), a fake Telegram, and its broker client to RelaySocket. One clock for Telegram,
     the relay and the broker; `skew` moves the relay's alone."""
 
     def __init__(self, case, side):
@@ -376,7 +376,7 @@ class TelegramConfirmation(RelayCase):
         [confirmed] = side.audit(op='pm.confirm')
         self.assertEqual((confirmed['principal'], confirmed['channel'], confirmed['outcome'], confirmed['evidence']),
                          ('relay', 'telegram', 'ok', proposal['decided']['evidence']))
-        self.assertEqual(confirmed['unit'], 'ce-telegram-relay.service')
+        self.assertEqual(confirmed['unit'], 'om-telegram-relay.service')
         followup = side.audit(op='pm.sync', proposal=proposal_id)
         self.assertEqual([(e['action'], e['outcome']) for e in followup], [('present', 'updated')])
         self.scan()
@@ -644,18 +644,18 @@ class RelaySocketPrincipals(RelayCase):
 # ======================================================================================================
 
 class Steps(tacp.StepRunner):
-    """test_admin_capabilities_pm's step runner (ce_admin_exec.main in this process, as systemd-run runs a root step)
-    with the step's kernel facts: the broker sees its connector as ce-govr-<op>-<n>.service in ce-gov.slice, uid 0,
+    """test_admin_capabilities_pm's step runner (om_admin_exec.main in this process, as systemd-run runs a root step)
+    with the step's kernel facts: the broker sees its connector as om-govr-<op>-<n>.service in om-gov.slice, uid 0,
     NoNewPrivileges 1."""
 
     def run(self, op_id, n, stdin_fd, *, piped=True):
         unit = adm.GOVR + op_id[3:] + '-' + str(n) + '.service'
-        with patch.dict(tpi.CONTEXTS, hermes=('0::/ce.slice/ce-gov.slice/' + unit, 0, 1)):
+        with patch.dict(tpi.CONTEXTS, hermes=('0::/om.slice/om-gov.slice/' + unit, 0, 1)):
             return super().run(op_id, n, stdin_fd, piped=piped)
 
 
 class RowsCase(tacp.Case):
-    """test_admin_capabilities_pm's harness (rows admitted by ce_admin.Admin, root steps run by its step runner, the
+    """test_admin_capabilities_pm's harness (rows admitted by om_admin.Admin, root steps run by its step runner, the
     record scan) with the real broker in place of its FakeBroker, and the real relay for what reaches Telegram. The
     store: the adopted prod account (synced, a TOTP seed, a note) with a second entry."""
 
@@ -1095,7 +1095,7 @@ class HermesSync(RowsCase):
 
 class HermesImport(RowsCase):
     def owner_reads(self, data):
-        """The owner's file as ce_delivery reads it in the owner's confinement: the real read_as_owner, with the bytes
+        """The owner's file as om_delivery reads it in the owner's confinement: the real read_as_owner, with the bytes
         the owner's read prints."""
         real = fam.read_as_owner
 

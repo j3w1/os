@@ -1,6 +1,6 @@
-"""The private UI's facade over the controller (ce_browser_ctl.facade) and the controller's listener routing, mocked:
+"""The private UI's facade over the controller (om_browser_ctl.facade) and the controller's listener routing, mocked:
 a real Controller with the controller tests' fake engine and fake relay, a fake vault broker behind CE's own broker
-client (ce_pm_api.call -> ce_secrets.exchange), and, end to end, the real UI (ce_browser_ui.serve) on a
+client (om_pm_api.call -> om_secrets.exchange), and, end to end, the real UI (om_browser_ui.serve) on a
 Unix socket in a temporary folder, driven with Tailscale's headers, a session and a fake TigerVNC.
 
 What must hold: Take control, Resume agent and Stop agents are the owner's control.* operations, journaled as
@@ -35,13 +35,13 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
-import ce_pm_api
-import ce_secrets
-import ce_ws
-import ce_browser_ui
-from ce_browser_ctl import facade as F, server
-from ce_browser_ctl.control import Control, Refused, Session, iso
-from ce_browser_ui import rfb, server as ui_server, web
+import om_pm_api
+import om_secrets
+import om_ws
+import om_browser_ui
+from om_browser_ctl import facade as F, server
+from om_browser_ctl.control import Control, Refused, Session, iso
+from om_browser_ui import rfb, server as ui_server, web
 from test_browser_controller import FakeDesktop, FakeRelay, Harness, P, fast_engine, refusal
 import test_browser_ui as U
 from test_browser_ui import (ACCOUNT_ID, ENTRY_NEW, ENTRY_OLD, HOST, ORIGIN, OWNER_NODE, PEER, PROPOSAL_ID,
@@ -54,17 +54,17 @@ class WorkboardAnswersTests(unittest.IsolatedAsyncioTestCase):
         self.facade = F.UiFacade(ctl)
 
     async def test_answers_use_one_fixed_request_and_preserve_whole_rows(self):
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
 
         row = {'title': None, 'answer': 'Exact heading\n  <draft> 看\t\n', 'answered_at': 1_795_764_600,
                'state': 'unknown', 'delivery_status': 'unknown', 'overdue': True, 'card_proof': 'a' * 64}
         legacy = {key: value for key, value in row.items() if key != 'card_proof'}
         answers = {'answers': [row, legacy], 'coverage': 'partial', 'omitted_answers': 2}
-        with patch('ce_telegram_relay.exchange', return_value={'ok': True, 'answers': answers}) as exchange:
+        with patch('om_telegram_relay.exchange', return_value={'ok': True, 'answers': answers}) as exchange:
             self.assertEqual(await self.facade.om_answers(), answers)
         exchange.assert_called_once_with(SOCKET, {'v': 1, 'op': 'board.read', 'part': 'answers'})
         row['card_proof'] = 'b' * 64 + '\n'
-        with patch('ce_telegram_relay.exchange', return_value={'ok': True, 'answers': answers}):
+        with patch('om_telegram_relay.exchange', return_value={'ok': True, 'answers': answers}):
             with self.assertRaises(Refused):
                 await self.facade.om_answers()
 
@@ -75,7 +75,7 @@ class WorkboardAnswersTests(unittest.IsolatedAsyncioTestCase):
                       {'ok': True, 'answers': unexpected},
                       {'ok': True, 'answers': {'answers': [], 'coverage': 'unavailable',
                                                'omitted_answers': 0, 'reason': failure}}):
-            with self.subTest(kind=type(reply).__name__), patch('ce_telegram_relay.exchange', side_effect=[reply]):
+            with self.subTest(kind=type(reply).__name__), patch('om_telegram_relay.exchange', side_effect=[reply]):
                 with self.assertRaises(Refused) as caught:
                     await self.facade.om_answers()
                 self.assertEqual(caught.exception.payload(), {
@@ -179,7 +179,7 @@ def b64(text):
 
 
 class FakeBroker:
-    """The root vault broker as CE's client meets it: ce_secrets.exchange(payload bytes) -> the answer's bytes."""
+    """The root vault broker as CE's client meets it: om_secrets.exchange(payload bytes) -> the answer's bytes."""
 
     def __init__(self):
         self.requests = []
@@ -213,7 +213,7 @@ async def chunks_of(*parts, gate=None, fail=None):
 
 def listing(folder):
     """The downloads folder's names, without the controller's own staging folder."""
-    return sorted(n for n in os.listdir(folder) if n != '.ce-uploads')
+    return sorted(n for n in os.listdir(folder) if n != '.om-uploads')
 
 
 def listener(path):
@@ -244,7 +244,7 @@ class UiHarness(Harness):
     async def start_named(self, named, **run):
         self.relay = FakeRelay()
         # A fake display, as in the controller tests: nothing here runs xclip or xdotool on this machine's display.
-        from ce_browser_ctl.broker import Broker
+        from om_browser_ctl.broker import Broker
         default_broker_call = Broker()._call
         def window_barrier(request):
             if request == {'operation': 'pm.cert_window', 'state': 'reset', 'on_behalf': 'controller'}:
@@ -272,7 +272,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(fast_engine())
         self.broker = FakeBroker()
-        self.stack.enter_context(patch.object(ce_secrets, 'exchange', self.broker.exchange))
+        self.stack.enter_context(patch.object(om_secrets, 'exchange', self.broker.exchange))
         self.h = UiHarness(loaders=self.loaders)
         self.ctl = await self.h.start()
         self.f = F.UiFacade(self.ctl)
@@ -462,7 +462,7 @@ class UploadVisibilityTests(Base):
     async def test_moved_unfinished_upload_is_hidden_and_replacement_is_preserved(self):
         d = self.h.config.downloads
         (d / 'contested.pdf').write_bytes(b'ours')
-        os.setxattr(d / 'contested.pdf', 'user.ce_fixture_upload', b'1')
+        os.setxattr(d / 'contested.pdf', 'user.om_fixture_upload', b'1')
         (d / 'contested.pdf').rename(d / 'moved.pdf')
         (d / 'contested.pdf').write_bytes(b'replacement')
         restarted = F.UiFacade(self.ctl)
@@ -471,11 +471,11 @@ class UploadVisibilityTests(Base):
         self.assertIsNone(await restarted.download_path('moved.pdf'))
 
     async def test_unfinished_upload_is_hidden_until_the_marker_is_removed(self):
-        from ce_browser_ctl import files
+        from om_browser_ctl import files
 
         d = self.h.config.downloads
         (d / 'recover.pdf').write_bytes(b'ours')
-        os.setxattr(d / 'recover.pdf', 'user.ce_fixture_upload', b'1')
+        os.setxattr(d / 'recover.pdf', 'user.om_fixture_upload', b'1')
         self.assertEqual(await self.f.downloads(), [])
         with self.assertRaises(Refused) as check:
             files.verify_download(self.h.config, str(d / 'recover.pdf'))
@@ -492,12 +492,12 @@ class UploadVisibilityTests(Base):
             with self.assertRaises(Refused):
                 admit()
 
-        os.removexattr(path, 'user.ce_fixture_upload')
+        os.removexattr(path, 'user.om_fixture_upload')
         restarted = F.UiFacade(self.ctl)
         self.assertEqual(files.verify_download(self.h.config, str(d / 'recover.pdf'))['size'], 4)
         for admit in admissions:
             admit()
-        os.setxattr(path, 'user.ce_fixture_upload', b'1')
+        os.setxattr(path, 'user.om_fixture_upload', b'1')
         path.rename(d / 'replaced.pdf')
         (d / 'recover.pdf').write_bytes(b'foreign')
         self.assertIsNone(await restarted.download_path('replaced.pdf'))
@@ -518,7 +518,7 @@ class FileTests(Base):
         outside.write_text('outside')
         (d / 'link.txt').symlink_to(outside)
         os.mkfifo(d / 'pipe')
-        (d / '.ce-uploads').mkdir(exist_ok=True)
+        (d / '.om-uploads').mkdir(exist_ok=True)
         (d / 'big.iso.part').write_bytes(b'left by an upload the controller did not finish')
         rows = await self.f.downloads()
         self.assertEqual({r['name']: r['state'] for r in rows}, {'report.pdf': 'complete',
@@ -530,7 +530,7 @@ class FileTests(Base):
         self.assertEqual(await self.f.download_path('report.pdf'), str(d / 'report.pdf'))
         for name in ('link.txt', 'pipe', 'sub', 'sub/inner.txt', '../report.pdf', '.org.chromium.Chromium.Ab12',
                      'Unconfirmed 81.crdownload', 'big.iso.part', 'absent', '', '.', '..', 'a\x00b', 'x\ny',
-                     '.ce-uploads', None, 7):
+                     '.om-uploads', None, 7):
             with self.subTest(name=name):
                 self.assertIsNone(await self.f.download_path(name))
         self.assertEqual(self.ops('ui.download'), [('ui.download', 'owner_ui', 'ok')])
@@ -858,13 +858,13 @@ class PasswordManagerTests(Base):
         for answer, code in ((ConnectionResetError(104, 'reset ' + PASSWORD), 'unknown_outcome'),
                              (FileNotFoundError(2, 'No such file ' + PASSWORD), 'unavailable')):
             self.broker.answers['pm.write'] = answer
-            with self.assertRaises(ce_secrets.Coded) as r:
+            with self.assertRaises(om_secrets.Coded) as r:
                 await self.ctl.broker.call({'operation': 'pm.write', 'alias': F.ALIAS, 'action': 'set', 'account': ACCOUNT,
                                             'field': 'PASSWORD', 'value_b64': b64(PASSWORD)}, on_behalf='owner_ui')
             self.assertEqual(r.exception.code, code)
             self.assertIsNone(r.exception.__context__)
             self.assertIsNone(r.exception.__cause__)
-        with self.assertRaises(ce_secrets.Coded) as r:
+        with self.assertRaises(om_secrets.Coded) as r:
             await self.ctl.broker.call({'operation': 'pm.write', 'alias': F.ALIAS, 'action': 'set', 'account': '/a/b/\ud800',
                                         'field': 'PASSWORD', 'value_b64': b64(PASSWORD)}, on_behalf='owner_ui')
         self.assertEqual(r.exception.code, 'refused')
@@ -875,9 +875,9 @@ class PasswordManagerTests(Base):
         # one (or with one that is no principal word) is refused before anything is sent.
         asked = len(self.broker.requests)
         for bad in ({}, {'on_behalf': ''}, {'on_behalf': 'Owner UI'}, {'on_behalf': None}, {'on_behalf': 'x' * 40}):
-            with self.subTest(bad=bad), self.assertRaises((ce_secrets.Coded, TypeError)) as r:
+            with self.subTest(bad=bad), self.assertRaises((om_secrets.Coded, TypeError)) as r:
                 await self.ctl.broker.call({'operation': 'pm.tree', 'alias': F.ALIAS}, **bad)
-            if isinstance(r.exception, ce_secrets.Coded):
+            if isinstance(r.exception, om_secrets.Coded):
                 self.assertEqual(r.exception.code, 'refused')
         self.assertEqual(len(self.broker.requests), asked, 'nothing was sent')
         await self.ctl.broker.call({'operation': 'pm.tree', 'alias': F.ALIAS, 'on_behalf': 'hermes'}, on_behalf='orca_agent')
@@ -980,7 +980,7 @@ class PasswordsPageTests(Base):
         def one(payload):
             self.broker.answers['pm.sync'] = next(answers)
             return exchange(payload)
-        with patch.object(ce_secrets, 'exchange', one):
+        with patch.object(om_secrets, 'exchange', one):
             doc = await self.f.pm_sync_bulk(accounts, 'now')
         self.assertEqual(doc, {'action': 'now', 'results': [
             {'account': accounts[0], 'ok': True, 'result': dict(RESULT, account=accounts[0])},
@@ -1016,15 +1016,15 @@ class PasswordsPageTests(Base):
         self.assertEqual(self.sent('pm.import')[1]['preview_sha256'], digest)
 
     async def test_an_import_past_the_limit_or_cut_short_sends_nothing(self):
-        import ce_pm_api
+        import om_pm_api
         read = []
 
         async def big():
-            for _ in range(ce_pm_api.MAX_CSV // 65536 + 4):
+            for _ in range(om_pm_api.MAX_CSV // 65536 + 4):
                 read.append(1)
                 yield b'x' * 65536
         self.assertEqual((await self.refused(self.f.pm_import('preview', big()))).code, 'too_large')
-        self.assertEqual(len(read), ce_pm_api.MAX_CSV // 65536 + 1, 'reading stopped at the limit')
+        self.assertEqual(len(read), om_pm_api.MAX_CSV // 65536 + 1, 'reading stopped at the limit')
         self.assertEqual((await self.refused(self.f.pm_import('preview', chunks_of(b'a,b', fail=OSError('cut'))))).code,
                          'partial')
         for mode, digest in (('apply', None), ('preview', 'a' * 64), ('apply', 'A' * 64), ('merge', None)):
@@ -1037,7 +1037,7 @@ class PasswordsPageTests(Base):
     async def test_a_proposal_card_reads_both_passwords_in_one_snapshot_and_drops_the_binding(self):
         """PR B review B7: one pm.proposal read with values (owner_ui only), so an add_default proposal's new password,
         held in the proposal and not in the history, shows too; never pm.get by entry."""
-        encoded = {'old_b64': ce_pm_api.to_b64(PASSWORD + '-old'), 'new_b64': ce_pm_api.to_b64(PASSWORD)}
+        encoded = {'old_b64': om_pm_api.to_b64(PASSWORD + '-old'), 'new_b64': om_pm_api.to_b64(PASSWORD)}
         self.broker.answers['pm.proposal'] = {'ok': True, 'result': dict(PROPOSAL, binding=BINDING, **encoded)}
         card = await self.f.pm_proposal_card(PROPOSAL_ID)
         self.assertEqual(card, {'proposal': PROPOSAL, 'old': {'entry': ENTRY_OLD, 'value': PASSWORD + '-old'},
@@ -1127,7 +1127,7 @@ class CertificateTests(Base):
                         patch.object(self.ctl.certs, 'apply', side_effect=AssertionError('no window after refusal')):
                     refused = await self.refused(self.f.cert_accept('T1', ACCOUNT_ID))
                 self.assertEqual(refused.code, code)
-                self.assertEqual(str(refused), ce_pm_api.MESSAGES[code])
+                self.assertEqual(str(refused), om_pm_api.MESSAGES[code])
 
     async def test_revoke_resolves_the_partition_then_writes_once_and_rejects_malformed_hosts(self):
         exchange = self.broker.exchange
@@ -1139,7 +1139,7 @@ class CertificateTests(Base):
                     if request['alias'] == 'password-manager-dev' else {'ok': True, 'result': {'accounts': self.ROWS}})
             return exchange(payload)
 
-        self.stack.enter_context(patch.object(ce_secrets, 'exchange', side_effect=partitioned))
+        self.stack.enter_context(patch.object(om_secrets, 'exchange', side_effect=partitioned))
         self.broker.answers['pm.cert'] = {'ok': True, 'result': {'action': 'revoke', 'removed': 2}}
         self.assertEqual(await self.f.pm_cert_revoke(ACCOUNT_ID, self.LAN), {'action': 'revoke', 'removed': 2})
         self.assertEqual(self.sent('pm.cert'), [{'operation': 'pm.cert', 'account': ACCOUNT_ID, 'action': 'revoke',
@@ -1250,15 +1250,15 @@ class ListenerTests(unittest.TestCase):
     def test_names_route_to_control_ui_or_closed(self):
         logs = []
         socks = {name: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                 for name in ('control', '', 'unknown', 'ce-browser-controller.socket', 'ui', 'ui-tls', 'stray', 'bare')}
+                 for name in ('control', '', 'unknown', 'om-browser-controller.socket', 'ui', 'ui-tls', 'stray', 'bare')}
         try:
             control, ui, ui_tls = server.route_listeners([(n, s) for n, s in socks.items() if n != 'bare'] + [socks['bare']],
                                                          logs.append)
-            self.assertEqual(control, [socks[n] for n in ('control', '', 'unknown', 'ce-browser-controller.socket', 'bare')])
+            self.assertEqual(control, [socks[n] for n in ('control', '', 'unknown', 'om-browser-controller.socket', 'bare')])
             self.assertEqual(ui, [socks['ui']])
             self.assertEqual(ui_tls, [socks['ui-tls']])
             self.assertEqual(socks['stray'].fileno(), -1, 'closed')
-            self.assertEqual(logs, ["<4>ce-browser-controller: closed a listening socket it does not serve (name 'stray')."])
+            self.assertEqual(logs, ["<4>om-browser-controller: closed a listening socket it does not serve (name 'stray')."])
         finally:
             for s in socks.values():
                 s.close()
@@ -1271,7 +1271,7 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual(ui.fileno(), -1)
 
     def test_the_uis_log_lines_reach_the_journal_with_a_priority(self):
-        logger = logging.getLogger('ce_browser_ui')
+        logger = logging.getLogger('om_browser_ui')
         before = (logger.level, logger.propagate, list(logger.handlers))
         try:
             err = io.StringIO()
@@ -1282,9 +1282,9 @@ class ListenerTests(unittest.TestCase):
                 logger.error('ui: internal error (ValueError at server.py:1)')
                 logger.debug('ui: not shown')
             self.assertEqual(err.getvalue().splitlines(), [
-                '<6>ce-browser-controller ui: GET / 200',
-                '<4>ce-browser-controller ui: refused a connection from uid 1000',
-                '<3>ce-browser-controller ui: internal error (ValueError at server.py:1)'])
+                '<6>om-browser-controller ui: GET / 200',
+                '<4>om-browser-controller ui: refused a connection from uid 1000',
+                '<3>om-browser-controller ui: internal error (ValueError at server.py:1)'])
         finally:
             logger.setLevel(before[0])
             logger.propagate = before[1]
@@ -1345,7 +1345,7 @@ class RunRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.control_status(), 'agents')
         self.assertEqual(await self.page(), 200)
         self.assertEqual(stray.fileno(), -1)
-        self.assertIn("<4>ce-browser-controller: closed a listening socket it does not serve (name 'stray').", self.h.logs)
+        self.assertIn("<4>om-browser-controller: closed a listening socket it does not serve (name 'stray').", self.h.logs)
 
     async def test_named_ui_accepts_proxy_but_refuses_the_serve_transport(self):
         from test_browser_ui_proxy import NAME, proxy_frame
@@ -1366,13 +1366,13 @@ class RunRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_without_the_ui_module_both_ui_sockets_close_and_control_is_served(self):
         proxy = listener(self.h.d / 'ui-tls.sock')
-        with patch.dict(sys.modules, {'ce_browser_ui': None}):
+        with patch.dict(sys.modules, {'om_browser_ui': None}):
             await self.start(('ui-tls', proxy))
             await self.h.until(lambda: self.ui.fileno() == -1 and proxy.fileno() == -1)
         self.assertEqual(await self.control_status(), 'agents')
 
     async def test_without_the_ui_module_control_is_served(self):
-        with patch.dict(sys.modules, {'ce_browser_ui': None}):
+        with patch.dict(sys.modules, {'om_browser_ui': None}):
             await self.start()
             await self.h.until(lambda: self.ui.fileno() == -1)
         self.assertEqual(await self.control_status(), 'agents')
@@ -1385,7 +1385,7 @@ class RunRoutingTests(unittest.IsolatedAsyncioTestCase):
         def broken_server(name, globals=None, locals=None, fromlist=(), level=0):
             # Fail both the explicit server import and the lazy package export's relative import.
             # The package itself still imports successfully, as when a UI dependency is broken.
-            if name == 'ce_browser_ui.server' or (level == 1 and (globals or {}).get('__name__') == 'ce_browser_ui'
+            if name == 'om_browser_ui.server' or (level == 1 and (globals or {}).get('__name__') == 'om_browser_ui'
                                                   and 'server' in fromlist):
                 raise ImportError('broken dependency details must not be logged')
             return original_import(name, globals, locals, fromlist, level)
@@ -1396,27 +1396,27 @@ class RunRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.ui.fileno(), -1, 'an unavailable UI closes the controller\'s descriptor')
             await asyncio.sleep(.04)
         lines = [line for line in self.h.logs if 'the private UI' in line]
-        self.assertEqual(lines, ['<3>ce-browser-controller: the private UI is not available (ImportError); '
+        self.assertEqual(lines, ['<3>om-browser-controller: the private UI is not available (ImportError); '
                                   'control.sock is served without it.'])
         self.assertEqual(await self.control_status(), 'agents')
         self.assertTrue(self.ui_path.exists(), 'systemd keeps the socket file')
 
     async def test_a_ui_that_fails_is_started_again_and_control_is_served_meanwhile(self):
-        real, calls = ce_browser_ui.serve, []
+        real, calls = om_browser_ui.serve, []
 
         async def flaky(sock, facade, settings, **options):
             calls.append(type(facade).__name__)
             if len(calls) == 1:                 # serves, then fails: its server closed the socket it was given
                 await asyncio.wait_for(real(sock, facade, settings, **options), 0.2)
             await real(sock, facade, settings, **options)
-        with patch.object(ce_browser_ui, 'serve', flaky), patch.object(server, 'UI_RETRY', (0.05,)):
+        with patch.object(om_browser_ui, 'serve', flaky), patch.object(server, 'UI_RETRY', (0.05,)):
             await self.start()
             await self.h.until(lambda: len(calls) == 2)
             self.assertEqual(await self.control_status(), 'agents')
             self.assertEqual(await self.page(), 200)
         self.assertEqual(calls, ['UiFacade', 'UiFacade'])
         self.assertTrue(self.ui_path.exists(), 'the socket file systemd made is never removed')
-        self.assertTrue(any(line.startswith('<3>ce-browser-controller: the private UI stopped (TimeoutError at ')
+        self.assertTrue(any(line.startswith('<3>om-browser-controller: the private UI stopped (TimeoutError at ')
                             and 'control.sock is unaffected' in line for line in self.h.logs))
 
 
@@ -1429,10 +1429,10 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(fast_engine())
         self.broker = FakeBroker()
-        self.stack.enter_context(patch.object(ce_secrets, 'exchange', self.broker.exchange))
+        self.stack.enter_context(patch.object(om_secrets, 'exchange', self.broker.exchange))
         self.stack.enter_context(patch.object(ui_server, 'PEER_UID', os.getuid()))
         self.uilog = LogCapture()
-        logger = logging.getLogger('ce_browser_ui')
+        logger = logging.getLogger('om_browser_ui')
         logger.addHandler(self.uilog)
         logger.setLevel(logging.DEBUG)
         self.addCleanup(logger.removeHandler, self.uilog)
@@ -1474,7 +1474,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
     async def session(self):
         status, headers, body = await self.call('GET', '/browser')
         self.assertEqual(status, 200)
-        return headers['set-cookie'][0].split(';')[0], re.search(rb'name="ce-csrf" content="([^"]+)"', body).group(1).decode()
+        return headers['set-cookie'][0].split(';')[0], re.search(rb'name="om-csrf" content="([^"]+)"', body).group(1).decode()
 
     async def api(self, method, path, doc=None, *, cookie, csrf, keep=True):
         body = json.dumps(doc).encode() if doc is not None else b''
@@ -1487,15 +1487,15 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
 
     async def websocket(self, path, cookie):
         reader, writer = await asyncio.open_unix_connection(str(self.ui_path))
-        request, key = ce_ws.client_request(path, HOST)
+        request, key = om_ws.client_request(path, HOST)
         extra = ('X-Forwarded-For: ' + PEER + '\r\nTailscale-User-Login: ' + SETTINGS['owner_login'] + '\r\nOrigin: ' + ORIGIN
                  + '\r\nCookie: ' + cookie + '\r\n')
         writer.write(request[:-2] + extra.encode() + b'\r\n')
         await writer.drain()
         head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 5)
         self.assertEqual(int(head.split(b' ')[1]), 101)
-        ce_ws.check_response(head, key)
-        ws = ce_ws.AsyncConnection(reader, writer, client=True)
+        om_ws.check_response(head, key)
+        ws = om_ws.AsyncConnection(reader, writer, client=True)
         self.sockets.append(ws)
         return ws
 
@@ -1574,7 +1574,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         async def upload(name, data, *, cut=False):
             reader, writer = await asyncio.open_unix_connection(str(self.ui_path))
             head = request_bytes('POST', '/api/files/upload', cookie=cookie, csrf=csrf, origin=ORIGIN, length=False,
-                                 headers=[('Content-Length', str(len(data))), ('X-CE-Filename', name),
+                                 headers=[('Content-Length', str(len(data))), ('X-OM-Filename', name),
                                           ('Content-Type', 'application/octet-stream')])
             writer.write(head + (data[:100] if cut else data))
             await writer.drain()
@@ -1615,7 +1615,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
             'counts': {'records': 2, 'rows_valid': 1, 'duplicates_skipped': 1}, 'refused': [], 'values_emitted': False}}
         head = request_bytes('POST', '/api/pm/import', cookie=cookie, csrf=csrf, origin=ORIGIN, length=False,
                              headers=[('Content-Length', str(len(csv))), ('Content-Type', 'text/csv'),
-                                      ('X-CE-Import', 'preview')])
+                                      ('X-OM-Import', 'preview')])
         U.WRITES = []
         try:
             reader, writer = await asyncio.open_unix_connection(str(self.ui_path))
@@ -1637,7 +1637,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_owners_card_shows_both_values_and_its_confirm_carries_the_binding(self):
         cookie, csrf = await self.session()
-        values = {'old_b64': ce_pm_api.to_b64(PASSWORD), 'new_b64': ce_pm_api.to_b64(PASSWORD)}
+        values = {'old_b64': om_pm_api.to_b64(PASSWORD), 'new_b64': om_pm_api.to_b64(PASSWORD)}
         self.broker.answers.update({'pm.proposal': {'ok': True, 'result': dict(PROPOSAL, binding=BINDING, **values)},
                                     'pm.confirm': {'ok': True, 'result': {'state': 'applied', 'account': ACCOUNT_ID,
                                                                           'revision': 7, 'sync': None}}})
@@ -1709,7 +1709,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
                           ('pm.get', 'owner_ui', 'refused:absent')])
 
     async def test_a_write_whose_answer_was_lost_reaches_the_page_as_unknown(self):
-        # PM-10: the page gets unknown_outcome, for which ce-passwords.js has its unknown-outcome guidance (check before
+        # PM-10: the page gets unknown_outcome, for which om-passwords.js has its unknown-outcome guidance (check before
         # writing again), never `unavailable` ("The vault is not available now").
         cookie, csrf = await self.session()
         write = {'action': 'set', 'account': ACCOUNT, 'field': 'PASSWORD', 'value_b64': b64(PASSWORD),
@@ -1717,7 +1717,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.broker.answers['pm.write'] = ConnectionResetError(104, 'Connection reset by peer')
         status, doc = await self.api('POST', '/api/pm/write', write, cookie=cookie, csrf=csrf)
         self.assertEqual(doc, {'ok': False, 'code': 'unknown_outcome'})
-        self.assertRegex((ROOT / 'kit/browser/ui/static/ce-passwords.js').read_text(),
+        self.assertRegex((ROOT / 'kit/browser/ui/static/om-passwords.js').read_text(),
                          r"unknown_outcome: 'The vault did not answer: this write may or may not have been applied")
         self.assertEqual([(e['op'], e['outcome']) for e in self.h.journal() if e.get('op', '').startswith('pm.')],
                          [('pm.write', 'refused:unknown_outcome')])

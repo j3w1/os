@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import support
-import ce_auth_heal as heal
-import ce_auth_registry as reg
-import ce_context
-from ce_dev import cli, model
+import om_auth_heal as heal
+import om_auth_registry as reg
+import om_context
+from omctl import cli, model
 
 
 def payload(states):
@@ -71,7 +71,7 @@ class OwnerTerminalTests(unittest.TestCase):
                   patch.object(heal.os, 'geteuid', return_value=1000),
                   patch.object(heal.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name='j3w1')),
                   patch('pwd.getpwnam', side_effect=AssertionError('no real owner lookup')),
-                  patch.object(ce_context, 'inspect', return_value=self.context),
+                  patch.object(om_context, 'inspect', return_value=self.context),
                   patch.object(heal.sys, 'stdin', self.stdin), patch.object(heal.sys, 'stdout', self.stdout)):
             p.start()
             self.addCleanup(p.stop)
@@ -89,9 +89,9 @@ class OwnerTerminalTests(unittest.TestCase):
 
     def test_nnp_orca_workers_hermes_admin_and_ambiguous_refused(self):
         contexts = [(1, '/user.slice/session-4.scope'), (0, '/system.slice/orca-serve.service'),
-                    (0, '/ce-agent-123.service'), (0, '/ce-hermes.service'),
-                    (0, '/ce-hermes-task-0123456789ab.service'), (0, '/ce-admin-123.service'),
-                    (0, '/session-4.scope/ce-hermes-other.service'),
+                    (0, '/om-agent-123.service'), (0, '/om-hermes.service'),
+                    (0, '/om-hermes-task-0123456789ab.service'), (0, '/om-admin-123.service'),
+                    (0, '/session-4.scope/om-hermes-other.service'),
                     (0, '/unknown'), (None, '/session-4.scope')]
         for nnp, cgroup in contexts:
             with self.subTest(nnp=nnp, cgroup=cgroup):
@@ -109,7 +109,7 @@ class OwnerTerminalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, patch.object(reg, 'HOME', pathlib.Path(home)), \
              patch.dict(os.environ, {}, clear=True), patch.object(heal.os, 'geteuid', return_value=0), \
              patch.object(reg, 'check') as check, patch.object(heal, 'apply_lock') as lock, \
-             patch.object(heal.subprocess, 'run') as execute, patch('ce_auth.main') as login:
+             patch.object(heal.subprocess, 'run') as execute, patch('om_auth.main') as login:
             with self.assertRaisesRegex(model.Refused, 'not root'):
                 heal.main(['heal', 'apply'])
             for provider in reg.PROVIDERS:
@@ -213,10 +213,10 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         self.assertEqual((directory / 'config.yaml').stat().st_mode & 0o777, 0o600)
 
-    def test_neon_inprocess_prompt_and_no_ce_secret_dependency(self):
-        import ce_auth
-        with patch.object(ce_auth, 'main', return_value=0) as login, \
-             patch('ce_secrets.main', side_effect=AssertionError('CE secrets unavailable')):
+    def test_neon_inprocess_prompt_and_no_om_secret_dependency(self):
+        import om_auth
+        with patch.object(om_auth, 'main', return_value=0) as login, \
+             patch('om_secrets.main', side_effect=AssertionError('CE secrets unavailable')):
             self.assertEqual(heal.repair_provider(reg.by_id('neon-account')), 0)
         self.assertEqual(login.call_args.args, (['neon-account', '--replace'],))
         self.assertEqual(self.ran, [])
@@ -236,12 +236,12 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(heal.main(['check', '--json']), 0)
 
     def test_real_neon_prompt_eof_cancel_continues_and_prints_final_report(self):
-        import ce_auth
+        import om_auth
         class TTY(io.StringIO):
             def isatty(self): return True
         initial = {'neon-account': reg.MISSING, 'claude': reg.MISSING}
-        with patch.object(ce_auth, 'HOME', self.home), patch.object(ce_auth, 'require_host'), \
-             patch.object(ce_auth, 'require_owner'), patch.object(ce_context, 'inspect', return_value={'no_new_privileges': 0}), \
+        with patch.object(om_auth, 'HOME', self.home), patch.object(om_auth, 'require_host'), \
+             patch.object(om_auth, 'require_owner'), patch.object(om_context, 'inspect', return_value={'no_new_privileges': 0}), \
              patch.object(heal.sys, 'stdin', TTY()), patch('getpass.getpass', side_effect=EOFError('SENTINEL_TOKEN_63')), \
              patch.object(reg, 'check', side_effect=[payload(initial), payload({})]) as full, \
              patch.object(reg, 'probe', side_effect=lambda p: reg.Status(p.id, initial[p.id])), \
@@ -314,7 +314,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_concurrent_apply_refused_before_probe_with_exit_three(self):
         import fcntl
-        directory = self.home / '.local/state/ce-dev'
+        directory = self.home / '.local/state/om'
         directory.mkdir(parents=True)
         path = directory / 'auth-heal.lock'
         with path.open('w') as lock:
@@ -388,7 +388,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_lock_covers_initial_and_final_checks_and_releases_on_exception(self):
         import fcntl
-        path = self.home / '.local/state/ce-dev/auth-heal.lock'
+        path = self.home / '.local/state/om/auth-heal.lock'
         def check():
             with path.open('r') as contender:
                 with self.assertRaises(BlockingIOError):
@@ -404,7 +404,7 @@ class ApplyTests(unittest.TestCase):
             fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_unsafe_lock_file_refused_before_probe(self):
-        path = self.home / '.local/state/ce-dev/auth-heal.lock'
+        path = self.home / '.local/state/om/auth-heal.lock'
         path.parent.mkdir(parents=True)
         path.touch(mode=0o644)
         path.chmod(0o644)

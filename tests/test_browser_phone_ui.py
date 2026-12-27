@@ -1,6 +1,6 @@
-"""The OS Phone template, mocked.
+"""The Phone template, mocked.
 
-What must hold: kit/browser/ui/static/ce-phone.js exports mountPhoneView(root, options) returning open() and close();
+What must hold: kit/browser/ui/static/om-phone.js exports mountPhoneView(root, options) returning open() and close();
 it lists the API's phones (an unpaired installation shows only dev phone), shows the selected phone's live screenshot
 fitted whole, and offers the v13 control toggle (Agents takes control, You gives it back, Stopped resumes), the selected
 phone's Stop, and Back, Home and Recents. A tap or a swipe on the screenshot is mapped into the phone's own pixels and
@@ -37,8 +37,8 @@ from support import ROOT
 from test_browser_engine_suite import node_major
 
 UI = ROOT / 'kit' / 'browser' / 'ui'
-MODULE = UI / 'static' / 'ce-phone.js'
-SHEET = UI / 'static' / 'ce-phone.css'
+MODULE = UI / 'static' / 'om-phone.js'
+SHEET = UI / 'static' / 'om-phone.css'
 NODE = shutil.which('node')
 
 
@@ -77,19 +77,19 @@ class PhoneViewSourceTests(unittest.TestCase):
         self.assertNotRegex(text, r'[?&](?:token|csrf|session|value)=')
 
     def test_the_phone_template_loads_its_sheet_in_the_head(self):
-        from ce_browser_ui.server import Assets, PHONE_PAGE
+        from om_browser_ui.server import Assets, PHONE_PAGE
 
         page = Assets().page(PHONE_PAGE, 'fixture', 'owner').decode()
         head, body = page.split('</head>', 1)
-        self.assertRegex(head, r'<link rel="stylesheet" href="/static/[^/]+/app/ce-phone.css">')
-        self.assertNotIn('ce-phone.css', body)
+        self.assertRegex(head, r'<link rel="stylesheet" href="/static/[^/]+/app/om-phone.css">')
+        self.assertNotIn('om-phone.css', body)
         self.assertNotIn('stylesheet', MODULE.read_text())
 
     def test_the_stylesheet_uses_the_theme_roles_only(self):
         css = re.sub(r'/\*.*?\*/', '', SHEET.read_text(), flags=re.S)
         self.assertNotRegex(css, r'#[0-9a-fA-F]{3,8}\b', 'no literal colour')
         self.assertNotRegex(css, r'\b(?:rgba?|hsla?|oklch|lab|lch|color-mix)\(', 'no literal colour')
-        theme = (UI / 'static' / 'ce-ui.css').read_text()
+        theme = (UI / 'static' / 'om-ui.css').read_text()
         for name in sorted(set(re.findall(r'var\((--[a-z0-9-]+)', css))):
             if name.startswith('--phone-') or name in {'--hint-x', '--hint-y'}:
                 continue
@@ -156,7 +156,7 @@ const { pathToFileURL } = require('url');
 class PhoneViewLogicTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='ce-phone-ui-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-ui-') as d:
             script = pathlib.Path(d) / 'logic.js'
             script.write_text(LOGIC)
             p = subprocess.run([NODE, str(script)], capture_output=True, text=True, timeout=60, cwd=d,
@@ -190,8 +190,8 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 const module = pathToFileURL(process.argv[2]);
 globalThis.window = globalThis;
-await import(new URL('ce-ui.js', module));
-const { readPhoneLink, phoneLinkState } = await import(new URL('ce-phone-link.js', module));
+await import(new URL('om-ui.js', module));
+const { readPhoneLink, phoneLinkState } = await import(new URL('om-phone-link.js', module));
 const now = 1700000010000;
 const snapshot = (values) => readPhoneLink({ started_ms: now - 10000, observed_ms: now,
     samples: values.map((rtt_ms, i) => ({ at_ms: now - 2000 * (values.length - 1 - i), rtt_ms })) }, 42);
@@ -216,11 +216,11 @@ assert.equal(readPhoneLink({ started_ms: now, samples: [] }, 42), null);
 FIXTURE_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="ce-csrf" content="CSRF-TOKEN-1">
+<meta name="om-csrf" content="CSRF-TOKEN-1">
 <title>Phone fixture</title>
-<link rel="stylesheet" href="/static/ce-ui.css"><link rel="stylesheet" href="/static/ce-phone.css">
+<link rel="stylesheet" href="/static/om-ui.css"><link rel="stylesheet" href="/static/om-phone.css">
 <link rel="stylesheet" href="/fixture.css">
-<script src="/static/ce-ui.js"></script><script src="/static/ce-site.js"></script>
+<script src="/static/om-ui.js"></script><script src="/static/om-site.js"></script>
 <script type="module" src="/fixture.js"></script>
 </head><body><div class="vp" data-touch><div class="page">
 <header id="fixture-bar" class="utb"><span class="fixture-title">Phone</span><div id="phone-controls"></div></header>
@@ -240,7 +240,7 @@ body[data-no-mount] #phone-controls { display: none; }
 
 
 FIXTURE_JS = r"""
-import { mountPhoneView } from '/static/ce-phone.js';
+import { mountPhoneView } from '/static/om-phone.js';
 const params = new URLSearchParams(location.search);
 const frames = await (await fetch('/frames.json')).json();
 const mock = window.__mock = {
@@ -543,7 +543,7 @@ const { chromium } = require(path.join(process.env.MODULES, 'playwright-core'));
 const ORIGIN = 'https://ui.test';
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const FIX = JSON.parse(fs.readFileSync(process.env.FIXTURES, 'utf8'));
-const SHOTS = process.env.CE_BROWSER_UI_SCREENSHOTS || '';
+const SHOTS = process.env.OM_BROWSER_UI_SCREENSHOTS || '';
 const files = {
   '/fixture.html': ['text/html', FIX.html], '/fixture.css': ['text/css', FIX.css], '/fixture.js': ['text/javascript', FIX.js],
   '/frames.json': ['application/json', JSON.stringify(FIX.frames)],
@@ -2928,14 +2928,14 @@ class PhoneViewChromiumTests(unittest.TestCase):
                   'saver': {'width': 270, 'height': 630, 'data': base64.b64encode(png(270, 630, 0)).decode()},
                   'sharp': {'width': 540, 'height': 1260, 'data': base64.b64encode(png(540, 1260, 1)).decode()},
                   'rotated': {'width': 585, 'height': 270, 'data': base64.b64encode(png(585, 270, 1)).decode()}}
-        with tempfile.TemporaryDirectory(prefix='ce-phone-ui-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-ui-') as d:
             fixtures = pathlib.Path(d) / 'fixtures.json'
             fixtures.write_text(json.dumps({'html': FIXTURE_HTML, 'css': FIXTURE_CSS, 'js': FIXTURE_JS, 'frames': frames}))
             (pathlib.Path(d) / 'driver.js').write_text(DRIVER)
             env = {'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d, 'MODULES': str(chromium_reason()[0]),
                    'UI': str(UI), 'CHROMIUM': str(CHROMIUM), 'FIXTURES': str(fixtures)}
-            if os.environ.get('CE_BROWSER_UI_SCREENSHOTS'):
-                env['CE_BROWSER_UI_SCREENSHOTS'] = os.path.join(os.environ['CE_BROWSER_UI_SCREENSHOTS'], 'phone')
+            if os.environ.get('OM_BROWSER_UI_SCREENSHOTS'):
+                env['OM_BROWSER_UI_SCREENSHOTS'] = os.path.join(os.environ['OM_BROWSER_UI_SCREENSHOTS'], 'phone')
             p = subprocess.run([NODE, str(pathlib.Path(d) / 'driver.js')], capture_output=True, text=True, timeout=300,
                                cwd=d, env=env)
         if p.returncode != 0:
@@ -3519,7 +3519,7 @@ class PhoneViewChromiumTests(unittest.TestCase):
     def test_no_phone_and_a_failed_list_say_so(self):
         edge = self.report['edge']
         self.assertEqual(edge['empty']['title'], ['No phone connected', False])
-        self.assertIn('No OS phone is set up yet', edge['emptyText'])
+        self.assertIn('No phone is set up yet', edge['emptyText'])
         self.assertTrue(edge['emptyControls'], 'no phone controls without a phone')
         self.assertIsNone(edge['empty']['dock'], 'and no empty dock')
         self.assertEqual(edge['empty']['buttons'], [])
@@ -3631,7 +3631,7 @@ class PhoneViewChromiumTests(unittest.TestCase):
 
 
 # ---------- the live picture (#562) ----------
-# The Phone view's live picture (#562), mocked: kit/browser/ui/static/ce-phone.js with stream frames.
+# The Phone view's live picture (#562), mocked: kit/browser/ui/static/om-phone.js with stream frames.
 #
 # What must hold: every frame request asks for a stream; a ready frame {stream: true, width, height, epoch, stream_id} is
 # drawn by the bundled noVNC, read-only, from the same-origin /ws/phone of the view and its lifetime. Input waits until
@@ -3706,7 +3706,7 @@ const { pathToFileURL } = require('url');
 class PhoneStreamLogicTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='ce-phone-stream-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-stream-') as d:
             script = pathlib.Path(d) / 'logic.js'
             script.write_text(STREAM_LOGIC)
             p = subprocess.run([NODE, str(script)], capture_output=True, text=True, timeout=60, cwd=d,
@@ -3784,7 +3784,7 @@ function controlMonotonicClock(mock) {
 
 
 STREAM_FIXTURE_JS = PHONE_CLOCK_JS + r"""
-import { mountPhoneView } from '/static/ce-phone.js';
+import { mountPhoneView } from '/static/om-phone.js';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function releaseHeldFrame(page) {
   await page.evaluate(() => {
@@ -4497,7 +4497,7 @@ class PhoneStreamChromiumTests(unittest.TestCase):
     def setUpClass(cls):
         from test_browser_ui_layout import CHROMIUM
         still = {'width': 270, 'height': 585, 'data': base64.b64encode(png(270, 585, 0)).decode()}
-        with tempfile.TemporaryDirectory(prefix='ce-phone-stream-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-stream-') as d:
             fixtures = pathlib.Path(d) / 'fixtures.json'
             fixtures.write_text(json.dumps({'html': FIXTURE_HTML, 'css': FIXTURE_CSS, 'js': STREAM_FIXTURE_JS, 'still': still}))
             (pathlib.Path(d) / 'driver.js').write_text(STREAM_DRIVER)
@@ -5596,7 +5596,7 @@ class PhoneStreamRecoveryTests(unittest.TestCase):
     def setUpClass(cls):
         from test_browser_ui_layout import CHROMIUM
         still = {'width': 270, 'height': 585, 'data': base64.b64encode(png(270, 585, 0)).decode()}
-        with tempfile.TemporaryDirectory(prefix='ce-phone-recovery-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-recovery-') as d:
             fixtures = pathlib.Path(d) / 'fixtures.json'
             fixtures.write_text(json.dumps({'html': FIXTURE_HTML, 'css': FIXTURE_CSS, 'js': STREAM_FIXTURE_JS, 'still': still}))
             (pathlib.Path(d) / 'driver.js').write_text(RECOVERY_DRIVER)
@@ -5881,7 +5881,7 @@ class PhoneStreamRecoveryTests(unittest.TestCase):
 
 
 FIRST_PAINT_FIXTURE_JS = PHONE_CLOCK_JS + r"""
-import { mountPhoneView } from '/static/ce-phone.js';
+import { mountPhoneView } from '/static/om-phone.js';
 const params = new URLSearchParams(location.search);
 const num = (k) => params.has(k) ? Number(params.get(k)) : undefined;
 const mock = window.__mock = {
@@ -6421,7 +6421,7 @@ class DevPhoneFirstPaintRecoveryTests(unittest.TestCase):
         tiny = (picture[:8] + png_chunk(b'IHDR', struct.pack('>IIBBBBB', 270, 585, 1, 0, 0, 0, 0))
                 + png_chunk(b'IDAT', zlib.compress(bytes((1 + (270 + 7) // 8) * 585), 9)) + picture[-12:])
         large = picture[:-12] + png_chunk(b'tEXt', b'Padding\x00' + b' ' * 16384) + picture[-12:]
-        with tempfile.TemporaryDirectory(prefix='ce-phone-first-paint-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-phone-first-paint-') as d:
             fixtures = pathlib.Path(d) / 'fixtures.json'
             fixtures.write_text(json.dumps({'html': FIXTURE_HTML, 'css': FIXTURE_CSS, 'js': FIRST_PAINT_FIXTURE_JS,
                                             'still': still, 'tiny': base64.b64encode(tiny).decode(),

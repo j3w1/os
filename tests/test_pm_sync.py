@@ -1,4 +1,4 @@
-"""The Password Manager's sync engine (ce_pm_sync): one account reconciled with Infisical, by outcome.
+"""The Password Manager's sync engine (om_pm_sync): one account reconciled with Infisical, by outcome.
 
 Mocked: the in-memory Infisical of test_password_manager (FakeInfisical), which trims values like the server, keeps
 versions and ids, answers only the calls the Password Manager may make and fails the test on any other. The store is
@@ -15,11 +15,11 @@ import re
 import unittest
 from unittest.mock import patch
 
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_store as pm_store
-import ce_pm_sync as engine
-import ce_secrets as s
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_store as pm_store
+import om_pm_sync as engine
+import om_secrets as s
 from test_password_manager import PROJECT, FakeClient, FakeInfisical
 
 NOW = '2026-10-16T05:00:00Z'
@@ -39,7 +39,7 @@ SEED = 'SYNTHETICSEEDAAA'
 HISTORY = 'P@ss-5 history-only-Zq6'
 SECRETS = (DEFAULT, SECOND, EDITED, CONCURRENT, NOTE, SEED, HISTORY)
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', ' leading', 'trailing ', '  both  ', '${HOME}', 'a${b}c',
-           'back\\slash,comma:)', 'Ünïcödé', '😀 emoji', 'שלום עולם', 'ce-enc:b64:QQ==', 'ce-enc:plain',
+           'back\\slash,comma:)', 'Ünïcödé', '😀 emoji', 'שלום עולם', 'om-enc:b64:QQ==', 'om-enc:plain',
            'line\nbreak', 'ends with newline\n', '\tTab', 'nbsp ', '﻿bom']
 WRITES = ('POST', 'PATCH', 'DELETE')
 #: The broker's Infisical allowlist for the Password Manager (docs/secure/SECRETS.md).
@@ -666,8 +666,8 @@ class Outcomes(Harness):
         self.assertEqual(self.sync()['outcome'], 'conflict')
         self.assertEqual(self.server.faults, [])
 
-    def test_a_value_ce_cannot_read_exactly_is_left_as_a_conflict(self):
-        for stored in ('ce-enc:b64:not base64!', 'ce-enc:rot13:abc', ''):
+    def test_a_value_om_cannot_read_exactly_is_left_as_a_conflict(self):
+        for stored in ('om-enc:b64:not base64!', 'om-enc:rot13:abc', ''):
             with self.subTest(stored=stored):
                 self.fresh()
                 self.sync()
@@ -981,7 +981,7 @@ class Extras(Harness):
                     if made == 'replaced':
                         self.server.put('prod', FOLDER, 'TOTP_SEED', 'MFRGGZDF')
                     else:
-                        self.edit('TOTP_SEED', 'MFRGGZDF' if made == 'edit' else 'ce-enc:b64:!!', encoded=made == 'edit')
+                        self.edit('TOTP_SEED', 'MFRGGZDF' if made == 'edit' else 'om-enc:b64:!!', encoded=made == 'edit')
                     held = self.server.stored(FOLDER, 'TOTP_SEED')
                     self.seed_on(target == 'absent')
                     result = self.sync(target)
@@ -1286,7 +1286,7 @@ class Contract(Harness):
             self.sync()
             self.account['path'] = NEW
             self.sync()
-            self.server.envs['prod']['secrets'][(NEW_FOLDER, 'PASSWORD')].update(value='ce-enc:b64:!!', version=9)
+            self.server.envs['prod']['secrets'][(NEW_FOLDER, 'PASSWORD')].update(value='om-enc:b64:!!', version=9)
             self.sync()
             self.sync('absent')
         self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))

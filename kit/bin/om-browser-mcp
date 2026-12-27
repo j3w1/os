@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+"""om-browser-mcp: the OM Browser MCP server agents start (stdio; python3 -I, standard-library dependencies only).
+
+It is a thin relay. It connects to the controller's socket /run/om-browser-api/control.sock, says
+`mcp.hello` with hints about who started it (the Orca terminal, the folder, the agent), and then
+relays MCP JSON-RPC lines. A phone-start marker on a matched connect result is handled in the
+original Orca environment so the existing owner-question path can verify the native sender.
+The controller classifies this process from the kernel's view: hints are labels, never authority.
+
+When the controller cannot be reached, it does not fail to start: it serves a minimal MCP server
+whose browser_status explains why, and it tries the controller again by itself, with pauses of 2 to 30
+seconds, and at the next request (it replays the client's initialize, so a controller restart costs the agent nothing but a refreshed tool list).
+"""
+import argparse
+import json
+import os
+import pathlib
+import queue
+import re
+import selectors
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+import om_browser_instances as instances  # noqa: E402
+from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE  # noqa: E402
+
+SOCKET = str(instances.MAIN.control_socket)
+PROTOCOL = '2025-06-18'
+VERSION = '1'
+RETRY = 2.0
+RETRY_MAX = 30.0              # the longest pause between two tries while the controller stays away
+HELLO_TIMEOUT = 10.0
+REPLAY_ID = 'om-browser-mcp:initialize'
+IDENTITY_INTERVAL = 60.0
+IDENTITY_TIMEOUT = 3.0
+IDENTITY_METHOD = 'notifications/om_browser/identity'
+PHONE_START_MARKER = 'ce/phone-start'
+PHONE_ASK_TIMEOUT = 35.0  # The owner question CLI bounds its socket exchange at 30 seconds.
+PHONE_ASK_UNCONFIRMED = 'Phone start card delivery is unconfirmed.'
+ROLES = ('Coordinator', 'Implementer', 'Reviewer', 'Follow-up reviewer', 'Fixer', 'Investigator', 'Analyst',
+         'Director', 'Lead', 'Scout', 'Builder')
+SCOPES = ('none', 'readonly', 'full')
+SCOPE_RANK = {'none': 0, 'readonly': 1, 'full': 2}
+SCOPE_ENV = 'OM_BROWSER_SCOPE'
+ROLE_ENV = 'OM_BROWSER_ROLE'
+LAZY_TOOLS_ENV = 'OM_BROWSER_LAZY_TOOLS'
+LAZY_FALSE = frozenset({'0', 'false', 'off', 'no', 'eager'})
+LAZY_TRUE = frozenset({'1', 'true', 'on', 'yes', 'lazy'})
+BOOTSTRAP_TOOLS = frozenset({'browser_status', 'browser_guide'})
+ACTIVATE_TOOL_NAME = 'browser_activate_tools'
+ACTIVATE_TOOL = {
+    'name': ACTIVATE_TOOL_NAME,
+    'description': 'Load the full browser toolset for this session (emits notifications/tools/list_changed). '
+                   'Calling browser_guide also activates it.',
+    'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+}
+LABEL_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]')
+STATUS_TOOL = {'name': 'browser_status',
+               'description': 'OM Browser state. The browser controller is not reachable right now: this says why.',
+               'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}}
+
+
+def _parent_comm(ppid=None) -> str:
+    try:
+        return pathlib.Path(f'/proc/{os.getppid() if ppid is None else ppid}/comm').read_text().strip()
+    except OSError:
+        return ''
+
+
+def agent_name(environ, *, parent_comm=None) -> str:
+    # AGY_CLI_DISABLE_AUTO_UPDATE is no marker: OS's owner environment sets it for every process.
+    if any(environ.get(k) for k in ('ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_APP_DATA_DIR')):
+        return 'antigravity'
+    if str(environ.get('AI_AGENT') or '').strip().lower() in ('agy', 'antigravity'):
+        return 'antigravity'
+    if str(environ.get('ORCA_AGENT_IDENTITY') or '').strip().lower() in ('agy', 'antigravity'):
+        return 'antigravity'
+    if environ.get('CLAUDECODE') or environ.get('CLAUDE_CODE_ENTRYPOINT'):
+        return 'claude-code'
+    if any(environ.get(k) for k in ('CODEX_THREAD_ID', 'CODEX_SANDBOX')):
+        return 'codex'
+    comm = (_parent_comm() if parent_comm is None else str(parent_comm)).strip().lower()
+    if comm in ('agy', 'antigravity'):
+        return 'antigravity'
+    if environ.get('ORCA_CODEX_HOME'):
+        return 'codex'
+    if environ.get('HERMES_HOME') or environ.get('USER') == 'om-hermes':
+        return 'hermes'
+    return ''
+
+
+def declared_scope(environ, *, cli_scope=None) -> str | None:
+    """Declared accident-fence scope from CLI and/or environment; picks the most restrictive, fails closed to 'none'."""
+    candidates = []
+    for raw in (cli_scope, environ.get(SCOPE_ENV)):
+        if raw is None:
+            continue
+        text = str(raw).strip().lower()
+        if not text:
+            continue
+        candidates.append(text if text in SCOPE_RANK else 'none')
+    if not candidates:
+        return None
+    return min(candidates, key=SCOPE_RANK.__getitem__)
+
+
+def lazy_tools_enabled(environ, *, cli_lazy=None) -> bool:
+    """Whether tools/list starts with only minimal bootstrap tools until activated (default: enabled)."""
+    if cli_lazy is not None:
+        return bool(cli_lazy)
+    raw = environ.get(LAZY_TOOLS_ENV)
+    if raw is None:
+        return True
+    norm = str(raw).strip().lower()
+    if not norm:
+        return True
+    if norm in LAZY_FALSE:
+        return False
+    if norm in LAZY_TRUE:
+        return True
+    return True
+
+
+def identity_label(value, limit):
+    """The controller also validates labels; a broken display field is omitted here, never used as an id."""
+    if not isinstance(value, str) or LABEL_CONTROLS.search(value):
+        return None
+    return value.strip()[:limit] or None
+
+
+def orca_cli(environ):
+    """Prefer orca-ide in absolute PATH entries; skip the GNOME screen reader, including links to it."""
+    for name in ('orca-ide', 'orca'):
+        for directory in environ.get('PATH', os.defpath).split(os.pathsep):
+            if not os.path.isabs(directory):
+                continue
+            found = shutil.which(name, path=directory)
+            if not found or os.path.realpath(found) == '/usr/bin/orca':
+                continue
+            try:
+                if os.path.samefile(found, '/usr/bin/orca'):
+                    continue
+            except OSError:
+                pass
+            return found
+    return None
+
+
+def orca_identity(terminal, worktree):
+    """Readable fields from Orca's own records (labels only). No native handle, repoId or other id is copied."""
+    title = terminal.get('title')
+    role = None
+    if isinstance(title, str):
+        title = title[next((i for i, ch in enumerate(title) if ch.isalpha()), len(title)):]
+        if any(re.match(re.escape(word) + r'(?:\b|$)', title) for word in ROLES):
+            role = identity_label(title.split(' · ', 1)[0], 40)
+    display = identity_label(worktree.get('displayName'), 1024)
+    task = identity_label(re.sub(r'\s+\((?:[^()\s#]+)?#[1-9][0-9]*\)$', '', display), 80) if display else None
+    path = pathlib.PurePosixPath(worktree['path'])
+    parts = path.parts
+    project = None
+    if len(parts) == 6 and parts[:4] == ('/', 'home', 'j3w1', 'worktrees'):
+        project = identity_label(parts[4], 60)
+    elif len(parts) == 5 and parts[:4] == ('/', 'home', 'j3w1', 'dev'):
+        project = identity_label(parts[4], 60)
+    issue = worktree.get('linkedIssue')
+    identity = {'role': role, 'task': task, 'project': project,
+                'issue': issue if type(issue) is int and issue > 0 else None,
+                'worktree': identity_label(display or path.name, 80), 'source': 'orca'}
+    return {k: v for k, v in identity.items() if v is not None}
+
+
+class IdentityReadback:
+    """One bounded Orca readback in a daemon thread. Only the adapter's loop publishes its result."""
+
+    def __init__(self, environ, clock):
+        self.environ, self.clock = dict(environ), clock
+        self.current, self.last_try = {}, None
+        self.job, self.again = None, False
+        self.results = queue.SimpleQueue()
+
+    def refresh(self, *, force=False):
+        if self.job is not None:
+            self.again = self.again or force
+            return
+        if not force and self.last_try is not None and self.clock() - self.last_try < IDENTITY_INTERVAL:
+            return
+        self.last_try = self.clock()
+        self.job = threading.Thread(target=self.resolve, daemon=True)
+        try:
+            self.job.start()
+        except RuntimeError:
+            self.job = None
+            self.results.put({})
+
+    def read(self, cli, *args):
+        answer = subprocess.run([cli, *args, '--json'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=self.environ, timeout=IDENTITY_TIMEOUT, check=True)
+        if len(answer.stdout) > 65536:
+            raise ValueError('oversized Orca identity record')
+        doc = json.loads(answer.stdout)
+        if not isinstance(doc, dict) or doc.get('ok') is not True or not isinstance(doc.get('result'), dict):
+            raise ValueError('no Orca identity record')
+        return doc['result']
+
+    def resolve(self):
+        identity = {}
+        try:
+            handle = self.environ.get('ORCA_TERMINAL_HANDLE')
+            cli = orca_cli(self.environ) if handle else None
+            if cli:
+                terminal = self.read(cli, 'terminal', 'show', '--terminal', handle).get('terminal')
+                if not isinstance(terminal, dict) or terminal.get('handle') != handle:
+                    raise ValueError('not this terminal')
+                path = terminal.get('worktreePath')
+                if not isinstance(path, str) or not path.startswith('/'):
+                    raise ValueError('no worktree path')
+                worktree = self.read(cli, 'worktree', 'show', '--worktree', 'path:' + path).get('worktree')
+                if not isinstance(worktree, dict) or worktree.get('path') != path:
+                    raise ValueError('not this worktree')
+                identity = orca_identity(terminal, worktree)
+        except Exception:
+            # Native readback is optional. Timeouts, bad JSON, exits and missing records never fail MCP or log ids.
+            pass
+        self.results.put(identity)
+
+    def poll(self):
+        try:
+            identity = self.results.get_nowait()
+        except queue.Empty:
+            return False
+        self.job = None
+        changed = identity != self.current
+        self.current = identity
+        if self.again:
+            self.again = False
+            self.refresh(force=True)
+        return changed
+
+
+def hello(environ=os.environ, identity=None, *, scope=None) -> dict:
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    hints = {'orca_terminal': environ.get('ORCA_TERMINAL_HANDLE') or None, 'cwd': cwd,
+             'agent': agent_name(environ) or None, 'pid': os.getpid(), 'ppid': os.getppid()}
+    eff_scope = declared_scope(environ, cli_scope=scope)
+    if eff_scope is not None:
+        hints['scope'] = eff_scope
+    merged_identity = dict(identity) if isinstance(identity, dict) else {}
+    declared_role = identity_label(environ.get(ROLE_ENV), 40)
+    if declared_role:
+        merged_identity['role'] = declared_role
+        merged_identity.setdefault('source', 'launch')
+    if merged_identity:
+        hints['identity'] = merged_identity
+    return {'v': 1, 'op': 'mcp.hello', 'client': {'name': 'om-browser-mcp', 'version': VERSION},
+            'hints': {k: v for k, v in hints.items() if v is not None}}
+
+
+def why(error, instance=instances.MAIN) -> str:
+    path, title = str(instance.control_socket), instance.title
+    if isinstance(error, FileNotFoundError):
+        return ('The ' + title + ' controller is not running (' + path + ' does not exist). The owner starts ' + title
+                + ' with: ' + instance.command('start'))
+    if isinstance(error, PermissionError):
+        return 'This context may not open ' + path + ' (permission denied).'
+    if isinstance(error, ConnectionRefusedError):
+        return 'The ' + title + ' controller is not accepting connections (it may be restarting); try again shortly.'
+    if isinstance(error, str):
+        return error
+    return 'The ' + title + ' controller could not be reached (' + type(error).__name__ + ').'
+
+
+def is_phone_connect(msg):
+    if msg.get('jsonrpc') != '2.0' or msg['method'] != 'tools/call' or type(msg['id']) not in (int, str):
+        return False
+    params = msg.get('params')
+    if not isinstance(params, dict) or params.get('name') != 'browser_phone':
+        return False
+    return params.get('arguments') in (
+        {'action': 'connect', 'phone': 'phone'},
+        {'action': 'connect', 'phone': 'phone'},
+        {'action': 'connect', 'phone': 'phone', 'route': 'adb'},
+        {'action': 'connect', 'phone': 'phone', 'route': 'vnc'},
+    )
+
+
+class PhoneAsk:
+    """One outstanding CLI exchange. The selector alone writes the matched MCP result."""
+
+    def __init__(self, response, revision, prompt, environ):
+        self.response, self.revision, self.environ = response, revision, dict(environ)
+        self.prompt = prompt
+        self.key = json.dumps(response['id'])
+        self.process = None
+        self.cancelled = False
+        self.status = PHONE_ASK_UNCONFIRMED
+
+    def start(self, wake):
+        threading.Thread(target=self.run, args=(wake,), daemon=True).start()
+
+    def cancel(self):
+        if self.cancelled:
+            return
+        self.cancelled = True
+        if self.process is not None:
+            self.process.kill()
+
+    def exchange(self, argv, *, timeout, **kwargs):
+        if self.cancelled:
+            raise OSError('Phone start call ended.')
+        with subprocess.Popen(argv, **kwargs) as process:
+            self.process = process
+            if self.cancelled:
+                process.kill()
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+                raise
+            return subprocess.CompletedProcess(argv, process.returncode, stdout)
+
+    def run(self, wake):
+        try:
+            self.status = self.read_status()
+        finally:
+            try:
+                wake.sendall(b'1')
+            except OSError:  # The MCP client may have closed its stdin already.
+                pass
+
+    def read_status(self):
+        argv = ['/usr/local/bin/omctl', 'tasks', 'ask', FOLD_START_REFERENCE, self.prompt,
+                '--option', FOLD_START_OPTIONS[0], '--option', FOLD_START_OPTIONS[1],
+                '--revision', self.revision, '--expires-in', '900', '--json']
+        try:
+            answer = self.exchange(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env=self.environ, timeout=PHONE_ASK_TIMEOUT)
+            if len(answer.stdout) > 65536:
+                return PHONE_ASK_UNCONFIRMED
+            receipt = json.loads(answer.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return PHONE_ASK_UNCONFIRMED
+        if not isinstance(receipt, dict):
+            return PHONE_ASK_UNCONFIRMED
+        if (answer.returncode == 3 and receipt.get('ok') is False and receipt.get('error') == 'phone_start_exists'
+                and receipt.get('reference') == FOLD_START_REFERENCE and receipt.get('revision') == self.revision):
+            return 'Phone start card is already on record through OS.'
+        if answer.returncode or receipt.get('ok') is not True or receipt.get('accepted') is not True:
+            return PHONE_ASK_UNCONFIRMED
+        row = receipt.get('request')
+        if (not isinstance(row, dict) or row.get('reference') != FOLD_START_REFERENCE
+                or row.get('revision') != self.revision or row.get('question') != self.prompt
+                or row.get('state') != 'open'):
+            return PHONE_ASK_UNCONFIRMED
+        return 'Phone start card queued through OS.'
+
+
+class Adapter:
+    def __init__(self, path=SOCKET, stdin_fd=0, stdout_fd=1, environ=os.environ, clock=time.monotonic,
+                 instance=instances.MAIN, scope=None, lazy_tools=None):
+        self.instance = instances.resolve(instance)
+        self.path, self.stdin_fd, self.stdout_fd, self.environ, self.clock = path, stdin_fd, stdout_fd, environ, clock
+        self.scope = scope
+        self.declared_scope = declared_scope(environ, cli_scope=scope)
+        self.controller_scope = None
+        self.lazy_tools = lazy_tools_enabled(environ, cli_lazy=lazy_tools)
+        self.tools_activated = not self.lazy_tools
+        self.sock = None
+        self.reason = 'not connected yet'
+        self.last_try = None
+        self.retry_wait, self.retry_at = RETRY / 2, clock() + RETRY
+        self.init = None              # the client's initialize request, replayed after a reconnect
+        self.initialized = False
+        self.pending = {}             # json of a forwarded request id -> (id, method, phone_connect, activates)
+        self.phone_ask = None         # matched result waiting on native owner admission
+        self.phone_ask_wake = None
+        self.inbuf = b''
+        self.upbuf = b''
+        self.identity = IdentityReadback(environ, clock)
+        self.identity.refresh()
+
+    def effective_scope(self) -> str:
+        candidates = [s for s in (self.declared_scope, self.controller_scope) if s in SCOPE_RANK]
+        return min(candidates, key=SCOPE_RANK.__getitem__) if candidates else 'full'
+
+    def _filter_tools_list(self, tools: list) -> list:
+        if self.effective_scope() == 'none':
+            return []
+        if not self.lazy_tools or self.tools_activated:
+            return tools
+        bootstrap = [t for t in tools if isinstance(t, dict) and t.get('name') in BOOTSTRAP_TOOLS]
+        if any(not isinstance(t, dict) or t.get('name') not in BOOTSTRAP_TOOLS for t in tools):
+            bootstrap.append(dict(ACTIVATE_TOOL))
+        return bootstrap
+
+    def _handle_activate_tools(self, msg: dict):
+        if 'id' not in msg:
+            return
+        ident = msg['id']
+        eff_scope = self.effective_scope()
+        if eff_scope == 'none':
+            self.write({'jsonrpc': '2.0', 'id': ident, 'result': {
+                'content': [{'type': 'text', 'text': json.dumps({
+                    'code': 'scope_refused',
+                    'message': 'Declared browser scope (none) refuses browser_activate_tools.',
+                }, indent=1)}],
+                'isError': True,
+            }})
+            return
+        was_activated = self.tools_activated
+        self.tools_activated = True
+        notify = not was_activated and self.initialized
+        self.write({'jsonrpc': '2.0', 'id': ident, 'result': {
+            'content': [{'type': 'text', 'text': json.dumps({
+                'activated': True,
+                'scope': eff_scope,
+                'already_active': was_activated,
+            }, indent=1)}],
+            'isError': False,
+        }})
+        if notify:
+            self.write({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+
+    # ---------- the controller ----------
+
+    def connect(self) -> bool:
+        if self._connect():
+            return True
+        self.retry_wait = min(self.retry_wait * 2, RETRY_MAX)     # counted from the end of every failed try
+        self.retry_at = self.clock() + self.retry_wait
+        return False
+
+    def _connect(self) -> bool:
+        reconnecting = self.last_try is not None
+        self.last_try = self.clock()
+        self._identity_update()
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(HELLO_TIMEOUT)
+        try:
+            s.connect(self.path)
+            s.sendall((json.dumps(hello(self.environ, self.identity.current, scope=self.scope)) + '\n').encode())
+            reply, rest = self._line(s)
+            answer = json.loads(reply) if reply else None
+        except (OSError, ValueError) as e:
+            s.close()
+            self.reason = why(e, self.instance)
+            return False
+        if not isinstance(answer, dict) or not answer.get('ok'):
+            s.close()
+            self.reason = why('The OM Browser controller refused this context: '
+                              + str((answer or {}).get('message') or 'no answer'))
+            return False
+        s.settimeout(None)
+        self.sock, self.upbuf = s, rest
+        ctl_scope = answer.get('scope')
+        self.controller_scope = ctl_scope if ctl_scope in SCOPE_RANK else None
+        if answer.get('eager') is True:       # a seat with a short fixed tool list sees it at once
+            self.tools_activated = True
+        if reconnecting:
+            self.identity.refresh(force=True)
+        return True
+
+    def _identity_update(self):
+        if self.identity.poll() and self.sock is not None:
+            try:
+                self.sock.sendall((json.dumps({'jsonrpc': '2.0', 'method': IDENTITY_METHOD,
+                                              'params': {'identity': self.identity.current}}) + '\n').encode())
+            except OSError as e:
+                self.lost(why(e))
+
+    @staticmethod
+    def _line(s) -> tuple:
+        data = b''
+        while b'\n' not in data:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        line, _, rest = data.partition(b'\n')
+        return line, rest
+
+    def reconnect(self) -> bool:
+        """Connect again and, if the client had initialized, replay its initialize (the answer is not passed on)."""
+        if self.last_try is not None and self.clock() - self.last_try < RETRY:
+            return False
+        if not self.connect():
+            return False
+        if self.init is not None:
+            try:
+                self.sock.sendall((json.dumps(dict(self.init, id=REPLAY_ID)) + '\n').encode())
+                if self.initialized:
+                    self.sock.sendall(b'{"jsonrpc": "2.0", "method": "notifications/initialized"}\n')
+            except OSError as e:
+                self.lost(why(e))
+                return False
+            if self.initialized:
+                self.write({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+        return True
+
+    def retry(self):
+        """While the controller is away, try it again without waiting for a request, with growing pauses.
+
+        A session that read the minimal tool list knows no other tool, so it may never ask again (#1341)."""
+        if self.sock is None and self.clock() >= self.retry_at:
+            self.reconnect()
+
+    def pause(self) -> float | None:
+        """How long the loop may sleep: until the next retry, or until something arrives."""
+        waits = [0.05] if self.identity.job is not None else []
+        if self.sock is None:
+            waits.append(max(0.0, self.retry_at - self.clock()))
+        return min(waits, default=None)
+
+    def lost(self, reason: str):
+        if self.sock is not None:
+            self.sock.close()
+        self.sock = None
+        self.reason = reason
+        self.retry_wait, self.retry_at = RETRY / 2, self.clock() + RETRY
+        for ident, method, *_ in self.pending.values():
+            if method == 'tools/call':
+                self.write({'jsonrpc': '2.0', 'id': ident,
+                            'result': {'content': [{'type': 'text', 'text': 'The connection to the OM Browser controller '
+                                                    'was lost before this call answered; its outcome is unknown. Look at '
+                                                    'the page again before you retry.'}], 'isError': True}})
+            else:
+                self.write({'jsonrpc': '2.0', 'id': ident,
+                            'error': {'code': -32603, 'message': 'The connection to the OM Browser controller was lost.'}})
+        self.pending.clear()
+        if self.initialized:
+            self.write({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+
+    # ---------- the client ----------
+
+    def write(self, msg):
+        data = (msg if isinstance(msg, bytes) else (json.dumps(msg) + '\n').encode())
+        view = memoryview(data)
+        while view:
+            n = os.write(self.stdout_fd, view)
+            view = view[n:]
+
+    def from_client(self, line: bytes):
+        self._identity_update()
+        self.identity.refresh()
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if isinstance(msg, dict):
+            if ('id' in msg and 'method' in msg and self.phone_ask is not None and not self.phone_ask.cancelled
+                    and json.dumps(msg['id']) == self.phone_ask.key):
+                return  # The id remains outstanding until the matched result is published.
+            if msg.get('method') == 'initialize':
+                self.init = msg
+            elif msg.get('method') == 'notifications/initialized':
+                self.initialized = True
+            elif msg.get('method') == 'notifications/cancelled' and 'id' not in msg and msg.get('jsonrpc') == '2.0':
+                self.cancel_phone_ask(msg.get('params'))
+        if self.sock is None:
+            self.reconnect()
+        if self.sock is not None:
+            if (isinstance(msg, dict) and msg.get('method') == 'tools/call'
+                    and isinstance(msg.get('params'), dict)
+                    and msg['params'].get('name') == ACTIVATE_TOOL_NAME):
+                self._handle_activate_tools(msg)
+                return
+            try:
+                self.sock.sendall(line + b'\n')
+                if isinstance(msg, dict) and 'method' in msg and 'id' in msg:
+                    key = json.dumps(msg['id'])
+                    phone_connect = key not in self.pending and is_phone_connect(msg)
+                    activates = False
+                    if (msg['method'] == 'tools/call' and isinstance(msg.get('params'), dict)
+                            and self.lazy_tools and not self.tools_activated and self.effective_scope() != 'none'):
+                        tool_name = msg['params'].get('name')
+                        if isinstance(tool_name, str) and tool_name != 'browser_status':
+                            self.tools_activated = True
+                            activates = True
+                    self.pending[key] = (msg['id'], msg['method'], phone_connect, activates)
+                return
+            except OSError as e:
+                self.lost(why(e))
+        if isinstance(msg, dict):
+            reply = self.fallback(msg)
+            if reply is not None:
+                self.write(reply)
+
+    def from_controller(self, line: bytes):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if isinstance(msg, dict):
+            pending = None
+            if 'id' in msg and 'method' not in msg:
+                if msg['id'] == REPLAY_ID:
+                    return
+                key = json.dumps(msg['id'])
+                if self.phone_ask is not None and not self.phone_ask.cancelled and key == self.phone_ask.key:
+                    return  # The response for this id is already waiting on native admission.
+                pending = self.pending.pop(key, None)
+            activates = bool(pending is not None and pending[3])
+            if pending is not None and pending[1] == 'tools/list' and 'error' not in msg:
+                result = msg.get('result')
+                if isinstance(result, dict) and isinstance(result.get('tools'), list):
+                    self.write(dict(msg, result=dict(result, tools=self._filter_tools_list(result['tools']))))
+                    return
+            if self.consume_phone_start(msg, pending is not None and pending[2]):
+                if activates and self.initialized:
+                    self.write({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+                return
+            self.write(line + b'\n')
+            if activates and self.initialized:
+                self.write({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+            return
+        self.write(line + b'\n')
+
+    def consume_phone_start(self, msg, phone_connect):
+        result = msg.get('result')
+        meta = result.get('_meta') if isinstance(result, dict) else None
+        if not isinstance(meta, dict) or PHONE_START_MARKER not in meta:
+            return False
+        advice = meta.pop(PHONE_START_MARKER)
+        if not meta:
+            del result['_meta']
+        if (phone_connect and msg.get('jsonrpc') == '2.0' and 'error' not in msg
+                and isinstance(result.get('content'), list)):
+            self.start_phone_ask(msg, advice)
+        else:
+            self.write(msg)
+        return True
+
+    def start_phone_ask(self, msg, advice):
+        if (self.instance != instances.MAIN or not self.environ.get('ORCA_TERMINAL_HANDLE')
+                or not self.environ.get('ORCA_PANE_KEY') or not isinstance(advice, dict)
+                or advice.keys() != {'reference', 'revision', 'prompt'}
+                or advice['reference'] != FOLD_START_REFERENCE or advice['prompt'] not in FOLD_START_PROMPTS
+                or not isinstance(advice['revision'], str) or not re.fullmatch(r'[0-9a-f]{32}', advice['revision'])):
+            self.write_phone_status(msg, 'Phone start card was not sent.')
+        elif self.phone_ask is not None:
+            self.write_phone_status(msg, 'A phone start card admission is in progress through OS.')
+        else:
+            self.phone_ask = PhoneAsk(msg, advice['revision'], advice['prompt'], self.environ)
+            try:
+                self.phone_ask.start(self.phone_ask_wake)
+            except RuntimeError:
+                self.finish_phone_ask()
+
+    def cancel_phone_ask(self, params):
+        ident = params.get('requestId') if isinstance(params, dict) else None
+        if type(ident) not in (int, str):
+            return
+        key = json.dumps(ident)
+        pending = self.pending.get(key)
+        if pending is not None and pending[2]:
+            self.pending[key] = (pending[0], pending[1], False, pending[3])
+        if self.phone_ask is not None and key == self.phone_ask.key:
+            self.phone_ask.cancel()
+
+    def finish_phone_ask(self):
+        job, self.phone_ask = self.phone_ask, None
+        if not job.cancelled:
+            self.write_phone_status(job.response, job.status)
+
+    def write_phone_status(self, msg, status):
+        msg['result']['content'].append({'type': 'text', 'text': status})
+        self.write(msg)
+
+    def fallback(self, msg: dict):
+        """The minimal server while the controller is unreachable."""
+        method, ident = msg.get('method'), msg.get('id')
+        if ident is None:
+            return None
+        if method == 'initialize':
+            asked = (msg.get('params') or {}).get('protocolVersion')
+            result = {'protocolVersion': asked if isinstance(asked, str) else PROTOCOL,
+                      'capabilities': {'tools': {'listChanged': True}},
+                      'serverInfo': {'name': self.instance.mcp_name,
+                                     'title': self.instance.title + ' (unavailable)', 'version': VERSION},
+                      'instructions': 'OM Browser is not reachable: ' + self.reason}
+        elif method == 'ping':
+            result = {}
+        elif method == 'tools/list':
+            result = {'tools': [] if self.effective_scope() == 'none' else [STATUS_TOOL]}
+        elif method == 'tools/call':
+            text = json.dumps({'available': False, 'reason': self.reason,
+                               'next': 'This server tries the controller again by itself and at every request.'}, indent=1)
+            result = {'content': [{'type': 'text', 'text': text}],
+                      'isError': (msg.get('params') or {}).get('name') != 'browser_status'}
+        elif method in ('resources/list', 'resources/templates/list', 'prompts/list'):
+            result = {{'resources/list': 'resources', 'resources/templates/list': 'resourceTemplates',
+                       'prompts/list': 'prompts'}[method]: []}
+        else:
+            return {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32601, 'message': 'Method not found'}}
+        return {'jsonrpc': '2.0', 'id': ident, 'result': result}
+
+    # ---------- the loop ----------
+
+    def run(self) -> int:
+        phone_ready, self.phone_ask_wake = socket.socketpair()
+        with phone_ready, self.phone_ask_wake, selectors.DefaultSelector() as sel:
+            try:
+                return self.relay(sel, phone_ready)
+            finally:
+                if self.phone_ask is not None:
+                    self.phone_ask.cancel()
+                if self.sock is not None:
+                    self.sock.close()
+
+    def relay(self, sel, phone_ready) -> int:
+        self.connect()
+        sel.register(self.stdin_fd, selectors.EVENT_READ, 'client')
+        sel.register(phone_ready, selectors.EVENT_READ, 'phone')
+        upstream = None
+        while True:
+            self._identity_update()
+            if self.sock is not upstream:
+                if upstream is not None:
+                    try:
+                        sel.unregister(upstream)
+                    except (KeyError, ValueError):
+                        pass
+                upstream = self.sock
+                if upstream is not None:
+                    sel.register(upstream, selectors.EVENT_READ, 'controller')
+                    self._drain_up()
+            completed_phone_ask = False
+            for key, _ in sel.select(timeout=self.pause()):
+                if key.data == 'client':
+                    chunk = os.read(self.stdin_fd, 1 << 20)
+                    if not chunk:
+                        return 0
+                    self.inbuf += chunk
+                    while b'\n' in self.inbuf:
+                        line, _, self.inbuf = self.inbuf.partition(b'\n')
+                        if line.strip():
+                            self.from_client(line)
+                elif key.data == 'phone':
+                    phone_ready.recv(1)
+                    completed_phone_ask = True
+                elif key.fileobj is self.sock:
+                    try:
+                        chunk = self.sock.recv(1 << 20)
+                    except OSError:
+                        chunk = b''
+                    if not chunk:
+                        self.lost('The connection to the OM Browser controller was lost (it may be restarting); '
+                                  'it is tried again shortly and at the next request.')
+                        continue
+                    self.upbuf += chunk
+                    self._drain_up()
+            if completed_phone_ask:
+                self.finish_phone_ask()
+            self.retry()
+
+    def _drain_up(self):
+        while b'\n' in self.upbuf:
+            line, _, self.upbuf = self.upbuf.partition(b'\n')
+            if line.strip():
+                self.from_controller(line)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='OM Browser stdio bridge (unit-bound instance).')
+    ap.add_argument('--instance', choices=instances.NAMES, default='main')
+    ap.add_argument('--scope', choices=SCOPES, default=None,
+                    help='Declared browser authority cap (none, readonly, full); can only lower kernel authority.')
+    ap.add_argument('--lazy-tools', action=argparse.BooleanOptionalAction, default=None,
+                    help='Advertise only minimal bootstrap tools until activated (default: enabled unless OM_BROWSER_LAZY_TOOLS=0).')
+    args = ap.parse_args(argv)
+    instance = instances.get(args.instance)
+    kwargs = {'path': str(instance.control_socket), 'instance': instance}
+    if args.scope is not None:
+        kwargs['scope'] = args.scope
+    if args.lazy_tools is not None:
+        kwargs['lazy_tools'] = args.lazy_tools
+    return Adapter(**kwargs).run()
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (KeyboardInterrupt, BrokenPipeError):
+        sys.exit(0)

@@ -15,14 +15,14 @@ from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_fam_github as fam
-import ce_admin_families as families
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_fam_github as fam
+import om_admin_families as families
 from celive import requires_live
-from ce_admin_store import digest
+from om_admin_store import digest
 from test_admin import AdminCase, FAMILY_OWNER as OWNER, FakeResponse, ready
 
 
@@ -48,7 +48,7 @@ def positive(cap_id):
 
 
 def marked(text, op=OP):
-    return text + '\n\n<!-- ce-op:' + op + ' -->'
+    return text + '\n\n<!-- om-op:' + op + ' -->'
 
 
 def an_issue(number=63, title='Test', body=None, login='j3w1', created='2026-10-03T12:05:00Z', **extra):
@@ -206,7 +206,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
             dict(self.step, label_archive=self.proof), token=self.token, open_=github), 'succeeded')
 
     def test_protected_names_refuse_in_planner_and_executor(self):
-        for name in ('ready', 'READY', 'on-hold:j3w1', 'priority:future', 'ReLeAsE:future'):
+        for name in ('ready', 'READY', 'on-hold:owner', 'priority:future', 'ReLeAsE:future'):
             with self.subTest(name=name):
                 args = dict(self.args, names=[self.name, name])
                 github = GitHub()
@@ -259,7 +259,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
                 self.assertEqual(github.calls('DELETE'), [('DELETE', self.label_route)])
 
     def test_archive_is_private_exclusive_and_rejects_symlinks(self):
-        import ce_core as c
+        import om_core as c
         with tempfile.TemporaryDirectory() as temp:
             home = pathlib.Path(temp)
             folder = home / 'archive' / REPO.split('/')[1]
@@ -298,7 +298,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
         self.assertNotIn('label_archive', op)
 
     def test_launcher_reads_saved_archive_before_booking_delete(self):
-        import ce_core as c
+        import om_core as c
 
         cap = caps.get(fam.LABEL_DELETE)
         op = {'id': OP, 'args': self.args, 'state': 'running', 'steps': [{'kind': 'label_snapshot'}]}
@@ -339,10 +339,10 @@ class LabelArchiveSandboxTests(unittest.TestCase):
         import configparser
         import subprocess
         import sys
-        import ce_core as c
+        import om_core as c
 
         # A fixture in the real /home mount, outside either unit's private /tmp.
-        scratch = c.HOME / '.cache/ce-dev/tasks/os' / support.ROOT.name
+        scratch = c.HOME / '.cache/om/tasks/os' / support.ROOT.name
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as temp:
             home = pathlib.Path(temp)
@@ -358,8 +358,8 @@ import pathlib
 import subprocess
 import sys
 sys.path.insert(0, sys.argv[1])
-import ce_core as c
-from ce_admin_fam_github import _publish_label_archive
+import om_core as c
+from om_admin_fam_github import _publish_label_archive
 c.HOME = pathlib.Path(sys.argv[2])
 owner = c.HOME.stat()
 c.uidgid = lambda: (owner.st_uid, owner.st_gid)
@@ -386,7 +386,7 @@ if launch:
             # its socket wiring and installed executable are fixture-specific.
             settings = configparser.ConfigParser(interpolation=None)
             settings.optionxform = str
-            settings.read(support.ROOT / 'kit/templates/ce-owner-requests@.service')
+            settings.read(support.ROOT / 'kit/templates/om-owner-requests@.service')
             wiring = {'Type', 'ExecStart', 'StandardInput', 'StandardOutput', 'StandardError'}
             properties = [f'--property={key}={value}' for key, value in settings['Service'].items()
                           if key not in wiring]
@@ -551,7 +551,7 @@ class IssueTests(Case):
         github = GitHub(world('github.issue.create'))
         out = run('github.issue.create', positive('github.issue.create'), github)
         self.assertEqual(github.calls(), [('GET', '/user'), ('GET', ISSUES), ('GET', R), ('POST', R + '/issues')])
-        self.assertEqual(github.writes()[0]['body'], {'title': 'Test', 'body': 'Body.\n\n<!-- ce-op:' + OP + ' -->'})
+        self.assertEqual(github.writes()[0]['body'], {'title': 'Test', 'body': 'Body.\n\n<!-- om-op:' + OP + ' -->'})
         self.assertEqual((out['native']['created'], out['data']['number']), (True, 63))
         self.assertClean(out, github)
 
@@ -575,7 +575,7 @@ class IssueTests(Case):
         self.assertTrue(out['native']['created'])
 
     def test_text_that_already_holds_a_marker_is_refused_before_any_request(self):
-        args = dict(positive('github.issue.create'), body='Copied.\n<!-- ce-op:op-aaaaaaaaaaaa -->')
+        args = dict(positive('github.issue.create'), body='Copied.\n<!-- om-op:op-aaaaaaaaaaaa -->')
         github = GitHub(world('github.issue.create'))
         self.refused('marker_in_body', 'github.issue.create', args, github)
         self.assertEqual(github.seen, [])
@@ -846,10 +846,10 @@ class MergeAdmissionTests(AdminCase):
         self.assertEqual(op['plan']['facts'], {'head_sha': HEAD, 'base': 'main', 'override_failed_checks': False})
         self.assertEqual(op['plan']['locks'], ['repo:' + REPO])
         (launch,) = self.launches()
-        self.assertIn('--unit=ce-govx-' + op['id'][3:] + '-1', launch)
+        self.assertIn('--unit=om-govx-' + op['id'][3:] + '-1', launch)
         self.assertIn('--no-block', launch)
         self.assertEqual([c['op'] for c in self.relay.calls if c['op'] != 'ingress.get'], [], 'nothing to tell the owner')
-        payload = json.loads(cred.deliver('ce-govx-' + op['id'][3:] + '-1.service', 'step', self.store))
+        payload = json.loads(cred.deliver('om-govx-' + op['id'][3:] + '-1.service', 'step', self.store))
         self.assertEqual((payload['facts'], payload['owner'], payload['owner_id']),
                          (op['plan']['facts'], 'j3w1', OWNER_ID))
         self.admin.effect_binding(op, caps.get('github.pr.merge'), replan=True)
@@ -931,10 +931,10 @@ class AttributionTests(Case):
             with self.subTest(edit=edit['title'] + '/' + edit['body']):
                 self.assertNotEqual(self.attribution(edit, **cite)['content_sha256'], before['content_sha256'])
 
-    def test_a_body_with_a_ce_operation_marker_is_a_receipt(self):
+    def test_a_body_with_a_om_operation_marker_is_a_receipt(self):
         native = self.attribution(a_comment(body=marked('Merged #1 at cccccccc.')))
         self.assertEqual((native['owner'], native['receipt']), (True, True), 'CE posts as the owner: a receipt, not an order')
-        self.assertFalse(self.attribution(a_comment(body='Mention ce-op without the marker'))['receipt'])
+        self.assertFalse(self.attribution(a_comment(body='Mention om-op without the marker'))['receipt'])
 
     def test_a_lookalike_login_or_another_account_is_not_the_owner(self):
         for login, user_id in (('j3w1', 4242), ('j3wl', 4242), ('J3W1', 4242), ('mallory', 777), ('j3wl', OWNER_ID)):
@@ -1168,7 +1168,7 @@ class SourceTests(AdminCase):
             self.assertIn('id ' + str(user_id), str(e.exception))
         self.assertEqual(self.merges(), [])
 
-    def test_a_ce_receipt_or_an_instruction_edited_since_it_was_read_starts_nothing(self):
+    def test_a_om_receipt_or_an_instruction_edited_since_it_was_read_starts_nothing(self):
         self.comment_says(a_comment(21, body=marked('Merged #1.')), 21)
         with self.assertRaises(adm.Refusal) as e:
             self.merge(21)
@@ -1324,7 +1324,7 @@ class ReadbackTests(Case):
 
 class WrittenAtTests(unittest.TestCase):
     def test_an_issue_is_as_old_as_its_creation_and_a_comment_as_its_last_edit(self):
-        import ce_admin_fam_github as gh
+        import om_admin_fam_github as gh
         issue = {'number': 4, 'title': 't', 'body': 'b', 'user': {'login': 'j3w1', 'id': 1},
                  'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-10-06T00:00:00Z'}
         comment = {'id': 9, 'body': 'b', 'user': {'login': 'j3w1', 'id': 1},

@@ -3,25 +3,25 @@
 OS operations implement the owner's verified requests with one planner, executor and readback
 path. Conflicting work waits for locks; uncertain effects retain their identity for native
 reconciliation. [ROLES.md](../agents/ROLES.md) owns roles and decisions. This guide and the
-[capability source](../../kit/lib/ce_admin_capabilities.py) own operation inputs, safety and receipts;
+[capability source](../../kit/lib/om_admin_capabilities.py) own operation inputs, safety and receipts;
 [HERMES.md](../agents/HERMES.md) owns the service/runtime.
 
 | Component | Implementation |
 |---|---|
 | Admission | Verifies owner source and native caller binding, validates inputs, records plans and notices |
-| Executors | `ce-govx-…` dynamic-uid steps, `ce-govr-…` installed root steps, `ce-govf-…` family fronts, `ce-admin-…` owner commands with sudo |
+| Executors | `om-govx-…` dynamic-uid steps, `om-govr-…` installed root steps, `om-govf-…` family fronts, `om-admin-…` owner commands with sudo |
 | Credential service | Step-scoped native credentials through systemd |
 | Relay | Bot-token custody, verified ingress, cards, receipts and model-free entries |
 | Monitor | Deterministic observation records and existing bounded repair paths |
 
-The records live in `/var/lib/ce-dev/admin`, root's alone except `relay/`, where Orca's terminals
+The records live in `/var/lib/om/admin`, root's alone except `relay/`, where Orca's terminals
 read the short-lived request of a message in flight ([the relay courier](#how-a-message-travels)); `pub/status.json`
 there is a redacted view anyone may read. Its operation counts include `unreadable` when an operation
 file cannot be read; public admin status shows that gap and exits 1. Until setup, every request is
 refused with `not_set_up`.
 
 Trusted-owner Orca uses `j3w1` with the owner's sudo. It replaces the retired public
-`omctl agents admin` launcher; Hermes's internal `ce-admin-*` owner executor, admission,
+`omctl agents admin` launcher; Hermes's internal `om-admin-*` owner executor, admission,
 credentials and separately confined units are unchanged. Root-capable Orca agents can alter local
 policy and records, so those are cooperative controls, not tamper-proof barriers.
 
@@ -47,28 +47,28 @@ Once, from your own SSH login on dev:
    | `github-native` | `~/.config/gh/hosts.yml` | GitHub, git and `dev.pins.publish` get no login |
    | `gateway-key` | The explicitly configured dedicated identity for the gateway |
 
-   The first two go into the accepted policy, `/etc/ce-dev/admin.json`; the two native
+   The first two go into the accepted policy, `/etc/om/admin.json`; the two native
    placements into the secrets catalog, through its configure transaction. Setup fills only what is
    missing and never changes an accepted value: a different one is shown as `kept`, with how to
    take it. Running setup again changes nothing.
 3. **The bring-up** is part of the first `setup apply`. It refuses until the store exists (install
-   creates it) and matches its anchor, Telegram is on in `/etc/ce-dev/hermes.json`
+   creates it) and matches its anchor, Telegram is on in `/etc/om/hermes.json`
    (`telegram_enabled`, `telegram_user_id`) with a bot token stored by
    `sudo omctl host hermes telegram apply`, a Hermes release and this release's units are
    installed, and no Hermes chat is open. Nine phases then run in order, each recorded in
-   `/var/lib/ce-dev/admin/activation.json` before the next starts:
+   `/var/lib/om/admin/activation.json` before the next starts:
 
    | # | Phase | Does |
    |---|---|---|
    | 1 | `gateway-stop` | Stops the Hermes gateway, a planned stop |
-   | 2 | `token-move` | Moves the bot token into the relay's root-only custody (`/etc/ce-dev/telegram`); Hermes gets a client token only the relay accepts |
+   | 2 | `token-move` | Moves the bot token into the relay's root-only custody (`/etc/om/telegram`); Hermes gets a client token only the relay accepts |
    | 3 | `hermes-mode` | Turns on Hermes's protected environment and relay mode ([HERMES.md](../agents/HERMES.md)) |
-   | 4 | `relay-start` | Starts `ce-telegram-relay.service` and waits for Telegram to accept the token and the bot |
+   | 4 | `relay-start` | Starts `om-telegram-relay.service` and waits for Telegram to accept the token and the bot |
    | 5 | `executor-sockets` | Enables the admission and credential sockets, and reconcile at boot |
    | 6 | `gateway-start` | Starts Hermes in relay mode through its guarded start |
    | 7 | `boundary-probe` | Runs the [boundary probe](#the-boundary-probe), which must PASS, and checks the gateway holds the client token alone |
    | 8 | `record` | Records setup: mode `normal`, a new epoch |
-   | 9 | `monitoring` | Turns [monitoring](#monitoring-and-reports) on and enables `ce-monitor.timer` |
+   | 9 | `monitoring` | Turns [monitoring](#monitoring-and-reports) on and enables `om-monitor.timer` |
 
    A failure rolls the completed phases back in reverse and names the phase and the reason; the
    journal stays. Every phase can run again, so `setup apply` again finishes an interrupted
@@ -125,7 +125,7 @@ record, which the 3.x relay does not keep.
 - The secrets catalog loses its per-capability lists (`admitted_capabilities` on native placements,
   `capabilities` on admin aliases).
 - An activated 3.x administrator is recorded as set up; `observe-only` becomes `stopped`.
-- `/etc/ce-dev/hermes.json` loses `edit_projects` and `handoff_projects`.
+- `/etc/om/hermes.json` loses `edit_projects` and `handoff_projects`.
 - The relay's card record is removed; an old Approve or Deny button is answered as retired.
 - Operations 3.x left waiting for a card (`awaiting-approval`) end `expired`, and approved ones that
   never started end `interrupted`; ask again for what you still want. Finished records stay as
@@ -158,7 +158,7 @@ with the integration that saw it, never with what the model wrote:
 
 Refused: `source` (none, malformed, no message of yours in the last hour, or a chat source outside a
 chat); `source_not_owner` (someone else wrote it: evidence, not an instruction); `source_receipt` (it
-carries a `ce-op` marker: OS's own output); `source_changed` (its text changed since the caller read
+carries a `om-op` marker: OS's own output); `source_changed` (its text changed since the caller read
 it; a new comment on the issue does not count); `source_forwarded` (a forwarded Telegram message:
 someone else's words); `source_stale` (a change citing a Telegram message or GitHub text more than
 a day old);
@@ -191,14 +191,14 @@ local host, worktree, provider route/session and Run. `authority` names exactly 
 standing duty (`duty`), a [confirmation card](#confirmation-cards) (`card`, which admits nothing and asks
 j3w1), or — exclusively for post-merge `dev.release.install` — the root-sealed `oq-…` ship confirmation card
 (`request`). Generic delivered WorkRecords handover requests (`wm-…`) were retired in R3 and refuse
-(`ce_admin_callers._request`); `authority` accepts no `source`, principal or role claim. Blocking native reads
+(`om_admin_callers._request`); `authority` accepts no `source`, principal or role claim. Blocking native reads
 are followed by fresh state and peer checks, and the same binding is revalidated before each effect, credential
 and launcher. Changed recipients, epochs or Stop hold the effect. A board alias is insufficient.
-See [ce_admin_callers.py](../../kit/lib/ce_admin_callers.py) for admitted capability/duty sets.
+See [om_admin_callers.py](../../kit/lib/om_admin_callers.py) for admitted capability/duty sets.
 An owner Stop can only be lifted by the owner.
 
-For a refused request, look for the `ce-admission` refusal record in the
-`ce-owner-requests@…` or `ce-gov-admission@…` service journal. It records the failed
+For a refused request, look for the `om-admission` refusal record in the
+`om-owner-requests@…` or `om-gov-admission@…` service journal. It records the failed
 field or check, exception classes, and safe details such as the operating-system errno.
 The journal uses fixed validation text where available and includes source locations.
 These diagnostics stay in the service journal.
@@ -221,7 +221,7 @@ The confirmation list is `dev.reboot`, `dev.system.maintain`, `dev.release.insta
 `dev.orca.maintain` with action `restart` or with `drain:true` (`restart` or `update`), `dev.roles.start`,
 `dev.roles.retire`, `dev.roles.switch`, `github.labels.delete` for registered repositories without a lead, and `dev.roles.resume` or
 `dev.roles.reestablish` with `model`, `effort` or `agent`. The standing duty refuses all of these, and generic
-delivered WorkRecords handover requests currently refuse as well (`ce_admin_callers._request` retired WorkRecords
+delivered WorkRecords handover requests currently refuse as well (`om_admin_callers._request` retired WorkRecords
 request authority in R3). Outside `dev.release.install`, the Director asks for an ordinary
 [confirmation card](#confirmation-cards) (`Approve` / `Decline`). `dev.release.install` has its own card rule
 and likewise refuses standing duty and generic delivered handover requests: the Director proposes a root-sealed
@@ -248,7 +248,7 @@ This does not authorize additional rows for the Director. The Director uses thes
 | Typed status sweep (`director-status-sweep`) | With empty arguments, `ce.update_status`, `ce.projects`, `ce.previews`, `ce.orca`, `dev.orca.status`, `dev.host.check`, `edge.health`, and `edge.preview.list` |
 | Typed record read (`director-record-read`) | `admin.capabilities` and `work.overview` with empty arguments, and `dev.roles.status` with `{"role":"director"}`. `work.decisions` refuses (`director_scope_refused`): the Director reads decisions where they live, in Pod and GitHub. |
 | Typed standing delegation (`director-standing-delegation`) | Enumerated host operations outside the confirmation list. |
-| Typed operation under j3w1's delivered request (WorkRecords handover, retired in R3) | Generic delivered WorkRecords handover requests currently refuse (`ce_admin_callers._request`), including for listed host rows such as `dev.reboot`, `dev.system.maintain`, and `dev.release.install`. Use standing duties for unlisted rows, ordinary confirmation cards for other listed host rows, and the sealed `oq-…` ship confirmation card (`authority.request`) for post-merge `dev.release.install`. |
+| Typed operation under j3w1's delivered request (WorkRecords handover, retired in R3) | Generic delivered WorkRecords handover requests currently refuse (`om_admin_callers._request`), including for listed host rows such as `dev.reboot`, `dev.system.maintain`, and `dev.release.install`. Use standing duties for unlisted rows, ordinary confirmation cards for other listed host rows, and the sealed `oq-…` ship confirmation card (`authority.request`) for post-merge `dev.release.install`. |
 | By card: j3w1 confirms, OS runs it | `dev.reboot`; `dev.system.maintain`; `dev.release.install` (ship card: full candidate SHA -> `Ship it`/`Decline` -> post-merge install with exact merged SHA and `authority.request`); `dev.config.replace` (REPLACE card with exact diff attached via `owner.file.send`); `dev.orca.maintain` (`restart`, or `restart`/`update` with `drain:true` as a DRAINED card); `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` with `model`, `effort` or `agent`; `github.labels.delete` for a registered repository without a lead; `omctl projects add\|unregister SLUG apply`; `admin.resolve` when the preview selects `resolve_without_role` |
 | CLI with sudo | Only for unlisted host work permitted by the same delegation. |
 
@@ -257,7 +257,7 @@ is separate from the cooperative operating rule that agents must use it for post
 working sudo in a Director Orca tab grants no direct post-merge dev release install under the Standing Orders
 and confirmation list, even though raw `sudo omctl host update apply` enforces only the exact protected
 checkout copy rather than the `host admin` SSH principal guard. Post-merge `main` dev release installs from
-the Director therefore use the sealed ship card plus exact merged SHA through `ce-govr`, separately from
+the Director therefore use the sealed ship card plus exact merged SHA through `om-govr`, separately from
 j3w1's own owner SSH apply (`omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT`)
 and
 the commands in [COMMANDS.md](../reference/COMMANDS.md) remain the way for eligible CLI work.
@@ -279,13 +279,13 @@ root's own effect line and the reason. The relay shows it with `Confirm` and `De
 ```text
 OS request · Director: Confirm · Needs you.
 The Director asks to reboot the development host. Orca, Hermes and the relay start at boot. See Orca restart and
-reboot recovery in /usr/local/lib/ce-dev/docs/agents/ROLES.md.
+reboot recovery in /usr/local/lib/om/docs/agents/ROLES.md.
 Operation: dev.reboot {}
 Why (the agent's words): "Kernel 6.18.61 is installed; 6.18.60 runs."
 Expires 19:02.
 ```
 
-| Class | On the card list (`ce_decisions.CONFIRM`, the one table) | Card expires |
+| Class | On the card list (`om_decisions.CONFIRM`, the one table) | Card expires |
 |---|---|---|
 | 1 | `dev.reboot`; `dev.orca.maintain` with action `restart` or `drain:true` (`restart`/`update`); `dev.system.maintain`; `dev.config.replace` | 1 hour |
 | Ship | `dev.release.install` with exact `{"sha":"<40-hex candidate>"}` (no overrides or implicit latest); creates one `kind=question` `oq-…` card with `Ship it` / `Decline` | 24 hours |
@@ -382,9 +382,9 @@ Expires 19:02.
     a terminal opened in the last moment before the stop may also end (disclosed on the card and accepted by
     j3w1). Post-crossing compensation stops are restricted to a proved workload-free replacement invocation,
     and interrupted update recovery stays separate. A drain ends panes only by stopping Orca. It never parks,
-    retires or edits a role record or receipt, so every ended seat becomes owed and `/ce_recover` or the
+    retires or edits a role record or receipt, so every ended seat becomes owed and `/os_recover` or the
     existing bring-back path resumes it in its same session.
-  - **Model-free Telegram recovery (`/ce_recover`):** accepted only from j3w1's verified private Telegram
+  - **Model-free Telegram recovery (`/os_recover`):** accepted only from j3w1's verified private Telegram
     DM through the kernel-pinned relay (`relay.recover.*`) and works with the Director down. Opens one card
     with the read-only seat report first, a link to `/agents` at the configured viewer, and buttons for
     **Bring back the Director** (`dev.roles.switch` `bring-back`), **Restart Orca when idle**
@@ -393,12 +393,12 @@ Expires 19:02.
     sealed with `plan_digest` (reusing the same plan-digest binding and `owner-card` admission path in
     `Admin.admit_card`). **Restart Orca when idle** reuses `dev.orca.maintain` `restart` to wait for busy
     sessions to finish and re-check a complete idle/stopped census at the stop without cutting off live work;
-    **Reboot** from `/ce_recover` binds a sealed internal recovery guard in plan facts so it fails closed on
+    **Reboot** from `/os_recover` binds a sealed internal recovery guard in plan facts so it fails closed on
     live jobs or an unproved Orca census at proposal, admission and effect time without accepting
     `consequence` overrides, while other `dev.reboot` callers keep their prior contract. Agents can never
-    invoke `/ce_recover` or supply `DRAINED` or `REPLACE`.
+    invoke `/os_recover` or supply `DRAINED` or `REPLACE`.
   - **REPLACE (`dev.config.replace`):** root inspects hand-edited managed files (generated kit files,
-    `/etc/shells`, `/etc/php/conf.d/60-ce-dev.ini`, managed Hermes files, Orca unit and retired Orca drop-ins,
+    `/etc/shells`, `/etc/php/conf.d/60-om.ini`, managed Hermes files, Orca unit and retired Orca drop-ins,
     and retired ledger entries) directly through bounded descriptor-relative reads (never an agent-supplied
     diff or file), reserves a fully renderable proposal and its slot before uploading the full byte-exact
     unified diff via `owner.file.send`. The card requires a direct Telegram reply to the verified
@@ -417,12 +417,12 @@ Expires 19:02.
 Hermes's MCP retains only `work.handover`, `work.how_decided`, `work.overview`, `work.decisions`,
 `admin.capabilities` and `admin.ops`. Legacy observation, task, Pod, maintenance and `owner.exec`
 calls are refused, including before setup. The shared runners remain installed for admitted native
-callers and monitor internals; their presence does not grant them to the Concierge.
+callers and monitor internals; their presence does not grant them to the OM Hermes.
 
 Every OS MCP result and `host admin --json` result carries fresh installed `contract` metadata:
 `{release, guide, catalog}`, including refusals and broker-unavailable results. A plain non-JSON
 unknown-tool answer has none. `owner.exec` is the existing internal owner-command capability;
-`admin_run` is a historical tool name, not a Concierge execution path.
+`admin_run` is a historical tool name, not a OM Hermes execution path.
 
 **The typed operations** are the rows of the [capability table](#capability-table): what OS does
 reliably, with exact commits and heads, locks, native readback and records. The table is a
@@ -441,7 +441,7 @@ catalogue, not a limit.
   in its own reply, and a command or a file that succeeded after outliving the
   one-minute wait. Nothing is sent for a request refused before
   any step ran (Hermes had that in its reply), or for operations admitted before 4.1.0. A failure
-  keeps up to 600 characters of its verdict. A quick successful result is recorded for the caller and Concierge to report. A notice the relay could not take is sent by a later monitor sweep, for a
+  keeps up to 600 characters of its verdict. A quick successful result is recorded for the caller and OM Hermes to report. A notice the relay could not take is sent by a later monitor sweep, for a
   day from the end (or from the first failed attempt). A Hermes restart never stops an operation: it
   runs in its own unit, and Telegram reconnects.
 - **Several messages.** **Steer current task** targets the observed turn; **Queue next** remains
@@ -495,7 +495,7 @@ the readable records. A failed read of the control record still refuses new effe
 
 An executor that ends without a result leaves its operation `unknown`, never success; so does a Pod
 start or a push launcher that died or ended with a reboot. Reconcile settles it only from the
-family's native readback: at boot (`ce-gov-reconcile.service`), after each monitor sweep that finds
+family's native readback: at boot (`om-gov-reconcile.service`), after each monitor sweep that finds
 one, and on `sudo omctl host admin reconcile apply`. Use `sudo omctl host admin reconcile` to
 preview recovery. A protected control read fault leaves a booked operation needing a check, with
 its reservation and any executor receipt retained. Reconcile retries settlement from that receipt
@@ -506,7 +506,7 @@ direct reservation with no booked step, reconcile interrupts the operation and r
 Reconcile requires evidence that the exact detached launcher attempt ended before recovering its
 reservation. For an older shared launcher unit, its retained environment must identify the current
 reservation. A readback that needs the network or your
-login runs in a `ce-govx` unit with its row's credential, only reads, never while stopped, and at
+login runs in a `om-govx` unit with its row's credential, only reads, never while stopped, and at
 most every 15 minutes per operation.
 
 The exception is a live read-only observation (authoritative capability class `O`, such as
@@ -644,7 +644,7 @@ Every command without `apply` changes nothing and shows what would happen. The f
 
 ## Credentials for executor steps
 
-A `ce-govx` or `ce-govr` unit names its credentials with `LoadCredential=`; systemd fetches each
+A `om-govx` or `om-govr` unit names its credentials with `LoadCredential=`; systemd fetches each
 from the credential socket when the unit starts and keeps it in the unit's private credentials
 directory. The value is never in a command line, an environment, a record or a reply, and Hermes
 never holds it.
@@ -678,14 +678,14 @@ never holds it.
 - `dev.reboot` and `dev.system.maintain` are confirmation-list operations (generic delivered WorkRecords
   handover requests were retired in R3); when admitted from a confirmation card they use the owner-sourced
   delivery above, while a post-merge `dev.release.install` ship-card operation carries its authenticated
-  ship-card launch proof through `ce-govr-…`.
+  ship-card launch proof through `om-govr-…`.
 - `owner.exec` uses the owner account and its logins.
 
 Placement details are in [SECRETS.md](../secure/SECRETS.md).
 
 ## GitHub (`G`)
 
-Each G row runs in its own `ce-govx-…` unit with your gh login, on any `j3w1/…` repository. It calls
+Each G row runs in its own `om-govx-…` unit with your gh login, on any `j3w1/…` repository. It calls
 a small, fixed set of REST routes on `api.github.com`, with no redirect and no proxy; no input
 becomes a route. The result is what GitHub reads back, never a copy of the request.
 
@@ -699,7 +699,7 @@ becomes a route. The result is what GitHub reads back, never a copy of the reque
 | `github.labels.delete` | Exact names, protected labels, and a verified archive | `DELETE …/labels/NAME` for each exact current match | Every requested name is absent and the retained label rows match the archive |
 | `github.actions.rerun_failed` | The run belongs to the repository, has finished and failed | `POST …/actions/runs/ID/rerun-failed-jobs` | The run's new attempt number |
 
-- **What OS creates carries the operation's marker**, an invisible `<!-- ce-op:op-… -->` at the end.
+- **What OS creates carries the operation's marker**, an invisible `<!-- om-op:op-… -->` at the end.
   Creating an issue or a pull request, or editing an issue's body, first looks for an item already
   carrying it (among your newest 100 issues) and returns that, so a retry never opens a duplicate.
   A marked item whose text differs from the plan is refused (`marker_conflict`), and so is text
@@ -778,8 +778,8 @@ never deletes a branch; those go through `owner.exec`, a force push or a delete 
 The legacy `tasks work` CLI (`tasks work`, `record`, `result`, `route`, `show`, `fallback`) and the
 old `admin/work/records.json` WorkRecords store are retired (R4). Live work state comes from Pod
 (`pod status --all --json`) and Orca (`omctl tasks status --json`,
-`omctl tasks board build --json`). In Telegram, `/ce_work` shows the cached
-[OS OM digest](../agents/HERMES.md#telegram) without a model, and the full
+`omctl tasks board build --json`). In Telegram, `/os_work` shows the cached
+[OS status digest](../agents/HERMES.md#telegram) without a model, and the full
 [Workboard](../agents/ROLES.md#work-board-and-honest-observations) is at `/`.
 OS keeps only the thin root-owned Telegram result queue (`pending-results.json` and
 `delivered-results.json`) and thin role bindings (`roles.json`), using atomic writes under the
@@ -787,9 +787,9 @@ existing admin store lock.
 
 | Capability | Result |
 |---|---|
-| `work.overview` (`project?`, `details?`, `generated?`) | With `generated: true`: cached OS OM digest text, without fleet probes. Otherwise live project/Pod/Orca work overview from OS's read-only OM projection |
+| `work.overview` (`project?`, `details?`, `generated?`) | With `generated: true`: cached OS status digest text, without fleet probes. Otherwise live project/Pod/Orca work overview from OS's read-only OM projection |
 | `work.decisions` (`project?`, `task?`) | Read-only decision summary surface (no separate WorkRecords store; Pod and GitHub hold live decision records) |
-| `work.handover` (`summary`, `project?`, `task?`, `delivery?`) | Verify the owner source, acknowledge first, and deliver directly to the target Orca Run (`ce_telegram_results.py`); task/card replies bypass Director |
+| `work.handover` (`summary`, `project?`, `task?`, `delivery?`) | Verify the owner source, acknowledge first, and deliver directly to the target Orca Run (`om_telegram_results.py`); task/card replies bypass Director |
 | `work.how_decided` (`summary`, `project`, `task?`) | Correlated question delivered directly to the target project lead's Orca Run |
 
 The retired `work.yolo` capability and `tasks yolo` CLI are removed (R6b); see
@@ -798,7 +798,7 @@ The retired `work.yolo` capability and `tasks yolo` CLI are removed (R6b); see
 Keep the handover's `client_ref` on every retry. Native Orca Run delivery, the owner's receipt and
 the role's result are separate facts. Unknown delivery is read back under the same identity,
 never resent under a fresh identity. The operations use detached family fronts so a native relay
-wait does not occupy the Concierge. Owner updates are verified through the existing admission
+wait does not occupy the OM Hermes. Owner updates are verified through the existing admission
 source checks; no caller supplies a trusted `source` or `role` dictionary.
 
 The optional handover flag `yolo: true` (`/pod ... yolo`) is kept on the handover with j3w1's
@@ -809,7 +809,7 @@ recorded with `pod record --authorize --words "..."`; a summary is never promote
 The [role contract](../agents/ROLES.md#who-acts) owns project-less routing and fixed routes.
 The native General placement prerequisite is specific:
 General must already exist as a local Orca folder context at
-`/home/j3w1/.cache/ce-dev/tasks/os/general`, named **General**, beneath the actual
+`/home/j3w1/.cache/om/tasks/os/general`, named **General**, beneath the actual
 Director worktree. OS only reads its exact folder identity, name and parent before any job
 effect. The public interface has not established independent General creation and parenting;
 this remains an unwaived native acceptance prerequisite. Setup metadata alone proves no usable
@@ -840,20 +840,20 @@ Watch uses the latest completed result for each workflow, or each app for checks
 with nothing running. The hourly list includes new quiet jobs, finished jobs whose tab is still open
 after ten minutes, unowned issues and unowned pull requests without checks. A job qualifies after an hour without a Pod record when
 it has no running worker, active check on its head, or open card. Changing a note or wait does
-not earn a second notice. Messages start with `OS Watch: Standstill`. After an hour without a
+not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
 
 #### Work requests
 
-Concierge `work.handover` and `work.how_decided` deliver verified owner requests directly to the
-bound Orca Run (target repository Lead or Director) through the root-owned `ce_telegram_results.py`
+OM Hermes `work.handover` and `work.how_decided` deliver verified owner requests directly to the
+bound Orca Run (target repository Lead or Director) through the root-owned `om_telegram_results.py`
 front.
 
 When a Director or Lead finishes or replies to an owner request, it writes a short structured
 result through `omctl tasks result --json` with stdin JSON containing `request_id`, `outcome`,
 `reason`, and optional `facts`, `dedupe_key` (safe identifier `[A-Za-z0-9._:-]{1,128}`), and
 `thread_ref`. Admission pins the caller's peer and verifies its live Orca terminal, Run, and
-`roles.json` binding via `ce_admin_callers._role_sender` (accepting only verified `director`
+`roles.json` binding via `om_admin_callers._role_sender` (accepting only verified `director`
 and `lead` callers). Accepted results are appended atomically to root-owned `pending-results.json`,
 and the Telegram relay picks them up within 30 seconds and records delivery receipts in
 `delivered-results.json`, without a model intermediary.
@@ -867,7 +867,7 @@ overlapping work itself using Pod (`pod status --all --json`), and `pod deliver`
 
 The monitor records no main move and sends no main-moved notice since Pod 0.22. A worktree-ps
 observation binds exact path and time; unknown host coverage is never an empty-work claim.
-The `/ce_work` digest puts open work and programme delivery first; open `/` for the full view,
+The `/os_work` digest puts open work and programme delivery first; open `/` for the full view,
 and fresh top-level plain-text questions default to the Director.
 
 [ROLES.md](../agents/ROLES.md#names-and-presentation) owns names, lineage and presentation
@@ -886,7 +886,7 @@ running role connected, or `no_record` when there is no role record.
 
 A role starts only in its reserved folder. When a lead's folder is missing, `start` saves nothing, asks Orca nothing
 and answers `role_worktree_missing` with the command that creates it:
-`omctl tasks add PROJECT lead origin/main --branch orca/ce-lead apply`. Run it, then start the lead again.
+`omctl tasks add PROJECT lead origin/main --branch os/lead apply`. Run it, then start the lead again.
 
 When Orca's reply to a first start is lost, the role record keeps that start as pending and every action reports
 `role_launch_pending`. Run `reconcile apply`: on the same Orca runtime it clears the start (`first_launch_settled`) once
@@ -993,7 +993,7 @@ delivery receipt. An uncertain send stays unknown and is never replayed by a
 later status read. An open notice expires after seven days; recovery clears
 the role pointer without silently closing its notice. No notice authorizes a
 route change.
-Concierge checks read managed configuration; they do not prove the running
+OM Hermes checks read managed configuration; they do not prove the running
 gateway's exact session or effort. An idle lead with complete no-open-work proof may park
 through the narrow `dev.roles.park_idle` routine, which the Director runs by hand under its standing duty;
 the monitor never requests it, because nothing changes a healthy agent's state by itself. The lead's process and
@@ -1310,7 +1310,7 @@ after an Orca restart: one without a launch record, one whose record names no co
 The report names them.
 For any seat the seat report still names, follow
 [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery).
-From Telegram (including while the Director is down), `/ce_recover` renders the read-only seat report
+From Telegram (including while the Director is down), `/os_recover` renders the read-only seat report
 first with a link to `/agents` at the configured viewer and opens existing 15-minute confirmation cards
 for Director bring-back (primary), idle Orca restart, drained Orca restart, or reboot.
 Run `sudo omctl tasks roles report --json` first (read-only, works with no Director and monitoring off)
@@ -1402,11 +1402,11 @@ On Claude, standing launches for the Director, `os` lead and `pod` lead also pas
 `--autocompact 330k`. That uses Claude Code's `--autocompact <auto|tokens>` flag (`330000`
 decimal tokens) to target an observed compaction point near 300k tokens instead of the default
 ~366k from ~400k. Other repository leads, Codex routes, Analysts, Designers, coordinators and
-workers stay unchanged. Native process inspection (`ce_orca_proc.PROVIDER_FLAGS["claude"]`) and
-adopted-pane rebind (`ce_roles_thin._rebind_invocation`) allow `--autocompact` while still
+workers stay unchanged. Native process inspection (`om_orca_proc.PROVIDER_FLAGS["claude"]`) and
+adopted-pane rebind (`om_roles_thin._rebind_invocation`) allow `--autocompact` while still
 accepting valid pre-release invocations without it and preserving existing session, route and MCP
 fences. Recovery verifies the exact restricted MCP configuration. The Director
-keeps its state card (`ce_director_card.py`) current. Leads have no state card and use
+keeps its state card (`om_director_card.py`) current. Leads have no state card and use
 checkpoints and current Pod notes instead. Compaction can still lose detail. In the week after
 launch, check the three seats' recorded compaction points and cost per call from installed logs
 against the pre-change baseline. Recorded compaction points verify whether compaction lands near
@@ -1426,7 +1426,7 @@ its observation time after the task starts; it is not relabelled as a new read.
 The lead task adapter for commissioning and delivery is removed ([lead task records](#lead-task-records)).
 The Director and the monitor delete nothing in a repository.
 
-Worktree display names, status, and comments are updated automatically through `ce_orca_names`
+Worktree display names, status, and comments are updated automatically through `om_orca_names`
 (`tasks presentation` is retired). Extra issue/programme links
 use public `orca reference add`/`list`. The installed Orca API currently exposes
 no pin, ordering or archive-only action. Those R10 requirements remain explicit
@@ -1447,8 +1447,8 @@ are preserved until an explicit backfill can establish better context.
 
 `task_ensure`, `task_run`, `task_read_file`, `task_write_file` and `task_git_commit` work in
 `~/worktrees/<project>/<task>` on `hermes/<task>`, in owner-confined units with no credentials, no
-sudo and no network unless the project allows it (`task_network` in `/etc/ce-dev/hermes.json`).
-These are retained runner procedures for admitted native callers, not tools the Concierge may
+sudo and no network unless the project allows it (`task_network` in `/etc/om/hermes.json`).
+These are retained runner procedures for admitted native callers, not tools the OM Hermes may
 invoke. A historical owner-opened task chat retains its exact recorded scope.
 
 <a id="quota-handover"></a>
@@ -1456,7 +1456,7 @@ invoke. A historical owner-opened task chat retains its exact recorded scope.
 
 OS never moves or returns a lead or Director provider by itself ([rule](../agents/ROLES.md#roles-and-fixed-routes)). A lead's
 provider changes only on j3w1's explicit choice of that lead's route ([lead model and effort](#lead-model-and-effort)).
-`ce_claude_usage.read()` runs one bounded observation unit as you. It reads the current Claude Code OAuth
+`om_claude_usage.read()` runs one bounded observation unit as you. It reads the current Claude Code OAuth
 access token from `~/.local/state/claude/.credentials.json` in memory only (no link, your file, mode 600,
 at most 64 KiB; never refreshed, copied, logged or printed) and makes one TLS-verified GET of
 `https://api.anthropic.com/api/oauth/usage` (10 s, 64 KiB, no redirect, no model call). It prints only the
@@ -1472,7 +1472,7 @@ For Claude, no provider refusal, Orca dialog or rate limit on the quota-reading 
 An unusable login is a monitor gap plus one model-free notice to you per incident, never a
 paid-API fallback.
 
-The monitor calls `ce_claude_usage.tick()` once per configured sweep for a fresh native Claude account reading. Only the
+The monitor calls `om_claude_usage.tick()` once per configured sweep for a fresh native Claude account reading. Only the
 weekly window (`seven_day`) can say exhausted, when nothing is left; a missing, stale or expired weekly window is unknown.
 On an exhausted reading the monitor pauses `claude` in Pod, and it lifts that pause on the first fresh reading with quota
 available or at the recorded reset.
@@ -1495,7 +1495,7 @@ Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` 
 The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction still describes Standard.
 For Complex work, j3w1 named Astra at step 2 in #1241 (Coordinator tier routing)
 and raised it to high in #1288 (Accepted model tables).
-See the [coordinator model routes](../agents/MODEL-STRATEGY.md#locked-option-a-standing--disposable-routes).
+See the [coordinator model routes](../agents/MODEL-STRATEGY.md#seats-and-worker-routes).
 
 OS skips Antigravity for coordinator starts and automatic resumes in both tiers.
 Its private namespace hides root ownership, which prevents the coordinator from using
@@ -1511,23 +1511,23 @@ change. If it cannot verify the lead worktree or the resulting parent, the launc
 
 ```sh
 # Automatic launch picks the first eligible step for the issue tier
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --worktree WT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --worktree WT
 
 # Automatic resume of an idle, restored, quota-refused, or content-refused coordinator in the same worktree and objective (pod resume, no card)
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch resume --worktree WT [--objective ID]
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch resume --worktree WT [--objective ID]
 
 # Lead-ordered route switch of an idle coordinator on the same objective and Run (verified live repo lead only; --owner-card or --words required for out-of-chain routes)
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")
 
 # Lead only: resume every open coordinator that is not asleep, without duplicates (reused, launched, or held)
 omctl tasks coordinators resume-all --dry-run
 omctl tasks coordinators resume-all
 
 # Read-only route selection preview
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch select
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch select
 
 # Explicit coordinator launch using codex or claude
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --worktree WT AGENT MODEL EFFORT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --worktree WT AGENT MODEL EFFORT
 ```
 
 The launcher opens the new Orca pane itself, names only that tab under [the tab naming rule](../agents/ORCA.md#tab-names), and
@@ -1554,7 +1554,7 @@ idle shell. Worker tabs, plain shells, tabs of another conversation are never cl
 After installing the release and weekly thereafter, the lead can run the read-only capacity drill as j3w1.
 
 ```bash
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch fallback-drill [--json]
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch fallback-drill [--json]
 ```
 
 The drill simulates Codex unavailable, then Codex and the Antigravity Claude pool unavailable. It reads
@@ -1629,9 +1629,9 @@ way back by hand. The verified lead runs `omctl tasks coordinators resume-all` (
 apply these rules across every open objective, report one line per objective (`reused`, `launched`, or `held`, with
 the reason), wake idle bound coordinators with unread Run mail, flag coordinators with unread mail older than 15
 minutes as stalled (also surfaced on `omctl tasks roles report` and the Workboard), and inspect Orca's retained
-sidebar rows. `resume-all`, `resume-stopped`, Watch, `start-ready`, and `ce-coordinator-launch` never launch or reuse
+sidebar rows. `resume-all`, `resume-stopped`, Watch, `start-ready`, and `om-coordinator-launch` never launch or reuse
 a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces) or on a reserved role branch
-(`orca/ce-lead`, `os/director`, `orca/ce-director`), and never count a standing-role pane as a coordinator; they hold such objectives
+(`os/lead`, `os/director`, `os/director`), and never count a standing-role pane as a coordinator; they hold such objectives
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and
@@ -1656,7 +1656,7 @@ resume can replace the Run holder's pane after verifying its empty shell prompt 
 even if Orca still shows the old session as working. Watch recognizes Antigravity's “Individual quota reached”
 banner when the feedback survey is also visible.
 For a lead-ordered route switch (#1095), only the verified live
-repository lead runs `ce-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")`.
+repository lead runs `om-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")`.
 It refuses non-lead callers, busy or booting prior panes, disabled/unknown/malformed Pod routes, ambiguous
 `--owner-card` + `--words` combinations, and out-of-chain routes without a verified answered/approved owner card or
 explicit owner words, leaving the prior pane untouched; on success, it closes the idle pane via the governed close path,
@@ -1679,7 +1679,7 @@ Recommend the approving option, type it `owner` and the other one `hold` (`--opt
 says that none does. The lead who runs the switch must send the card; the check cannot see who sends it.
 
 **Automatic monitor trigger (#915, #1086, #1090).** During its existing sweep (no
-new service, unit or timer), `ce-monitor` inspects idle coordinator panes for open objectives. It reads Orca's worktree and terminal lists
+new service, unit or timer), `om-monitor` inspects idle coordinator panes for open objectives. It reads Orca's worktree and terminal lists
 once per sweep to find them, skips a worktree without a connected terminal, and reads a refused pane again on its own
 before it acts (#1293). When a pane shows a
 provider usage-limit or out-of-credits banner (for example `"You've hit your usage limit..."`), a verified provider
@@ -1699,20 +1699,20 @@ live sweeps, Watch reservations, and prepared restarts (failing closed on unread
 never displaced, and per-pane deduplication and the per-objective handoff cap prevent retry loops.
 
 **Provider enforcement.**
-- **Codex**: disables `ce-browser` via `--config mcp_servers.<name>.enabled=false` and sets `CE_BROWSER_SCOPE=none`.
+- **Codex**: disables `om-browser` via `--config mcp_servers.<name>.enabled=false` and sets `OM_BROWSER_SCOPE=none`.
 - **Antigravity** (existing seats only). The MCP and browser restrictions use a PID-preserving private Linux
   user and mount namespace. The launcher bind-mounts a seat-private config directory (`mcpServers:{}`, a seat-scoped `mainAgent: true`
   / `inheritMcp: false` allowlisted agent definition, and safe non-MCP OS rules/Orca hooks) over `~/.gemini/config`
   without modifying global configuration, shadows any workspace `mcp_config.json`, refuses workspace `plugins.json` and
   symlinked plugin directories, passes session-only `--settings` denying `mcp(*)`, `read_url(*)`, and `execute_url(*)`
   and pre-trusting only that exact task worktree via `trustedWorkspaces` (so a fresh worktree reaches a verified receipt
-  without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`), sets `CE_BROWSER_SCOPE=none`,
+  without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`), sets `OM_BROWSER_SCOPE=none`,
   cleans up its scoped staging directory on
   launch failure, and proves zero configured MCP servers (`agy mcp list`) and seat-agent discovery (`agy agent`) before
   `os.execve` (refusing fail-closed with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved).
 - **Claude (`claude-opus-5-6/medium`)**: launches directly with no owner card (`exception_card: null`, no `⚑` badge),
   a fresh session ID, prompt suggestions disabled, `--strict-mcp-config`, `--mcp-config '{"mcpServers":{}}'`,
-  `--disallowed-tools`, and `CE_BROWSER_SCOPE=none`. Legacy launch receipts carrying an earlier approved `exception_card`
+  `--disallowed-tools`, and `OM_BROWSER_SCOPE=none`. Legacy launch receipts carrying an earlier approved `exception_card`
   remain readable.
 
 For fresh work without an issue, give the coordinator its objective and route reason after native readiness.
@@ -1738,7 +1738,7 @@ already on an open card. On j3w1's approval, recheck the plan, issue states and 
 Run this command from the Director seat once for each approved Lab workspace:
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'
 ```
 
 Use the full native workspace selector and j3w1's actual words. The command verifies the Analyst,
@@ -1759,13 +1759,13 @@ deletes or moves evidence, and never touches plans with a live Analyst workspace
 no live Analyst editor; a non-locking concurrent writer is out of scope:
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans apply
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans apply
 ```
 
 ##### Start an Analyst
 
-Follow the lifecycle, placement and brief rules in the [Analyst guide](/usr/local/lib/ce-dev/templates/roles/analyst.md)
+Follow the lifecycle, placement and brief rules in the [Analyst guide](/usr/local/lib/om/templates/roles/analyst.md)
 (summary in [ROLES.md](../agents/ROLES.md#roles-and-fixed-routes)). Every Analyst runs in its own **non-root** native
 workspace inside the one permanent local Orca folder project **Analysts** (exact root
 `/home/j3w1/.local/share/ce-dev-analysts`, real directory owned by `j3w1`, mode `0700`, non-symlink, no `.git`)
@@ -1827,13 +1827,13 @@ orca worktree show --environment local --worktree id:RAW_WORKTREE_ID --json
 orca worktree set --environment local --worktree ORCA_SELECTOR --display-name 'TASK' --json
 
 # 3. Launch in the fresh workspace:
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --topic-title 'Agent Map layout' --dispatcher director --analyst-scope single-repo claude claude-opus-5-6 high
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --topic-title 'Agent Map layout' --dispatcher director --analyst-scope single-repo claude claude-opus-5-6 high
 
 # Explicit cross-repo or host-wide scope uses the exact same shared-ROOT non-root workspace placement:
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope cross-repo claude claude-opus-5-6 high
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope cross-repo claude claude-opus-5-6 high
 
 # Pre-launch fallback route (chosen by the dispatcher before launch when appropriate):
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo antigravity gemini-4-neon high
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo antigravity gemini-4-neon high
 ```
 
 For a lead-dispatched Analyst, pass `--dispatcher lead` instead of `--dispatcher director`. Always resolve the
@@ -1855,7 +1855,7 @@ the Director closes the Analyst's tab through Orca. Use the same repository, tas
 Analyst scope as the previous launch.
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --replace-terminal OLD_HANDLE --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude claude-opus-5-6 high
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --worktree ORCA_SELECTOR --replace-terminal OLD_HANDLE --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude claude-opus-5-6 high
 ```
 
 The launcher requires Orca to report the previous terminal stale or closed (`orphaned` and disconnected), the recorded provider process
@@ -1874,7 +1874,7 @@ older title or task-slug fallback. On an exact relaunch, omit the option to reta
 fits the receipt. Workspace and terminal names, evidence paths, Run and Pod bindings, and
 scope all continue to use their existing inputs, including the canonical `<repo> · <task-slug>` topic.
 
-At launch, `/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst` validates
+At launch, `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst` validates
 the permanent `Analysts` root on disk (real directory, owned by `j3w1`, exact mode `0700`, non-symlink, no `.git`)
 and in local Orca (`kind: "folder"` discovered by exact path) plus its local **Lab** root workspace
 (`id: <project>::ROOT`, `isMainWorktree: true`, valid `instanceId`, refusing `analyst_root_invalid` on missing,
@@ -1906,7 +1906,7 @@ launch record before execing the provider. When a helper launch or Designer bind
 from the open list, it checks its exact binding and directs the caller to a fresh Analyst seat if the objective ended.
 Existing seats get the guard the next time a launch or resume opens a fresh Analyst objective. The Designer shares that objective.
 
-After native readiness, send the filled [standard start brief](/usr/local/lib/ce-dev/templates/roles/analyst.md#standard-start-brief).
+After native readiness, send the filled [standard start brief](/usr/local/lib/om/templates/roles/analyst.md#standard-start-brief).
 The Designer, ordinary Scout helpers, and Challenger all run **inside the Analyst's own exact non-root folder
 workspace**. Pod dispatch receives that workspace's exact `id:` selector through `--worktree`.
 The launcher passes `--tab-role Designer` and `--tab-role Challenger` for those two helper roles.
@@ -1928,11 +1928,11 @@ excluding the plan author's family. An incompatible owner Pin refuses the launch
 [Challenger routes](../agents/MODEL-STRATEGY.md#challenger-routes).
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer --title 'TITLE' --spec-file PATH
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer --title 'TITLE' --spec-file PATH --profile NAME --route AGENT/MODEL/EFFORT --reason 'TEXT'
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch bind-designer --analyst TERM_ANALYST --designer TERM_DESIGNER
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch bind-designer --analyst TERM_ANALYST --designer TERM_DESIGNER --legacy-analyst
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title 'TITLE' --repo PROJECT --task TASK
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title 'TITLE' --spec-file PATH
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title 'TITLE' --spec-file PATH --profile NAME --route AGENT/MODEL/EFFORT --reason 'TEXT'
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch bind-designer --analyst TERM_ANALYST --designer TERM_DESIGNER
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch bind-designer --analyst TERM_ANALYST --designer TERM_DESIGNER --legacy-analyst
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title 'TITLE' --repo PROJECT --task TASK
 ```
 
 If the Analyst's original startup shell remains open, pass its previously recorded exact handle to
@@ -1955,7 +1955,7 @@ superseded, or swapped bindings), and `--legacy-analyst` is allowed only
 when no `.analyst` record exists on disk in a genuine legacy pre-migration registered local Analyst workspace
 under a proved live standing parent.
 
-Seat lifetime and closure authority live in the [Analyst guide](/usr/local/lib/ce-dev/templates/roles/analyst.md#stages-and-triage).
+Seat lifetime and closure authority live in the [Analyst guide](/usr/local/lib/om/templates/roles/analyst.md#stages-and-triage).
 When closing a seat (closing seat, workspace and Run together), verify the exact local terminal handle and bounded
 local `run-list`/`run-show` readback in the intended workspace. When a Run is positively proved absent on
 a legacy seat, legacy close also requires protected pairing attestation (such as the verified Director-bound
@@ -1979,7 +1979,7 @@ It re-links a live session once it is proved. If the Analyst sleeps or its tab i
 conversation again in this workspace, never a second one beside it.
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --resume --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --resume --worktree ORCA_SELECTOR --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
 ```
 
 Before sending `/exit` or closing a restored tab, recovery checks whether the owner can read the
@@ -2014,9 +2014,9 @@ holder Orca calls closed, or when Orca cannot say who holds it; it never makes a
 objective records the former objective in its first note.
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --resume --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --relaunch --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch start --role analyst --relaunch --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo codex MODEL EFFORT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --resume --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --relaunch --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo claude MODEL EFFORT
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst --relaunch --repo PROJECT --task TASK --dispatcher director --analyst-scope single-repo codex MODEL EFFORT
 ```
 
 Use `--dispatcher lead` for a lead-dispatched recovery. Exact resume holds when the Claude session,
@@ -2030,7 +2030,7 @@ Run this from the verified standing Director's local Orca terminal after j3w1 ap
 Use the Analyst's full native terminal handle from local Orca.
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch retitle --analyst EXACT_TERM --topic-title 'New display title'
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch retitle --analyst EXACT_TERM --topic-title 'New display title'
 ```
 
 The command verifies the Director's protected seat and Run, the Analyst's live pane in its exact non-root Lab
@@ -2052,14 +2052,14 @@ has not ended. What refuses another Run, terminal, worktree or objective under a
 never a cleanup record: a commission that is not settled, or an open task that still carries its commission
 request, start operation or delivery record. `record_task` then answers "still holds live work".
 
-The legacy `ce-design-review` CLI (`tasks review`) and Pod 0.21 size gate are retired; leads run
+The legacy `om-design-review` CLI (`tasks review`) and Pod 0.21 size gate are retired; leads run
 design/plan reviews through Pod reviewer profiles directly.
 
 Coordinator routes and selection belong to the [role contract](../agents/ROLES.md#roles-and-fixed-routes).
 
 **Ready issue start list and lead-only guarded start.** The lead starts public repository work by hand. Leave the `ready` label absent. `omctl tasks start-ready --dry-run`
 is a read-only preview for the repository lead that lists open GitHub issues in `j3w1/os` labeled
-exactly `ready`. It excludes issues labeled `on-hold:j3w1` and reports when an open Pod objective,
+exactly `ready`. It excludes issues labeled `on-hold:owner` and reports when an open Pod objective,
 a live Orca coordinator with an issue-bound Run, or a registered task worktree already covers the issue.
 Worktree matches use Orca's GitHub issue links or OS's issue-number display names, including custom paths.
 The preview changes no state and fails closed when the GitHub, Pod or Orca inventory it needs is incomplete.
@@ -2067,7 +2067,7 @@ The preview changes no state and fails closed when the GitHub, Pod or Orca inven
 `omctl tasks start-ready --issue N` executes a guarded start for one explicit issue from the verified live
 `os` lead. Wait for code dependencies to merge before starting work. Use
 `pod status --all --json` for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
-`on-hold:j3w1`, any open or unreadable GitHub blocked-by relation, and open Pod
+`on-hold:owner`, any open or unreadable GitHub blocked-by relation, and open Pod
 objective binding, and checks for live coordinators and registered task worktrees before reserving.
 It refuses duplicates, including in-flight reservations and retained unknown state before the
 new coordinator opens Pod. The number of working coordinators is not limited
@@ -2084,7 +2084,7 @@ and 10 GiB workload memory headroom. A missing or unproved sample appears as una
 CPU load is reported for context. It refuses any pre-existing `issue-N` worktree path (regular path, symlink
 including dangling, dirty, or apparently safe) without attempting Git or Orca adoption, creates a fresh task
 worktree via `omctl tasks add` (never launching if worktree creation races, fails, or ends uncertainly),
-then launches the coordinator through `ce-coordinator-launch` with initial goal `Deliver #N`
+then launches the coordinator through `om-coordinator-launch` with initial goal `Deliver #N`
 bound to `pod open --issue N --target main --run RUN`. The coordinator uses its own current Orca Run,
 creates one only if Orca reports none, and checks the binding with `pod status --local --json`. When the
 worktree already has an open objective for that issue, the same block runs `pod resume` and keeps its Run.
@@ -2232,7 +2232,7 @@ without triggering another sign-in; another change stops the login. P4 above sup
 original draft's viewer instructions and P7 viewer link (#456, j3w1's later decision).
 
 The kit installs a Claude Code `PreToolUse` hook matching only `AskUserQuestion`. Question rules live in
-`/etc/ce-dev/AGENTS.md`, which Claude imports and the managed Codex and Antigravity instruction files
+`/etc/om/AGENTS.md`, which Claude imports and the managed Codex and Antigravity instruction files
 carry alongside the profiles card. Every Orca agent session is managed:
 Orca's terminal metadata has no reliable owner-versus-agent creator field, and orchestration records
 identify only some agent launches. For Claude, each question becomes its own `tasks ask` card with the
@@ -2256,11 +2256,11 @@ limit. The hook has a 45-second limit and `onFailure: "block"`, so a timeout, mi
 question, with a visible reason. Check `tasks needs-you` and retry the same reference/revision after
 uncertain admission. No agent polls for an answer or treats silence as consent.
 
-Only j3w1 may opt out for their own interactive session by starting it with `CE_DEV_OWNER_SESSION=1`,
-for example `CE_DEV_OWNER_SESSION=1 claude` or `CE_DEV_OWNER_SESSION=1 codex` in an Orca shell. This
+Only j3w1 may opt out for their own interactive session by starting it with `OM_OWNER_SESSION=1`,
+for example `OM_OWNER_SESSION=1 claude` or `OM_OWNER_SESSION=1 codex` in an Orca shell. This
 variable is per session; agents never set it to bypass the rule. Plain owner CLI sessions without
 Orca or OS agent markers bypass automatically, before the Claude adapter starts. An OS agent outside
-Orca (`CE_CONTEXT=coding` or `CE_AGENT_UNIT`) still has its in-tab question blocked and must put the
+Orca (`OM_CONTEXT=coding` or `OM_AGENT_UNIT`) still has its in-tab question blocked and must put the
 question and options in its final result to its caller; it cannot send a card or invent a native
 sender. The installer preserves unrelated Claude settings, hooks and Codex instructions.
 Development-agent configuration applies only on the development host.
@@ -2561,9 +2561,9 @@ If a file write interrupts a batch, the recorded receipts remain; retry the same
 owner session while the set and control state are unchanged to finish that exact batch.
 This bulk form accepts no request id and has no `show` action; plan reads the current remaining set.
 
-The small `/run/ce-admin/owner-requests.sock` socket is `0660 root:j3w1`. Each connection starts
-`ce-owner-requests@.service`, which runs the same admission program in the same sandbox as
-`ce-gov-admission@.service`. It changes neither `admission.sock` access nor service capabilities.
+The small `/run/om-admin/owner-requests.sock` socket is `0660 root:j3w1`. Each connection starts
+`om-owner-requests@.service`, which runs the same admission program in the same sandbox as
+`om-gov-admission@.service`. It changes neither `admission.sock` access nor service capabilities.
 The connector is kernel-pinned with pidfd and per-message credentials; asking, resolving and
 acknowledging require j3w1 in the exact Orca service cgroup. OS separately records the caller's
 supplied handle/pane and the native local connected agent, incarnation and worktree facts it
@@ -2590,7 +2590,7 @@ answer to a Pod 0.21 objective (#403). The question rows a Pod 0.21 objective le
   evidence of an earlier attempt stays as it was;
 - OS creates no new question on a Pod route; agents ask with `tasks ask`.
 
-One root-owned file per request lives in `/var/lib/ce-dev/admin/owner-requests` (`0700`, files
+One root-owned file per request lives in `/var/lib/om/admin/owner-requests` (`0700`, files
 `0600`), using the admin store's lock and atomic writer. It keeps question/answer text, source and
 native references, card bindings, state and delivery receipts; no transcript or protected input.
 Completion and notice sends create compact `result_owed` or `notice` records before attempting
@@ -2598,7 +2598,7 @@ Telegram. Their outcome remains discoverable after ordinary operation retention.
 can be compacted while retaining identity and receipt; open obligations are never age-pruned.
 Questions retired before their card was sent record `not_sent` and need no Telegram edit before compaction;
 a card send whose receipt is unknown keeps its uncertainty.
-`/ce_needs_you` and `tasks needs-you` derive the same list, including pending and unknown delivery.
+`/os_needs_you` and `tasks needs-you` derive the same list, including pending and unknown delivery.
 The relay verifies the configured owner's main private chat and any required reply target in
 Telegram's send receipt. The receipt covers message placement. OS shows an ordinary question
 under **Telegram cards not delivered** on the Workboard and queues a notice to the sender's original
@@ -2631,7 +2631,7 @@ Terminal unknowns retain their reason without more native sends; other unproved 
 off in the existing relay tick. A Needs-you copy points to the original card for an answer.
 A failed or incomplete Orca read leaves an unattempted answer pending with that backoff. Before any
 attempt, only a readable row proving a changed recipient ends delivery, as superseded. A recipient
-change after an attempt leaves delivery unknown. Commands starting with `/ce_` retain
+change after an attempt leaves delivery unknown. Commands starting with `/om_` retain
 their command routing when sent as replies to ordinary question cards.
 An attempted standalone delivery reads its bound native retry ledger first, even if the terminal is
 gone. Proven turn start settles delivery; a resend still requires the recorded recipient's verified
@@ -2654,12 +2654,12 @@ tap or a delivery; a tap on it answers that the question is no longer open; noth
 
 #### Delegated Pod decisions
 
-When Pod's `authorization_verifier` names `/usr/local/lib/ce-dev/bin/ce-pod-verifier`, the
+When Pod's `authorization_verifier` names `/usr/local/lib/om/bin/om-pod-verifier`, the
 program recognizes delegated review-cap and scope requests. It binds the reply to the
 repository, objective and choice, plus the card and its review failures or scope text for
 Pod 0.23.70 requests.
 
-The legacy `tasks yolo` CLI and Concierge `work.yolo` capability are retired (R6b): Pod 0.22 reads
+The legacy `tasks yolo` CLI and OM Hermes `work.yolo` capability are retired (R6b): Pod 0.22 reads
 none of OS's old yolo policy store, and j3w1 sets `merge_authorization` directly in Pod or in
 each objective's own tab. Agents cannot set, widen or renew merge defaults. Stored historical
 `work.yolo` operations remain readable as retired records.
@@ -2799,11 +2799,11 @@ Card routing and owner questions follow [Records, questions and results](../agen
 objectives: `start`, `continue`, `observe`, `reconcile`, `message`, `redeliver`, `retire`, `followup` and
 `recovery`. They are retired with the broker's `pod.status` read: a request for one is refused
 `unknown_capability`, and a stored one still loads, shows and can be settled, as a record only
-(`ce_admin_capabilities.RETIRED`). Nothing starts, resumes or reconciles one. A Pod 0.21 question or answer an
+(`om_admin_capabilities.RETIRED`). Nothing starts, resumes or reconciles one. A Pod 0.21 question or answer an
 earlier release recorded is settled once and never delivered, and a question it held for a lead is released to
 j3w1 by the same rules as before. The monitor no longer tracks objectives.
 
-What stays of the family's code (`ce_admin_fam_pod`, no longer a family module) has live callers elsewhere: the
+What stays of the family's code (`om_admin_fam_pod`, no longer a family module) has live callers elsewhere: the
 owner-confined `orca` and `pod` calls; the work board's reading of Pod's readiness contract (`pod-readiness/v1`, which
 only Pod 0.21 prints); the Run and terminal readers of the roles and of projectless work; the provider-process
 readers of a lead's provider; the start records Orca recovery reads; and the relay
@@ -2814,15 +2814,15 @@ courier below, which Watch and the work family use.
 Orca picks a sender only from inside a terminal. So each message (a Watch letter, a work request pointer, a
 handover or an explanation) gets its own relay: a fresh Orca terminal that OS creates in its own canonical
 checkout (`~/dev/os`, never a task worktree), bound to no Run, whose only command is
-`ce-hermes-relay send <operation>`. Inside its pane the relay reads the one request OS wrote as root
-(`/var/lib/ce-dev/admin/relay`, 0640 root:j3w1, bound to this boot, expiring two minutes later, removed once the
+`om-hermes-relay send <operation>`. Inside its pane the relay reads the one request OS wrote as root
+(`/var/lib/om/admin/relay`, 0640 root:j3w1, bound to this boot, expiring two minutes later, removed once the
 relay is done), posts it with `orchestration send --to <recipient> --retry-request <id>` under the pane's own handle
 (`ORCA_TERMINAL_HANDLE`; it refuses without one, so Orca never picks a sender for it, and it never passes `--from`),
 and exits.
 - **Delivered** means Orca's own mailbox record (`orchestration inbox --terminal <recipient> --full`, whose
   `count` covers every row) holds exactly one message under the send's subject, from that relay's handle (and its
   pane, when Orca's create reply named it), with the text OS sent. The relay's own account in
-  `~/.cache/ce-dev/hermes-relay/<operation>.json` only explains a failure; it is never proof.
+  `~/.cache/om/hermes-relay/<operation>.json` only explains a failure; it is never proof.
 - **One retry id per message, ever.** A lost create reply is recovered from Orca's own records: the relay is the
   terminal new to OS's canonical checkout whose handle and pane (`tabId:leafId`) are exactly the mailbox row's
   sender. Orca's list leaves out a terminal once it exits, so an exited sender is read from `terminal show`. A title
@@ -2869,7 +2869,7 @@ relay is the only terminal would be given the relay's handle; OS runs none there
 
 ## This machine (`D`)
 
-Every root step runs OS's installed code in a `ce-govr-…` unit. A release step pre-answers
+Every root step runs OS's installed code in a `om-govr-…` unit. A release step pre-answers
 **INSTALL** and maintenance **PACKAGES**, nothing else: a hand-edited generated file (**REPLACE**)
 stops the run, naming the phase. The caller surfaces this once, because replacing the file overwrites
 your edit; finish it either at your terminal with `sudo omctl host update apply` or by approving a
@@ -2879,24 +2879,24 @@ applies only that exact reviewed diff, keeping rollback copies).
 | Row | What runs | Done when |
 |---|---|---|
 | `dev.release.plan` | Reads verified objects only: the installed release, the commit's version (GitHub's `main` when none is named), every changed path and the maintenance plan, with their digests | The plan itself |
-| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [pre-merge or install-only](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`) with passing checks (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `ce-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
+| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [pre-merge or install-only](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`) with passing checks (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `om-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
 | `dev.system.maintain` | `update apply --system --no-pull` from a protected copy of the installed commit; Orca keeps running. With `only`, `update apply --only TOOLS --no-pull`: no Arch upgrade, and `only: [hermes]` updates OM Hermes alone | `machine-update-status.json` reads `accepted`, scope `system` |
 | `dev.config.replace` | Applies the exact reviewed `REPLACE` diff from j3w1's verified confirmation card (full diff attached via `owner.file.send`) through the real guarded managed-file writers and retirements, preserving rollback copies; refuses any changed diff or stale tap | Exact diff SHA-256 applied, rollback copies saved, and managed ledger updated |
 | `dev.pins.publish` | Publishing tool versions is not set up yet. | It comes with a pull request in part 6. |
 | `dev.hermes.restart` | `omctl host hermes restart apply`, outside Hermes's own units; refused while a chat is open | A new `InvocationID`, active, and the activation journal `accepted` |
-| `dev.hermes.configure` | One preference (`busy_messages`, `memory_notifications`, `scheduling`, `loop_max_ticks`, `loop_min_interval_seconds`, `goal_max_turns`, `kanban_dispatch`, `model_catalog`) written to `/etc/ce-dev/hermes.json` (a value back at its default leaves the file), then the same restart, then the relay's for `busy_messages`. Refused, changing nothing, while a chat is open or a new Hermes release is staged; a failed restart puts the previous value back unless the activation had already accepted it ([preference transaction](#hermes-preference-transaction)); the same value again changes nothing | The setting in `hermes.json`, a new, accepted invocation, and for `busy_messages` the relay restarted after the change |
+| `dev.hermes.configure` | One preference (`busy_messages`, `memory_notifications`, `scheduling`, `loop_max_ticks`, `loop_min_interval_seconds`, `goal_max_turns`, `kanban_dispatch`, `model_catalog`) written to `/etc/om/hermes.json` (a value back at its default leaves the file), then the same restart, then the relay's for `busy_messages`. Refused, changing nothing, while a chat is open or a new Hermes release is staged; a failed restart puts the previous value back unless the activation had already accepted it ([preference transaction](#hermes-preference-transaction)); the same value again changes nothing | The setting in `hermes.json`, a new, accepted invocation, and for `busy_messages` the relay restarted after the change |
 | `dev.host.check` | `omctl host check --json --full --auth` as root: root-only probes run directly (sudo refuses in its NoNewPrivileges unit), your tools and logins are probed as you | The summary and every row that needs attention, redacted |
 | `dev.orca.status` | Orca's terminals, runs and automations through its own CLI as you, OS's hold, the policy, and the installed, reviewed and latest stable versions | The state itself |
 | `dev.orca.maintain` | [Orca maintenance](#orca-maintenance) as one operation: `drain`, `resume`, `restart` or `update` (`target` `latest` or `reviewed`, optional `drain:true` on `restart`/`update` behind j3w1's verified DRAINED card) | Version, invocation, readiness, IPC, listener and policy CURRENT; the paused automations back |
-| `dev.reboot` | `systemctl reboot`; refused (`busy`) while a release transaction, machine maintenance or any package transaction (pacman's lock) runs; a running OS operation needs `consequence` (you agreed it may end) and is named in the notice; `/ce_recover` reboot cards additionally carry a sealed internal guard requiring Orca proved idle or stopped and refusing live work without `consequence` | A new boot id, read back after the boot |
-| `dev.unit.start` | `systemctl start` of `ce-project-audit.service` or `ce-preview-local-expire.service` (routine repair) | `Result=success` |
+| `dev.reboot` | `systemctl reboot`; refused (`busy`) while a release transaction, machine maintenance or any package transaction (pacman's lock) runs; a running OS operation needs `consequence` (you agreed it may end) and is named in the notice; `/os_recover` reboot cards additionally carry a sealed internal guard requiring Orca proved idle or stopped and refusing live work without `consequence` | A new boot id, read back after the boot |
+| `dev.unit.start` | `systemctl start` of `om-project-audit.service` or `om-preview-local-expire.service` (routine repair) | `Result=success` |
 | `dev.preview.down` | `omctl preview local remove ID`, the local half; the edge route is `edge.preview.remove`'s, or expires | The record is gone and the unit is not active |
-| `dev.journal` | Up to 500 redacted lines of `ce-hermes`, `ce-telegram-relay`, `orca-serve`, `ce-project-audit`, `ce-preview-local-expire`, `ce-monitor`, `tailscaled`, `sshd` or `nginx` | The text |
+| `dev.journal` | Up to 500 redacted lines of `om-hermes`, `om-telegram-relay`, `orca-serve`, `om-project-audit`, `om-preview-local-expire`, `om-monitor`, `tailscaled`, `sshd` or `nginx` | The text |
 
 - **A release** installs only from a protected copy of the exact commit the plan records
   ([SECURITY.md](../secure/SECURITY.md#root-installs-only-a-protected-copy-of-one-commit)). Distinguish governed
   typed enforcement from the operating rule: `dev.release.install` enforces the sealed `Ship it`
-  card (`oq-…`), merged non-fork PR and explicit merged 40-hex `sha` through `ce-govr-…` (never implicit
+  card (`oq-…`), merged non-fork PR and explicit merged 40-hex `sha` through `om-govr-…` (never implicit
   latest `main` or check overrides), and by operating rule agents must use it for post-merge `main` dev
   installs rather than direct Director CLI sudo, even though raw `sudo omctl host update apply` enforces
   only the exact protected checkout copy rather than the `host admin` SSH principal guard.
@@ -2928,7 +2928,7 @@ One root operation does what you would do by hand, and the request that started 
 Hermes restart included) without stopping it:
 
 1. pause Orca's enabled scheduled automations, remembering which, and on `drain` also hold Pod
-   coordinator dispatch (`ce-dev-drain`). Orca itself has no admission switch for plain terminals,
+   coordinator dispatch (`om-drain`). Orca itself has no admission switch for plain terminals,
    so new plain terminals are not blocked and the gate in step 4 reads everything again;
 2. read every terminal and active worker, probing actual coordinator turns and foreground jobs.
    Registration alone and an open observe/message/reconcile operation are not busy startup.
@@ -2950,7 +2950,7 @@ Hermes restart included) without stopping it:
    not downgrade Orca"), and an interrupted earlier update is rolled back first, then the requested
    one runs (if it then cannot, the failure says the rollback restarted Orca and the update did not
    run);
-5. verify what runs. Maintenance itself brings no seat back: `ce-orca-restart-report.service` does, once for
+5. verify what runs. Maintenance itself brings no seat back: `om-orca-restart-report.service` does, once for
    every Orca start ([the common recovery path](../agents/ORCA.md#restore-agent-sessions-after-maintenance));
 6. reopen the paused automations, except one you changed meanwhile. One that cannot be re-enabled
    stays in the hold for a freshly authorized resume. The monitor reports it and never reopens it;
@@ -2989,14 +2989,14 @@ the idle census and reports the exclusion. Foreground jobs, active workers, othe
 unverified identities still hold the gate.
 
 One hold governs at a time. `drain` pauses enabled scheduled automations, holds Pod coordinator
-dispatch (`ce-dev-drain`, preserving active independent holds while ignoring expired foreign entries,
+dispatch (`om-drain`, preserving active independent holds while ignoring expired foreign entries,
 writing durable intent before the native Pod write, rechecking authority and deadline immediately
 before the write and before recording phase `held`, re-running the busy census after the hold is
 active, refreshing coverage to span the full reported `hold_minutes` window after waiting, refusing
 if preserved holds expire earlier or if an active `DRAINED` confirmation card governs Pod dispatch,
 and running the final verified idle census and coverage check after refresh), stops after step 3
 and keeps both holds until a freshly authorized `resume` or a later maintenance operation adopts
-them and performs its own guarded cleanup. `DRAINED` confirmation cards continue to refuse while an active standalone `ce-dev-drain` hold is
+them and performs its own guarded cleanup. `DRAINED` confirmation cards continue to refuse while an active standalone `om-drain` hold is
 present, and a retained expired standalone entry can also require a fresh `resume` to clear before
 issuing a `DRAINED` card. `hold_minutes`
 records the intended hold time: scheduled automations never reopen automatically on expiry, while
@@ -3080,7 +3080,7 @@ compensating rollback stops record their own sealed windows under the current op
 A step that stopped nothing (refused after the gate, or a stop that did not complete) keeps its
 first part only: it is no complete window.
 
-The records are root's: `/var/lib/ce-dev/admin/orca-windows/` (`0700`, inside the admin store;
+The records are root's: `/var/lib/om/admin/orca-windows/` (`0700`, inside the admin store;
 its modes are unchanged), one event with write-once files (`0400`), each created once by
 linking an fsynced temporary file and never rewritten or removed:
 
@@ -3127,11 +3127,11 @@ workspace incarnation and resets after an incomplete read or Orca restart. The l
 sweep owns any later removal. If an entry is still visible in Orca after both its worktree and terminal
 lists are empty for that entry, capture the discrepancy and file it with Orca.
 
-The dependent `ce-om-projection.timer` (120s) and `ce-om-projection.path` (`PathExists=` on the durable
-pending latch `/run/ce-admin/om/wake.pending` and explicit refresh request
-`/run/ce-admin/om-refresh/refresh.req`) start the oneshot hot OM snapshot projector
-(`ce-om-projection.service` → `ce-monitor project-status`, `ce_work/projection.py`).
-Under its exclusive `om` lock, `ce-monitor project-status` clears pending wake latches once before
+The dependent `om-projection.timer` (120s) and `om-projection.path` (`PathExists=` on the durable
+pending latch `/run/om-admin/om/wake.pending` and explicit refresh request
+`/run/om-admin/om-refresh/refresh.req`) start the oneshot hot OM snapshot projector
+(`om-projection.service` → `om-monitor project-status`, `om_work/projection.py`).
+Under its exclusive `om` lock, `om-monitor project-status` clears pending wake latches once before
 sampling inputs (and clears them before returning when monitoring is inactive so `PathExists=` never
 loops), ensuring any later event that arrives mid-build stays pending on disk through exit and triggers
 an immediate follow-up run when the projector is healthy.
@@ -3147,15 +3147,15 @@ When metadata or directory scans are
 missing while Orca's DB exists, inaccessible, oversize, malformed, unavailable/replaced, or at/above
 their scan/roster caps, the
 fingerprint is marked incomplete and refuses to claim authoritative `unchanged`. When all inputs are
-complete, unchanged, and `/run/ce-admin/om/om.json` (`root:j3w1 0640`) is still fresh, it skips rebuilds
+complete, unchanged, and `/run/om-admin/om/om.json` (`root:j3w1 0640`) is still fresh, it skips rebuilds
 with zero subprocesses. When inputs change (or an explicit `refresh.req` was cleared), it runs live native
 Pod/Orca/roles/ops/dev reads and reads cached GitHub and Git observations from
-`/var/lib/ce-dev/monitor/om-inputs-cache.json` with zero `gh` or `git` subprocesses. The fingerprint,
+`/var/lib/om/monitor/om-inputs-cache.json` with zero `gh` or `git` subprocesses. The fingerprint,
 status generation, and publication use the same loaded cache snapshot so replacements during a rebuild
 are picked up on a later run.
 An incomplete fingerprint delays the next native batch for 180 seconds after a successful attempt.
 A native-read halt or a projection error uses a 120-second delay. The projector records a deadline
-under `/run/ce-admin/om/` before consuming path latches. An interrupted unit leaves a retry, and a failed deadline write leaves the
+under `/run/om-admin/om/` before consuming path latches. An interrupted unit leaves a retry, and a failed deadline write leaves the
 request pending. An unreadable control record reports an error and defers native reads.
 While deferred, the projector consumes path latches and reports the remaining delay. The next eligible
 pass rebuilds, covering deferred explicit refreshes and sampling the current inputs. The fixed
@@ -3164,12 +3164,12 @@ When the coordinator lookup reaches its page limit, the tab-title refresh can co
 validated historical Orca Run inventory pages within that projection. Each phase keeps its read
 budget. The title phase requires a complete inventory and rereads every page containing a listed
 Pod objective's Run before updating the board or tab.
-`ce-monitor project-status` reports per-stage wall timings in `stages_s` (`fingerprint`, `inputs_load`,
+`om-monitor project-status` reports per-stage wall timings in `stages_s` (`fingerprint`, `inputs_load`,
 `native_refresh`, `publish`) alongside `projection_wall_s` (the elapsed total); `stages_s` durations
 may overlap (`native_refresh` contains the board and Pod reads) and must not be summed.
 A separate projection timer schedules expensive GitHub searches and sleeping-work Git scans.
-It starts `ce-om-projection-inputs.service`
-(`ce-monitor refresh-inputs`, `ce_work/slow_inputs.py`), adopted by `ce-monitor.timer` and `ce-monitor.service`
+It starts `om-projection-inputs.service`
+(`om-monitor refresh-inputs`, `om_work/slow_inputs.py`), adopted by `om-monitor.timer` and `om-monitor.service`
 under its own `om-inputs.lock` outside `om.lock`. It never writes
 `om-status.json` or `om.json`; it retains the last good observation for each slow source across transient
 failures (surfacing stale or unavailable gaps when cold, aged, or degraded), and keeps observation and
@@ -3181,15 +3181,15 @@ timer detects aging, out-of-band replacements, and commits made before an interr
 write the latch. The projector reads one cache sample with a 12 MiB file limit.
 GitHub open and closed readings age after 15 minutes. Sleeping work, release notes, and the release
 catalog age after 30 minutes.
-Separately, the dependent resident `ce-om-comms.service` (`ce-monitor comms-daemon`, `ce_work/live_feed.py`,
+Separately, the dependent resident `om-comms.service` (`om-monitor comms-daemon`, `om_work/live_feed.py`,
 `Type=simple`, `Nice=15`, `MemoryMax=64M`) reuses its kernel inotify watcher (75ms first-event bounded
 debounce, re-arming
 moved/recreated directories and WAL) to tail Orca's `orchestration.db-wal` (read-only metadata, never raw
 message bodies). The tailer responds to DB/WAL changes and ignores close-only SQLite events, which
 also occur when its own read-only connections close. It observes Pod objective repo files, admin store inputs, dev release stamp/receipt, and
 monitor quota caches. It appends scrubbed `<=140`-char
-summaries into the bounded ring `/run/ce-admin/om/comms.ndjson` (`root:j3w1 0640`, 100 events), and writes
-`/run/ce-admin/om/wake.pending` (only while monitoring is active) when observed projection inputs or the
+summaries into the bounded ring `/run/om-admin/om/comms.ndjson` (`root:j3w1 0640`, 100 events), and writes
+`/run/om-admin/om/wake.pending` (only while monitoring is active) when observed projection inputs or the
 semantic worker/route generation changes — ignoring message-only WAL traffic and unrelated monitor sweep
 writes. The first wake after quiet uses the short debounce. Within 35 seconds of a successful watcher
 latch write, signals containing only `pod`, `pod-objectives`, `admin:ops` or healthy `orca-roster` tags
@@ -3198,16 +3198,16 @@ the short debounce and carry any queued bulk tags. Failed latch writes retry whi
 The 120-second projector timer checks the authoritative inputs if the watcher exits with bulk tags still
 queued. Replay of a 10-minute 5.0.57 trace estimates 6–18 fewer builds per hour, with at most 35 seconds
 of extra latch delay on the normal path. After each read the watcher republishes, only when it changed,
-the live roster `/run/ce-admin/om/roster.json`
+the live roster `/run/om-admin/om/roster.json`
 (`root:j3w1 0640`): the Orca dispatches still running (context pending or dispatched, worker not settled),
 each with its creator's terminal, task role and observed launch route (or the
 model Orca's worker dock recorded), its worktree, its presence and its latest message subject. The roster is published
 before the new messages are appended, so a message to a worker that just started finds its card. Any live seat tab
 (coordinator, builder, reviewer, scout, analyst, challenger — including `pod_owned` seats) with a real task id that
 still has Orca's default title for its own task (`worker-<task id>`) or one of that pane's verified worktree path
-titles is renamed once, as j3w1 through OS's root-to-j3w1 Orca path (`ce_admin_fam_pod.Native`, off
+titles is renamed once, as j3w1 through OS's root-to-j3w1 Orca path (`om_admin_fam_pod.Native`, off
 the event loop), to `<Role> │ <model>/<effort> │ <job, at most 34 characters>`. It renames only while
-administration is set up and in mode `normal` (read once per naming run), so `/ce_stop` stops these writes too. Standing
+administration is set up and in mode `normal` (read once per naming run), so `/os_stop` stops these writes too. Standing
 roles and any custom or Pod-set title are never touched. Naming runs only when the roster changed or a failed tab's
 backoff ran out; a failed read or rename is logged once and retried with exponential backoff (5 s doubling to 5 minutes),
 and given up after 8 failures.
@@ -3222,12 +3222,12 @@ after a crash (`SIGKILL`, OOM), a failed `unavailable` write, or a service stop 
 (the deployed unit's default stop, where the process dies without running the graceful path); in that case a
 replacement DB that reuses the last inode is undetectable until the daemon restarts and rewrites the companion
 (follow-up issue #612 adds a liveness heartbeat covering `SIGTERM` and `SIGKILL` alike). The authenticated SSE
-endpoint `GET /api/om/comms/stream` in `ce_browser_ui/server.py` opens with one `roster` event, sends
+endpoint `GET /api/om/comms/stream` in `om_browser_ui/server.py` opens with one `roster` event, sends
 another whenever `roster.json` changes, and sends each new ring message; it watches both files only while at
 least one Workboard tab is connected (zero subprocesses, zero idle work). The health timer owns all four
 dependent units and adopts them on the next health trigger after an upgrade.
-The projection writes `/var/lib/ce-dev/monitor/om-status.txt` and the shared `om-status.json`
-snapshot. `/ce_work` reads its short digest through the existing authenticated relay. The
+The projection writes `/var/lib/om/monitor/om-status.txt` and the shared `om-status.json`
+snapshot. `/os_work` reads its short digest through the existing authenticated relay. The
 `omctl tasks status [--json]` command reads its text through the owner-request socket's
 `work.status` path, the same read the Workboard uses. Health checks run independently. A snapshot older
 than six minutes, or dated in the future after a clock change, says STALE and gives its age.
@@ -3252,8 +3252,8 @@ waits in their own objective worktree with repeatable
 A valid response omitting `waits` (Pod 0.23.45 when empty) means no waits. An unreadable, partial, stale,
 or ambiguous snapshot shows **Waits unavailable** with no stale marks. The same applies when the reply
 cannot fit all waits. j3w1's steps
-live in `/var/lib/ce-dev/admin/board.json` (root, 0600). `omctl tasks board build --json` reads both through
-the owner-request socket and writes diagnostic datasets through `ce_work.board.page` to `~/.cache/ce-dev/board/`.
+live in `/var/lib/om/admin/board.json` (root, 0600). `omctl tasks board build --json` reads both through
+the owner-request socket and writes diagnostic datasets through `om_work.board.page` to `~/.cache/om/board/`.
 The private Workboard at `/` reads that same conversion directly (`board.read` with fixed `part: page`), with no dataset
 transfer by agents. A step command supplies just the changed id's arguments; the existing locked board store stays
 the same. The seven-call local page shim and pinned D3 are served same-origin under the existing CSP.
@@ -3399,19 +3399,19 @@ shows the last sweep's counts under `watch`.
 
 Watch records a missed weekly observation immediately in `watch.json` and retries from the monitor state if that write fails. If neither file can be written, the sweep reports the failure on standard error and the weekly count can miss the gap.
 
-`ce-monitor.timer` starts `ce-monitor.service` about three minutes after boot, then about every five
-minutes; a failure of `ce-telegram-relay.service` or `ce-hermes.service` starts one at once. The
+`om-monitor.timer` starts `om-monitor.service` about three minutes after boot, then about every five
+minutes; a failure of `om-telegram-relay.service` or `om-hermes.service` starts one at once. The
 lead and work upkeep inside a sweep still runs at most every ten minutes. The monitor follows no Pod
 objective: its Pod 0.21 objective observations, notices, follow-ups and its Pod doctor and Orca Run-list
 checks are removed (#403). Install
 enables nothing; setup's last phase turns monitoring on, and upgrades and reboots leave it as it is.
 A stop of administration does not stop the sweeps or the reports; it holds repairs.
 
-During each sweep, `ce-monitor` also runs per-pool Antigravity quota upkeep (`agy-gemini` and
+During each sweep, `om-monitor` also runs per-pool Antigravity quota upkeep (`agy-gemini` and
 `agy-claude` independently) through the confined `j3w1` owner runtime targeting `~/.config/pod/config.yaml`:
 active holds and owner metadata are read and verified via bounded `pod config --json` (exact target path,
 failing closed on absent or malformed responses), and writes are restricted to exact AGY pool keys with
-explicit `--owner` (`pod models --drain/--pause/--unpause <pool> --owner ce-quota`, plus `--ttl` when a
+explicit `--owner` (`pod models --drain/--pause/--unpause <pool> --owner om-quota`, plus `--ttl` when a
 timed 5-hour reset is known). A fresh weekly reading of exactly 0% sets an
 automation-owned pause, blocking new dispatches only without stopping running workers or
 running automatic `WIP(handoff)`. A pool that Antigravity already refuses while its reading still says a few
@@ -3419,7 +3419,7 @@ percent counts as empty too: each sweep reads the new lines of `~/.gemini/antigr
 quota refusal whose reset time equals the pool's weekly reset pauses that pool until then. A short limit, the
 5-hour window and quoted text do not. Watch's state keeps pool, time and reset only, and
 `quota_handoff_last.agy_log` says `ok`, `missing`, `unreadable` or `unknown_wording`. Separately, when a pool's fresh 5-hour window reads empty (0%
-remaining) and no weekly pause applies, `ce-monitor` pauses that pool with reason `agy 5-hour window empty`
+remaining) and no weekly pause applies, `om-monitor` pauses that pool with reason `agy 5-hour window empty`
 and `--ttl` set to the window's reset time (or with no expiry when the reset is a placeholder/unknown,
 lifting it on the first later fresh reading above 0%); if a weekly pause also applies, the weekly hold wins
 and stays. Manual, foreign, config-changed, and provider-wide holds stay intact, missing or stale readings
@@ -3482,8 +3482,8 @@ demand. The monitor saves health notices before delivery and saves the delivery 
   uncertain, the monitor stops retrying that notice. After one hour, it skips a queued notice if every incident in it
   has a confirmed recovery. Notices about an open incident stay eligible for delivery. A notice that
   remains undelivered for a day expires.
-- **Routine repair** runs while OS is set up and running: a failed `ce-project-audit.service` or
-  `ce-preview-local-expire.service` gets `dev.unit.start`. After three unsuccessful attempts OS
+- **Routine repair** runs while OS is set up and running: a failed `om-project-audit.service` or
+  `om-preview-local-expire.service` gets `dev.unit.start`. After three unsuccessful attempts OS
   stops, says so once, and asks you to look.
 - **Observation routing.** The monitor stays model-free. For a problem that an agent has to handle (so far
   `secrets/infisical-sign-in` and `secrets/infisical-sync`) it sends one mail per problem to the existing current Director's
@@ -3494,8 +3494,8 @@ demand. The monitor saves health notices before delivery and saves the delivery 
   mailed to the os lead. No other monitor finding is mailed to an agent.
 
 Read it with `sudo omctl host admin monitor` (one line per area; `--json` adds incidents, the
-outbox and historical counters), `journalctl -u ce-monitor.service` (one JSON line per sweep, and one line with the seconds each step took),
-or `/var/lib/ce-dev/monitor/state.json` (root 0600; a damaged one is kept as
+outbox and historical counters), `journalctl -u om-monitor.service` (one JSON line per sweep, and one line with the seconds each step took),
+or `/var/lib/om/monitor/state.json` (root 0600; a damaged one is kept as
 `state.json.unreadable-*`). The words are **PASS**, **INFO**, **WARN**, **FAIL**, **UNKNOWN** (never
 healthy), **MAINTENANCE**, **PAUSED** and **DEFERRED**, marked ✅ ℹ️ ⚠️ ❌ ❔ 🔧 ⏸ ◌ on Telegram, always
 beside the words. If dev or its network is down, nothing on dev can report it: use the out-of-band
@@ -3505,13 +3505,13 @@ If the monitor cannot read its state because of an I/O or permission error, it k
 and pending notices intact, records a weekly gap and fails the sweep. The next sweep tries
 again. While ordinary monitor alerts are blocked, the monitor asks the relay to warn you
 directly. The relay suppresses repeats for 24 hours. Check the unit with
-`systemctl status ce-monitor.service`. A missing file still starts a fresh state and malformed
+`systemctl status om-monitor.service`. A missing file still starts a fresh state and malformed
 content is still set aside for diagnosis.
 
 ## The boundary probe
 
 `sudo omctl host admin probe` shows what the executor confinement does on this machine, with
-synthetic values only. It starts one target unit confined exactly like a `ce-govx-…` executor, with
+synthetic values only. It starts one target unit confined exactly like a `om-govx-…` executor, with
 a synthetic credential and environment value, then asks:
 1. inside the target: a dynamic uid, no capabilities, NoNewPrivileges, no home, no other process
    visible, and no route to the LAN or the tailnet;
@@ -3525,14 +3525,14 @@ transient units, so it takes no `apply`. Exit 0 only for PASS. `--evidence DIR` 
 `DIR/admin-probe-<UTC time>.json` and never overwrites one. Setup's bring-up runs it and stops
 unless it passes.
 
-The probe covers `ce-govx-…` units. Root steps (`ce-govr-…`) run as root by design, over OS's own
-installed code and protected copies; `ce-admin-…` units run as you, with sudo, and are not confined.
+The probe covers `om-govx-…` units. Root steps (`om-govr-…`) run as root by design, over OS's own
+installed code and protected copies; `om-admin-…` units run as you, with sudo, and are not confined.
 
 ## Capability table
 
 <!-- BEGIN GENERATED CAPABILITY TABLE -->
 
-_Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities.py`. Edit the table, not this block._
+_Generated by `tools/render-capabilities.py` from `kit/lib/om_admin_capabilities.py`. Edit the table, not this block._
 
 87 typed operations: 86 built, 1 deferred. They are what OS runs reliably and natively; work they do not describe runs through `owner.exec`. Nothing waits for approval; a D row first tells the owner its consequence (Notice).
 
@@ -3547,7 +3547,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 | `ce.evidence` | Recorded evidence and OS reports (redacted listing). | O | owner-confined | — | — | required, built |
 | `ce.orca` | Orca service, policy and runtime status as OS sees it. | O | owner-confined | — | — | required, built |
 | `ce.host_check` | Machine health as the confined observer sees it; dev.host.check is the full check. Slow. | O | owner-confined | — | — | required, built |
-| `ce.net` | OS Network overview across dev and edge. Slow. | O | owner-confined | — | — | required, built |
+| `ce.net` | Network overview across dev and edge. Slow. | O | owner-confined | — | — | required, built |
 | `admin.ops` | Hermes's operations: status, progress and, for one, its result (redacted). | O | broker-read | — | — | required, built |
 | `admin.capabilities` | This table with live readiness: setup, mode and implementation. | O | broker-read | — | — | required, built |
 | `dev.journal` | Recent journal lines of one allowlisted unit, redacted. | O | govx | — | — | required, built |
@@ -3681,9 +3681,9 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_admin_capabilities
 |---|---|
 | broker-read | the Hermes broker itself, reading root-owned OS records; no unit, no credential |
 | owner-confined | a transient unit as j3w1 under the worker invariant (NoNewPrivileges, no ~/.ssh, no bus) |
-| govx | a transient ce-govx unit: a dynamic uid of its own, credentials only via LoadCredential |
+| govx | a transient om-govx unit: a dynamic uid of its own, credentials only via LoadCredential |
 | root | a transient root unit running root-owned OS code over protected bytes |
 | internal | the admission service itself: records only |
-| owner | a transient ce-admin unit as the owner, with sudo: owner-level authority, not a sandbox |
+| owner | a transient om-admin unit as the owner, with sudo: owner-level authority, not a sandbox |
 
 <!-- END GENERATED CAPABILITY TABLE -->

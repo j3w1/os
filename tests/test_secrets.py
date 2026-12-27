@@ -14,8 +14,8 @@ import struct
 import subprocess
 from unittest.mock import patch, Mock
 
-import ce_secrets as s
-import ce_context
+import om_secrets as s
+import om_context
 
 
 def catalog():
@@ -30,18 +30,18 @@ def catalog():
 
 class SecretsTests(unittest.TestCase):
     def test_catalog_requires_exact_configured_vault_domains(self):
-        import ce_settings
-        import ce_vault_api
+        import om_settings
+        import om_vault_api
 
-        data = ce_settings.fallback_values()
+        data = om_settings.fallback_values()
         data['secrets']['main_project'] = 'team-vault'
-        domains = ce_settings.vault_domains(data)
+        domains = om_settings.vault_domains(data)
         doc = catalog()
         doc['aliases'] = {}
         doc['domains']['team-vault'] = doc['domains'].pop('example')
         with self.assertRaisesRegex(s.Refusal, 'Invalid domain identity boundary'):
             s.checked_catalog(doc)
-        with patch.object(ce_vault_api, 'DOMAINS', domains):
+        with patch.object(om_vault_api, 'DOMAINS', domains):
             self.assertIs(s.checked_catalog(doc), doc)
             invalid_domains = (
                 {**doc['domains'], 'extra': '00000000-0000-0000-0000-000000000007'},
@@ -58,26 +58,26 @@ class SecretsTests(unittest.TestCase):
             ('OM Hermes SERVICE',1), ('OM Hermes TASK SANDBOX',1), ('OM Hermes CHAT',1),
             ('CE ADMIN AGENT — FULL OWNER PRIVILEGE',1), ('CE ADMIN AGENT — BROKEN (NNP set; sudo cannot work)',1),
             ('ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED',1), ('UNCLASSIFIED SESSION',0),
-            ('RESTRICTED / UNCLASSIFIED',1), (ce_context.ORCA_CONFINED,0)]
+            ('RESTRICTED / UNCLASSIFIED',1), (om_context.ORCA_CONFINED,0)]
         for mode,nnp in contexts:
             with self.subTest(mode=mode), patch.object(s,'inspect',return_value={'mode':mode,'euid':1000,'no_new_privileges':nnp}), \
                     patch.object(s.os,'getuid',return_value=1000), patch.object(s.os,'geteuid',return_value=1000), \
                     patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name='j3w1')), \
                     patch.object(s,'protected_json') as read, patch.object(s,'Client') as client, \
-                    patch.dict(os.environ,{'CE_OWNER':'1','CE_ADMIN_AGENT':'0'},clear=True):
+                    patch.dict(os.environ,{'OM_OWNER':'1','OM_ADMIN_AGENT':'0'},clear=True):
                 with self.assertRaises(s.Refusal): s.execute('get','fixture','FIXTURE')
                 read.assert_not_called();client.assert_not_called()
 
     def test_owner_context_uses_kernel_evidence(self):
-        actual_mode=ce_context.classify('0::/user.slice/user-1000.slice/session-123.scope',0,1000)
+        actual_mode=om_context.classify('0::/user.slice/user-1000.slice/session-123.scope',0,1000)
         with patch.object(s,'inspect',return_value={'mode':actual_mode,'euid':1000,'no_new_privileges':0}), \
                 patch.object(s.os,'getuid',return_value=1000), patch.object(s.os,'geteuid',return_value=1000), \
                 patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name='j3w1')):
             s.owner_shell()
 
     def test_owner_agent_is_an_owner_context_by_kernel_evidence(self):
-        # OM Hermes's owner executor (owner.exec): a ce-admin unit, NNP 0, running as j3w1.
-        agent=ce_context.classify('0::/ce.slice/ce-workloads.slice/ce-admin-fixture.service',0,1000)
+        # OM Hermes's owner executor (owner.exec): a om-admin unit, NNP 0, running as j3w1.
+        agent=om_context.classify('0::/om.slice/om-workloads.slice/om-admin-fixture.service',0,1000)
         self.assertEqual(agent,'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
         def guard(mode=agent,nnp=0,euid=1000,uid=1000,name='j3w1',error=False):
             facts={'mode':mode,'euid':euid,'no_new_privileges':nnp}
@@ -87,7 +87,7 @@ class SecretsTests(unittest.TestCase):
                     patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name=name)):
                 s.owner_shell()
         guard()
-        for change in [{'nnp':1},{'euid':0},{'uid':0,'name':'root'},{'name':'ce-hermes'},{'error':True},
+        for change in [{'nnp':1},{'euid':0},{'uid':0,'name':'root'},{'name':'om-hermes'},{'error':True},
                        {'mode':'CE ADMIN AGENT — BROKEN (NNP set; sudo cannot work)'}]:
             with self.subTest(change=change),self.assertRaises(s.Refusal):guard(**change)
 
@@ -103,12 +103,12 @@ class SecretsTests(unittest.TestCase):
         with patch.object(s,'protected_json',return_value=c),patch.object(s,'Client') as client,patch('sys.stdout',new_callable=io.StringIO) as out:
             s.execute('info','fixture','FIXTURE')
             metadata=json.loads(out.getvalue())
-            import ce_vault_api as api
+            import om_vault_api as api
             target=api.canonical(item['domain'],item['environment'],item['path'],item['key'])
             self.assertEqual(metadata,{**item,'target':target,'target_ref':api.target_ref(target)});client.assert_not_called()
 
     def test_schema_five_status_reports_grants_without_authentication(self):
-        import ce_vault_api as api
+        import om_vault_api as api
         c=catalog();c['schema_version']=5
         c['domain_access']={'example':{'environments':['dev'],'writable':True}}
         c['password_manager']={'project_id':'00000000-0000-0000-0000-000000000007','environments':['prod']}
@@ -228,7 +228,7 @@ class SecretsTests(unittest.TestCase):
 
     def test_exec_replacement_propagates_child_exit_and_signal(self):
         # Subprocess runs the real exec path with synthetic catalog and transport.
-        script='''import ce_secrets as s, sys
+        script='''import om_secrets as s, sys
 s.protected_json=lambda *a,**k: CATALOG
 class FixtureClient:
  def __init__(self,*a):pass
@@ -337,7 +337,7 @@ class ExceptionHygiene(unittest.TestCase):
                 self.assertEqual((sent.call_count, client.token), (1, None))
 
     def test_the_last_sign_in_is_recorded_once_per_change_and_never_a_value(self):
-        import ce_password_manager as pm
+        import om_password_manager as pm
         auth = {'clientId': HYGIENE_SENTINEL, 'clientSecret': HYGIENE_SENTINEL}
         with tempfile.TemporaryDirectory() as folder, patch.object(pm, 'STATE', pathlib.Path(folder)), \
                 patch.object(s, 'protected_json', return_value=auth):
@@ -411,13 +411,13 @@ class FakeConnection:
 
 
 class PasswordManagerClient(unittest.TestCase):
-    """PES #149: the client's response bound follows ce_pm_api.MAX_RESPONSE for pm.* only, and main() hands every
-    Password Manager verb (and get, list and info on a reserved alias) to ce_pm_cli; catalog aliases are unchanged."""
+    """PES #149: the client's response bound follows om_pm_api.MAX_RESPONSE for pm.* only, and main() hands every
+    Password Manager verb (and get, list and info on a reserved alias) to om_pm_cli; catalog aliases are unchanged."""
 
     def test_the_response_bound_is_raised_for_pm_requests_only(self):
-        import ce_pm_api
+        import om_pm_api
         self.assertEqual(s.response_limit(b'{"operation":"pm.tree","alias":"password-manager"}'),
-                         ce_pm_api.MAX_RESPONSE)
+                         om_pm_api.MAX_RESPONSE)
         for payload in (b'{"operation":"get","alias":"fixture","name":"FIXTURE"}', b'{"operation":"runtime"}',
                         b'not json', b'[]', b'{"operation":7}'):
             with self.subTest(payload=payload):
@@ -427,13 +427,13 @@ class PasswordManagerClient(unittest.TestCase):
             self.assertEqual(s.exchange(b'{"operation":"pm.audit","alias":"password-manager"}'), big)
         with patch.object(s.socket, 'socket', return_value=FakeConnection(big)), self.assertRaises(s.Refusal):
             s.exchange(b'{"operation":"get","alias":"fixture","name":"FIXTURE"}')
-        with patch.object(s.socket, 'socket', return_value=FakeConnection(b'x' * (ce_pm_api.MAX_RESPONSE + 1))), \
+        with patch.object(s.socket, 'socket', return_value=FakeConnection(b'x' * (om_pm_api.MAX_RESPONSE + 1))), \
                 self.assertRaises(s.Refusal):
             s.exchange(b'{"operation":"pm.tree","alias":"password-manager"}')
 
     def test_main_routes_password_manager_verbs_to_their_cli(self):
-        import ce_pm_cli
-        with patch.object(s, 'require_host'), patch.object(ce_pm_cli, 'main', return_value=0) as pm, \
+        import om_pm_cli
+        with patch.object(s, 'require_host'), patch.object(om_pm_cli, 'main', return_value=0) as pm, \
                 patch.object(s, 'execute', return_value=0) as execute:
             for argv in (['tree', 'password-manager'], ['default', 'password-manager', 'X', 'e0000000000000001', 'apply'],
                          ['sync', 'on', 'password-manager', 'github.com'], ['adopt', 'apply'],
@@ -451,25 +451,25 @@ class PasswordManagerClient(unittest.TestCase):
             pm.assert_not_called()
 
     def test_an_explained_refusal_prints_its_text_and_others_stay_generic(self):
-        import ce_pm_cli
+        import om_pm_cli
         for error, text in ((s.Explained('Use --stdin.'), 'Use --stdin.'),
                             (s.Refusal('synthetic-internal'), 'Secrets operation refused or unavailable'),
                             (s.Coded('busy'), s.MESSAGES['busy'])):
             with self.subTest(error=type(error).__name__), patch.object(s, 'require_host'), \
-                    patch.object(ce_pm_cli, 'main', side_effect=error), patch('sys.stderr', new_callable=io.StringIO) as err:
+                    patch.object(om_pm_cli, 'main', side_effect=error), patch('sys.stderr', new_callable=io.StringIO) as err:
                 self.assertEqual(s.main(['tree', 'password-manager']), 3)
                 self.assertTrue(err.getvalue().startswith(text))
                 self.assertNotIn('synthetic-internal', err.getvalue())
 
     def test_a_password_manager_get_is_the_brokers_to_refuse_not_the_owner_guard(self):
         """OD4: agents read Password Manager values; the catalog get keeps its owner guard (above)."""
-        import ce_pm_cli
+        import om_pm_cli
         c = catalog()
         c['schema_version'] = 4
         c['domains'] = dict(c['domains'])
         with patch.object(s, 'owner_shell', side_effect=AssertionError('owner guard on a reserved alias')), \
                 patch.object(s, 'protected_json', return_value=c), \
-                patch.object(ce_pm_cli, 'execute', return_value=0) as execute:
+                patch.object(om_pm_cli, 'execute', return_value=0) as execute:
             self.assertEqual(s.execute('get', 'password-manager', 'EXAMPLE_DEMO_PASSWORD'), 0)
         self.assertEqual(execute.call_args.args[0], 'get')
         with patch.object(s, 'owner_shell', side_effect=s.Refusal('restricted')), \

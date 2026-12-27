@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # CE send guard v1
-"""Plain pass-through for `orca` kept so running seats carrying ORCA_CLI_COMMAND=/usr/local/lib/ce-dev/orca-terminal/orca do not break on upgrade.
+"""Plain pass-through for `orca` kept so running seats carrying ORCA_CLI_COMMAND=/usr/local/lib/om/orca-terminal/orca do not break on upgrade.
 
 Remove after the next Orca restart once no running seat carries the old ORCA_CLI_COMMAND (#1334, #1222).
 """
@@ -8,6 +8,6 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
-from ce_send_guard import main
+from om_send_guard import main
 
 raise SystemExit(main('orca'))

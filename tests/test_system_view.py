@@ -1,7 +1,7 @@
 """Mocked on-request System/Machine readers, R3 mountinfo gate, R4 findings reader, coalescing and API guard tests (#791).
 
 These tests use fakes and mocked fixtures only. Live R3 sandbox proof inside the installed
-ce-browser-controller.service runs separately at the first dev install after merge.
+om-browser-controller.service runs separately at the first dev install after merge.
 """
 import support  # noqa: F401
 
@@ -18,11 +18,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-import ce_browser_instances as instances
-import ce_core
-import ce_monitor
+import om_browser_instances as instances
+import om_core
+import om_monitor
 import test_browser_ui as browser
-from ce_browser_ui import previews, server, system_view
+from om_browser_ui import previews, server, system_view
 from test_browser_ui_layout import chromium_reason
 
 _, CHROMIUM_SKIP = chromium_reason()
@@ -69,7 +69,7 @@ def _findings_doc(completed_at, items, *, complete=True, incomplete=False, reaso
         'schema': system_view.FINDINGS_SCHEMA,
         'sweep_id': 'sw-test',
         'completed_at': completed_at,
-        'sweep_at': ce_monitor.iso(completed_at),
+        'sweep_at': om_monitor.iso(completed_at),
         'interval_s': interval_s,
         'complete': complete,
         'incomplete': incomplete,
@@ -89,7 +89,7 @@ class LocalProcReadTests(unittest.TestCase):
                 vfs = SimpleNamespace(f_blocks=10000, f_bavail=free_blocks, f_frsize=4096)
                 statvfs = Mock(return_value=vfs)
                 point = system_view._statvfs_disk('/boot', '/boot', statvfs=statvfs)
-                stored, = ce_monitor.collect_disk_usage(('/boot',), statvfs=statvfs,
+                stored, = om_monitor.collect_disk_usage(('/boot',), statvfs=statvfs,
                     stat=lambda _: SimpleNamespace(st_dev=5))['findings']
                 self.assertEqual((point['level'], point['used_percent']), want)
                 self.assertEqual(stored['level'], point['level'])
@@ -279,21 +279,21 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
         now = 1_764_900_300.0
         completed = now - 10.75
         entry = {'key': 'dev/disk:/boot', 'level': 'PASS', 'words': 'disk space on /boot',
-                 'judged_at': ce_monitor.iso(completed)}
+                 'judged_at': om_monitor.iso(completed)}
         good = _findings_doc(completed, [entry])
         self.assertEqual(system_view.parse_monitor_findings(good, now=now)['status'], 'complete')
         for bad in ({'total': 0}, {'omitted': 1, 'total': 2}, {'incomplete': True}, {'complete': False},
-                    {'sweep_at': ce_monitor.iso(now)}, {'completed_at': None},
-                    {'completed_at': now + 2, 'sweep_at': ce_monitor.iso(now + 2)}):
+                    {'sweep_at': om_monitor.iso(now)}, {'completed_at': None},
+                    {'completed_at': now + 2, 'sweep_at': om_monitor.iso(now + 2)}):
             with self.subTest(bad=bad):
                 self.assertEqual(system_view.parse_monitor_findings({**good, **bad}, now=now)['status'], 'malformed')
 
         longest = 'a' * 32 + '/' + 'b' * 151
         self.assertEqual(len(longest), 184)
-        self.assertIsNotNone(ce_monitor.KEY.fullmatch(longest))
+        self.assertIsNotNone(om_monitor.KEY.fullmatch(longest))
         for invalid in ({'key': longest + 'c'}, {'key': longest + '\n'}, {'key': 'dev/failed unit'},
                         {'key': 'Dev/failed-units'}, {'key': 'dev/-unit'}, {'judged_at': None}, {'judged_at': 'unreadable'},
-                        {'judged_at': ce_monitor.iso(completed - 1)}, {'judged_at': ce_monitor.iso(now)}):
+                        {'judged_at': om_monitor.iso(completed - 1)}, {'judged_at': om_monitor.iso(now)}):
             with self.subTest(invalid=invalid):
                 rows = [entry, {**entry, 'key': longest, **invalid}]
                 parsed = system_view.parse_monitor_findings(_findings_doc(completed, rows), now=now)
@@ -302,9 +302,9 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
 
     def test_findings_drop_rows_without_usable_stored_words(self):
         completed = 1_764_900_300.0
-        payload, _ = ce_monitor.build_monitor_findings(ce_monitor.judge([
-            ce_monitor.finding('dev', 'disk:/', 'PASS', '45.0% used', source='disk-statvfs'),
-            ce_monitor.finding('edge', 'certificate', 'FAIL', 'exit 127', source='edge.health'),
+        payload, _ = om_monitor.build_monitor_findings(om_monitor.judge([
+            om_monitor.finding('dev', 'disk:/', 'PASS', '45.0% used', source='disk-statvfs'),
+            om_monitor.finding('edge', 'certificate', 'FAIL', 'exit 127', source='edge.health'),
         ], {}), completed_at=completed)
         by_key = {row['key']: row for row in payload['items']}
         good = by_key['dev/disk:/']
@@ -364,11 +364,11 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             self.assertFalse(expired['releases']['available'])
             self.assertFalse(expired['agents']['available'])
 
-    def test_workstation_names_reuse_ce_core(self):
-        self.assertEqual(system_view.WORKSTATION_NAMES, ce_core.WORKSTATIONS)
+    def test_workstation_names_reuse_om_core(self):
+        self.assertEqual(system_view.WORKSTATION_NAMES, om_core.WORKSTATIONS)
 
     def test_stale_board_suppresses_working_count_without_hiding_independent_sources(self):
-        from ce_work import board as work_board
+        from om_work import board as work_board
 
         now = 1796390280.0
         doc = _om_doc(now, working=2)
@@ -455,7 +455,7 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
 
             # 4. Stale (> 2 sweep periods = 600 s)
             p.write_text(json.dumps(_findings_doc(now - 601.0, [
-                {'key': 'edge/certificate', 'level': 'PASS', 'detail': 'valid', 'judged_at': ce_monitor.iso(now - 601.0)},
+                {'key': 'edge/certificate', 'level': 'PASS', 'detail': 'valid', 'judged_at': om_monitor.iso(now - 601.0)},
             ])), encoding='utf-8')
             res_stale = system_view.read_monitor_findings(p, now=now)
             self.assertFalse(res_stale['available'])
@@ -468,10 +468,10 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             self.assertEqual(res_oversized_raw['status'], 'oversized')
             self.assertTrue(res_oversized_raw['incomplete'])
 
-            # 6. Oversized explicit incomplete marker written by ce_monitor.publish_monitor_findings
-            many = [ce_monitor.finding('dev', f'failed-unit:u{i}.service', 'FAIL', 'x' * 220, source='host check')
+            # 6. Oversized explicit incomplete marker written by om_monitor.publish_monitor_findings
+            many = [om_monitor.finding('dev', f'failed-unit:u{i}.service', 'FAIL', 'x' * 220, source='host check')
                     for i in range(120)]
-            ce_monitor.publish_monitor_findings(p, many, sweep_id='sw-over', completed_at=now - 5.0)
+            om_monitor.publish_monitor_findings(p, many, sweep_id='sw-over', completed_at=now - 5.0)
             res_oversized_marker = system_view.read_monitor_findings(p, now=now)
             self.assertTrue(res_oversized_marker['available'])
             self.assertEqual(res_oversized_marker['status'], 'oversized')
@@ -482,7 +482,7 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             # 7. Partial via per-finding fail-soft (one malformed row dropped, valid rows kept, marked partial)
             p.write_text(json.dumps(_findings_doc(now - 10.0, [
                 {'key': 'edge/certificate', 'level': 'PASS', 'detail': 'valid', 'words': 'wildcard certificate · valid',
-                 'judged_at': ce_monitor.iso(now - 10.0)},
+                 'judged_at': om_monitor.iso(now - 10.0)},
                 {'key': '', 'level': 'WARN', 'detail': 'broken key'},
                 'not-a-dict',
             ])), encoding='utf-8')
@@ -494,13 +494,13 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             self.assertEqual(len(res_partial['items']), 1)
 
             # 8. Complete, fresh round-trip from the publisher with an older checkout.
-            judged = ce_monitor.judge([
-                ce_monitor.finding('dev', 'disk:/', 'WARN', '84.0% used (12.00 GiB free)', source='disk-statvfs'),
-                ce_monitor.finding('dev', 'release', 'INFO', 'CHECKOUT_OLDER (installed 5.0.208, checkout 5.0.207)', source='update status'),
-                ce_monitor.finding('edge', 'certificate', 'PASS', 'valid', source='edge.health'),
-                ce_monitor.finding('secrets', 'status', 'UNKNOWN', 'not observed', source='secrets'),
+            judged = om_monitor.judge([
+                om_monitor.finding('dev', 'disk:/', 'WARN', '84.0% used (12.00 GiB free)', source='disk-statvfs'),
+                om_monitor.finding('dev', 'release', 'INFO', 'CHECKOUT_OLDER (installed 5.0.208, checkout 5.0.207)', source='update status'),
+                om_monitor.finding('edge', 'certificate', 'PASS', 'valid', source='edge.health'),
+                om_monitor.finding('secrets', 'status', 'UNKNOWN', 'not observed', source='secrets'),
             ], {})
-            ce_monitor.publish_monitor_findings(p, judged, sweep_id='sw-ok', completed_at=now - 20.0)
+            om_monitor.publish_monitor_findings(p, judged, sweep_id='sw-ok', completed_at=now - 20.0)
             res_complete = system_view.read_monitor_findings(p, now=now)
             self.assertTrue(res_complete['available'])
             self.assertEqual(res_complete['status'], 'complete')
@@ -907,7 +907,7 @@ class SystemAPITests(browser.Harness):
                           'free_bytes': 974 * 1024 ** 2, 'used_percent': 5.0, 'level': 'PASS'},
             },
         )
-        with patch('ce_browser_ui.serve', functools.partial(server.serve, system_view=self.system_view)):
+        with patch('om_browser_ui.serve', functools.partial(server.serve, system_view=self.system_view)):
             await super().start_ui()
 
     async def test_request_guards_apply_to_both_views_and_reject_other_queries(self):
@@ -969,15 +969,15 @@ class SystemAPITests(browser.Harness):
         names.append(escaped_unit)
         keys.append('dev/failed-unit:' + escaped_unit)
         max_key = 'a' * 32 + '/' + 'b' * 151
-        readings = ce_monitor.host_check_findings({'checks': [
+        readings = om_monitor.host_check_findings({'checks': [
             {'check': 'failed-units', 'level': 'FAIL', 'detail': ' '.join(names)},
         ]})['findings']
         self.assertEqual([f['key'] for f in readings if f['level'] == 'FAIL'], sorted(keys))
-        readings.append(ce_monitor.finding(*max_key.split('/'), 'WARN', 'longest possible key', source='test'))
-        readings.append(ce_monitor.finding('dev', 'pressure:memory', 'WARN', 'some avg60=14.20%, full avg60=1.50%', source='pressure'))
+        readings.append(om_monitor.finding(*max_key.split('/'), 'WARN', 'longest possible key', source='test'))
+        readings.append(om_monitor.finding('dev', 'pressure:memory', 'WARN', 'some avg60=14.20%, full avg60=1.50%', source='pressure'))
         sustained_state = {'keys': {'dev/pressure:memory': {'phase': 'open', 'bad': 2, 'level': 'WARN'}}}
-        published = ce_monitor.publish_monitor_findings(
-            self.findings_path, ce_monitor.judge(readings, {}), state=sustained_state,
+        published = om_monitor.publish_monitor_findings(
+            self.findings_path, om_monitor.judge(readings, {}), state=sustained_state,
         )
         published_words = {item['key']: item['words'] for item in published['items']}
         self.assertIn('dev/pressure:memory', published_words)
@@ -988,7 +988,7 @@ class SystemAPITests(browser.Harness):
         root = support.ROOT
         proc = await asyncio.create_subprocess_exec(
             'node', str(root / 'tests/ui/system.mjs'), 'served-isolation', json.dumps(options),
-            cwd=root, env={**os.environ, 'CE_UI_V3_FIXTURE_MODE': 'test'}, stdin=asyncio.subprocess.PIPE,
+            cwd=root, env={**os.environ, 'OM_UI_V3_FIXTURE_MODE': 'test'}, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
@@ -1022,9 +1022,9 @@ class SystemAPITests(browser.Harness):
         now = time.time()
         server.OM_PROJECTION_PATH.parent.mkdir(parents=True, exist_ok=True)
         server.OM_PROJECTION_PATH.write_text(json.dumps(_om_doc(now, working=5)))
-        ce_monitor.publish_monitor_findings(
+        om_monitor.publish_monitor_findings(
             self.findings_path,
-            [ce_monitor.finding('edge', 'certificate', 'PASS', 'valid', source='edge.health')],
+            [om_monitor.finding('edge', 'certificate', 'PASS', 'valid', source='edge.health')],
             sweep_id='sw-api',
             completed_at=now - 10.0,
         )
@@ -1079,7 +1079,7 @@ class SystemAPITests(browser.Harness):
             with self.subTest(route=route):
                 status, headers, body = await self.call('GET', route)
                 self.assertEqual(status, 200)
-                self.assertIn(b'app/ce-system.js', body)
+                self.assertIn(b'app/om-system.js', body)
                 self.assertIn("script-src 'self'; style-src 'self';", headers['content-security-policy'][0])
         self.assertEqual((self.ts_calls, self.mem_calls), (0, 0))
 
@@ -1101,7 +1101,7 @@ class SystemAPITests(browser.Harness):
         self.assertEqual(system_view.read_monitor_storage(storage_path, now=now)['status'], 'oversized')
 
         # Valid published storage with forecast + multi-mount partial space scan + children/remainder + owner filenames.
-        ce_monitor.publish_monitor_storage(
+        om_monitor.publish_monitor_storage(
             storage_path,
             {
                 '/': {'status': 'steady', 'samples': 24, 'span_s': 7200.0, 'growth_bytes_per_day': 0, 'days_to_full': None, 'warn_days': 7.0},
@@ -1111,7 +1111,7 @@ class SystemAPITests(browser.Harness):
             {
                 'available': True, 'status': 'partial', 'reason': 'time_cap', 'reasons': ['time_cap', 'unreadable_entries'],
                 'partial': True, 'mount': '/home', 'scope': '/home (owner-readable)', 'part_of_root': False,
-                'root': '~', 'day': '2026-12-03', 'scanned_at': now - 1200, 'scanned_iso': ce_monitor.iso(now - 1200),
+                'root': '~', 'day': '2026-12-03', 'scanned_at': now - 1200, 'scanned_iso': om_monitor.iso(now - 1200),
                 'skipped_podman': True, 'unreadable_entries': 2,
                 'total_bytes': 15 * 1024 ** 3, 'other_folders_bytes': 3 * 1024 ** 3, 'other_folders_count': 4,
                 'folders': [{
@@ -1160,7 +1160,7 @@ class SystemAPITests(browser.Harness):
         self.assertEqual(system_view.read_monitor_storage(storage_path, now=now + 700)['status'], 'stale')
 
         # Stale space_scan (> 36 h) while envelope is fresh marks only space_scan stale.
-        ce_monitor.publish_monitor_storage(
+        om_monitor.publish_monitor_storage(
             storage_path,
             {'/': {'status': 'steady'}, '/home': {'status': 'steady'}, '/boot': {'status': 'steady'}},
             {
@@ -1176,14 +1176,14 @@ class SystemAPITests(browser.Harness):
         self.assertEqual(old_scan['space_scan']['status'], 'stale')
 
         # Sustained & recovering memory-pressure fields preserved through monitor -> system_view reader.
-        ce_monitor.publish_monitor_findings(
+        om_monitor.publish_monitor_findings(
             self.findings_path,
-            [ce_monitor.finding('dev', 'pressure:memory', 'PASS', 'some avg60=1.20%, full avg60=0.00%', source='pressure')],
+            [om_monitor.finding('dev', 'pressure:memory', 'PASS', 'some avg60=1.20%, full avg60=0.00%', source='pressure')],
             sweep_id='sw-mem', completed_at=now - 5.0,
             state={'keys': {'dev/pressure:memory': {
                 'phase': 'open', 'bad': 0, 'good': 1, 'level': 'WARN',
                 'cause_detail': 'some avg60=15.00%, full avg60=1.20%', 'cause_sweeps': 3,
-                'since': ce_monitor.iso(now - 600),
+                'since': om_monitor.iso(now - 600),
             }}},
         )
         mf = system_view.read_monitor_findings(self.findings_path, now=now)
@@ -1194,7 +1194,7 @@ class SystemAPITests(browser.Harness):
         self.assertEqual(p_item['sample_state'], 'recovering')
         self.assertEqual(p_item['bad_sweeps'], 3)
         self.assertEqual(p_item['good_sweeps'], 1)
-        self.assertEqual(p_item['recover_sweeps'], ce_monitor.RECOVER_SWEEPS)
+        self.assertEqual(p_item['recover_sweeps'], om_monitor.RECOVER_SWEEPS)
         self.assertIn('some avg60=15.00%', p_item['cause_detail'])
         self.assertIn('some avg60=1.20%', p_item['current_detail'])
         self.assertNotIn('command', p_item)
@@ -1209,7 +1209,7 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
             now = 1775000000.0
             storage_path = pathlib.Path(tmp) / 'monitor-storage.json'
 
-            ce_monitor.publish_monitor_storage(
+            om_monitor.publish_monitor_storage(
                 storage_path,
                 {'/': {'status': 'steady'}, '/home': {'status': 'steady'}, '/boot': {'status': 'steady'}},
                 {'available': False, 'status': 'pending', 'reason': 'awaiting_nightly_window'},
@@ -1219,7 +1219,7 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
                     'sampled_at': now - 10.0, 'total_groups': 3, 'other_bytes': 128 * 1024 ** 2, 'other_count': 1,
                     'items': [
                         {'name': 'orca-serve.service', 'bytes': 4 * 1024 ** 3},
-                        {'name': 'ce-browser.service', 'bytes': 2 * 1024 ** 3},
+                        {'name': 'om-browser.service', 'bytes': 2 * 1024 ** 3},
                     ],
                 },
                 memory_tools={
@@ -1279,7 +1279,7 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             now = 1775000000.0
             storage_path = pathlib.Path(tmp) / 'monitor-storage.json'
-            ce_monitor.publish_monitor_storage(
+            om_monitor.publish_monitor_storage(
                 storage_path,
                 {'/': {'status': 'steady'}, '/home': {'status': 'steady'}, '/boot': {'status': 'steady'}},
                 {'available': False, 'status': 'pending', 'reason': 'awaiting_nightly_window'},
@@ -1313,14 +1313,14 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(inferred['other_bytes'], 512 * 1024 ** 2)
 
     async def test_delayed_monitor_sweep_route_timestamp_and_freshness(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor/instance')
             store.init()
             store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'at': '2026-10-05T12:00:00+00:00'},
                                                   mode='normal'))
-            ce_monitor.enable(store, by='test')
+            om_monitor.enable(store, by='test')
             mon_root = root / 'monitor'
             t0 = 1775000000.0
             now_t = [t0]
@@ -1348,7 +1348,7 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
                     'items': [{'name': 'python3', 'bytes': 512 * 1024 ** 2, 'procs': 2}],
                 }
 
-            m = ce_monitor.Monitor(
+            m = om_monitor.Monitor(
                 root=mon_root, store=store, collectors={'slow': slow_collector},
                 relay=lambda *a, **kw: {'ok': True},
                 clock=lambda: now_t[0], watch_upkeep=lambda now: {},

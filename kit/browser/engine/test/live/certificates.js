@@ -51,13 +51,13 @@ async function run() {
     // unshare creates a disconnected network namespace: enable only its loopback device.
     command('ip', ['link', 'set', 'lo', 'up']);
     for (const name of ['policy', 'profile', 'downloads', 'home', 'tmp', 'out', 'cache']) fs.mkdirSync(path.join(dir, name));
-    const windowFile = path.join(dir, 'policy', 'ce-cert-window.json');
+    const windowFile = path.join(dir, 'policy', 'om-cert-window.json');
     const window = hosts => {
       fs.writeFileSync(windowFile + '.tmp', JSON.stringify({ SSLErrorOverrideAllowedForOrigins: hosts }));
       fs.chmodSync(windowFile + '.tmp', 0o644);
       fs.renameSync(windowFile + '.tmp', windowFile);
     };
-    fs.writeFileSync(path.join(dir, 'policy', 'ce-browser.json'), JSON.stringify({ SSLErrorOverrideAllowed: false }));
+    fs.writeFileSync(path.join(dir, 'policy', 'om-browser.json'), JSON.stringify({ SSLErrorOverrideAllowed: false }));
     window(['r2', 'b2'].includes(mode) ? ['nas.lan'] : []);
     command('mount', ['--bind', path.join(dir, 'policy'), '/etc/chromium/policies/managed']);
     command('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=nas.lan',

@@ -1,6 +1,6 @@
 'use strict';
 // lib/modules.js finds the engine's dependencies where the host installed them. The host names them through a link
-// (~/.npm-global/ce-browser-engine/current -> the lock's digest), and Node resolves a module to its real path, so a
+// (~/.npm-global/om-browser-engine/current -> the lock's digest), and Node resolves a module to its real path, so a
 // module in the folder must count as inside it; one found in a parent folder's node_modules must not (4.4.0 refused
 // every module on dev: modules_outside).
 
@@ -34,7 +34,7 @@ function install(root, { core = true } = {}) {
 
 describe('the engine finds its dependencies', () => {
   test('through the host\'s current link', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ce-engine-modules-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-engine-modules-'));
     try {
       const found = loadModules(install(root));
       assert.deepEqual(found.versions, { mcp: wantedVersions()['@playwright/mcp'],
@@ -45,7 +45,7 @@ describe('the engine finds its dependencies', () => {
   });
 
   test('and refuses one found in a parent folder\'s node_modules, through the link too', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ce-engine-modules-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-engine-modules-'));
     try {
       const modules = install(root, { core: false });
       writePackage(path.join(root, 'node_modules', 'playwright-core'), 'playwright-core',

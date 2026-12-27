@@ -1,7 +1,7 @@
 #requires -Version 7.2
 <# Re-encrypt one backup for `restore --import` on the server: OM Browser's (#137, -Store browser, the default)
    or the Password Manager store's (#149, -Store password-manager).
-   The backup comes from your state repository, branch ce-browser or ce-password-manager (the newest, or -Payload
+   The backup comes from your state repository, branch om-browser or om-password-manager (the newest, or -Payload
    NAME), or from a file (-Backup), such as one written by `omctl host browser backup DEST`. Your recovery
    identity stays here: the backup is decrypted with it in memory and re-encrypted at once to the transport
    recipient dev printed (sudo omctl host browser restore --import-prepare, or sudo omctl secrets backup
@@ -21,14 +21,14 @@ param(
 )
 $ErrorActionPreference='Stop'
 # Each store's backups live on their own branch of the state repository, in a folder of the same name.
-$Branch='ce-browser'
-$Payloads='ce-browser/payload/'
+$Branch='om-browser'
+$Payloads='om-browser/payload/'
 $Title='OM Browser'
 $ImportName='browser-import.age'
 $ImportCommand='sudo omctl host browser restore'
 if ($Store -ceq 'password-manager') {
-    $Branch='ce-password-manager'
-    $Payloads='ce-password-manager/payload/'
+    $Branch='om-password-manager'
+    $Payloads='om-password-manager/payload/'
     $Title='Password Manager'
     $ImportName='password-manager-import.age'
     $ImportCommand='sudo omctl secrets backup restore'
@@ -103,7 +103,7 @@ function Invoke-Reencrypt([string]$Source,[string]$Target) {
     if ($E.ExitCode -ne 0) {throw "age could not encrypt to the transport recipient: $($EErr.Result.Trim())"}
 }
 
-$Work=Join-Path ([IO.Path]::GetTempPath()) ('ce-'+$Store+'-export-'+[guid]::NewGuid().ToString('N'))
+$Work=Join-Path ([IO.Path]::GetTempPath()) ('om-'+$Store+'-export-'+[guid]::NewGuid().ToString('N'))
 $Done=$false
 $env:GIT_LFS_SKIP_SMUDGE='1'
 try {

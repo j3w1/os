@@ -1,8 +1,8 @@
 """Private-host certificate exceptions in the Password Manager (PES #149 R12 c, PR B): the store's ledger, the broker's
 pm.cert, pm.cert_check and pm.cert_window, and the one policy file the broker writes.
 
-Mocked: a temporary state folder stands in for /var/lib/ce-secrets-broker and a temporary folder for
-/etc/ce-dev/browser-policies (test_pm_store's StoreCase); peers are classified from synthetic /proc facts. Hosts
+Mocked: a temporary state folder stands in for /var/lib/om-secrets-broker and a temporary folder for
+/etc/om/browser-policies (test_pm_store's StoreCase); peers are classified from synthetic /proc facts. Hosts
 are private examples (192.168.99.20, fd00::5, nas.lan); certificates are synthetic digests.
 
 What must hold: an exception names a private host of its account's origins and a leaf's SHA-256; accept and revoke are
@@ -21,11 +21,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_store as pms
-import ce_secrets as s
-import ce_secrets_broker as b
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_store as pms
+import om_secrets as s
+import om_secrets_broker as b
 from test_pm_store import (NOW, PRINCIPALS, PROD, PW1, DEV, Fixtures, StoreCase, assert_clean,
                            new_account, peer)
 
@@ -128,7 +128,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'too_large')
 
 
-#: What a private name resolves to in these tests (ce_pm_api.private_resolution asks socket.getaddrinfo).
+#: What a private name resolves to in these tests (om_pm_api.private_resolution asks socket.getaddrinfo).
 NAMES = {'nas.lan': ['192.168.99.21'], 'printer.local': ['fd00::30'], 'public.lan': ['203.0.113.9'],
          'mixed.home.arpa': ['192.168.99.22', '203.0.113.10']}
 
@@ -329,7 +329,7 @@ class Operations(Fixtures):
         self.assertEqual(out['state'], 'close')
         self.assertEqual(self.window.read_bytes(), pm.WINDOW_CLOSED)
         self.assertEqual(pm.WINDOW_CLOSED, b'{"SSLErrorOverrideAllowedForOrigins":[]}\n')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'],
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'],
                          'the broker writes no other file there')
         windows = [e for e in self.audit() if e['op'] == 'pm.cert_window' and e['outcome'] == 'ok'
                    and e['action'] in ('open', 'close')]
@@ -351,7 +351,7 @@ class Operations(Fixtures):
         self.call('controller', {'operation': 'pm.cert_window', 'state': 'reset'})
         permit = self.call('controller', {'operation': 'pm.cert_window', 'state': 'prepare',
                                           'host': LAN, 'sha256': LEAF})['permit']
-        with patch.object(pm, 'CERT_WINDOW', self.base / 'no-such-folder' / 'ce-cert-window.json'):
+        with patch.object(pm, 'CERT_WINDOW', self.base / 'no-such-folder' / 'om-cert-window.json'):
             for state in ('open', 'close'):
                 with self.subTest(state):
                     self.refused('controller', {'operation': 'pm.cert_window', 'host': LAN, 'sha256': LEAF,
@@ -389,7 +389,7 @@ class Window(StoreCase):
         self.assertEqual(self.window.read_bytes(), pm.window_text(['nas.lan']))
 
     def test_the_guard_closes_a_window_at_its_deadline_with_no_broker_request(self):
-        """PR B review B6: ce-browser-cert-window.service closes an open window at CERT_WINDOW_S though no broker
+        """PR B review B6: om-browser-cert-window.service closes an open window at CERT_WINDOW_S though no broker
         request comes, and never a window opened since: expire_window looks at the file again before it writes."""
         pm.write_window([LAN])
         opened = os.stat(self.window).st_mtime
@@ -435,16 +435,16 @@ class Window(StoreCase):
         self.assertTrue(pm.expire_window(self.window, now=opened + api.CERT_WINDOW_S))
 
     def test_the_guard_unit_runs_with_the_browser_and_only_writes_the_window(self):
-        import ce_browser as B
-        import ce_browser_instances as I
+        import om_browser as B
+        import om_browser_instances as I
         # The template carries instance placeholders; the guard exists only for main (the one certificate window).
-        unit = I.render((pathlib.Path(B.TEMPLATES) / 'ce-browser-cert-window.service').read_text(), I.MAIN)
-        for line in ('Before=ce-browser.service', 'User=root', 'Restart=always', 'PrivateNetwork=yes',
-                     'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-secrets-broker window-guard',
-                     'ReadWritePaths=-/etc/ce-dev/browser-policies', 'StateDirectory=ce-secrets-broker',
+        unit = I.render((pathlib.Path(B.TEMPLATES) / 'om-browser-cert-window.service').read_text(), I.MAIN)
+        for line in ('Before=om-browser.service', 'User=root', 'Restart=always', 'PrivateNetwork=yes',
+                     'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker window-guard',
+                     'ReadWritePaths=-/etc/om/browser-policies', 'StateDirectory=om-secrets-broker',
                      'CapabilityBoundingSet=', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'WantedBy=multi-user.target'):
             self.assertIn('\n' + line + '\n', unit)
-        self.assertIn('ce-browser-cert-window.service', B.installable(), 'browser setup enables it')
+        self.assertIn('om-browser-cert-window.service', B.installable(), 'browser setup enables it')
 
     def test_the_write_is_atomic_in_the_same_folder_and_leaves_no_temporary_file(self):
         steps = []
@@ -464,12 +464,12 @@ class Window(StoreCase):
         self.assertEqual(steps[0], ('fsync',), 'the data is synced before the rename')
         self.assertEqual(steps[1], ('replace', True, 0o644, pm.window_text([LAN])))
         self.assertEqual(steps[2], ('fsync',), 'and the folder after it')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'],
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'],
                          'an interrupted write\'s temporary file is removed')
         with patch.object(pm.os, 'write', side_effect=OSError('disk full')), self.assertRaises(OSError):
             pm.write_window([])
         self.assertEqual(self.window.read_bytes(), pm.window_text([LAN]), 'a failed write leaves the previous one')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'])
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'])
 
     def test_an_old_window_is_closed_by_the_next_broker_request_and_a_closed_one_costs_one_stat(self):
         pm.write_window([LAN])
@@ -636,8 +636,8 @@ class FenceTests(StoreCase):
     def test_new_controller_reconciles_before_old_queued_open_lands(self):
         import asyncio
         from types import SimpleNamespace
-        from ce_browser_ctl import Config, server, certs
-        from ce_browser_ctl.broker import Broker
+        from om_browser_ctl import Config, server, certs
+        from om_browser_ctl.broker import Broker
         from test_browser_controller import FakeDesktop
         old = self.prepare()
         tick = [100.0]

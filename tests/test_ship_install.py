@@ -14,17 +14,17 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import ce_admin as adm
-import ce_admin_callers as callers
-import ce_admin_credential as cred
-import ce_admin_exec as executor
-import ce_admin_fam_dev as dev
-import ce_admin_store as st
-import ce_decisions as decisions
-import ce_kit
-from ce_work import status as om_status
-import ce_owner_requests as q
-import ce_telegram_relay as relay
+import om_admin as adm
+import om_admin_callers as callers
+import om_admin_credential as cred
+import om_admin_exec as executor
+import om_admin_fam_dev as dev
+import om_admin_store as st
+import om_decisions as decisions
+import om_kit
+from om_work import status as om_status
+import om_owner_requests as q
+import om_telegram_relay as relay
 import test_confirm_cards as card_fixtures
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -89,7 +89,7 @@ class ShipInstallCase(card_fixtures.CardCase):
             'VERSION': '5.0.2\n',
             'README.md': 'OS\n',
             'install.sh': '#!/bin/sh\necho base\n',
-            'kit/lib/ce_demo.py': 'VALUE = 1\n',
+            'kit/lib/om_demo.py': 'VALUE = 1\n',
         })
         self.base_tree = _git(self.repo, 'rev-parse', 'HEAD^{tree}')
         self.installed = {'version': '5.0.2', 'commit': self.base_sha, 'tree': self.base_tree}
@@ -99,10 +99,10 @@ class ShipInstallCase(card_fixtures.CardCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(adm.time, 'time', lambda: self.now))
-        stack.enter_context(patch.object(ce_kit, 'installed_release', lambda: dict(state='ok', version=self.installed['version'])))
-        stack.enter_context(patch.object(ce_kit, 'source_root', lambda: self.repo))
-        stack.enter_context(patch.object(ce_kit, '_reader_root', lambda: False))
-        stack.enter_context(patch.object(ce_kit, 'github_main', lambda: self.main_sha))
+        stack.enter_context(patch.object(om_kit, 'installed_release', lambda: dict(state='ok', version=self.installed['version'])))
+        stack.enter_context(patch.object(om_kit, 'source_root', lambda: self.repo))
+        stack.enter_context(patch.object(om_kit, '_reader_root', lambda: False))
+        stack.enter_context(patch.object(om_kit, 'github_main', lambda: self.main_sha))
         stack.enter_context(patch.object(dev, 'installed_identity', lambda: dict(self.installed)))
         stack.enter_context(patch.object(dev, 'commit_checks', lambda sha: copy.deepcopy(self.checks)))
         stack.enter_context(patch.object(dev, 'merged_release_pr', self._fake_pr))
@@ -119,7 +119,7 @@ class ShipInstallCase(card_fixtures.CardCase):
         _git(self.repo, 'checkout', '-q', '-B', branch, base or self.base_sha)
         return _commit_with_manifest(self.repo, 'Release 5.0.3 candidate', files or {
             'VERSION': '5.0.3\n',
-            'kit/lib/ce_demo.py': 'VALUE = 2\n',
+            'kit/lib/om_demo.py': 'VALUE = 2\n',
         })
 
     def merge_pr(self, head_sha, *, base_sha=None, pr_number=599, merged_at=None):
@@ -369,7 +369,7 @@ class ShipMergeVerificationTests(ShipInstallCase):
         self.assertEqual(reply['op']['state'], 'running')
 
     def test_wrong_words_wrong_sha_bad_merge_forms_all_refuse(self):
-        cand = self.make_candidate({'VERSION': '5.0.3\n', 'kit/lib/ce_demo.py': 'VALUE = 4\n'})
+        cand = self.make_candidate({'VERSION': '5.0.3\n', 'kit/lib/om_demo.py': 'VALUE = 4\n'})
         # 1. Declined card refuses.
         declined = self.ship_approve(cand, option=1, client_ref='ship-declined')
         other = self.make_candidate({'VERSION': '5.0.4\n'}, branch='orca/unapproved')
@@ -409,7 +409,7 @@ class ShipMergeVerificationTests(ShipInstallCase):
         self.pr = saved_pr
         # 6. Squash/single-parent commit on main refuses.
         _git(self.repo, 'checkout', '-q', '-B', 'main', self.base_sha)
-        squash = _commit_with_manifest(self.repo, 'Squash', {'VERSION': '5.0.3\n', 'kit/lib/ce_demo.py': 'VALUE = 4\n'})
+        squash = _commit_with_manifest(self.repo, 'Squash', {'VERSION': '5.0.3\n', 'kit/lib/om_demo.py': 'VALUE = 4\n'})
         self.main_sha = squash
         self.pr = {'number': 604, 'head_sha': cand, 'merge_commit_sha': squash, 'base_ref': 'main',
                    'merged_at': _iso_utc(self.now + 60)}
@@ -435,8 +435,8 @@ class ShipMergeVerificationTests(ShipInstallCase):
         # 9. Evil merge (parents [base, cand] but altered tree) refuses.
         _git(self.repo, 'checkout', '-q', '-B', 'main', self.base_sha)
         _git(self.repo, 'merge', '-q', '--no-ff', '--no-commit', cand)
-        (self.repo / 'kit/lib/ce_demo.py').write_text('VALUE = 999\n', encoding='utf-8')
-        _git(self.repo, 'add', 'kit/lib/ce_demo.py')
+        (self.repo / 'kit/lib/om_demo.py').write_text('VALUE = 999\n', encoding='utf-8')
+        _git(self.repo, 'add', 'kit/lib/om_demo.py')
         _git(self.repo, 'commit', '-q', '-m', 'Evil merge')
         evil = _git(self.repo, 'rev-parse', 'HEAD')
         self.main_sha = evil
@@ -854,7 +854,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(self.store.read(op_id), op_before_expired)
         self.assertNotIn('watch', self.store.read(op_id))
         self.assertEqual(self.requests.get(approved['id']), row_before_expired)
-        # Unknown outcome after ce-govr dies without a result: retry returns original unknown op, never reruns.
+        # Unknown outcome after om-govr dies without a result: retry returns original unknown op, never reruns.
         self.admin.settle(op_id, 1, service_result='signal', state_root=self.tmp / 'missing')
         self.assertEqual(self.store.read(op_id)['state'], 'unknown')
         again = self.ship_install(approved['id'], merge_sha, client_ref='run-2')
@@ -866,7 +866,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         #    and a replacement card retires the spent row BEFORE Caller 2 reaches _spend_card_locked: Caller 2 must
         #    return Caller 1's operation strictly read-only without rearming watch=True! (a23.1)
         self.main_sha = self.base_sha
-        cand_race = self.make_candidate({'VERSION': '5.0.4\n', 'kit/lib/ce_demo.py': 'VALUE = 80\n'},
+        cand_race = self.make_candidate({'VERSION': '5.0.4\n', 'kit/lib/om_demo.py': 'VALUE = 80\n'},
                                         branch='orca/ship-retire-race')
         approved_race = self.ship_approve(cand_race, client_ref='ship-retire-race')
         merge_race = self.merge_pr(cand_race, pr_number=8031)
@@ -925,7 +925,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         # 3. Interruption right after locked spend (before _start): card stays spent, watch=True was recorded at
         #    creation, retry returns stored 'planned' state read-only without marking failed or starting a second effect.
-        cand2 = self.make_candidate({'VERSION': '5.0.4\n', 'kit/lib/ce_demo.py': 'VALUE = 8\n'}, branch='orca/ship-504')
+        cand2 = self.make_candidate({'VERSION': '5.0.4\n', 'kit/lib/om_demo.py': 'VALUE = 8\n'}, branch='orca/ship-504')
         self.main_sha = self.base_sha
         approved2 = self.ship_approve(cand2, client_ref='ship-interrupt')
         merge_sha2 = self.merge_pr(cand2, pr_number=803)
@@ -947,7 +947,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.ship_install(approved2['id'], 'e' * 40, client_ref='int-wrong-sha')
 
-    def test_stop_ordering_through_ce_govr_entry_pre_verify_and_finish_policy_after_locked_start(self):
+    def test_stop_ordering_through_om_govr_entry_pre_verify_and_finish_policy_after_locked_start(self):
         cand = self.make_candidate()
 
         def prepare_delivered(client_ref, pr_num):
@@ -979,7 +979,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.ship_install(approved1['id'], merge_sha, client_ref='after-resume')
 
-        # 2. Stop after locked spend before _start: op fails/interrupted, card stays spent, ce-govr never launches.
+        # 2. Stop after locked spend before _start: op fails/interrupted, card stays spent, om-govr never launches.
         self.main_sha = self.base_sha
         approved2 = self.ship_approve(cand, client_ref='ship-stop-start')
         self.main_sha = merge_sha
@@ -1017,7 +1017,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(settled3['state'], 'safely-stopped')
         self.admin.resume('fixture', 'j3w1 resumed')
 
-        # 4. Late Stop AFTER real credential delivery, BEFORE ce_admin_exec.main entry:
+        # 4. Late Stop AFTER real credential delivery, BEFORE om_admin_exec.main entry:
         #    root entry refuses binding (not-dispatched), no candidate code runs, settles safely-stopped!
         _, _, op4, instr4 = prepare_delivered('ship-stop-entry', 805)
         self.admin.stop('fixture', 'j3w1 stopped after credential delivery')
@@ -1025,8 +1025,8 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         folder4.mkdir(parents=True)
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr4), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release') as mat, \
-                patch.object(ce_kit, 'verify_tree') as vtree, \
+                patch.object(om_kit, 'materialize_release') as mat, \
+                patch.object(om_kit, 'verify_tree') as vtree, \
                 patch.object(dev, '_run') as child, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder4)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1042,7 +1042,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(settled4['state'], 'safely-stopped')
         self.admin.resume('fixture', 'j3w1 resumed')
 
-        # 5. Late Stop DURING materialize_release, BEFORE ce_kit.verify_tree (first candidate execution!):
+        # 5. Late Stop DURING materialize_release, BEFORE om_kit.verify_tree (first candidate execution!):
         #    locked pre-verify check refuses binding, verify_tree & updater never run, settles safely-stopped!
         _, _, op5, instr5 = prepare_delivered('ship-stop-preverify', 806)
         folder5 = state_root / (op5['id'][3:] + '-1')
@@ -1056,8 +1056,8 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr5), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release', side_effect=mat_then_stop), \
-                patch.object(ce_kit, 'verify_tree') as vtree5, \
+                patch.object(om_kit, 'materialize_release', side_effect=mat_then_stop), \
+                patch.object(om_kit, 'verify_tree') as vtree5, \
                 patch.object(dev, '_run') as child5, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder5)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1074,7 +1074,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(settled5['state'], 'safely-stopped')
         self.admin.resume('fixture', 'j3w1 resumed')
 
-        # 6. Stop DURING real _protected candidate verification (ce_kit.verify_tree):
+        # 6. Stop DURING real _protected candidate verification (om_kit.verify_tree):
         #    Before verify_tree launches, verification-start claim `step['verifying']` is recorded atomically under
         #    Store.lock (ordering verification start ahead of Stop without holding the lock during verify_tree or
         #    claiming updater dispatch). Stop during verification does NOT set too_late; _apply_from rechecks
@@ -1102,10 +1102,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr6), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree6), 'commit': merge6, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', side_effect=verify_then_stop), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', side_effect=verify_then_stop), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, '_run') as child6, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder6)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1139,10 +1139,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr6b), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree6b), 'commit': merge6b, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', return_value=(True, 'PASS')), \
-                patch.object(ce_kit, 'protected_identity', side_effect=identity_then_stop), \
+                patch.object(om_kit, 'verify_tree', return_value=(True, 'PASS')), \
+                patch.object(om_kit, 'protected_identity', side_effect=identity_then_stop), \
                 patch.object(dev, '_run') as child6b, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder6b)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1190,10 +1190,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr7), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree7), 'commit': merge7, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', side_effect=verify_clean), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', side_effect=verify_clean), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, 'installed_identity', side_effect=installed_sequence), \
                 patch.object(dev, '_transaction', return_value={'status': 'complete'}), \
                 patch.object(dev, '_run', side_effect=run_then_stop) as child7, \
@@ -1215,7 +1215,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.store.update(op7b['id'], lambda o: o.update(state='failed', verdict='settled after 7b'))
 
         # 8. Missing/tampered caller_native refuses at cred.deliver; tampered card spend marker after delivery
-        #    refuses at ce_admin_exec.main entry before any preparation or candidate code!
+        #    refuses at om_admin_exec.main entry before any preparation or candidate code!
         self.main_sha = self.base_sha
         approved8 = self.ship_approve(cand, client_ref='ship-tamper-proof')
         merge8 = self.merge_pr(cand, pr_number=809)
@@ -1231,7 +1231,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         folder8.mkdir(parents=True)
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr8), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release') as mat8, \
+                patch.object(om_kit, 'materialize_release') as mat8, \
                 patch.object(dev, '_run') as child8, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder8)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1306,8 +1306,8 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         folder_e.mkdir(parents=True)
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_e), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release') as mat_e, \
-                patch.object(ce_kit, 'verify_tree') as vtree_e, \
+                patch.object(om_kit, 'materialize_release') as mat_e, \
+                patch.object(om_kit, 'verify_tree') as vtree_e, \
                 patch.object(dev, '_run') as child_e, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder_e)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1338,8 +1338,8 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_v), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release', side_effect=mat_then_expire), \
-                patch.object(ce_kit, 'verify_tree') as vtree_v, \
+                patch.object(om_kit, 'materialize_release', side_effect=mat_then_expire), \
+                patch.object(om_kit, 'verify_tree') as vtree_v, \
                 patch.object(dev, '_run') as child_v, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder_v)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1352,7 +1352,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(self.admin.settle(op_v['id'], 1, service_result='exit-code', exit_status='1',
                                            state_root=state_root)['state'], 'failed')
 
-        # 5. Clock passes 24h DURING ce_kit.verify_tree (after verifying claim, before updater claim) -> updater blocked!
+        # 5. Clock passes 24h DURING om_kit.verify_tree (after verifying claim, before updater claim) -> updater blocked!
         self.main_sha = self.base_sha
         approved_u = self.ship_approve(cand, client_ref='ship-exp-during-verify')
         self.now += decisions.SHIP_TAP_SECONDS - 120
@@ -1372,10 +1372,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_u), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree_u), 'commit': merge_u, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', side_effect=verify_then_expire), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', side_effect=verify_then_expire), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, '_run') as child_u, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder_u)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1415,10 +1415,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_f), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree_f), 'commit': merge_f, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', return_value=(True, 'PASS')), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', return_value=(True, 'PASS')), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, 'installed_identity', side_effect=id_seq_f), \
                 patch.object(dev, '_transaction', return_value={'status': 'complete'}), \
                 patch.object(dev, '_run', side_effect=run_then_expire) as child_f, \
@@ -1686,10 +1686,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_v), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree_v), 'commit': merge_v, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', side_effect=verify_then_native_close), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', side_effect=verify_then_native_close), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, '_run') as child_v, \
                 patch.dict(os.environ, {'STATE_DIRECTORY': str(folder_v)}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1744,10 +1744,10 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr_f), \
                 patch.object(st, 'Store', return_value=self.store), \
-                patch.object(ce_kit, 'materialize_release',
+                patch.object(om_kit, 'materialize_release',
                              return_value={'path': str(tree_f), 'commit': merge_f, 'source_tree': '0' * 40}), \
-                patch.object(ce_kit, 'verify_tree', return_value=(True, 'PASS')), \
-                patch.object(ce_kit, 'protected_identity', return_value=None), \
+                patch.object(om_kit, 'verify_tree', return_value=(True, 'PASS')), \
+                patch.object(om_kit, 'protected_identity', return_value=None), \
                 patch.object(dev, 'installed_identity', side_effect=id_seq), \
                 patch.object(dev, '_transaction', return_value={'status': 'complete'}), \
                 patch.object(dev, '_run', side_effect=run_then_native_close) as child_f, \
@@ -1812,7 +1812,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                 folder.mkdir(parents=True)
                 with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr), \
                         patch.object(st, 'Store', return_value=self.store), \
-                        patch.object(ce_kit, 'materialize_release') as mat, \
+                        patch.object(om_kit, 'materialize_release') as mat, \
                         patch.dict(os.environ, {'STATE_DIRECTORY': str(folder)}), \
                         contextlib.redirect_stdout(io.StringIO()):
                     rc = executor.main([op['id'], '1'])
@@ -2595,7 +2595,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                     'capability': 'dev.release.install', 'class': 'M', 'args': {}, 'state': booked_state,
                     'epoch': self.store.state()['epoch'], 'plan': {'locks': ['release:dev']},
                     'reserved': True,
-                    'steps': [{'n': 1, 'unit': 'ce-govr-111111111111-1.service', 'state': 'running'}],
+                    'steps': [{'n': 1, 'unit': 'om-govr-111111111111-1.service', 'state': 'running'}],
                     'initiator': {'kind': 'owner-card', 'peer': 'owner'}, 'source': {'kind': 'owner-card'},
                 })
                 card_w, merge_w, _, _ = prepare_pair('booked-' + booked_state, 1120, 1121)
@@ -2789,7 +2789,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         ordinary_op = self.store.create({
             'capability': 'dev.release.install', 'class': 'M', 'args': {'sha': merge_sha}, 'state': 'unknown',
             'epoch': self.store.state()['epoch'], 'plan': {'locks': ['release:dev'], 'facts': {'commit': merge_sha}},
-            'steps': [{'n': 1, 'unit': 'ce-govr-222222222222-1.service', 'state': 'unknown',
+            'steps': [{'n': 1, 'unit': 'om-govr-222222222222-1.service', 'state': 'unknown',
                        'started_at': '2026-01-01T00:00:00+00:00'}],
             'initiator': {'kind': 'owner-cli', 'peer': 'owner'}, 'source': {'kind': 'owner-cli'},
         })
@@ -2887,7 +2887,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                 post['owner_exec'] = self.store.create({
                     'capability': 'owner.exec', 'class': 'M', 'args': {}, 'state': 'cancel-requested',
                     'epoch': post_epoch, 'plan': {'locks': []},
-                    'steps': [{'n': 1, 'unit': 'ce-admin-333333333333-1.service', 'state': 'running'}],
+                    'steps': [{'n': 1, 'unit': 'om-admin-333333333333-1.service', 'state': 'running'}],
                     'initiator': {'kind': 'owner-cli', 'peer': 'owner'}, 'source': {'kind': 'owner-cli'},
                 })
             return orig_stop_admitted(store, reason, epoch=epoch)
@@ -2961,7 +2961,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                         self.requests.retire_epoch(self.store.state()['epoch'])
                     return {'state': 'verified', 'to': to, 'message': 'msg_a335_' + _kind, 'read': False}
 
-                with patch('ce_admin_fam_pod.send_to_run', side_effect=inflight_send):
+                with patch('om_admin_fam_pod.send_to_run', side_effect=inflight_send):
                     settled = self.deliver(card_id)
                 self.assertEqual((settled['state'], settled['delivery'].get('invalidated')), ('delivered', kind))
                 self.assertEqual(q.confirm_label(settled, now=self.now), expected_label)
@@ -3134,7 +3134,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         ordinary = self.store.create({
             'capability': 'dev.release.install', 'class': 'M', 'args': {'sha': self.base_sha}, 'state': 'running',
             'epoch': self.store.state()['epoch'], 'plan': {'locks': ['release:dev'], 'facts': {'commit': self.base_sha}},
-            'steps': [{'n': 1, 'unit': 'ce-govr-444444444444-1.service', 'state': 'running'}],
+            'steps': [{'n': 1, 'unit': 'om-govr-444444444444-1.service', 'state': 'running'}],
             'initiator': {'kind': 'owner-cli', 'peer': 'owner'}, 'source': {'kind': 'owner-cli'},
         })
         ord_folder = state_root / (ordinary['id'][3:] + '-1')
@@ -3492,7 +3492,7 @@ class ShipInstallDocsRegressionTests(unittest.TestCase):
         self.assertIn('director-standing-delegation', admin)
 
     def test_discovery_director_guide_and_enforcement_vs_operating_rule_precision(self):
-        import ce_admin_capabilities as caps
+        import om_admin_capabilities as caps
 
         desc = caps.BY_ID['dev.release.install'].describe()
         summary = desc['summary'].lower()
@@ -3502,7 +3502,7 @@ class ShipInstallDocsRegressionTests(unittest.TestCase):
                        'global release/transaction records alone do not settle a lost ship result'):
             self.assertIn(phrase, summary)
         self.assertIn('global release/transaction records alone do not settle a lost ship result', readback)
-        for phrase in ('authority.card', 'authority.request', 'ce-govr', 'override_failed_checks', 'omitted sha',
+        for phrase in ('authority.card', 'authority.request', 'om-govr', 'override_failed_checks', 'omitted sha',
                        'global release/transaction records alone do not settle a lost ship result'):
             self.assertIn(phrase, note)
         self.assertEqual(set(desc['inputs']), {'sha', 'plan_digest', 'override_failed_checks', 'consequence'})
@@ -3515,7 +3515,7 @@ class ShipInstallDocsRegressionTests(unittest.TestCase):
 
         for name, text in (('kit/templates/roles/director.md', director), ('docs/agents/ROLES.md', roles)):
             with self.subTest(confirm_list=name):
-                self.assertIn('ce_decisions.CONFIRM', text)
+                self.assertIn('om_decisions.CONFIRM', text)
                 self.assertIn('switching a role', text)
                 self.assertIn('`model`, `effort` or `agent`', text)
                 self.assertIn('dev.release.install', text)

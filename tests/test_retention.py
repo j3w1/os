@@ -16,9 +16,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support
-import ce_retention as r
-import ce_orca_update as u
-import ce_release_lane as lane
+import om_retention as r
+import om_orca_update as u
+import om_release_lane as lane
 import test_orca_update as updater_tests
 
 ORCA_LINKS = r._orca_links
@@ -186,11 +186,11 @@ class RollbackRetentionTests(unittest.TestCase):
         self.rm.assert_not_called()
 
     def test_edge_retention_holds_nginx_writer_lock(self):
-        import ce_core
+        import om_core
         self.tx.role = 'edge'
         older = [self.backup('nginx', age) for age in range(50, 54)]
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}):
-            with ce_core.lock(ce_core.LOCKS['edge-nginx']):
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}):
+            with om_core.lock(om_core.LOCKS['edge-nginx']):
                 self.assertTrue(self.prune()['blocked'])
                 self.rm.assert_not_called()
             self.assertEqual([row['path'] for row in self.prune()['removed']], [str(path) for path in older[:0:-1]])
@@ -220,15 +220,15 @@ class RollbackRetentionTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, r._ISOLATED_HELD)
 
     def _promote_kits(self, steps):
-        """Drive the real ce_install.sync_source writer under mocks to build rollback kits."""
-        import ce_install as inst
-        import ce_kit
+        """Drive the real om_install.sync_source writer under mocks to build rollback kits."""
+        import om_install as inst
+        import om_kit
 
         kit_src = self.root / 'kit-src'
         (kit_src / 'bin').mkdir(parents=True, exist_ok=True)
         (kit_src / 'lib').mkdir(parents=True, exist_ok=True)
         (kit_src / 'bin/omctl').write_text('#!/bin/sh\necho omctl\n')
-        (kit_src / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+        (kit_src / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         # 256 KiB payload stays well above dev-kit metadata/pyc overhead so shared-byte accounting fails loudly if broken.
         (kit_src / 'lib/payload.py').write_text('# ' + ('x' * (256 * 1024)) + '\n')
         policy = self.root / 'policy.md'
@@ -243,15 +243,15 @@ class RollbackRetentionTests(unittest.TestCase):
         created = []
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(inst.os, 'geteuid', return_value=os.getuid()))
-            stack.enter_context(patch('ce_orca_update.management', return_value=contextlib.nullcontext()))
-            stack.enter_context(patch('ce_orca_update.lifecycle_guard'))
+            stack.enter_context(patch('om_orca_update.management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch('om_orca_update.lifecycle_guard'))
             stack.enter_context(patch.object(inst, 'KIT', kit_src))
             stack.enter_context(patch.object(inst, 'DEST', dest))
             stack.enter_context(patch.object(inst, 'ROLLBACK', self.base))
             stack.enter_context(patch.object(inst, 'BINDIR', bindir))
             stack.enter_context(patch.object(inst, 'policy_sources', return_value={pathlib.Path('docs/policy.md'): policy}))
             stack.enter_context(patch.object(inst, 'confirm', return_value=None))
-            stack.enter_context(patch.object(ce_kit, 'integrity', return_value=([], False)))
+            stack.enter_context(patch.object(om_kit, 'integrity', return_value=([], False)))
             stack.enter_context(patch.object(inst, 'changed_paths', return_value={'added': [], 'changed': [], 'removed': []}))
             for version, age_days, identity_only in steps:
                 ns = self.NOW - age_days * self.DAY
@@ -269,7 +269,7 @@ class RollbackRetentionTests(unittest.TestCase):
         return created, dest
 
     def test_edge_keeps_one_undo_per_kind_and_path_even_when_excess_is_young(self):
-        import ce_core
+        import om_core
 
         self.tx.role = 'edge'
         latest = [self.backup(kind, 1) for kind in ('kit', 'nginx', 'managed')]
@@ -279,7 +279,7 @@ class RollbackRetentionTests(unittest.TestCase):
         legacy = self.base / f'{self.NOW - 7 * self.DAY}-shared.conf'
         legacy.write_text('full managed path cannot be established')
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove):
             report = self.prune()
 
@@ -288,7 +288,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.assertEqual([row['path'] for row in report['blocked']], [str(legacy)])
 
     def test_edge_keeps_recovery_dependency_and_dev_still_keeps_young_excess(self):
-        import ce_core
+        import om_core
 
         self.tx.role = 'edge'
         # Active marker is 2 days old; active kit is 1 day old; 5 older kits are 7..3 days old (< 14d).
@@ -302,7 +302,7 @@ class RollbackRetentionTests(unittest.TestCase):
         lane._archive_previous()
         lane.RECORD.unlink()
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove):
             report = self.prune()
 
@@ -380,7 +380,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.assertEqual((dest / 'lib/payload.py').lstat().st_nlink, 2)
 
     def test_real_identity_only_promotions_prune_hardlinked_excess_and_account_shared_bytes(self):
-        import ce_core
+        import om_core
 
         # Scenario A: one full and three identity-only promotions produce three hard-linked
         # kit backups (two excess and one undo) sharing payload inodes with live DEST.
@@ -408,7 +408,7 @@ class RollbackRetentionTests(unittest.TestCase):
         shared_alloc = payload_stat.st_blocks * 512
         self.assertGreater(shared_alloc, 0)
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove):
             report = self.prune()
 
@@ -440,7 +440,7 @@ class RollbackRetentionTests(unittest.TestCase):
             role='edge', to_version=doc_b['version'], manifest_sha256=doc_b['manifest_digest'],
             started_at='2027-01-14T00:00:00+00:00', status='complete', config_reconciled=True,
         )
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove):
             rep_b = self.prune()
         self.assertEqual(rep_b['blocked'], [], rep_b)
@@ -473,7 +473,7 @@ class RollbackRetentionTests(unittest.TestCase):
                 tampered_c.append(path)
             return orig_recheck(path, *args, **kwargs)
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove), \
              patch.object(r, '_recheck_candidate', side_effect=tamper_after_first):
             rep_c = self.prune()
@@ -482,8 +482,8 @@ class RollbackRetentionTests(unittest.TestCase):
         self.assertTrue(any(item['path'] == str(kits_c[1]) for item in rep_c['blocked']), rep_c)
 
     def test_mounted_or_in_use_excess_edge_kit_records_durable_hold_without_coarse_holds(self):
-        import ce_core
-        import ce_release as rel
+        import om_core
+        import om_release as rel
         import io
 
         steps = [
@@ -511,7 +511,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.mounts.return_value = {'/', str(kits[0]), str(kits[3])}
         self.uses.return_value = {(held_inode.st_dev, held_inode.st_ino)}
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove), \
              patch.object(rel, 'RECORD', record), \
              patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -548,7 +548,7 @@ class RollbackRetentionTests(unittest.TestCase):
             return info
 
         self.tx = tx
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove), \
              patch.object(pathlib.Path, 'lstat', cross_dev_lstat):
             race_rep = self.prune()
@@ -559,7 +559,7 @@ class RollbackRetentionTests(unittest.TestCase):
         # Guard Pass 2 mount/process race appearing between discovery and removal.
         race_kit = self.backup('kit', 11)
         self.mounts.side_effect = [{'/'}, {'/', str(race_kit)}]
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove):
             pass2_rep = self.prune()
         self.mounts.side_effect = None
@@ -568,7 +568,7 @@ class RollbackRetentionTests(unittest.TestCase):
                             for item in pass2_rep['blocked']), pass2_rep)
 
     def test_edge_shared_inode_xattr_and_ctime_tamper_after_first_unlink_holds_second_kit(self):
-        import ce_core
+        import om_core
         import time as _time
 
         steps = [
@@ -594,7 +594,7 @@ class RollbackRetentionTests(unittest.TestCase):
                 tampered.append(path)
             return orig_recheck(path, *args, **kwargs)
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove), \
              patch.object(r, '_recheck_candidate', side_effect=xattr_tamper_before_second):
             rep = self.prune()
@@ -630,7 +630,7 @@ class RollbackRetentionTests(unittest.TestCase):
                 tampered2.append(path)
             return orig_recheck(path, *args, **kwargs)
 
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove), \
              patch.object(r, '_recheck_candidate', side_effect=ctime_only_tamper_before_second):
             rep2 = self.prune()
@@ -639,7 +639,7 @@ class RollbackRetentionTests(unittest.TestCase):
         self.assertTrue(any(item['path'] == str(kits2[1]) for item in rep2['blocked']), rep2)
 
     def test_edge_isolated_mount_namespace_rejects_late_mount_bind_and_identity_change(self):
-        import ce_core
+        import om_core
 
         steps = [
             ('5.5.1', 8, False),
@@ -665,7 +665,7 @@ class RollbackRetentionTests(unittest.TestCase):
             return {'/'}
 
         self.mounts.side_effect = late_isolated_mounts
-        with patch.dict(ce_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
+        with patch.dict(om_core.LOCKS, {'edge-nginx': str(self.root / 'edge.lock')}), \
              patch.object(r.subprocess, 'run', side_effect=self._isolated_remove) as runner:
             rep = self.prune()
         self.mounts.side_effect = None
@@ -1046,9 +1046,9 @@ class PrimitiveTests(unittest.TestCase):
 
     def test_mount_inventory_rejects_incomplete_data_and_tracks_bind_source(self):
         lines = ('1 0 8:1 / / rw - ext4 /dev/root rw\n'
-                 '2 1 8:1 /home/.ce-verify/repro-example /mnt rw - ext4 /dev/root rw\n')
+                 '2 1 8:1 /home/.om-verify/repro-example /mnt rw - ext4 /dev/root rw\n')
         with patch.object(pathlib.Path, 'read_text', return_value=lines):
-            self.assertIn('/home/.ce-verify/repro-example', r._mounts())
+            self.assertIn('/home/.om-verify/repro-example', r._mounts())
         for text in ('', 'partial', '2 1 8:1 / /mnt rw - ext4 /dev/root rw\n'):
             with patch.object(pathlib.Path, 'read_text', return_value=text), self.assertRaises(ValueError):
                 r._mounts()
@@ -1127,7 +1127,7 @@ class PrimitiveTests(unittest.TestCase):
                 r._read_json(record)
 
     def test_source_helper_refuses_direct_execution_before_any_prune(self):
-        result = subprocess.run([sys.executable, '-I', str(support.ROOT / 'kit/lib/ce_retention.py'), '0'],
+        result = subprocess.run([sys.executable, '-I', str(support.ROOT / 'kit/lib/om_retention.py'), '0'],
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Use the installed retention helper.', result.stderr)
@@ -1202,8 +1202,8 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
                     {
                         'objective': 'issue-520',
                         'repository': 'j3w1/os',
-                        'worktree': str(home / 'worktrees/os/ce-phone-520'),
-                        'branch': 'orca/ce-phone-520',
+                        'worktree': str(home / 'worktrees/os/om-phone-520'),
+                        'branch': 'orca/om-phone-520',
                         'run': 'run_e13032b77791',
                         'pr': None,
                         'target': 'main',
@@ -1218,32 +1218,32 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
             # 1. Installers: keep newest 2 per tool (orca-update has 4, claude has 3).
             orca_inst = []
             for idx in range(4):
-                d = home / '.local/state/ce-dev/installers/orca-update' / f'tx-{idx}'
+                d = home / '.local/state/om/installers/orca-update' / f'tx-{idx}'
                 d.mkdir(parents=True)
                 (d / 'payload').write_bytes(b'o' * 4096)
                 os.utime(d, (now - (4 - idx) * 3600, now - (4 - idx) * 3600))
                 orca_inst.append(d)
             claude_inst = []
             for idx in range(3):
-                f = home / '.local/state/ce-dev/installers/claude' / f'v{idx}.bin'
+                f = home / '.local/state/om/installers/claude' / f'v{idx}.bin'
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_bytes(b'c' * 4096)
                 os.utime(f, (now - (3 - idx) * 3600, now - (3 - idx) * 3600))
                 claude_inst.append(f)
 
-            # 2. Task caches: active-task (has worktree), issue-520 & ce-phone-520 (open Pod objective with
+            # 2. Task caches: active-task (has worktree), issue-520 & om-phone-520 (open Pod objective with
             # missing worktree on disk!), orphan-task (safe to remove).
-            task_active = home / '.cache/ce-dev/tasks/os/active-task'
-            task_open_obj = home / '.cache/ce-dev/tasks/os/issue-520'
-            task_open_wt = home / '.cache/ce-dev/tasks/os/ce-phone-520'
-            task_orphan = home / '.cache/ce-dev/tasks/os/orphan-task'
+            task_active = home / '.cache/om/tasks/os/active-task'
+            task_open_obj = home / '.cache/om/tasks/os/issue-520'
+            task_open_wt = home / '.cache/om/tasks/os/om-phone-520'
+            task_orphan = home / '.cache/om/tasks/os/orphan-task'
             for d in (task_active, task_open_obj, task_open_wt, task_orphan):
                 d.mkdir(parents=True)
                 (d / 'scratch.txt').write_text('scratch')
 
             # 3. Named one-off caches (>7d removed, <7d kept).
-            old_cache = home / '.cache/ce-dev/tmp/stale.bin'
-            new_cache = home / '.cache/ce-dev/tmp/fresh.bin'
+            old_cache = home / '.cache/om/tmp/stale.bin'
+            new_cache = home / '.cache/om/tmp/fresh.bin'
             old_cache.parent.mkdir(parents=True)
             old_cache.write_bytes(b'a' * 4096)
             new_cache.write_bytes(b'b' * 4096)
@@ -1278,7 +1278,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
             os.utime(in_use_fd, (old_8d, old_8d))
             os.utime(in_use_wt_dir / 'nested', (old_8d, old_8d))
             os.utime(in_use_wt_dir, (old_8d, old_8d))
-            lock_tmp = tmp_dir / 'ce-dev-full-gate.lock'
+            lock_tmp = tmp_dir / 'om-full-gate.lock'
             lock_tmp.write_text('lock')
             os.utime(lock_tmp, (old_8d, old_8d))
             sock_tmp = tmp_dir / 'live.sock'
@@ -1601,7 +1601,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
                     self.assertTrue(browser_dir.exists(), f'{case}: Playwright browser should be kept fail-closed')
 
             # a1.7: daily_user_hygiene keeps orphaned task scratch while gate lock is held or browser test runs.
-            task_orphan = cache / 'ce-dev/tasks/os/orphan-123'
+            task_orphan = cache / 'om/tasks/os/orphan-123'
             task_orphan.mkdir(parents=True)
             (task_orphan / 'scratch').write_text('keep')
             held_lock = root / 'held-daily.lock'
@@ -1924,7 +1924,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
         """The same live and ended session folders in /tmp and in the base on disk, each with one repository copy."""
         tmp_dir, proc, state = self._claude_scratch_host(root, uid, 6161, '600001',
                                                          record_dir=root / 'home/.local/state/claude/sessions')
-        base = root / 'home/.cache/ce-dev/claude'
+        base = root / 'home/.cache/om/claude'
         ended_id, live_id = '0d78bb8b-1111-4222-8333-444455556666', '0d78bb8b-1111-4222-8333-777788889999'
         (proc / '6161/comm').write_text('claude\n')
         (state / 'sessions/6161.json').write_text(json.dumps({'pid': 6161, 'sessionId': live_id}))
@@ -2047,7 +2047,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             place = pathlib.Path(tmp) / 'scratch-round.json'
             for target, apply in ((place, True), (place / 'cannot/be', True), (place, False)):
-                with self.subTest(target=target.name, apply=apply), patch('ce_core.SCRATCH_ROUND', target), \
+                with self.subTest(target=target.name, apply=apply), patch('om_core.SCRATCH_ROUND', target), \
                         patch.object(r, 'root_hygiene', return_value={'pacman': {}}), patch('builtins.print') as shown, \
                         patch.object(r, 'root_tmp_hygiene', return_value=report), \
                         patch.object(r, '_owner_uid', return_value=os.getuid()):
@@ -2309,7 +2309,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
 
             # Root's wrapper gives the command no stdin; the first version of this check relied on it.
             as_root = lambda argv: ['/bin/sh', '-c', '"$@" </dev/null', 'sh', *argv]
-            with patch('ce_core.as_owner', side_effect=as_root) as wrapper:
+            with patch('om_core.as_owner', side_effect=as_root) as wrapper:
                 res = r.prune_tmp(tmp_dir=tmp_dir, owner_uid=uid, now=now, proc=proc, claude_state_dir=state,
                                   open_paths_runner=lambda: (0, '', ''), mounts_reader=lambda: {'/'}, claude_idle_s=3600)
             wrapper.assert_called()
@@ -2490,7 +2490,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
             (val_dir / 'data').write_bytes(b'v' * 4096)
             os.utime(val_dir, (old_10d, old_10d))
 
-            lock_file = root / 'ce-dev-full-gate.lock'
+            lock_file = root / 'om-full-gate.lock'
             lock_file.write_text('lock')
             fd = os.open(lock_file, os.O_RDWR)
             self.addCleanup(os.close, fd)
@@ -2558,8 +2558,8 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
                 os.utime(d, (ts, ts))
 
             # Closed vs open task scratch.
-            closed_task = cache / 'ce-dev/tasks/os/issue-999'
-            open_task = cache / 'ce-dev/tasks/os/issue-1269'
+            closed_task = cache / 'om/tasks/os/issue-999'
+            open_task = cache / 'om/tasks/os/issue-1269'
             for d in (closed_task, open_task):
                 d.mkdir(parents=True)
                 (d / 'scratch').write_bytes(b's' * 4096)
@@ -2617,7 +2617,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 home = pathlib.Path(tmp) / 'home'
-                task_dir = home / '.cache/ce-dev/tasks/os/orphan-like'
+                task_dir = home / '.cache/om/tasks/os/orphan-like'
                 task_dir.mkdir(parents=True)
                 (task_dir / 'scratch').write_text('keep-when-uncertain')
                 tr = home / '.local/state/claude/projects/dev/old.jsonl'
@@ -2640,7 +2640,7 @@ class DiskHygieneAndRollbackTests(unittest.TestCase):
 
     def test_monitor_statvfs_disk_usage_alert_thresholds(self):
         import types
-        import ce_monitor as mon
+        import om_monitor as mon
 
         def fake_statvfs(pct_used):
             blocks = 1000

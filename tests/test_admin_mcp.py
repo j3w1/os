@@ -1,4 +1,4 @@
-"""Concierge MCP: six fixed tools, source-bound handover, schema and private refusals.
+"""OM Hermes MCP: six fixed tools, source-bound handover, schema and private refusals.
 
 Typed operation/source/secret-stdin/lifecycle checks now use the caller endpoint
 and existing family suites. Historical guide and fresh result-contract checks
@@ -14,15 +14,15 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_admin
-import ce_admin_capabilities as caps
-import ce_core as c
-import ce_hermes_paths as hp
-from ce_dev import model
+import om_admin
+import om_admin_capabilities as caps
+import om_core as c
+import om_hermes_paths as hp
+from omctl import model
 
 
 def setUpModule():
-    p = patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator')
+    p = patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator')
     p.start()
     unittest.addModuleCleanup(p.stop)
 
@@ -35,8 +35,8 @@ def load(name):
     return module
 
 
-mcp = load('ce-hermes-mcp')
-CTX = {'projects': {'os', 'example.com'}, 'policy': dict(ce_admin.POLICY_DEFAULT)}
+mcp = load('om-hermes-mcp')
+CTX = {'projects': {'os', 'example.com'}, 'policy': dict(om_admin.POLICY_DEFAULT)}
 OP = 'op-0123456789ab'
 TELEGRAM = {'kind': 'telegram'}
 #: A GitHub source as Hermes cites it: a comment by its id, with the content digest github.read reported.
@@ -173,7 +173,7 @@ class GovernedSchemaTests(unittest.TestCase):
                     self.assertEqual(props['source'], mcp.SOURCE_SCHEMA)
                     self.assertIn('source', required)
                     self.assertIn('client_ref', required)
-        self.assertEqual(mcp.SOURCE_SCHEMA['properties']['kind']['enum'], list(ce_admin.SOURCE_KINDS))
+        self.assertEqual(mcp.SOURCE_SCHEMA['properties']['kind']['enum'], list(om_admin.SOURCE_KINDS))
         self.assertIs(mcp.SOURCE_SCHEMA['additionalProperties'], False)
 
     def test_only_reads_are_read_only_and_the_retired_tools_are_gone(self):
@@ -194,7 +194,7 @@ class ContractTests(unittest.TestCase):
         """A long chat keeps its first tool notes; the results it gets are always fresh."""
         from unittest.mock import patch
         root = pathlib.Path(mcp.__file__).resolve().parents[2]
-        source = root / 'kit/templates/hermes-seed/skills/ce-operator'      # this tree's guide, never the machine's
+        source = root / 'kit/templates/hermes-seed/skills/om-operator'      # this tree's guide, never the machine's
         for reply in ({'ok': True, 'op': {}}, {'ok': False, 'error': 'stopped'}):
             with self.subTest(reply=reply), patch.object(mcp, 'send', return_value=dict(reply)), \
                     patch.object(mcp.hp, 'GUIDE_SOURCE', source):
@@ -248,7 +248,7 @@ class ContractTests(unittest.TestCase):
             root = pathlib.Path(folder)
             version = root / 'VERSION'
             guide = root / 'SKILL.md'
-            with patch.object(model, '__file__', str(root / 'kit/lib/ce_dev/model.py')), \
+            with patch.object(model, '__file__', str(root / 'kit/lib/omctl/model.py')), \
                     patch.object(hp, 'GUIDE_SOURCE', root), patch.object(mcp, 'send', return_value={'ok': True}):
                 version.write_text('4.3.41\n')
                 guide.write_text('---\nversion: 4.3.39\n---\n')

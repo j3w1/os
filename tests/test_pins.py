@@ -21,17 +21,17 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_core
-import ce_machine_update as mu
-import ce_pins
-import ce_process_tree
-import ce_toolchain as tc
-import ce_kit
-import ce_manage
-from ce_delivery_policy import read_policy
-import ce_worktree
-import ce_project_contract as contract
-from ce_dev import model
+import om_core
+import om_machine_update as mu
+import om_pins
+import om_process_tree
+import om_toolchain as tc
+import om_kit
+import om_manage
+from om_delivery_policy import read_policy
+import om_worktree
+import om_project_contract as contract
+from omctl import model
 
 #: The pins check uses the standard test runner.
 SUITE_ARGV = ['bash', 'tests/run.sh', 'tests', '--jobs', str(read_policy()['train_gate_jobs']),
@@ -63,7 +63,7 @@ class ReviewedToolchainTests(unittest.TestCase):
         observed = {name: str(value) for _, name, value in tc.pin_entries(reviewed)}
         observed.update(node='26', hermes=hermes['tag'] + '+' + hermes['commit'])
         with patch.object(tc, 'observations', return_value={name: {'value': value} for name, value in observed.items()}), \
-                patch('ce_hermes_update.installed_pin', return_value=hermes):
+                patch('om_hermes_update.installed_pin', return_value=hermes):
             _, newer, older, errors = tc.inspect_pins(reviewed)
         self.assertEqual((older, errors), ([], []))
         self.assertEqual(newer, [
@@ -76,7 +76,7 @@ class ReviewedToolchainTests(unittest.TestCase):
 class PinsTests(unittest.TestCase):
 
     def test_governed_publication_refuses_changed_observation_or_base(self):
-        approved = ce_pins.selected_inputs(self.canonical)
+        approved = om_pins.selected_inputs(self.canonical)
         previous = self.live['claude']
         self.live['claude'] = '2.1.282'
         with self.assertRaisesRegex(ValueError, 'candidates or base changed'):
@@ -88,7 +88,7 @@ class PinsTests(unittest.TestCase):
             self.prepare(approved=approved)
 
     def test_governed_publication_refuses_changed_installed_dependency_lock(self):
-        approved = ce_pins.selected_inputs(self.canonical)
+        approved = om_pins.selected_inputs(self.canonical)
         lock = self.tree / 'current/package-lock.json'
         lock.write_text(lock.read_text() + '\n')
         with self.assertRaisesRegex(ValueError, 'candidates or base changed'):
@@ -97,18 +97,18 @@ class PinsTests(unittest.TestCase):
     def test_same_version_pod_bytes_changed_during_gates_cannot_be_published(self):
         reviewed = {'repo': 'https://github.com/j3w1/pod.git', 'commit': 'c' * 40,
                     'version': '0.6.6', 'bundle_digest': 'd' * 64}
-        self.other_release('reviewed-pod', {ce_pins.PIN_FILE: json.dumps(dict(TOOLCHAIN, pod=reviewed)) + '\n'})
+        self.other_release('reviewed-pod', {om_pins.PIN_FILE: json.dumps(dict(TOOLCHAIN, pod=reviewed)) + '\n'})
         self.live['pod'] = '0.8.0'
         material = {'version': '0.8.0', 'bundle_digest': 'a' * 64}
         published = dict(reviewed, version='0.8.0', bundle_digest='a' * 64, commit='b' * 40)
-        gates = ce_pins.run_gates
+        gates = om_pins.run_gates
         def change_bytes(tree, log):
             gates(tree, log)
             material['bundle_digest'] = 'e' * 64
         before = self.origin_head()
         with patch.object(tc, 'pod_material', side_effect=lambda: dict(material)), \
                 patch.object(tc, 'published_pod_pin', return_value=published), \
-                patch.object(ce_pins, 'run_gates', side_effect=change_bytes):
+                patch.object(om_pins, 'run_gates', side_effect=change_bytes):
             with self.assertRaisesRegex(model.Refused, 'Pod material changed during the gates'):
                 self.prepare()
         self.assertEqual(self.origin_head(), before)
@@ -125,18 +125,18 @@ class PinsTests(unittest.TestCase):
         env = {'HOME': str(self.base / 'githome'), 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 't',
                'GIT_AUTHOR_EMAIL': 't@x', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@x'}
         (self.base / 'githome').mkdir()
-        capture = ce_worktree.capture
+        capture = om_worktree.capture
         def native_capture(argv, *args, **kwargs):
             if 'role-reservations' in argv:
                 return 0, json.dumps({'roles': {}})  # this disposable fixture has no CE role worktrees
             return capture(argv, *args, **kwargs)
         for patcher in (patch.dict(os.environ, env),
-                        patch.object(ce_pins, 'HOME', self.home), patch.object(ce_worktree, 'HOME', self.home),
-                        patch.object(ce_worktree, 'config', return_value={'repos': ['os']}),
-                        patch.object(ce_worktree, 'capture', side_effect=native_capture),
-                        patch.object(ce_worktree, 'assert_not_in_use'),
+                        patch.object(om_pins, 'HOME', self.home), patch.object(om_worktree, 'HOME', self.home),
+                        patch.object(om_worktree, 'config', return_value={'repos': ['os']}),
+                        patch.object(om_worktree, 'capture', side_effect=native_capture),
+                        patch.object(om_worktree, 'assert_not_in_use'),
                         patch.object(contract, 'enforce', return_value=[]),
-                        patch.object(ce_core, 'require_host'), patch.object(ce_core, 'require_owner'),
+                        patch.object(om_core, 'require_host'), patch.object(om_core, 'require_owner'),
                         patch.object(mu, 'PENDING', self.pending)):
             patcher.start(); self.addCleanup(patcher.stop)
         self.origin = self.base / 'origin.git'
@@ -152,7 +152,7 @@ class PinsTests(unittest.TestCase):
         for patcher in (patch.object(tc, 'observations', side_effect=lambda execute=True: {
                             name: tc.seen(value, 'test') for name, value in self.live.items()}),
                         patch.object(tc, 'installed_versions', side_effect=lambda: dict(self.live)),
-                        patch.object(ce_kit, 'installed_release', return_value={'version': '2.20.0'}),
+                        patch.object(om_kit, 'installed_release', return_value={'version': '2.20.0'}),
                         patch.object(tc, 'derived_pins', return_value=([], [])),
                         patch.object(mu, 'NPM_TREES', self.tree),
                         # This fixture's npm tool set: a complete tree holds exactly these.
@@ -184,7 +184,7 @@ class PinsTests(unittest.TestCase):
         (current / 'package.json').write_text(mu.npm_manifest(packages))
         (current / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {
             '': {'dependencies': packages}, **{'node_modules/' + name: {'version': v} for name, v in packages.items()}}}))
-        (current / '.ce-complete').write_text('x\n')
+        (current / '.om-complete').write_text('x\n')
 
     def record(self, pins=None, **over):
         pins = PINS if pins is None else pins
@@ -221,22 +221,22 @@ class PinsTests(unittest.TestCase):
     def prepare(self, attempt=0, approved=None):
         before = self.origin_head()
         with patch('sys.stdout', new_callable=io.StringIO) as out:
-            result = ce_pins._prepare_candidate(self.canonical, attempt, approved=approved)
+            result = om_pins._prepare_candidate(self.canonical, attempt, approved=approved)
         self.out = out.getvalue()
         self.assertEqual(self.origin_head(), before)
         if isinstance(result, tuple):
             self.candidate, self.commit = result
-            self.assertEqual(ce_pins.must(self.candidate, 'rev-parse', 'HEAD').strip(), self.commit)
-            self.assertEqual(ce_pins.must(self.candidate, 'rev-parse', 'HEAD^').strip(), before)
+            self.assertEqual(om_pins.must(self.candidate, 'rev-parse', 'HEAD').strip(), self.commit)
+            self.assertEqual(om_pins.must(self.candidate, 'rev-parse', 'HEAD^').strip(), before)
         return result
 
     def test_main_refuses_before_fetch_or_write(self):
         before = self.origin_head()
-        with patch.object(ce_pins, 'git', side_effect=AssertionError('unexpected Git command')), \
-                patch.object(ce_pins, '_prepare_candidate', side_effect=AssertionError('unexpected preparation')), \
+        with patch.object(om_pins, 'git', side_effect=AssertionError('unexpected Git command')), \
+                patch.object(om_pins, '_prepare_candidate', side_effect=AssertionError('unexpected preparation')), \
                 self.assertRaises(model.Refused) as caught:
-            ce_pins.main([])
-        self.assertEqual(str(caught.exception), ce_pins.PINS_UNAVAILABLE)
+            om_pins.main([])
+        self.assertEqual(str(caught.exception), om_pins.PINS_UNAVAILABLE)
         self.assertEqual(self.origin_head(), before)
         self.assertFalse(any((self.home / 'worktrees/os').iterdir()))
 
@@ -268,7 +268,7 @@ class PinsTests(unittest.TestCase):
         # An independent checkout of the prepared branch verifies on its own.
         fresh = self.base / 'fresh'
         subprocess.run(['git', 'clone', '-q', '-b', 'agent/' + self.task, str(self.canonical), str(fresh)], check=True)
-        self.assertEqual(ce_pins.must(fresh, 'rev-parse', 'HEAD').strip(), head)
+        self.assertEqual(om_pins.must(fresh, 'rev-parse', 'HEAD').strip(), head)
 
 
         verified = subprocess.run([sys.executable, 'tools/verify-release.py'], cwd=fresh, capture_output=True, text=True)
@@ -281,7 +281,7 @@ class PinsTests(unittest.TestCase):
         self.assertFalse((self.home / 'evidence/os' / self.task / 'landed.json').exists())
 
     def test_main_moving_during_preparation_rebuilds_once_and_never_forces(self):
-        real_gates = ce_pins.run_gates
+        real_gates = om_pins.run_gates
         moved = []
 
         def gates_then_someone_pushes(tree, log):
@@ -289,8 +289,8 @@ class PinsTests(unittest.TestCase):
             if not moved:
                 moved.append(self.other_release('race', {'VERSION': '2.21.0\n', 'README': 'raced\n'}))
 
-        with patch.object(ce_pins, 'run_gates', side_effect=gates_then_someone_pushes):
-            with self.assertRaises(ce_pins.TargetMoved):
+        with patch.object(om_pins, 'run_gates', side_effect=gates_then_someone_pushes):
+            with self.assertRaises(om_pins.TargetMoved):
                 self.prepare()
             self.assertEqual(self.origin_head(), moved[0])
             tree, head = self.prepare(1)
@@ -303,15 +303,15 @@ class PinsTests(unittest.TestCase):
         self.assertTrue((evidence / 'gates-1.log').is_file() and (evidence / 'gates-2.log').is_file())
 
     def test_main_advancing_to_a_newer_pin_during_gates_stops_the_retry(self):
-        gates = ce_pins.run_gates
+        gates = om_pins.run_gates
         pushed = []
         def advance(tree, log):
             gates(tree, log)
-            pushed.append(self.other_release('newer-tools', {ce_pins.PIN_FILE: json.dumps(
+            pushed.append(self.other_release('newer-tools', {om_pins.PIN_FILE: json.dumps(
                 mu.with_pins(TOOLCHAIN, [{'path': ['claude'], 'candidate': '2.1.290'}])) + '\n'}))
-        with patch.object(ce_pins, 'run_gates', side_effect=advance) as check, \
-             patch.object(ce_manage, 'offer', return_value=False):
-            with self.assertRaises(ce_pins.TargetMoved):
+        with patch.object(om_pins, 'run_gates', side_effect=advance) as check, \
+             patch.object(om_manage, 'offer', return_value=False):
+            with self.assertRaises(om_pins.TargetMoved):
                 self.prepare()
             self.assertEqual(self.origin_head(), pushed[0])
             self.assertEqual(self.prepare(1), 1)
@@ -324,13 +324,13 @@ class PinsTests(unittest.TestCase):
         self.live['pnpm'] = '12.7.0'
         self.installed_lock()
         tree, head = self.prepare()
-        pins = json.loads(self.prepared_show(ce_pins.PIN_FILE))
+        pins = json.loads(self.prepared_show(om_pins.PIN_FILE))
         self.assertEqual(pins['pnpm'], '12.7.0')
         self.assertEqual(pins['npm_packages']['pnpm'], '12.7.0')
         # The lock the installed tools came from travels with their versions.
-        manifest = json.loads(self.prepared_show(ce_pins.NPM_DIR + '/package.json'))
+        manifest = json.loads(self.prepared_show(om_pins.NPM_DIR + '/package.json'))
         self.assertEqual(manifest['dependencies']['pnpm'], '12.7.0')
-        self.assertIn('lockfileVersion', self.prepared_show(ce_pins.NPM_DIR + '/package-lock.json'))
+        self.assertIn('lockfileVersion', self.prepared_show(om_pins.NPM_DIR + '/package-lock.json'))
 
     def test_changelog_lists_each_changed_tool_once_with_both_pnpm_paths(self):
         self.live['pnpm'] = '12.7.0'
@@ -343,7 +343,7 @@ class PinsTests(unittest.TestCase):
             '| pnpm | `12.6.0` | `12.7.0` |',
             '| vercel | `59.25.4` | `59.26.0` |',
         ])
-        pins = json.loads(self.prepared_show(ce_pins.PIN_FILE))
+        pins = json.loads(self.prepared_show(om_pins.PIN_FILE))
         self.assertEqual(pins['pnpm'], '12.7.0')
         self.assertEqual(pins['npm_packages']['pnpm'], '12.7.0')
         self.assertTrue(log.endswith(CHANGELOG.removeprefix('# Changelog\n\n')))
@@ -364,7 +364,7 @@ class PinsTests(unittest.TestCase):
             {'path': ['npm_packages', 'pnpm'], 'reviewed': '12.6.0', 'candidate': '12.7.0'},
             {'path': ['junie_build'], 'reviewed': '3419.7', 'candidate': '3419.8'},
         ]
-        message = ce_pins.commit_message('2.20.1', {}, pins, 'a' * 40)
+        message = om_pins.commit_message('2.20.1', {}, pins, 'a' * 40)
         self.assertEqual(message.splitlines()[0], 'Pin update 2.20.1: 4 live-verified tool pins')
 
     def test_pin_console_names_each_tool_once_when_preparing_and_landed(self):
@@ -384,10 +384,10 @@ class PinsTests(unittest.TestCase):
             {'path': ['pnpm'], 'reviewed': '12.6.0', 'candidate': '12.7.0'},
             {'path': ['npm_packages', 'pnpm'], 'reviewed': '12.5.0', 'candidate': '12.8.0'},
         ]
-        log = ce_pins.changelog_entry('2.20.1', {}, pins, [], None)
+        log = om_pins.changelog_entry('2.20.1', {}, pins, [], None)
         rows = [line for line in log.splitlines() if line.startswith('| ')][2:]
         self.assertEqual(rows, ['| pnpm | `12.6.0 / 12.5.0` | `12.7.0 / 12.8.0` |'])
-        subject = ce_pins.commit_message('2.20.1', {}, pins, 'a' * 40).splitlines()[0]
+        subject = om_pins.commit_message('2.20.1', {}, pins, 'a' * 40).splitlines()[0]
         self.assertEqual(subject, 'Pin update 2.20.1: pnpm 12.7.0 / 12.8.0')
 
     def test_npm_versions_without_their_lock_are_never_published(self):
@@ -407,7 +407,7 @@ class PinsTests(unittest.TestCase):
     def test_an_incomplete_npm_tree_is_refused_as_incomplete_with_the_rebuild_that_repairs_it(self):
         # PES #102 delta review F7: a tree whose install never completed, at exactly the published versions, was
         # refused with the version-mismatch remedy, which an --only run could not apply (it took the no-op path).
-        (self.tree / 'current/.ce-complete').unlink()
+        (self.tree / 'current/.om-complete').unlink()
         before = self.origin_head()
         with self.assertRaisesRegex(Exception, 'npm tool tree is incomplete') as e:
             self.prepare()
@@ -421,7 +421,7 @@ class PinsTests(unittest.TestCase):
         self.other_release('bump', {'kit/templates/toolchain.json': json.dumps(
             mu.with_pins(TOOLCHAIN, [{'path': ['claude'], 'candidate': '2.1.290'}]), indent=2) + '\n'})
         before = self.origin_head()
-        with patch.object(ce_manage, 'offer', return_value=False), patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_manage, 'offer', return_value=False), patch.object(om_pins, 'run_gates') as gates:
             self.assertEqual(self.prepare(), 1)
         self.assertEqual(self.origin_head(), before)
         gates.assert_not_called()
@@ -456,13 +456,13 @@ class PinsTests(unittest.TestCase):
         self.pending.write_text('{broken')
         self.live['claude'] = '2.1.282'
         tree, head = self.prepare()
-        self.assertEqual(json.loads(self.prepared_show(ce_pins.PIN_FILE))['claude'], '2.1.282')
+        self.assertEqual(json.loads(self.prepared_show(om_pins.PIN_FILE))['claude'], '2.1.282')
         self.assertEqual(self.pending.read_text(), '{broken', 'owner pins never rewrites root history')
 
         self.pending.unlink()
         self.live['claude'] = '2.1.283'
         tree, head = self.prepare()
-        self.assertEqual(json.loads(self.prepared_show(ce_pins.PIN_FILE))['claude'], '2.1.283')
+        self.assertEqual(json.loads(self.prepared_show(om_pins.PIN_FILE))['claude'], '2.1.283')
 
     def test_missing_live_probe_blocks_before_release_work(self):
         self.live['orca'] = None
@@ -474,12 +474,12 @@ class PinsTests(unittest.TestCase):
         self.assertFalse(any((self.home / 'worktrees/os').iterdir()))
 
     def test_changed_live_versions_after_gates_never_push(self):
-        gates = ce_pins.run_gates
+        gates = om_pins.run_gates
         def changed(tree, log):
             gates(tree, log)
             self.live['claude'] = '2.1.299'
         before = self.origin_head()
-        with patch.object(ce_pins, 'run_gates', side_effect=changed):
+        with patch.object(om_pins, 'run_gates', side_effect=changed):
             with self.assertRaises(model.Refused) as error:
                 self.prepare()
         self.assertIn('changed during the gates', str(error.exception))
@@ -497,12 +497,12 @@ class PinsTests(unittest.TestCase):
         def running():
             found = {}
             for file in pids.iterdir():
-                state = ce_process_tree.proc_stat(int(file.read_text() or 0))
+                state = om_process_tree.proc_stat(int(file.read_text() or 0))
                 if state is not None and state.state != b'Z':
                     found[file.name] = state.pid
             return found
 
-        limits, gates = [], [argv for _, argv in ce_pins.GATES]
+        limits, gates = [], [argv for _, argv in om_pins.GATES]
 
         class AtLimit(subprocess.Popen):
             """The time limit is reached as soon as the whole tree runs, however busy the host is."""
@@ -525,7 +525,7 @@ class PinsTests(unittest.TestCase):
 
         self.addCleanup(end_leftovers)
         before = self.origin_head()
-        with patch.object(ce_process_tree.subprocess, 'Popen', AtLimit), \
+        with patch.object(om_process_tree.subprocess, 'Popen', AtLimit), \
                 self.assertRaisesRegex(ValueError, 'may take 50 minutes together; the test suite did not finish') as error:
             self.prepare()
         self.assertEqual(running(), {}, 'a child of a child went on after the time limit')
@@ -567,10 +567,10 @@ class PinsTests(unittest.TestCase):
                     raise subprocess.TimeoutExpired(self.args, timeout)
                 return super().wait()
 
-        with patch.object(ce_process_tree.subprocess, 'Popen', AtLimit), self.assertRaises(subprocess.TimeoutExpired):
-            ce_core.run(['bash', '-c', script], timeout=60, whole_tree=True)
+        with patch.object(om_process_tree.subprocess, 'Popen', AtLimit), self.assertRaises(subprocess.TimeoutExpired):
+            om_core.run(['bash', '-c', script], timeout=60, whole_tree=True)
         orphan = int(pid.read_text())
-        state = ce_process_tree.proc_stat(orphan)
+        state = om_process_tree.proc_stat(orphan)
         if state is not None and state.state != b'Z':
             os.kill(orphan, signal.SIGKILL)
             self.fail('the orphan went on after the time limit')
@@ -579,10 +579,10 @@ class PinsTests(unittest.TestCase):
         for paths, flag in (([['claude']], '--system'), ([['orca']], '--orca'),
                             ([['orca'], ['claude']], '--all')):
             older = [{'path': path, 'candidate': '1.0.0', 'reviewed': '2.0.0'} for path in paths]
-            with self.subTest(flag), patch.object(ce_manage, 'offer', return_value=True) as offer, \
-                 patch.object(ce_pins, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+            with self.subTest(flag), patch.object(om_manage, 'offer', return_value=True) as offer, \
+                 patch.object(om_pins, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
                  contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(ce_pins.update_offer(older), 0)
+                self.assertEqual(om_pins.update_offer(older), 0)
                 self.assertEqual(offer.call_args.args[1], 'UPDATE')
                 self.assertEqual([call.args[0] for call in run.call_args_list], [
                     ['omctl', 'host', 'update', 'plan', flag], ['sudo', 'omctl', 'host', 'update', 'apply', flag]])
@@ -590,8 +590,8 @@ class PinsTests(unittest.TestCase):
     def test_update_failure_and_noninteractive_defer_publish_nothing(self):
         self.live['claude'] = '2.0.0'
         before = self.origin_head()
-        with patch.object(ce_manage, 'offer', return_value=True), \
-             patch.object(ce_pins, 'run', wraps=ce_pins.run) as run:
+        with patch.object(om_manage, 'offer', return_value=True), \
+             patch.object(om_pins, 'run', wraps=om_pins.run) as run:
             # Patch only maintenance execution, keeping real Git inspection.
             real = run._mock_wraps
             run.side_effect = lambda args, **kw: subprocess.CompletedProcess(args, 7) if args[0] == 'omctl' else real(args, **kw)
@@ -603,9 +603,9 @@ class PinsTests(unittest.TestCase):
 
     def test_older_pod_does_not_offer_an_update_that_cannot_change_it(self):
         older = [{'path': ['pod'], 'candidate': {'version': '0.6.6'}, 'reviewed': {'version': '0.8.0'}}]
-        with patch.object(ce_manage, 'offer') as offer, patch.object(ce_pins, 'run') as run, \
+        with patch.object(om_manage, 'offer') as offer, patch.object(om_pins, 'run') as run, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(ce_pins.update_offer(older), 1)
+            self.assertEqual(om_pins.update_offer(older), 1)
         offer.assert_not_called()
         run.assert_not_called()
         self.assertIn('--system does not upgrade Pod', output.getvalue())
@@ -634,7 +634,7 @@ class PinsTests(unittest.TestCase):
         self.assertIn('A previous run for this observation', str(e.exception))
 
     def test_a_commit_that_is_not_exactly_the_pin_release_is_never_pushed(self):
-        real_gates = ce_pins.run_gates
+        real_gates = om_pins.run_gates
 
         def gates_then_tamper(tree, log):
             real_gates(tree, log)
@@ -642,23 +642,23 @@ class PinsTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(tree), 'add', '-A'], check=True)
 
         before = self.origin_head()
-        with patch.object(ce_pins, 'run_gates', side_effect=gates_then_tamper):
+        with patch.object(om_pins, 'run_gates', side_effect=gates_then_tamper):
             with self.assertRaises(ValueError) as e:
                 self.prepare()
         self.assertIn('not exactly the pin release', str(e.exception))
         self.assertEqual(self.origin_head(), before)
 
     def test_the_version_bump_is_patch_only_and_refuses_what_it_cannot_parse(self):
-        self.assertEqual(ce_pins.next_version('2.20.9\n'), '2.20.10')
+        self.assertEqual(om_pins.next_version('2.20.9\n'), '2.20.10')
         with self.assertRaises(ValueError):
-            ce_pins.next_version('2.21')
+            om_pins.next_version('2.21')
 
     # ---------- a188.2: isolated snapshot & forbid replacement/graft/shallow ----------
 
     def test_tracking_ref_movement_between_fetch_and_read_uses_isolated_snapshot_and_leaves_canonical_clean(self):
         stale = self.origin_head('main')
         moved = self.other_release('2.20.1', {'VERSION': '2.20.1\n', 'README': 'fresh\n'})
-        real_git = ce_pins.git
+        real_git = om_pins.git
 
         def corrupt_tracking_refs_after_fetch(root, *args, **kwargs):
             result = real_git(root, *args, **kwargs)
@@ -667,12 +667,12 @@ class PinsTests(unittest.TestCase):
                 support.git(self.canonical, 'update-ref', 'refs/remotes/origin/other', stale, home=self.base)
             return result
 
-        with patch.object(ce_pins, 'git', side_effect=corrupt_tracking_refs_after_fetch):
+        with patch.object(om_pins, 'git', side_effect=corrupt_tracking_refs_after_fetch):
             tree, head = self.prepare()
 
         self.assertEqual(support.git(tree, 'rev-parse', head + '^', home=self.base).stdout.strip(), moved)
         self.assertEqual(self.prepared_show('VERSION'), '2.20.2\n')
-        snap_refs = support.git(self.canonical, 'for-each-ref', 'refs/ce-pins-snap', home=self.base).stdout.strip()
+        snap_refs = support.git(self.canonical, 'for-each-ref', 'refs/om-pins-snap', home=self.base).stdout.strip()
         self.assertEqual(snap_refs, '', 'temporary snapshot refs must be cleaned up')
         self.assertEqual(support.git(self.canonical, 'status', '--porcelain', home=self.base).stdout, '')
 
@@ -682,11 +682,11 @@ class PinsTests(unittest.TestCase):
         fake_blob = subprocess.run(['git', '-C', str(self.canonical), 'hash-object', '-w', '--stdin'],
                                    input='9.9.9\n', text=True, capture_output=True, check=True).stdout.strip()
         support.git(self.canonical, 'replace', ver_blob, fake_blob, home=self.base)
-        with patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_pins, 'run_gates') as gates:
             with self.assertRaisesRegex(model.Refused, 'replacement refs'):
                 self.prepare()
             with self.assertRaisesRegex(model.Refused, 'replacement refs'):
-                ce_pins.selected_inputs(self.canonical)
+                om_pins.selected_inputs(self.canonical)
         gates.assert_not_called()
         self.assertEqual(self.origin_head('main'), before)
         self.assertEqual(list((self.home / 'worktrees/os').iterdir()), [])
@@ -700,14 +700,14 @@ class PinsTests(unittest.TestCase):
         grafts = git_dir / 'info' / 'grafts'
         grafts.parent.mkdir(parents=True, exist_ok=True)
         grafts.write_text(before + '\n')
-        with patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_pins, 'run_gates') as gates:
             with self.assertRaisesRegex(model.Refused, 'grafts'):
                 self.prepare()
         gates.assert_not_called()
         grafts.unlink()
         shallow = git_dir / 'shallow'
         shallow.write_text(before + '\n')
-        with patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_pins, 'run_gates') as gates:
             with self.assertRaisesRegex(model.Refused, 'shallow'):
                 self.prepare()
         gates.assert_not_called()
@@ -722,7 +722,7 @@ class PinsTests(unittest.TestCase):
         before_origin = self.origin_head('main')
         before_alt = support.git(alt, 'rev-parse', 'main', home=self.base).stdout.strip()
         support.git(self.canonical, 'remote', 'set-url', '--push', 'origin', str(alt), home=self.base)
-        with patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_pins, 'run_gates') as gates:
             with self.assertRaisesRegex(model.Refused, 'fetch URL .* and push URL .* disagree'):
                 self.prepare()
         gates.assert_not_called()
@@ -735,7 +735,7 @@ class PinsTests(unittest.TestCase):
         before_origin = self.origin_head('main')
         before_alt = support.git(alt, 'rev-parse', 'main', home=self.base).stdout.strip()
         support.git(self.canonical, 'config', f'url.{alt}.pushInsteadOf', str(self.origin), home=self.base)
-        with patch.object(ce_pins, 'run_gates') as gates:
+        with patch.object(om_pins, 'run_gates') as gates:
             with self.assertRaisesRegex(model.Refused, 'disagree|pushInsteadOf'):
                 self.prepare()
         gates.assert_not_called()
@@ -745,7 +745,7 @@ class PinsTests(unittest.TestCase):
     # ---------- a188.5: exact staged tree, sole parent, and explicit commit OID push ----------
 
     def test_gate_rewriting_staged_manifest_is_refused_before_push(self):
-        real_gates = ce_pins.run_gates
+        real_gates = om_pins.run_gates
 
         def tamper_manifest(tree, log):
             real_gates(tree, log)
@@ -753,13 +753,13 @@ class PinsTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(tree), 'add', 'SHA256SUMS'], check=True)
 
         before = self.origin_head('main')
-        with patch.object(ce_pins, 'run_gates', side_effect=tamper_manifest):
+        with patch.object(om_pins, 'run_gates', side_effect=tamper_manifest):
             with self.assertRaisesRegex(ValueError, 'SHA256SUMS changed during gates'):
                 self.prepare()
         self.assertEqual(self.origin_head('main'), before)
 
     def test_gate_inserting_empty_parent_commit_is_refused_before_push(self):
-        real_gates = ce_pins.run_gates
+        real_gates = om_pins.run_gates
 
         def insert_empty_parent(tree, log):
             real_gates(tree, log)
@@ -767,7 +767,7 @@ class PinsTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(tree), 'commit', '-q', '--allow-empty', '--only', '-m', 'sneaky'], check=True)
 
         before = self.origin_head('main')
-        with patch.object(ce_pins, 'run_gates', side_effect=insert_empty_parent):
+        with patch.object(om_pins, 'run_gates', side_effect=insert_empty_parent):
             with self.assertRaisesRegex(ValueError, 'HEAD changed during gates'):
                 self.prepare()
         self.assertEqual(self.origin_head('main'), before)
@@ -780,7 +780,7 @@ class PinsTests(unittest.TestCase):
                         'version': '0.23.62', 'bundle_digest': 'd' * 64}
         reviewed_doc = dict(TOOLCHAIN, agy='1.5.30', agy_url='https://example/1.5.30.tar.gz',
                             agy_sha512='1' * 128, agy_sha256='2' * 64, pod=reviewed_pod)
-        self.other_release('reviewed-agy-pod', {ce_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
+        self.other_release('reviewed-agy-pod', {om_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
         self.live = {name: value for _, name, value in tc.pin_entries(reviewed_doc)}
         self.live['agy'] = '1.5.31'
         self.live['pod'] = '0.23.64'
@@ -795,7 +795,7 @@ class PinsTests(unittest.TestCase):
                 patch.object(tc, 'pod_material', side_effect=lambda: dict(material)), \
                 patch.object(tc, 'published_pod_pin', return_value=published_pod), \
                 patch.object(tc, 'verify_pod_published'):
-            plan = ce_pins.selected_inputs(self.canonical)
+            plan = om_pins.selected_inputs(self.canonical)
             self.assertEqual([p['path'] for p in plan['record']['pins']], [['pod']])
             by_tool = {row['tool']: row for row in plan['tools']}
             self.assertEqual(by_tool['agy']['state'], 'blocked')
@@ -809,7 +809,7 @@ class PinsTests(unittest.TestCase):
         self.assertIn('pod: included; newer installed material verified for publication', self.out)
         self.assertIn('claude: unchanged; matches reviewed pins', self.out)
         self.assertIn('orca: unchanged; matches reviewed pins', self.out)
-        prepared = json.loads(self.prepared_show(ce_pins.PIN_FILE))
+        prepared = json.loads(self.prepared_show(om_pins.PIN_FILE))
         self.assertEqual(prepared['pod'], published_pod)
         self.assertEqual(prepared['agy'], '1.5.30')
         self.assertEqual(prepared['agy_url'], reviewed_doc['agy_url'])
@@ -819,7 +819,7 @@ class PinsTests(unittest.TestCase):
     def test_single_blocked_tool_with_no_other_newer_pin_refuses_and_publishes_nothing(self):
         reviewed_doc = dict(TOOLCHAIN, agy='1.5.30', agy_url='https://example/1.5.30.tar.gz',
                             agy_sha512='1' * 128, agy_sha256='2' * 64)
-        self.other_release('reviewed-agy-only', {ce_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
+        self.other_release('reviewed-agy-only', {om_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
         self.live = {name: value for _, name, value in tc.pin_entries(reviewed_doc)}
         self.live['agy'] = '1.5.31'
         agy_pub = {'version': '1.5.32',
@@ -830,7 +830,7 @@ class PinsTests(unittest.TestCase):
                 patch.object(mu, 'agy_published', return_value=agy_pub), \
                 patch.object(mu, '_owner_file_sha256', return_value='3' * 64):
             with self.assertRaises(ValueError):
-                ce_pins.selected_inputs(self.canonical)
+                om_pins.selected_inputs(self.canonical)
             with self.assertRaises(model.Refused) as err:
                 self.prepare()
         self.assertIn('Google publishes Antigravity CLI 1.5.32, not 1.5.31', str(err.exception))
@@ -841,7 +841,7 @@ class PinsTests(unittest.TestCase):
         reviewed_pod = {'repo': 'https://github.com/j3w1/pod.git', 'commit': 'c' * 40,
                         'version': '0.23.62', 'bundle_digest': 'd' * 64}
         reviewed_doc = dict(TOOLCHAIN, pod=reviewed_pod)
-        self.other_release('reviewed-pod-blocked', {ce_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
+        self.other_release('reviewed-pod-blocked', {om_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
         self.live = {name: value for _, name, value in tc.pin_entries(reviewed_doc)}
         self.live['pod'] = '0.23.65'
         self.live['claude'] = '2.1.281'
@@ -855,7 +855,7 @@ class PinsTests(unittest.TestCase):
         self.assertIn('pod: blocked;', self.out)
         self.assertIn('Pod bundle not on main', self.out)
         self.assertIn('claude: included;', self.out)
-        prepared = json.loads(self.prepared_show(ce_pins.PIN_FILE))
+        prepared = json.loads(self.prepared_show(om_pins.PIN_FILE))
         self.assertEqual(prepared['claude'], '2.1.281')
         self.assertEqual(prepared['claude_sha256'], 'f' * 64)
         self.assertEqual(prepared['pod'], reviewed_pod)
@@ -865,7 +865,7 @@ class PinsTests(unittest.TestCase):
                         'version': '0.23.62', 'bundle_digest': 'd' * 64}
         reviewed_doc = dict(TOOLCHAIN, agy='1.5.30', agy_url='https://example/1.5.30.tar.gz',
                             agy_sha512='1' * 128, agy_sha256='2' * 64, pod=reviewed_pod)
-        self.other_release('reviewed-local-integrity', {ce_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
+        self.other_release('reviewed-local-integrity', {om_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
         material = {'version': '0.23.64', 'bundle_digest': 'a' * 64}
         published_pod = dict(reviewed_pod, version='0.23.64', bundle_digest='a' * 64, commit='b' * 40)
         before = self.origin_head()
@@ -883,7 +883,7 @@ class PinsTests(unittest.TestCase):
                         patch.object(tc, 'published_pod_pin', return_value=published_pod), \
                         patch.object(tc, 'verify_pod_published'):
                     with self.assertRaises(ValueError):
-                        ce_pins.selected_inputs(self.canonical)
+                        om_pins.selected_inputs(self.canonical)
                     with self.assertRaises(model.Refused):
                         self.prepare()
                 self.assertEqual(self.origin_head(), before)
@@ -905,7 +905,7 @@ class PinsTests(unittest.TestCase):
                         patch.object(tc, 'published_pod_pin', return_value=published_pod), \
                         patch.object(tc, 'verify_pod_published'):
                     with self.assertRaises(ValueError):
-                        ce_pins.selected_inputs(self.canonical)
+                        om_pins.selected_inputs(self.canonical)
                     with self.assertRaises(model.Refused):
                         self.prepare()
                 self.assertEqual(self.origin_head(), before)
@@ -922,7 +922,7 @@ class PinsTests(unittest.TestCase):
                 patch.object(tc, 'published_pod_pin', return_value=published_pod), \
                 patch.object(tc, 'verify_pod_published'):
             with self.assertRaises(ValueError):
-                ce_pins.selected_inputs(self.canonical)
+                om_pins.selected_inputs(self.canonical)
             with self.assertRaises(model.Refused):
                 self.prepare()
         self.assertEqual(self.origin_head(), before)
@@ -932,12 +932,12 @@ class PinsTests(unittest.TestCase):
         reviewed_pod = {'repo': 'https://github.com/j3w1/pod.git', 'commit': 'c' * 40,
                         'version': '0.23.62', 'bundle_digest': 'd' * 64}
         reviewed_doc = dict(TOOLCHAIN, pod=reviewed_pod)
-        self.other_release('reviewed-pod-gate-tamper', {ce_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
+        self.other_release('reviewed-pod-gate-tamper', {om_pins.PIN_FILE: json.dumps(reviewed_doc, indent=2) + '\n'})
         self.live = {name: value for _, name, value in tc.pin_entries(reviewed_doc)}
         self.live['pod'] = '0.23.65'
         self.live['claude'] = '2.1.281'
         material = {'version': '0.23.65', 'bundle_digest': 'a' * 64}
-        real_gates = ce_pins.run_gates
+        real_gates = om_pins.run_gates
 
         def tamper_pod_during_gates(tree, log):
             real_gates(tree, log)
@@ -949,7 +949,7 @@ class PinsTests(unittest.TestCase):
                 patch.object(mu, '_owner_file_sha256', return_value='f' * 64), \
                 patch.object(tc, 'pod_material', side_effect=lambda: dict(material)), \
                 patch.object(tc, 'published_pod_pin', side_effect=ValueError('Pod bundle not on main')), \
-                patch.object(ce_pins, 'run_gates', side_effect=tamper_pod_during_gates):
+                patch.object(om_pins, 'run_gates', side_effect=tamper_pod_during_gates):
             with self.assertRaisesRegex(model.Refused, 'Pod material changed during the gates'):
                 self.prepare()
         self.assertEqual(self.origin_head(), before)

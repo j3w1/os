@@ -16,13 +16,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_families as families
-import ce_admin_fam_edge as edge
-import ce_core as c
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_families as families
+import om_admin_fam_edge as edge
+import om_core as c
 from celive import requires_live
 from test_admin import REGISTERED, AdminCase, ed25519_key
 
@@ -346,7 +346,7 @@ class NetworkTests(unittest.TestCase):
         deny = next(p for p in props if p.startswith('IPAddressDeny='))
         for local in ('100.64.0.0/10', '192.168.0.0/16', '10.0.0.0/8'):
             self.assertIn(local, deny)
-        self.assertIn('LoadCredential=gateway-key:/run/ce-admin/credential.sock', props)
+        self.assertIn('LoadCredential=gateway-key:/run/om-admin/credential.sock', props)
         self.assertEqual(families.network_allow('github.identity'), ())
         self.policy.write_text(json.dumps({'edge': dict(EDGE, address='FD7A:115C:A1E0::1')}))
         self.assertEqual(families.network_allow('edge.health'), ('fd7a:115c:a1e0::1',))
@@ -518,7 +518,7 @@ class AdmissionFlowTests(AdminCase):
         op_id = self.ask(HEALTH, who=MONITOR)['op']['id']
         launch = next(a for a in self.runner.argvs if a[0] == 'systemd-run')
         self.assertIn('--property=IPAddressAllow=127.0.0.53 198.51.100.48', launch)
-        self.assertIn('--property=LoadCredential=gateway-key:/run/ce-admin/credential.sock', launch)
+        self.assertIn('--property=LoadCredential=gateway-key:/run/om-admin/credential.sock', launch)
         facts = self.store.read(op_id)['plan']['facts']
         self.assertEqual(facts, dict(edge=EDGE, api_version='ce-edge/v1', capability=HEALTH, hostname=None))
         done, fake = self.execute(op_id, {HEALTH: HEALTH_OK, LIST: listing()})
@@ -595,8 +595,8 @@ class AdmissionFlowTests(AdminCase):
 
     def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
         import types
-        import ce_monitor as mon
-        from ce_admin_exec import StepError
+        import om_monitor as mon
+        from om_admin_exec import StepError
         step = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
         with patch.object(edge.tempfile, 'mkdtemp', side_effect=OSError('no space')):
             with self.assertRaises(StepError) as local_err:
@@ -625,7 +625,7 @@ class AdmissionFlowTests(AdminCase):
                 self.assertEqual(out['findings'][0]['level'], expected_level)
 
     def test_post_staging_local_error_vs_post_dispatch_write_error_and_unlink_cleanup(self):
-        from ce_admin_exec import StepError
+        from om_admin_exec import StepError
         step_health = {'capability': 'edge.health', 'args': {}, 'facts': edge.facts_for('edge.health', {}, EDGE)}
         # Local failure after key staging (before ssh starts) stays 'local', even if cleanup unlink raises OSError.
         with tempfile.TemporaryDirectory() as tmp, patch.object(edge, 'TMP', tmp), \

@@ -17,10 +17,10 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from test_admin import AdminCase, FakeResponse
-import ce_admin as adm
-import ce_admin_exec as ex
-import ce_admin_fam_github as github
-import ce_admin_store as st
+import om_admin as adm
+import om_admin_exec as ex
+import om_admin_fam_github as github
+import om_admin_store as st
 
 
 class DurableRequestTests(AdminCase):

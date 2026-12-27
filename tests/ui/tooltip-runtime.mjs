@@ -12,7 +12,7 @@
 //   5. Shared .to-ic control on the Previews template: D92 suppression at >= 600 px vs icon-only at < 600 px,
 //      trusted Chromium CDP touch & pen presses (wide 575 ms activates with no silent hold; compact 575 ms shows #tip, suppresses click, hides after
 //      1.5 s / next touch), Escape/resize invalidation at 180 ms before 500 ms kit timer + subsequent valid hold,
-//      real pinned v3.2.6.1 ce-ui.js (from fb0aef1 when present) no-data-tip .to-ic hold/activation checks, and strict
+//      real pinned v3.2.6.1 om-ui.js (from fb0aef1 when present) no-data-tip .to-ic hold/activation checks, and strict
 //      non-takeover + XSS/oversized/blank validation.
 //   6. Template Browser (/browser) at 1440, 750, and 411 px: single #tip renderer (no #bar-tip), zero duplicate native
 //      title on #takeover/#zoom-chip/#control-more/#passwords-open/#more-toggle/#agent-activity/#agent-waiting and
@@ -43,7 +43,7 @@ const TOOLTIP_REFRESH = 'button.btn.to-ic[data-tooltip-refresh]';
 
 function loadV3261CeUi() {
   try {
-    return execFileSync('git', ['show', `${V3261_COMMIT}:kit/browser/ui/static/ce-ui.js`], {
+    return execFileSync('git', ['show', `${V3261_COMMIT}:kit/browser/ui/static/om-ui.js`], {
       cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch {
@@ -55,7 +55,7 @@ function renderPages() {
   const py = [
     'import json, sys',
     'sys.path.insert(0, "kit/lib")',
-    'from ce_browser_ui import server, web',
+    'from om_browser_ui import server, web',
     'assets = server.Assets()',
     'routes = {"/": server.DASHBOARD_PAGE, "/releases": server.RELEASES_PAGE, "/steps": server.STEPS_PAGE, "/steps/fixture": server.STEP_DETAIL_PAGE, "/agents": server.AGENTS_PAGE, "/agents/director": server.AGENTS_PAGE, "/usage": server.USAGE_PAGE, "/previews": server.PREVIEWS_PAGE, "/previews/example-pr41": server.PREVIEWS_PAGE, "/browser": server.BROWSER_PAGE, **server.SYSTEM_ROUTES}',
     'csp = dict(web.security_headers({"origin": ""}))["Content-Security-Policy"]',
@@ -155,7 +155,7 @@ function buildPayloads(fx) {
 }
 
 async function startFixtureServer() {
-  assert.equal(fixtureGateStatus(process.env).allowed, true, 'CE_UI_V3_FIXTURE_MODE must be set to a trusted mode');
+  assert.equal(fixtureGateStatus(process.env).allowed, true, 'OM_UI_V3_FIXTURE_MODE must be set to a trusted mode');
   const bundle = renderPages();
   const fx = JSON.parse(readFileSync(join(FIXTURES_DIR, 'fixtures.json'), 'utf8'));
   const { board, control, jsonRoutes } = buildPayloads(fx);
@@ -176,13 +176,13 @@ async function startFixtureServer() {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const p = url.pathname;
-    if (p === '/v3261/ce-ui.js' && v3261CeUi) {
+    if (p === '/v3261/om-ui.js' && v3261CeUi) {
       return send(res, 200, 'text/javascript; charset=utf-8', v3261CeUi);
     }
     if (p === '/v3261/previews' && v3261CeUi) {
       const html = bundle.pages['/previews'].replace(
-        `${bundle.prefix}app/ce-ui.js`,
-        '/v3261/ce-ui.js',
+        `${bundle.prefix}app/om-ui.js`,
+        '/v3261/om-ui.js',
       );
       return send(res, 200, 'text/html; charset=utf-8', html, { 'Content-Security-Policy': bundle.csp });
     }
@@ -726,7 +726,7 @@ async function run() {
       assert.equal(await targetNode.getAttribute('aria-label'), origLabel, 'aria-label preserved verbatim');
       assert.equal(await targetNode.getAttribute('aria-describedby'), null, 'identical aria-label not duplicated in aria-describedby');
 
-      // Real Agents refresh callback (ce-agents.js:1892 -> /api/om?view=agents -> ce-agent-map.js:485-502 reuse)
+      // Real Agents refresh callback (om-page-agents.js:1892 -> /api/om?view=agents -> om-agent-map.js:485-502 reuse)
       const updatedAgents = srv.baseAgents().map(a => a.node === targetId
         ? { ...a, title: 'Analyst Updated Route', model: 'opus-next', effort: 'high' }
         : a);
@@ -809,7 +809,7 @@ async function run() {
         const page2 = document.createElement('div');
         page2.className = 'page';
         const owner = document.createElement('div');
-        owner.setAttribute('data-ce-bar-owner', '');
+        owner.setAttribute('data-om-bar-owner', '');
         const btn2 = document.createElement('button');
         btn2.type = 'button';
         btn2.className = 'btn';
@@ -865,7 +865,7 @@ async function run() {
         window.clearInterval = id => { intervals.delete(id); stop(id); };
         const root = document.createElement('div');
         root.dataset.pageRoot = '';
-        root.innerHTML = '<div class="page" data-ce-place="browser"><main data-ce-mount="files"></main></div>';
+        root.innerHTML = '<div class="page" data-om-place="browser"><main data-om-mount="files"></main></div>';
         window.bootProbe = { query, intervals, root, restore: () => {
           Object.assign(window, { matchMedia: media, setInterval: start, clearInterval: stop });
         } };
@@ -960,7 +960,7 @@ async function run() {
     });
 
     // 5. Previews: wide trusted 575 ms pen/touch activation (no silent hold!), compact trusted hold, Escape invalidation,
-    //    real v3.2.6.1 pinned ce-ui.js checks, and strict non-takeover / XSS validation.
+    //    real v3.2.6.1 pinned om-ui.js checks, and strict non-takeover / XSS validation.
     report.previewsWide = {};
     for (const dims of [[1440, 900], [750, 665]]) {
       report.previewsWide[dims[0]] = await withPage(browser, origin, '/previews', dims, { touch: dims[0] < 800, label: `previews-wide-${dims[0]}` }, async (page, context) => {
@@ -1189,7 +1189,7 @@ async function run() {
       };
     });
 
-    // 5b. Actual pinned v3.2.6.1 ce-ui.js (from fb0aef1 when present in git): real no-data-tip .to-ic hold under 600 px
+    // 5b. Actual pinned v3.2.6.1 om-ui.js (from fb0aef1 when present in git): real no-data-tip .to-ic hold under 600 px
     //     and wide activation at 750 px.
     if (srv.hasV3261) {
       const compact3261 = await withPage(browser, origin, '/v3261/previews', [411, 793], { touch: true, label: 'v3261-previews-411' }, async (page, context) => {
@@ -1225,7 +1225,7 @@ async function run() {
       const text = 'Desktop connected since 15:58, with the current document open';
       const status = page.locator('.utb-status > span');
       await page.evaluate(fullText => {
-        const scope = document.querySelector('[data-ce-mount="browser"]');
+        const scope = document.querySelector('[data-om-mount="browser"]');
         window.CESite.setStatus(scope, { subject: 'globe', status: fullText });
       }, text);
       await page.waitForFunction(fullText =>
@@ -1236,7 +1236,7 @@ async function run() {
       assert.equal(clippedTip.text, text);
 
       await status.evaluate(span => {
-        const scope = document.querySelector('[data-ce-mount="browser"]');
+        const scope = document.querySelector('[data-om-mount="browser"]');
         window.CESite.setStatus(scope, { subject: 'globe', status: span.textContent });
       });
       const redrawnTip = await tipState(page);
@@ -1256,7 +1256,7 @@ async function run() {
       await page.waitForFunction(fullText =>
         document.querySelector('.utb-status > span')?.getAttribute('data-tip') === fullText, text);
       await page.evaluate(() => {
-        const scope = document.querySelector('[data-ce-mount="browser"]');
+        const scope = document.querySelector('[data-om-mount="browser"]');
         window.CESite.setStatus(scope, { subject: 'globe', status: 'Connected' });
       });
       assert.equal(await status.getAttribute('data-tip'), null);

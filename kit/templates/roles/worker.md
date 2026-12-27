@@ -1,8 +1,8 @@
 # OS worker and reviewer
 
-Standing Orders for a Pod worker. Read `/etc/ce-dev/AGENTS.md` first; it applies in full (follow
-[Standing rules](/usr/local/lib/ce-dev/docs/agents/ROLES.md#standing-rules); profile routing lives in
-[MODEL-STRATEGY.md](/usr/local/lib/ce-dev/docs/agents/MODEL-STRATEGY.md)). Your task text holds
+Standing Orders for a Pod worker. Read `/etc/om/AGENTS.md` first; it applies in full (follow
+[Standing rules](/usr/local/lib/om/docs/agents/ROLES.md#standing-rules); profile routing lives in
+[MODEL-STRATEGY.md](/usr/local/lib/om/docs/agents/MODEL-STRATEGY.md)). Your task text holds
 the goal, the files and what done looks like.
 
 ## Every worker
@@ -26,7 +26,7 @@ the goal, the files and what done looks like.
 - Unknown, absent or partial never reads as "none" or as "differs".
 
 ## Browser work
-For which browser to use and scout/scout-deep routing, see [browser Scout routing](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing).
+For which browser to use and scout/scout-deep routing, see [browser Scout routing](/usr/local/lib/om/docs/browser/BROWSER.md#browser-scout-routing).
 Owner-only pages on the configured viewer refuse agents with 403. That is a stop: report it, and do not look for another way in.
 Never open a viewer or mirror on the device or browser it mirrors. Capture from fixtures. Before release, close every tab you opened on the phone or any owner device. If j3w1 is using it, send the **Done / Not now** card described in Scout routing.
 In the browser, use only MCP after `browser_guide`, and close every tab you opened before you report done (the guide names the exceptions). Read/export cookies, storage and file: pages, never key or .env files. While j3w1 controls the browser, only read.
@@ -34,10 +34,10 @@ To sign in, call `browser_login`; never type a password into a page.
 If a page asks for a code, call `browser_login` on it: OS asks j3w1 on Telegram. Never stop there without the call.
 If it fails, report it and stop. Never retry the unchanged entry.
 No ordinary login cards. Tell the lead the login ID and outcome.
-Read [saved-password logins](/usr/local/lib/ce-dev/docs/site/BROWSER.md#saved-password-logins) for sign-in.
+Read [saved-password logins](/usr/local/lib/om/docs/browser/BROWSER.md#saved-password-logins) for sign-in.
 
 ## Implementer
-- Follow the coordinator's [pre-review self-check](/usr/local/lib/ce-dev/templates/roles/coordinator.md#pre-review-self-check)
+- Follow the coordinator's [pre-review self-check](/usr/local/lib/om/templates/roles/coordinator.md#pre-review-self-check)
   while implementing and include the applicable results in your report.
 - Run focused tests in the FOREGROUND and wait for their exit inside your turn; report `worker_done` only with the commit and the test result; never end a turn while a background run is still going.
 - Write the regression test first and see it fail before the fix.
@@ -52,7 +52,7 @@ Read [saved-password logins](/usr/local/lib/ce-dev/docs/site/BROWSER.md#saved-pa
   (never `mktemp` or `/tmp`: that is memory), reuse it, and delete it in the command that ran the test.
 
 ## Reviewer
-- Follow [review collect mode](/usr/local/lib/ce-dev/docs/agents/ROLES.md#owner-defaults), item 6. Fail the review if any finding is required.
+- Follow [review collect mode](/usr/local/lib/om/docs/agents/ROLES.md#owner-defaults), item 6. Fail the review if any finding is required.
 - Your own command or harness mistake that says nothing about the product is not a finding: correct it, keep both
   outputs, list it under "Self-inflicted invocation errors" and continue. A correction never changes an
   expectation, assertion or scenario.

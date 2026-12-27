@@ -37,7 +37,7 @@ from typing import Any, Callable
 
 # Use the checked-out settings table, never Python from an archive being inspected.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
-import ce_settings
+import om_settings
 
 FIRST_NUMBER = 630
 VERSION_RE = re.compile(r'^0\.6\.([0-9]+)$')
@@ -53,7 +53,7 @@ ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
 
 # Single authoritative list of installer files: install.sh, the installing/recovery kit,
 # release verification/build scripts, settings example, machine assets, and runtime policy
-# documents installed into /usr/local/lib/ce-dev/docs. When in doubt, a file belongs here.
+# documents installed into /usr/local/lib/om/docs. When in doubt, a file belongs here.
 INSTALLER_FILE_PATTERNS = (
     'install.sh',
     'VERSION',
@@ -69,7 +69,7 @@ INSTALLER_FILE_PATTERNS = (
     'docs/agents/ROLES.md',
     'docs/run/ADMIN.md',
     'docs/agents/HERMES.md',
-    'docs/site/BROWSER.md',
+    'docs/browser/BROWSER.md',
     'docs/agents/MODEL-STRATEGY.md',
     'docs/run/PROJECTS.md',
     'docs/run/MAINTAIN.md',
@@ -930,7 +930,7 @@ def verify_archive(
 
 def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], str | None]:
     """Prepare a container-only copy of the archive's generated example."""
-    fixed = ce_settings.fallback_values()
+    fixed = om_settings.fallback_values()
     defaults = dict(owner=fixed['linux_user'], home=fixed['home'],
                     dev_host=fixed['machine_name'], domain=fixed['domain'])
     match = ARCHIVE_RE.fullmatch(archive_path.name)
@@ -956,17 +956,17 @@ def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], 
         data[name] = fixed[name]
     # The original loader pins all core values. Its successor requires the gateway
     # and rejects deployment placeholders, even inside a disposable container.
-    if hasattr(ce_settings, 'check_not_invented'):
+    if hasattr(om_settings, 'check_not_invented'):
         data.update(machine_name='os-trial', domain='trial.invalid', web_address='dev.trial.invalid',
                     workstations=['trial-one', 'trial-two'], dev_lan='198.18.0.10',
                     esxi_lan='198.18.0.11', public_ipv4='203.0.113.10')
         data['preview']['address'] = 'dev.trial.invalid'
         data['tailscale']['login'] = 'operator@trial.invalid'
         data['gateway'].update(enabled=True, lan='198.18.0.12')
-        ce_settings.check_not_invented(data)
+        om_settings.check_not_invented(data)
     else:
         data['machine_name'] = fixed['machine_name']
-    ce_settings.validate(data)
+    om_settings.validate(data)
     # Keep the archive's own sections and keys when testing an older version.
     lines = [f'{key} = {json.dumps(value)}' for key, value in data.items() if not isinstance(value, dict)]
     for section, fields in data.items():
@@ -982,7 +982,7 @@ def _trial_offline_repair(dexec, archive: pathlib.Path, version: str, commit: st
     """Exercise the guide inside the disposable host, with no network or working omctl."""
     # Use the guide shipped in the candidate. Only the documented placeholders are filled in.
     script = r"""
-base=/var/lib/ce-dev/release-src
+base=/var/lib/om/release-src
 entry=/usr/local/bin/omctl
 guide=/opt/release-trial/new/os-$version/docs/run/MAINTAIN.md
 python3 -ISB - "$guide" <<'PY'
@@ -996,7 +996,7 @@ for name, block in [('setup', setup), ('saved', saved), ('archive', archive)]:
 PY
 
 break_command() {
-    rm -- "$entry" /usr/local/lib/ce-dev/bin/omctl
+    rm -- "$entry" /usr/local/lib/om/bin/omctl
     test ! -e "$entry"
 }
 refuse() {
@@ -1021,8 +1021,8 @@ source /root/archive
 # Confirm the resulting installed identity and run the updater's own acceptance and cleanup.
 python3 -IB - "$FULL_COMMIT" "$ARCHIVE" "$VERSION" <<'PY'
 import hashlib, json, pathlib, sys, time
-sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
-import ce_kit as kit, ce_protected_tree as pt
+sys.path.insert(0, '/usr/local/lib/om/lib')
+import om_kit as kit, om_protected_tree as pt
 commit, archive, version = sys.argv[1:]
 manual, = kit.PROTECTED.iterdir()
 tree = manual / 'tree'
@@ -1239,19 +1239,19 @@ def run_trial(
             dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s /bin/bash -- "$1"',
                    'trial', user, home])
 
-        dexec(['mkdir', '-p', '/opt/release-trial', '/etc/ce-dev'])
+        dexec(['mkdir', '-p', '/opt/release-trial', '/etc/om'])
 
         def seed_settings(raw: str | None) -> None:
             if raw is None:
-                dexec(['rm', '-f', '/etc/ce-dev/settings.toml'])
+                dexec(['rm', '-f', '/etc/om/settings.toml'])
                 return
             with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False) as handle:
                 handle.write(raw)
                 tmp_path = pathlib.Path(handle.name)
             try:
-                dcp(tmp_path, '/etc/ce-dev/settings.toml')
-                dexec(['chown', 'root:root', '/etc/ce-dev/settings.toml'])
-                dexec(['chmod', '0644', '/etc/ce-dev/settings.toml'])
+                dcp(tmp_path, '/etc/om/settings.toml')
+                dexec(['chown', 'root:root', '/etc/om/settings.toml'])
+                dexec(['chmod', '0644', '/etc/om/settings.toml'])
             finally:
                 tmp_path.unlink(missing_ok=True)
 
@@ -1265,7 +1265,7 @@ def run_trial(
             dexec(['tar', '-xzf', f'/opt/release-trial/{prev_archive.name}', '-C', '/opt/release-trial/prev'])
             dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/prev'])
             dexec(['bash', f'/opt/release-trial/prev/os-{prev_version}/install.sh', 'dev', 'recovery', '--yes'])
-            got_prev = dexec(['cat', '/usr/local/lib/ce-dev/VERSION']).stdout.strip()
+            got_prev = dexec(['cat', '/usr/local/lib/om/VERSION']).stdout.strip()
             if got_prev != prev_version:
                 raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
             dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
@@ -1282,40 +1282,40 @@ def run_trial(
         expect_settings_toml = new_settings_raw is not None
         readback_script = r'''
 import glob, json, pathlib, subprocess, sys
-sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
-import ce_core
+sys.path.insert(0, '/usr/local/lib/om/lib')
+import om_core
 
-version_text = pathlib.Path('/usr/local/lib/ce-dev/VERSION').read_text(encoding='utf-8').strip()
-release_json = json.loads(pathlib.Path('/usr/local/lib/ce-dev/release.json').read_text(encoding='utf-8'))
+version_text = pathlib.Path('/usr/local/lib/om/VERSION').read_text(encoding='utf-8').strip()
+release_json = json.loads(pathlib.Path('/usr/local/lib/om/release.json').read_text(encoding='utf-8'))
 archive_meta = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
 expect_settings = sys.argv[2] == '1'
-rollbacks = sorted(glob.glob('/var/lib/ce-dev/rollback/kit-*'))
+rollbacks = sorted(glob.glob('/var/lib/om/rollback/kit-*'))
 rollback_versions = []
 for rb_dir in rollbacks:
     vpath = pathlib.Path(rb_dir) / 'VERSION'
     if vpath.is_file() and not vpath.is_symlink():
         rollback_versions.append(vpath.read_text(encoding='utf-8').strip())
 templates = sorted(
-    p.name for p in pathlib.Path('/usr/local/lib/ce-dev/templates').iterdir()
+    p.name for p in pathlib.Path('/usr/local/lib/om/templates').iterdir()
     if p.suffix in ('.service', '.timer', '.socket', '.slice')
 )
 units = subprocess.run(
-    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager', 'ce-*', 'orca-*'],
+    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager', 'om-*', 'orca-*'],
     capture_output=True, text=True, check=False,
 )
 settings_ok = False if expect_settings else None
-settings_path = pathlib.Path('/etc/ce-dev/settings.toml')
+settings_path = pathlib.Path('/etc/om/settings.toml')
 if expect_settings:
     if settings_path.is_symlink() or not settings_path.is_file():
-        print('expected /etc/ce-dev/settings.toml to be a regular file', file=sys.stderr)
+        print('expected /etc/om/settings.toml to be a regular file', file=sys.stderr)
         sys.exit(2)
     try:
-        import ce_settings
-        if not hasattr(ce_settings, 'load_core'):
-            print('ce_settings.load_core is missing', file=sys.stderr)
+        import om_settings
+        if not hasattr(om_settings, 'load_core'):
+            print('om_settings.load_core is missing', file=sys.stderr)
             sys.exit(2)
-        loaded = ce_settings.load_core()
-        if loaded['home'] != str(ce_core.HOME):
+        loaded = om_settings.load_core()
+        if loaded['home'] != str(om_core.HOME):
             raise ValueError('installed home does not match the settings')
         settings_ok = True
     except Exception as exc:
@@ -1326,9 +1326,9 @@ print(json.dumps({
     'version': version_text,
     'release_json': release_json,
     'archive_meta': archive_meta,
-    'owner': ce_core.OWNER,
-    'dev_host': ce_core.DEV_HOST,
-    'domain': ce_core.DOMAIN,
+    'owner': om_core.OWNER,
+    'dev_host': om_core.DEV_HOST,
+    'domain': om_core.DOMAIN,
     'settings_toml_checked': settings_ok,
     'rollback_count': len(rollbacks),
     'rollback_versions': rollback_versions,
@@ -1351,7 +1351,7 @@ print(json.dumps({
         if expect_settings_toml and readback.get('settings_toml_checked') is not True:
             raise ReleaseError(
                 'Settings readback failed: archive includes settings.example.toml but '
-                '/etc/ce-dev/settings.toml was not verified through ce_settings.'
+                '/etc/om/settings.toml was not verified through om_settings.'
             )
         if (
             readback['owner'] != new_settings['owner']
@@ -1368,7 +1368,7 @@ print(json.dumps({
             if prev_version not in rb_versions:
                 raise ReleaseError(
                     f'Upgrade trial expected a rollback snapshot with VERSION {prev_version!r} '
-                    f'under /var/lib/ce-dev/rollback/kit-*, found {rb_versions!r}.'
+                    f'under /var/lib/om/rollback/kit-*, found {rb_versions!r}.'
                 )
         if readback['unit_templates_count'] < 1:
             raise ReleaseError('Installed kit templates contain no systemd unit definitions.')
@@ -1398,28 +1398,28 @@ print(json.dumps({
                 f'Negative control FAILED: expected manifest failure for VERSION (exit 1), '
                 f'got exit {bad.returncode}: {bad_output.strip()[:240]}'
             )
-        after_ver = dexec(['cat', '/usr/local/lib/ce-dev/VERSION']).stdout.strip()
+        after_ver = dexec(['cat', '/usr/local/lib/om/VERSION']).stdout.strip()
         if after_ver != version:
             raise ReleaseError(f'Negative control damaged installed VERSION: got {after_ver!r}, expected {version!r}.')
         dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
 
-        # 7. Run one real ce-govx operation under systemd and prove ExecStopPost settles it to "succeeded".
+        # 7. Run one real om-govx operation under systemd and prove ExecStopPost settles it to "succeeded".
         govx_script = r'''
 import json, pathlib, subprocess, sys
-sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
-import ce_admin
-import ce_admin_store as st
-import ce_core as c
+sys.path.insert(0, '/usr/local/lib/om/lib')
+import om_admin
+import om_admin_store as st
+import om_core as c
 
 version = sys.argv[1]
-templates = pathlib.Path('/usr/local/lib/ce-dev/templates')
-for unit_name in ('ce-gov.slice', 'ce-gov-credential.socket', 'ce-gov-credential@.service'):
+templates = pathlib.Path('/usr/local/lib/om/templates')
+for unit_name in ('om-gov.slice', 'om-gov-credential.socket', 'om-gov-credential@.service'):
     dest = pathlib.Path('/etc/systemd/system') / unit_name
     dest.write_text((templates / unit_name).read_text(encoding='utf-8'), encoding='utf-8')
 subprocess.run(['systemctl', 'daemon-reload'], check=True)
 c.atomic(c.CONFIG, json.dumps({'repos': [], 'writable_profiles': []}) + '\n', mode=0o644)
-c.atomic(ce_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1}}) + '\n', mode=0o644)
-subprocess.run(['/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/bin/ce-admin-settle', '--init'], check=True)
+c.atomic(om_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1}}) + '\n', mode=0o644)
+subprocess.run(['/usr/bin/python3', '-I', '/usr/local/lib/om/bin/om-admin-settle', '--init'], check=True)
 store = st.Store()
 
 def mark_setup(s):
@@ -1430,10 +1430,10 @@ def mark_setup(s):
                          'reason': 'set up'})
 
 store.update_state(mark_setup)
-subprocess.run(['systemctl', 'start', 'ce-gov-credential.socket'], check=True)
+subprocess.run(['systemctl', 'start', 'om-gov-credential.socket'], check=True)
 
-reply = ce_admin.Admin().request(
-    {'v': 3, 'capability': 'dev.journal', 'args': {'unit': 'ce-hermes.service', 'lines': 5}},
+reply = om_admin.Admin().request(
+    {'v': 3, 'capability': 'dev.journal', 'args': {'unit': 'om-hermes.service', 'lines': 5}},
     {'peer': 'owner', 'kind': 'owner', 'uid': 0},
 )
 op = reply.get('op') if isinstance(reply, dict) else None
@@ -1450,15 +1450,15 @@ ok = (
     and op.get('state') == 'succeeded'
     and isinstance(result, dict)
     and result.get('ok') is True
-    and unit == 'ce-govx-' + op['id'][3:] + '-1.service'
+    and unit == 'om-govx-' + op['id'][3:] + '-1.service'
     and step.get('state') == 'succeeded'
     and step.get('service_result') == 'success'
     and stored.get('state') == 'succeeded'
 )
 if not ok:
-    print('ce-govx trial did not settle to succeeded:', stored.get('state'), step.get('state'),
+    print('om-govx trial did not settle to succeeded:', stored.get('state'), step.get('state'),
           step.get('service_result'), stored.get('verdict'), file=sys.stderr)
-    journal_cmd = ['journalctl', '--no-pager', '-n', '40', '-u', 'ce-gov-credential@*']
+    journal_cmd = ['journalctl', '--no-pager', '-n', '40', '-u', 'om-gov-credential@*']
     if unit:
         journal_cmd.extend(['-u', unit])
     j = subprocess.run(journal_cmd, capture_output=True, text=True, check=False)
@@ -1474,10 +1474,10 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
         try:
             govx_trial = json.loads(govx_proc.stdout)
         except ValueError as error:
-            raise ReleaseError('Missing or invalid ce-govx trial result.') from error
+            raise ReleaseError('Missing or invalid om-govx trial result.') from error
         if (not isinstance(govx_trial, dict) or govx_trial.get('state') != 'succeeded'
-                or govx_trial.get('ok') is not True or not str(govx_trial.get('unit')).startswith('ce-govx-')):
-            raise ReleaseError('ce-govx trial did not settle to succeeded.')
+                or govx_trial.get('ok') is not True or not str(govx_trial.get('unit')).startswith('om-govx-')):
+            raise ReleaseError('om-govx trial did not settle to succeeded.')
 
         # 8. Break and repair the command only after testing the original installation.
         _trial_offline_repair(dexec, archive_path, version, commit)

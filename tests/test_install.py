@@ -19,11 +19,11 @@ from unittest.mock import patch
 import support
 from support import ROOT, git
 import test_claude_link as links
-import ce_browser_instances as instances
-import ce_core as c
-import ce_install as inst
-import ce_policy as p
-import ce_protected_tree as pt
+import om_browser_instances as instances
+import om_core as c
+import om_install as inst
+import om_policy as p
+import om_protected_tree as pt
 
 
 class RecoveryBootstrapTests(unittest.TestCase):
@@ -33,15 +33,15 @@ class RecoveryBootstrapTests(unittest.TestCase):
             reviewed = base / 'reviewed'
             old = base / 'older'
             old.mkdir()
-            (old / 'ce_release.py').write_text('raise AssertionError("older runner executed")\n')
+            (old / 'om_release.py').write_text('raise AssertionError("older runner executed")\n')
             (reviewed / 'kit/lib').mkdir(parents=True)
             (reviewed / 'tools').mkdir()
             shutil.copyfile(ROOT / 'install.sh', reviewed / 'install.sh')
             (reviewed / 'tools/verify-release.py').write_text('print("reviewed manifest")\n')
-            (reviewed / 'kit/lib/ce_release.py').write_text(
+            (reviewed / 'kit/lib/om_release.py').write_text(
                 'import sys\ndef recovery_main():\n    print("reviewed recovery", *sys.argv[1:])\n    return 0\n')
             reply = subprocess.run(['bash', str(reviewed / 'install.sh'), 'dev', 'recovery', '--yes'],
-                                   cwd=old, env={**os.environ, 'CE_KIT_SOURCE': str(old), 'PYTHONPATH': str(old)},
+                                   cwd=old, env={**os.environ, 'OM_KIT_SOURCE': str(old), 'PYTHONPATH': str(old)},
                                    text=True, capture_output=True, check=True)
             self.assertEqual(reply.stdout.splitlines(), ['reviewed manifest', 'reviewed recovery dev --yes'])
 
@@ -68,7 +68,7 @@ class RemovedCapacityServiceTests(unittest.TestCase):
                              'check_for_update_on_startup = false\r\n' + table.replace('\n', '\r\n'))
 
     def test_codex_config_refuses_to_write_more_than_it_can_read_back(self):
-        from ce_manage import MAX_MANAGED_BYTES
+        from om_manage import MAX_MANAGED_BYTES
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / 'config.toml'
             prefix = b'check_for_update_on_startup = true\n#'
@@ -79,7 +79,7 @@ class RemovedCapacityServiceTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), source)
 
     def test_codex_config_refuses_symlink_and_preserves_a_concurrent_save(self):
-        import ce_manage
+        import om_manage
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             path, other = root / 'config.toml', root / 'outside.toml'
@@ -91,7 +91,7 @@ class RemovedCapacityServiceTests(unittest.TestCase):
             self.assertEqual(other.read_text(), 'check_for_update_on_startup = true\n')
             path.unlink()
             path.write_text(other.read_text())
-            exchange = ce_manage._renameat2_exchange
+            exchange = om_manage._renameat2_exchange
             save = '# concurrent owner edit\n'
 
             def save_at_commit(*args):
@@ -99,11 +99,11 @@ class RemovedCapacityServiceTests(unittest.TestCase):
                 other.replace(path)
                 exchange(*args)
 
-            with patch('ce_manage._renameat2_exchange', side_effect=save_at_commit), \
+            with patch('om_manage._renameat2_exchange', side_effect=save_at_commit), \
                     patch.object(inst, 'uidgid', return_value=(os.getuid(), os.getgid())):
                 with self.assertRaisesRegex(ValueError, 'changed during reconciliation'):
                     inst.configure_codex_updates(path)
-            displaced, = root.glob('.config.toml.ce-*')
+            displaced, = root.glob('.config.toml.om-*')
             self.assertEqual(displaced.read_text(), save)
 
     def test_agy_home_layout_and_retired_version_profile(self):
@@ -113,22 +113,22 @@ class RemovedCapacityServiceTests(unittest.TestCase):
         self.assertNotIn('.local/share/agy', inst.PROFILES)
 
     def test_no_release_document_stages_the_removed_capacity_service(self):
-        import ce_release
-        self.assertNotIn('/etc/systemd/system/ce-runtime-dispatch.service',
+        import om_release
+        self.assertNotIn('/etc/systemd/system/om-runtime-dispatch.service',
                          set(inst.admin_documents(ROOT / 'kit/templates')))
-        with patch.object(ce_release, 'visible_memory_gib', return_value=64):
-            self.assertNotIn('/etc/systemd/system/ce-runtime-dispatch.service', ce_release.generated_documents('dev'))
+        with patch.object(om_release, 'visible_memory_gib', return_value=64):
+            self.assertNotIn('/etc/systemd/system/om-runtime-dispatch.service', om_release.generated_documents('dev'))
 
 
 class MonitorProjectionInstallTests(unittest.TestCase):
     def test_generated_documents_install_projection_units_on_dev_only(self):
-        import ce_release
-        units = ({'/etc/systemd/system/ce-om-projection.' + extension for extension in ('service', 'timer', 'path')}
-                 | {'/etc/systemd/system/ce-om-projection-inputs.service',
-                    '/etc/systemd/system/ce-om-projection-inputs.timer',
-                    '/etc/systemd/system/ce-om-comms.service'})
-        with patch.object(ce_release, 'visible_memory_gib', return_value=64):
-            self.assertTrue(units <= ce_release.generated_documents('dev').keys())
+        import om_release
+        units = ({'/etc/systemd/system/om-projection.' + extension for extension in ('service', 'timer', 'path')}
+                 | {'/etc/systemd/system/om-projection-inputs.service',
+                    '/etc/systemd/system/om-projection-inputs.timer',
+                    '/etc/systemd/system/om-comms.service'})
+        with patch.object(om_release, 'visible_memory_gib', return_value=64):
+            self.assertTrue(units <= om_release.generated_documents('dev').keys())
 
     def test_configure_units_try_restarts_om_comms_when_unit_changes(self):
         quiet_calls = []
@@ -138,7 +138,7 @@ class MonitorProjectionInstallTests(unittest.TestCase):
                 patch.object(inst, 'run', side_effect=lambda argv, **k: None), \
                 patch.object(inst, 'quiet', side_effect=lambda argv, **k: quiet_calls.append(list(argv))):
             inst.configure_units()
-        self.assertIn(['systemctl', 'try-restart', 'ce-om-comms.service'], quiet_calls)
+        self.assertIn(['systemctl', 'try-restart', 'om-comms.service'], quiet_calls)
 
     def test_configure_units_try_restarts_om_projection_path_when_unit_changes(self):
         quiet_calls = []
@@ -148,16 +148,16 @@ class MonitorProjectionInstallTests(unittest.TestCase):
                 patch.object(inst, 'run', side_effect=lambda argv, **k: None), \
                 patch.object(inst, 'quiet', side_effect=lambda argv, **k: quiet_calls.append(list(argv))):
             inst.configure_units()
-        self.assertIn(['systemctl', 'try-restart', 'ce-om-projection.path'], quiet_calls)
+        self.assertIn(['systemctl', 'try-restart', 'om-projection.path'], quiet_calls)
 
 
     def test_restart_report_is_enabled_without_starting_report_or_orca(self):
-        import ce_release
+        import om_release
 
-        unit = 'ce-orca-restart-report.service'
+        unit = 'om-orca-restart-report.service'
         path = '/etc/systemd/system/' + unit
-        with patch.object(ce_release, 'visible_memory_gib', return_value=64):
-            text = ce_release.generated_documents('dev')[path]
+        with patch.object(om_release, 'visible_memory_gib', return_value=64):
+            text = om_release.generated_documents('dev')[path]
         self.assertIn('WantedBy=orca-serve.service', text)
         self.assertIn('After=orca-serve.service', text)
         self.assertIn('Type=oneshot', text)
@@ -178,9 +178,9 @@ class InstallTransactionTests(unittest.TestCase):
     """A kit update must not require draining Orca; only policy activation does."""
 
     def test_admin_install_creates_the_store_and_seeds_no_role_records(self):
-        import ce_admin
-        import ce_admin_store as st
-        from ce_roles_thin import SCHEMA as rt_schema, RoleRecords, placement as rt_placement
+        import om_admin
+        import om_admin_store as st
+        from om_roles_thin import SCHEMA as rt_schema, RoleRecords, placement as rt_placement
 
         with tempfile.TemporaryDirectory() as temp:
             base = pathlib.Path(temp)
@@ -188,8 +188,8 @@ class InstallTransactionTests(unittest.TestCase):
             records = RoleRecords(store)
 
             def initialize(expected):
-                program = ROOT / 'kit/bin/ce-admin-settle'
-                with patch.object(ce_admin, 'Admin') as admin, patch('sys.argv', [str(program), '--init']), \
+                program = ROOT / 'kit/bin/om-admin-settle'
+                with patch.object(om_admin, 'Admin') as admin, patch('sys.argv', [str(program), '--init']), \
                         patch('sys.path', list(sys.path)), contextlib.redirect_stderr(io.StringIO()):
                     admin.return_value.store = store
                     with self.assertRaises(SystemExit) as exit:
@@ -213,17 +213,17 @@ class InstallTransactionTests(unittest.TestCase):
 
     def test_orca_affecting_set_is_the_startup_read_files(self):
         self.assertEqual(inst.ORCA_AFFECTING,
-                         {'templates/orca-serve.service','lib/ce_policy.py','bin/orca-serve-start'})
+                         {'templates/orca-serve.service','lib/om_policy.py','bin/orca-serve-start'})
 
     def test_changed_paths_detects_new_and_changed(self):
         with tempfile.TemporaryDirectory() as d:
             kit=pathlib.Path(d);(kit/'bin').mkdir()
-            (kit/'bin/ce-one').write_text('a');(kit/'bin/ce-two').write_text('b')
+            (kit/'bin/om-one').write_text('a');(kit/'bin/om-two').write_text('b')
             import hashlib
-            man={'bin/ce-one':hashlib.sha256(b'OLD').hexdigest(),'bin/gone':'x'*64}
+            man={'bin/om-one':hashlib.sha256(b'OLD').hexdigest(),'bin/gone':'x'*64}
             got=inst.changed_paths(kit=kit,manifest=man)
-            self.assertEqual(got['changed'],['bin/ce-one'])
-            self.assertEqual(got['new'],['bin/ce-two'])
+            self.assertEqual(got['changed'],['bin/om-one'])
+            self.assertEqual(got['new'],['bin/om-two'])
             self.assertEqual(got['removed'],['bin/gone'])
 
     @staticmethod
@@ -245,18 +245,18 @@ class InstallTransactionTests(unittest.TestCase):
             inst.owner_and_mount('dev',maintenance=False)   # must not raise
 
     def test_source_promotion_is_separate_from_maintenance_drain(self):
-        src=(ROOT/'kit/lib/ce_install.py').read_text()
+        src=(ROOT/'kit/lib/om_install.py').read_text()
         self.assertIn('owner_and_mount(a.role, maintenance=True)',src,'foundation is the one package transaction')
-        release=(ROOT/'kit/lib/ce_release.py').read_text()
+        release=(ROOT/'kit/lib/om_release.py').read_text()
         self.assertIn('owner_and_mount(role, maintenance=False)',release)
-        self.assertEqual(release.count('ce_machine_update.apply('),1,'one call site, the composed maintenance')
+        self.assertEqual(release.count('om_machine_update.apply('),1,'one call site, the composed maintenance')
         body=release[release.index('def run_maintenance('):]
-        self.assertLess(body.index('ce_machine_update.apply('),body.index('\ndef '),'and it lives in run_maintenance')
-        self.assertIn('ce_machine_update.apply(KIT, role, resolved, scope)',body,'the selected parts reach it unchanged')
+        self.assertLess(body.index('om_machine_update.apply('),body.index('\ndef '),'and it lives in run_maintenance')
+        self.assertIn('om_machine_update.apply(KIT, role, resolved, scope)',body,'the selected parts reach it unchanged')
 
     def test_update_uses_full_arch_transaction(self):
         self.assertIn("['pacman', '-Syu', '--needed', *pacman_answers(), *resolved['packages']]",
-                      (ROOT/'kit/lib/ce_machine_update.py').read_text())
+                      (ROOT/'kit/lib/om_machine_update.py').read_text())
 
     def test_missing_packages_parses_pacman_T(self):
         # pacman -T exits 127 for unsatisfied deps, the same code capture() uses
@@ -306,7 +306,7 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertFalse([x for x in paths if x.endswith('/.oh-my-zsh')])
 
     def test_standard_shell_and_secret_tool_config_are_expected_home_entries(self):
-        """~/.zshenv (where the OS zshrc template says CE_THEME=off goes) and ~/.infisical (the Infisical CLI
+        """~/.zshenv (where the OS zshrc template says OM_THEME=off goes) and ~/.infisical (the Infisical CLI
         config OS's secrets workflow uses) are standard owner config, like .zshrc; host check must not flag them."""
         for name in ('.zshenv', '.infisical', '.zshrc', '.oh-my-zsh'):
             self.assertIn(name, inst.ENTRIES)
@@ -329,7 +329,7 @@ class ShellConfigurationTests(unittest.TestCase):
                 (drop/p.INVARIANT_FILE).write_text('[Service]\nNoNewPrivileges=yes\n')
                 self.assertTrue(inst.dropins_drifted(),'old confinement must be staged away')
     def test_update_asks_about_the_config_it_is_about_to_write(self):
-        src=(ROOT/'kit/lib/ce_release.py').read_text()
+        src=(ROOT/'kit/lib/om_release.py').read_text()
         self.assertIn('prospective = inst.dev_config_document()',src)
         self.assertIn('dropins_drifted(prospective)',src)
         self.assertIn('policy_state(prospective)',src)
@@ -401,7 +401,7 @@ class ShellConfigurationTests(unittest.TestCase):
             self.assertEqual(repo_bytes(), before)
 
     def test_configure_retires_theme_wiki_from_registry_and_clone_plan(self):
-        import ce_project_create as projects
+        import om_project_create as projects
 
         class RegistryWritten(Exception):
             pass
@@ -432,7 +432,7 @@ class ShellConfigurationTests(unittest.TestCase):
             pass
 
         writes={}
-        profile='/etc/profile.d/ce-dev.sh'
+        profile='/etc/profile.d/om.sh'
         def capture(path,text):
             writes[str(path)]=text.encode('utf-8')
             if str(path)==profile:
@@ -444,7 +444,7 @@ class ShellConfigurationTests(unittest.TestCase):
             codex.parent.mkdir(parents=True)
             codex.write_text('check_for_update_on_startup = false\n')
             env={'PATH':'/synthetic/bin','HISTFILE':str(home/'bash_history'),
-                 'CE_PROFILE_FIXTURE':'synthetic café'}
+                 'OM_PROFILE_FIXTURE':'synthetic café'}
             config={'repos':['demo'],'writable_profiles':[],'home_entries':[]}
             with patch.object(inst,'HOME',home), patch.object(inst,'dev_config_document',return_value=config), \
                     patch.object(inst,'atomic'), patch.object(inst,'prepare_owner_dirs'), \
@@ -479,10 +479,10 @@ class ShellConfigurationTests(unittest.TestCase):
             cfg.exists.return_value=True
             doc=inst.dev_config_document()
         self.assertEqual(doc['repos'].count('demo-app'),1)
-        self.assertNotIn('ce-metadata',doc['repos'])
-        self.assertNotIn('ce-metadata-reconciler',doc['repos'])
+        self.assertNotIn('om-metadata',doc['repos'])
+        self.assertNotIn('om-metadata-reconciler',doc['repos'])
         rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,pathlib.Path('/home/j3w1')))+'\n'
-        self.assertNotIn('/ce-metadata-reconciler',rendered)
+        self.assertNotIn('/om-metadata-reconciler',rendered)
         self.assertIn('ReadWritePaths=/home/j3w1/dev/demo-app\n',rendered)
 
     def test_fresh_configure_omits_retired_metadata_repos(self):
@@ -490,28 +490,28 @@ class ShellConfigurationTests(unittest.TestCase):
             cfg.exists.return_value=False
             doc=inst.dev_config_document()
         self.assertNotIn('demo-app',doc['repos'])
-        self.assertNotIn('ce-metadata',doc['repos'])
-        self.assertNotIn('ce-metadata-reconciler',doc['repos'])
+        self.assertNotIn('om-metadata',doc['repos'])
+        self.assertNotIn('om-metadata-reconciler',doc['repos'])
 
     def test_configure_preserves_legacy_registration_until_explicit_unregister(self):
         """Changing rebuild defaults must not silently revoke an existing root."""
-        existing={'repos':['ce-metadata-reconciler','ce-metadata','demo-app'],
+        existing={'repos':['om-metadata-reconciler','om-metadata','demo-app'],
                   'writable_profiles':[], 'home_entries':[]}
         with patch.object(inst,'CONFIG') as cfg,patch.object(inst,'config',return_value=existing):
             cfg.exists.return_value=True
             doc=inst.dev_config_document()
-        self.assertIn('ce-metadata-reconciler',doc['repos'])
-        self.assertEqual(doc['repos'].count('ce-metadata'),1)
+        self.assertIn('om-metadata-reconciler',doc['repos'])
+        self.assertEqual(doc['repos'].count('om-metadata'),1)
         self.assertEqual(doc['repos'].count('demo-app'),1)
         rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,pathlib.Path('/home/j3w1')))+'\n'
-        for repo in ('ce-metadata-reconciler','ce-metadata','demo-app'):
+        for repo in ('om-metadata-reconciler','om-metadata','demo-app'):
             self.assertIn('ReadWritePaths=/home/j3w1/dev/'+repo+'\n',rendered)
 
     def test_deferred_restart_hint_names_the_current_command(self):
-        src=(ROOT/'kit/lib/ce_release.py').read_text()
+        src=(ROOT/'kit/lib/om_release.py').read_text()
         self.assertIn('sudo omctl host orca activate apply',src)
-        self.assertNotIn('sudo ce-orca',src)
-        self.assertNotIn('sudo ce-orca',(ROOT/'kit/lib/ce_install.py').read_text())
+        self.assertNotIn('sudo om-orca',src)
+        self.assertNotIn('sudo om-orca',(ROOT/'kit/lib/om_install.py').read_text())
 
     def test_evidence_is_agent_writable_by_default(self):
         """Agents record their own findings, so ~/evidence is a default writable
@@ -532,13 +532,13 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertIn('evidence',inst.ENTRIES)
 
     def test_evidence_being_writable_confers_no_authority(self):
-        """~/.local/state/ce-dev/reports was agent-writable and once held the
+        """~/.local/state/om/reports was agent-writable and once held the
         boundary acceptance record, so a sandbox could author its own certificate.
-        The record moved to root-owned /var/lib/ce-dev. Making another directory
+        The record moved to root-owned /var/lib/om. Making another directory
         writable must not walk that back: nothing under ~/evidence may be read as
         proof of anything."""
-        import ce_agent as agent
-        self.assertTrue(str(agent.ACCEPTANCE).startswith('/var/lib/ce-dev/'))
+        import om_agent as agent
+        self.assertTrue(str(agent.ACCEPTANCE).startswith('/var/lib/om/'))
         home=pathlib.Path('/home/j3w1')
         cfg={'repos':['demo'],'writable_profiles':inst.PROFILES}
         self.assertFalse(p.confined_can_write(agent.ACCEPTANCE,cfg,home),
@@ -547,7 +547,7 @@ class ShellConfigurationTests(unittest.TestCase):
     def test_devbox_env_is_sourced_before_oh_my_zsh(self):
         """The shell profile assigns PATH, so loading it afterwards discards plugin additions."""
         t=self.template()
-        self.assertLess(t.index('/etc/profile.d/ce-dev.sh'),t.index('oh-my-zsh.sh'))
+        self.assertLess(t.index('/etc/profile.d/om.sh'),t.index('oh-my-zsh.sh'))
 
     def test_local_override_is_sourced_last(self):
         t=self.template()
@@ -566,23 +566,23 @@ class ShellConfigurationTests(unittest.TestCase):
 
     def test_zshrc_is_not_also_appended_to(self):
         """The template emits the profile line itself; appending would duplicate it."""
-        src=(ROOT/'kit/lib/ce_install.py').read_text()
+        src=(ROOT/'kit/lib/om_install.py').read_text()
         self.assertIn("for f in ('.bashrc','.profile','.bash_profile','.zprofile')",src)
 
-    # The profile below is sourced from ce_install itself rather than rebuilt here: a
+    # The profile below is sourced from om_install itself rather than rebuilt here: a
     # second copy of the generator drifts from the first, and this suite exists to catch
     # what the generator actually emits.
     def source_profile(self,shell,inherited=None):
         """Source the real generated profile under `set -u` and report $HISTFILE."""
         import subprocess,tempfile,sys as _s
         _s.path.insert(0,str(ROOT/'kit/lib'))
-        from ce_core import env_values
-        import ce_install
+        from om_core import env_values
+        import om_install
         flag='set -Eeuo pipefail' if shell=='bash' else 'set -u'
         env=dict(os.environ);env.pop('HISTFILE',None)
         if inherited is not None:env['HISTFILE']=inherited
         with tempfile.TemporaryDirectory() as d:
-            f=pathlib.Path(d)/'omctl.sh';f.write_text(ce_install.profile_text(env_values()))
+            f=pathlib.Path(d)/'omctl.sh';f.write_text(om_install.profile_text(env_values()))
             r=subprocess.run([shell,'-c',flag+'; . '+str(f)+'; echo "${HISTFILE:-UNSET}"'],
                              capture_output=True,text=True,env=env)
         self.assertEqual(r.returncode,0,shell+' failed: '+r.stderr)
@@ -591,8 +591,8 @@ class ShellConfigurationTests(unittest.TestCase):
 
     def hist(self,shell):
         import sys as _s;_s.path.insert(0,str(ROOT/'kit/lib'))
-        from ce_core import env_values,HOME as H
-        return str(H/'.local/state/ce-dev/zsh_history') if shell=='zsh' else env_values()['HISTFILE']
+        from om_core import env_values,HOME as H
+        return str(H/'.local/state/om/zsh_history') if shell=='zsh' else env_values()['HISTFILE']
 
     def shells(self):
         return [s for s in ('bash','zsh') if shutil.which(s)]
@@ -604,7 +604,7 @@ class ShellConfigurationTests(unittest.TestCase):
             with self.subTest(shell=shell):
                 self.assertEqual(self.source_profile(shell),self.hist(shell))
 
-    def test_an_absent_histfile_still_gets_the_ce_default(self):
+    def test_an_absent_histfile_still_gets_the_om_default(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
                 self.assertEqual(self.source_profile(shell,inherited=None),self.hist(shell))
@@ -629,12 +629,12 @@ class ShellConfigurationTests(unittest.TestCase):
     def test_the_profile_leaves_no_helper_variables_behind(self):
         import subprocess,tempfile,sys as _s
         _s.path.insert(0,str(ROOT/'kit/lib'))
-        from ce_core import env_values
-        import ce_install
+        from om_core import env_values
+        import om_install
         with tempfile.TemporaryDirectory() as d:
-            f=pathlib.Path(d)/'omctl.sh';f.write_text(ce_install.profile_text(env_values()))
+            f=pathlib.Path(d)/'omctl.sh';f.write_text(om_install.profile_text(env_values()))
             for shell in self.shells():
-                r=subprocess.run([shell,'-c','set -u; . '+str(f)+'; echo "${ce_histfile:-gone}${ce_other_histfile:-gone}"'],
+                r=subprocess.run([shell,'-c','set -u; . '+str(f)+'; echo "${om_histfile:-gone}${om_other_histfile:-gone}"'],
                                  capture_output=True,text=True)
                 self.assertEqual(r.stdout.strip(),'gonegone',shell+' leaked a helper variable')
 
@@ -662,7 +662,7 @@ class ShellThemeTests(unittest.TestCase):
     pseudo-terminal, so they check the bytes a terminal would receive.
     """
 
-    SNIPPET = ROOT / 'kit/templates/ce-theme.sh'
+    SNIPPET = ROOT / 'kit/templates/om-theme.sh'
     NAMES = ('black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white')
 
     def palette(self):
@@ -726,7 +726,7 @@ class ShellThemeTests(unittest.TestCase):
     def test_nothing_is_emitted_outside_an_interactive_terminal_or_when_declined(self):
         self.assertEqual(self.emitted(interactive=False), b'', 'scripts and units never see it')
         self.assertEqual(self.emitted(tty=False), b'', 'nor a pipe')
-        for env in ({'TERM': 'dumb'}, {'NO_COLOR': '1'}, {'CE_THEME': 'off'}, {'TMUX': '/tmp/t,1,0'},
+        for env in ({'TERM': 'dumb'}, {'NO_COLOR': '1'}, {'OM_THEME': 'off'}, {'TMUX': '/tmp/t,1,0'},
                     {'STY': '1.pts'}):
             with self.subTest(env):
                 self.assertNotIn(b'\x1b]', self.emitted(env))
@@ -782,7 +782,7 @@ class ShellThemeTests(unittest.TestCase):
 
     def test_the_zshrc_sources_the_palette_then_picks_agnoster_except_on_the_console(self):
         text = ShellConfigurationTests.template(self)
-        order = [text.index('. /etc/profile.d/ce-dev.sh'), text.index('. /etc/profile.d/ce-theme.sh'),
+        order = [text.index('. /etc/profile.d/om.sh'), text.index('. /etc/profile.d/om-theme.sh'),
                  text.index('ZSH_THEME="agnoster"'), text.index('source "$ZSH/oh-my-zsh.sh"')]
         self.assertEqual(order, sorted(order))
         self.assertRegex(text, r'if \[\[ \$TERM == linux \]\]; then\n  ZSH_THEME="robbyrussell"\nelse\n  ZSH_THEME="agnoster"')
@@ -813,17 +813,17 @@ class ShellThemeTests(unittest.TestCase):
              patch.object(inst, 'DEST', ROOT / 'kit'):
             inst.configure_theme()
         self.assertEqual(written, [(inst.THEME_PROFILE, self.SNIPPET.read_text())])
-        import ce_manage, ce_release
+        import om_manage, om_release
         called = []
         with tempfile.TemporaryDirectory() as d:
             state = pathlib.Path(d) / 'install-files.json'
             with patch.object(inst, 'configure_editor'), patch.object(inst, 'write_sudoers'), \
                  patch.object(inst, 'dev_configure'), \
-                 patch.object(ce_manage, 'STATE', state), \
+                 patch.object(om_manage, 'STATE', state), \
                  patch.object(inst, 'configure_theme', side_effect=lambda: called.append('dev')):
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
         self.assertEqual(called, ['dev'])
-        self.assertEqual(ce_release.generated_documents('dev')[inst.THEME_PROFILE], self.SNIPPET.read_text())
+        self.assertEqual(om_release.generated_documents('dev')[inst.THEME_PROFILE], self.SNIPPET.read_text())
 
 
 class ApplySysctlTests(unittest.TestCase):
@@ -838,7 +838,7 @@ class ApplySysctlTests(unittest.TestCase):
             path.write_text(value + '\n')
         return root
 
-    def test_ce_keys_holding_their_values_pass_even_when_other_keys_are_refused(self):
+    def test_om_keys_holding_their_values_pass_even_when_other_keys_are_refused(self):
         text = inst.STATIC_DOCUMENTS[inst.SYSCTL]
         with tempfile.TemporaryDirectory() as t:
             proc = self.proc(t, inst.sysctl_values(text))
@@ -848,7 +848,7 @@ class ApplySysctlTests(unittest.TestCase):
                 inst.apply_sysctl(text, proc)
         self.assertIn('kernel.foo', out.getvalue(), 'the refusal is reported, not hidden')
 
-    def test_a_ce_key_that_did_not_take_effect_fails(self):
+    def test_a_om_key_that_did_not_take_effect_fails(self):
         text = 'net.ipv4.ip_forward=0\nnet.ipv6.conf.all.forwarding=0\n'
         with tempfile.TemporaryDirectory() as t:
             proc = self.proc(t, {'net.ipv4.ip_forward': '1', 'net.ipv6.conf.all.forwarding': '0'})
@@ -868,20 +868,20 @@ class BaseRoleTests(unittest.TestCase):
         self.assertIn('inotify', inst.system_documents('dev')[inst.SYSCTL])
 
     def test_every_role_reconciles_and_renders_its_own_documents(self):
-        import ce_manage, ce_release
+        import om_manage, om_release
         with tempfile.TemporaryDirectory() as d:
             state = pathlib.Path(d) / 'install-files.json'
             called = []
             with patch.object(inst, 'configure_editor'), patch.object(inst, 'write_sudoers'), \
-                 patch.object(inst, 'configure_theme'), patch.object(ce_manage, 'STATE', state), \
+                 patch.object(inst, 'configure_theme'), patch.object(om_manage, 'STATE', state), \
                  patch.object(inst, 'dev_configure', side_effect=lambda: called.append('dev_configure')):
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
             self.assertEqual(called, ['dev_configure'])
-        docs = ce_release.generated_documents('dev')
+        docs = om_release.generated_documents('dev')
         self.assertEqual(docs[inst.JOURNALD], inst.STATIC_DOCUMENTS[inst.JOURNALD])
 
     def test_foundation_accepts_only_the_dev_role(self):
-        text = (ROOT / 'kit/lib/ce_install.py').read_text()
+        text = (ROOT / 'kit/lib/om_install.py').read_text()
         self.assertIn("ap.add_argument('role',choices=('dev',))", text)
 
 
@@ -890,11 +890,11 @@ class StorageContractTests(unittest.TestCase):
 
     ~/evidence and ~/archive are shared and writable to every agent, at the owner's request:
     a Codex session export to ~/archive/pod failed with a read-only file system because
-    archive was only an approved home entry. ~/.local/state/ce-dev/tasks was the agents'
+    archive was only an approved home entry. ~/.local/state/om/tasks was the agents'
     output folder until 2.20.0. Removing it from PROFILES alone would not retire it, because
     the config merge carries every installed entry forward."""
     home=pathlib.Path('/home/j3w1')
-    retired='.local/state/ce-dev/tasks'
+    retired='.local/state/om/tasks'
 
     def document(self,profiles):
         existing={'repos':['demo'],'writable_profiles':profiles,'home_entries':[]}
@@ -922,16 +922,16 @@ class StorageContractTests(unittest.TestCase):
         self.assertFalse(p.confined_can_write('/home/j3w1/new-folder',doc,self.home))
 
     def test_the_owner_gets_every_state_folder_its_processes_write_on_a_fresh_install(self):
-        """4.3.0 e2e acceptance: on a fresh install ~/.local/state/ce-dev is root's, so an owner-run process
+        """4.3.0 e2e acceptance: on a fresh install ~/.local/state/om is root's, so an owner-run process
         could not create its records there. The installer gives the owner each such folder (0700), takes back
         one left behind, and refuses a link there. (Re-seated from the removed cleanup engine's folder.)"""
         home = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, home)
-        folder = home / '.local/state/ce-dev/reports'
+        folder = home / '.local/state/om/reports'
         folder.mkdir(parents=True, mode=0o755)          # left behind by an earlier, root-run attempt
         config = {'writable_profiles': [], 'repos': []}
         with patch.object(inst, 'HOME', home), patch.object(c, 'uidgid', return_value=(4242, 4242)), \
-                patch.object(os, 'chown') as chown:          # one os module: ce_core's and ce_install's
+                patch.object(os, 'chown') as chown:          # one os module: om_core's and om_install's
             inst.prepare_owner_dirs(config)
             self.assertIn((folder, 4242, 4242), [call.args for call in chown.call_args_list])
             self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
@@ -939,7 +939,7 @@ class StorageContractTests(unittest.TestCase):
             folder.symlink_to(home)
             with self.assertRaisesRegex(ValueError, 'symlink'):
                 inst.prepare_owner_dirs(config)
-        self.assertFalse((home / '.local/state/ce-dev/cleanup').exists())   # the removed engine's folder
+        self.assertFalse((home / '.local/state/om/cleanup').exists())   # the removed engine's folder
 
     def test_task_state_is_no_longer_a_default_profile(self):
         self.assertNotIn(self.retired,inst.PROFILES)
@@ -951,12 +951,12 @@ class StorageContractTests(unittest.TestCase):
         self.assertEqual([x for x in doc['writable_profiles'] if x in ('.mine','.cache','.theirs')],
                          ['.mine','.cache','.theirs'],'operator entries survive, in their order')
         rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,self.home))+'\n'
-        self.assertNotIn('ce-dev/tasks',rendered)
-        self.assertFalse(p.confined_can_write('/home/j3w1/.local/state/ce-dev/tasks/demo/x',doc,self.home))
+        self.assertNotIn('om/tasks',rendered)
+        self.assertFalse(p.confined_can_write('/home/j3w1/.local/state/om/tasks/demo/x',doc,self.home))
 
     def test_only_the_exact_retired_entry_is_dropped(self):
         """A narrower or neighbouring folder an operator granted is theirs to keep."""
-        kept=[self.retired+'/demo','.local/state/ce-dev/reports']
+        kept=[self.retired+'/demo','.local/state/om/reports']
         doc=self.document(kept)
         for entry in kept:self.assertIn(entry,doc['writable_profiles'])
 
@@ -978,10 +978,10 @@ class LauncherOwnershipTests(unittest.TestCase):
             with self.subTest(entry):
                 self.assertFalse(self.writable(pathlib.Path(entry), inst.PROFILES), entry + ' is worker-writable')
 
-    def test_no_launcher_ce_installs_runs_code_workers_can_write(self):
-        import ce_toolchain as tc
+    def test_no_launcher_om_installs_runs_code_workers_can_write(self):
+        import om_toolchain as tc
         homes = {'claude': self.home / '.local/share/claude/versions', 'junie': self.home / '.local/share/junie/versions',
-                 'npm tools': self.home / '.npm-global/ce-tools', 'launchers': self.home / '.local/bin'}
+                 'npm tools': self.home / '.npm-global/om-tools', 'launchers': self.home / '.local/bin'}
         for name, where in homes.items():
             with self.subTest(name):
                 self.assertFalse(self.writable(where, inst.PROFILES), name)
@@ -1045,7 +1045,7 @@ class AgentPolicyReferenceTests(unittest.TestCase):
             target.write_text('personal\n');link=home/'link';link.symlink_to(target)
             with patch.object(inst,'HOME',home),patch.object(inst,'uidgid',return_value=(1000,1000)), \
                  patch.object(inst.os,'chown'):
-                self.assertTrue(inst.append_owner(link,inst.AGENT_POLICY_REFERENCE,'Read /etc/ce-dev/AGENTS.md'))
+                self.assertTrue(inst.append_owner(link,inst.AGENT_POLICY_REFERENCE,'Read /etc/om/AGENTS.md'))
             self.assertIn(inst.AGENT_POLICY_REFERENCE,target.read_text())
             self.assertTrue(link.is_symlink())
 
@@ -1054,7 +1054,7 @@ class AgentPolicyReferenceTests(unittest.TestCase):
             home=pathlib.Path(d);target=pathlib.Path(outside)/'AGENTS.md';target.write_text('personal\n')
             link=home/'link';link.symlink_to(target)
             with patch.object(inst,'HOME',home),self.assertRaisesRegex(ValueError,'escapes HOME'):
-                inst.append_owner(link,inst.AGENT_POLICY_REFERENCE,'Read /etc/ce-dev/AGENTS.md')
+                inst.append_owner(link,inst.AGENT_POLICY_REFERENCE,'Read /etc/om/AGENTS.md')
             self.assertEqual(target.read_text(),'personal\n')
 
 
@@ -1062,8 +1062,8 @@ class ClaudePolicyImportTests(unittest.TestCase):
     """Mocked. Claude loads the host convention once: the import sits only in the user-global
     memory, and the copy the kit once appended to ~/CLAUDE.md is removed, line only."""
 
-    IMPORT='@/etc/ce-dev/AGENTS.md'
-    CARD_IMPORT='@/etc/ce-dev/PROFILES.md'
+    IMPORT='@/etc/om/AGENTS.md'
+    CARD_IMPORT='@/etc/om/PROFILES.md'
     IMPORTS=IMPORT+'\n\n'+CARD_IMPORT+'\n'
 
     def run_import(self,home):
@@ -1088,7 +1088,7 @@ class ClaudePolicyImportTests(unittest.TestCase):
             self.assertEqual(sum(f.read_text().count(self.IMPORT) for f in (memory,retired)),1)
 
     def test_a_near_match_in_the_user_global_file_is_not_the_import(self):
-        # Review a26: a substring check let '@/etc/ce-dev/AGENTS.md.bak' stand in for the import, so the
+        # Review a26: a substring check let '@/etc/om/AGENTS.md.bak' stand in for the import, so the
         # real one in ~/CLAUDE.md was removed and no exact import was left.
         for near in (self.IMPORT+'.bak\n','# '+self.IMPORT+'\n','  '+self.IMPORT+'\n'):
             with self.subTest(kept=near),tempfile.TemporaryDirectory() as d:
@@ -1195,12 +1195,12 @@ class ClaudePolicyImportTests(unittest.TestCase):
             self.assertFalse([call for call in append.call_args_list if 'CLAUDE.md' in str(call.args[0])])
 
     def test_profiles_card_is_written_and_listed_as_a_generated_dev_document(self):
-        import ce_release
+        import om_release
 
         class ReachedOwnerPolicy(Exception):
             pass
 
-        path = '/etc/ce-dev/PROFILES.md'
+        path = '/etc/om/PROFILES.md'
         text = (ROOT / 'kit/templates/PROFILES.md').read_text()
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -1217,8 +1217,8 @@ class ClaudePolicyImportTests(unittest.TestCase):
                 with self.assertRaises(ReachedOwnerPolicy):
                     inst.dev_configure()
             write.assert_any_call(path, text)
-        with patch.object(ce_release, 'visible_memory_gib', return_value=64):
-            self.assertEqual(ce_release.generated_documents('dev')[path], text)
+        with patch.object(om_release, 'visible_memory_gib', return_value=64):
+            self.assertEqual(om_release.generated_documents('dev')[path], text)
 
 
 class CheckoutStateTests(unittest.TestCase):
@@ -1242,11 +1242,11 @@ class CheckoutStateTests(unittest.TestCase):
     def checkout(self):
         return support.git_repo(self.base / 'checkout', {
             '.gitignore': '__pycache__/\n*.env\nlocal/\n', 'kit/templates/toolchain.json': '{}\n',
-            'kit/lib/ce_x.py': 'x = 1\n'}, home=self.base)
+            'kit/lib/om_x.py': 'x = 1\n'}, home=self.base)
 
     def test_a_clean_checkout_has_nothing_unreviewed(self):
         root = self.checkout()
-        (root / 'kit/lib/__pycache__').mkdir(); (root / 'kit/lib/__pycache__/ce_x.pyc').write_text('')
+        (root / 'kit/lib/__pycache__').mkdir(); (root / 'kit/lib/__pycache__/om_x.pyc').write_text('')
         (root / 'local').mkdir(); (root / 'local/notes').write_text('mine')
         self.assertEqual(inst.unreviewed_changes(root), [],
                          'bytecode caches and ignored files outside kit/ are never installed')
@@ -1263,8 +1263,8 @@ class CheckoutStateTests(unittest.TestCase):
 
     def test_a_staged_rename_is_one_entry(self):
         root = self.checkout()
-        support.git(root, 'mv', 'kit/lib/ce_x.py', 'kit/lib/ce_y.py', home=self.base)
-        self.assertEqual(inst.unreviewed_changes(root), ['R  kit/lib/ce_y.py'])
+        support.git(root, 'mv', 'kit/lib/om_x.py', 'kit/lib/om_y.py', home=self.base)
+        self.assertEqual(inst.unreviewed_changes(root), ['R  kit/lib/om_y.py'])
 
     def test_a_folder_that_is_not_a_git_checkout_is_not_judged_here(self):
         (self.base / 'archive/kit').mkdir(parents=True)
@@ -1340,7 +1340,7 @@ class ManifestSelfHealTests(unittest.TestCase):
         self.assertIn('PASS development gate',text)
 
     def test_dirty_tree_is_never_certified(self):
-        ok,r,text=self.run_heal(status=' M kit/lib/ce_policy.py')
+        ok,r,text=self.run_heal(status=' M kit/lib/om_policy.py')
         self.assertFalse(ok)
         r.assert_not_called()
         self.assertIn('unreviewed source',text)
@@ -1392,8 +1392,8 @@ class FoundationTests(unittest.TestCase):
         for stage in ('update|configure|code-only', 'tools)', 'orca)', 'access)', '--compat'):
             self.assertNotIn(stage,s)
         self.assertIn("'Unknown stage. No action performed.'",s)
-        self.assertIn("from ce_release import recovery_main",s)
-    def test_package_preflight_dns_enforced(self):self.assertIn("if not query()['healthy']",(ROOT/'kit/lib/ce_install.py').read_text())
+        self.assertIn("from om_release import recovery_main",s)
+    def test_package_preflight_dns_enforced(self):self.assertIn("if not query()['healthy']",(ROOT/'kit/lib/om_install.py').read_text())
     def test_codex_existing_source_not_truncated(self):
         with tempfile.TemporaryDirectory() as directory:
             home = pathlib.Path(directory)
@@ -1418,31 +1418,31 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(managed.read_text(), 'check_for_update_on_startup = false\nmodel = "orca"\n')
     def test_home_entries_include_evidence_and_orca(self):
         self.assertIn('evidence',inst.ENTRIES);self.assertIn('orca',inst.ENTRIES)
-    def test_home_entries_allow_every_folder_ce_browser_setup_creates(self):
-        # 4.4.0's browser setup made ~/Downloads (for ~/Downloads/ce-browser), which the layout contract refused
+    def test_home_entries_allow_every_folder_om_browser_setup_creates(self):
+        # 4.4.0's browser setup made ~/Downloads (for ~/Downloads/om-browser), which the layout contract refused
         # (unexpected-home-entry): on dev every worktree and registry change stopped.
-        import ce_browser, ce_browser_launch as launch
-        tops={path.relative_to(launch.HOME).parts[0] for path,_ in ce_browser.owner_folders()}
+        import om_browser, om_browser_launch as launch
+        tops={path.relative_to(launch.HOME).parts[0] for path,_ in om_browser.owner_folders()}
         self.assertEqual(tops-set(inst.ENTRIES),set(),'browser setup creates home entries the layout contract refuses')
     def test_foundation_uses_the_release_primitives_then_pinned_tools(self):
-        text=(ROOT/'kit/lib/ce_install.py').read_text()
+        text=(ROOT/'kit/lib/om_install.py').read_text()
         self.assertLess(text.index("run(['pacman','-Syu','--needed']+pacman_answers()+packages"),text.index('sync_source(a.role)'))
-        self.assertLess(text.index('ce_release.reconcile_config(a.role)'),text.index('ce_machine_update.install_pinned(KIT)'))
-        self.assertLess(text.index('ce_machine_update.install_pinned(KIT)'),text.index('ce_orca.write_policy()'))
+        self.assertLess(text.index('om_release.reconcile_config(a.role)'),text.index('om_machine_update.install_pinned(KIT)'))
+        self.assertLess(text.index('om_machine_update.install_pinned(KIT)'),text.index('om_orca.write_policy()'))
         self.assertNotIn('activate_now',text);self.assertNotIn("'start','orca-serve",text)
     def foundation(self, staged, found):
-        import ce_release, ce_machine_update, ce_orca, ce_manage
+        import om_release, om_machine_update, om_orca, om_manage
         calls = []
         empty = {'packages': [], 'tools': [], 'conflicts': [], 'not_inspectable': [], 'targets': [], 'package_blocked': None}
         with tempfile.TemporaryDirectory() as tmp, patch.object(inst, 'DEST', pathlib.Path(tmp) / 'kit'), \
-             patch.object(inst, 'owner_and_mount'), patch('ce_network.query', return_value={'healthy': True}), \
-             patch.object(inst, 'confirm'), patch.object(ce_manage, 'authorize'), \
+             patch.object(inst, 'owner_and_mount'), patch('om_network.query', return_value={'healthy': True}), \
+             patch.object(inst, 'confirm'), patch.object(om_manage, 'authorize'), \
              patch.object(inst, 'run', side_effect=lambda argv, **k: calls.append(tuple(argv))), \
-             patch.object(inst, 'sync_source'), patch.object(ce_release, 'reconcile_config'), \
-             patch.object(ce_machine_update, 'install_pinned', side_effect=lambda kit: calls.append('tools')), \
-             patch.object(ce_orca, 'write_policy'), \
-             patch.object(ce_release, 'stage_hermes', side_effect=lambda changed: calls.append('hermes') or staged), \
-             patch.object(ce_machine_update, 'missing_components',
+             patch.object(inst, 'sync_source'), patch.object(om_release, 'reconcile_config'), \
+             patch.object(om_machine_update, 'install_pinned', side_effect=lambda kit: calls.append('tools')), \
+             patch.object(om_orca, 'write_policy'), \
+             patch.object(om_release, 'stage_hermes', side_effect=lambda changed: calls.append('hermes') or staged), \
+             patch.object(om_machine_update, 'missing_components',
                           **({'side_effect': found} if isinstance(found, Exception) else {'return_value': dict(empty, **found)})), \
              contextlib.redirect_stdout(io.StringIO()) as out:
             code = inst.main(['dev', '--yes'])
@@ -1486,7 +1486,7 @@ class FoundationTests(unittest.TestCase):
         self.assertNotIn('Foundation complete', out)
 
     def test_optional_db_defaults_to_plan(self):
-        self.assertIn("if not a.apply:return 0",(ROOT/'kit/lib/ce_database.py').read_text())
+        self.assertIn("if not a.apply:return 0",(ROOT/'kit/lib/om_database.py').read_text())
 
 
 class QuietStepTests(unittest.TestCase):
@@ -1510,7 +1510,7 @@ class QuietStepTests(unittest.TestCase):
     def test_a_sudoers_fragment_is_still_validated_before_it_is_written(self):
         order = []
         with tempfile.TemporaryDirectory() as tmp:
-            path = str(pathlib.Path(tmp) / '10-ce-editor')
+            path = str(pathlib.Path(tmp) / '10-om-editor')
             with patch.dict(inst.STATIC_DOCUMENTS, {path: 'Defaults editor=/usr/bin/vim\n'}), \
                  patch.object(inst, 'atomic'), \
                  patch.object(inst, 'quiet', side_effect=lambda a, **k: order.append(a[0])), \
@@ -1524,7 +1524,7 @@ class BrowserStagingTests(unittest.TestCase):
     only sudo omctl host browser setup apply does."""
 
     def configure(self, udev_running=True):
-        import ce_install as inst
+        import om_install as inst
         calls = []
         # A listening udev is a socket in /run/udev; never read this machine's, supply one (or none).
         with tempfile.TemporaryDirectory() as td:
@@ -1555,23 +1555,23 @@ class BrowserStagingTests(unittest.TestCase):
                       [c for c in self.configure(udev_running=True) if c[0] != 'write'])
 
     def test_release_does_not_restore_retired_docker_config(self):
-        import ce_release
+        import om_release
 
-        with patch.object(ce_release, 'KIT', ROOT / 'kit'):
-            release = ce_release.generated_documents('dev')
+        with patch.object(om_release, 'KIT', ROOT / 'kit'):
+            release = om_release.generated_documents('dev')
             self.assertNotIn(inst.RETIRED_DOCKER_DAEMON, release)
 
     def test_dev_phone_units_and_client_group_are_staged_for_dev_only(self):
-        import ce_release
+        import om_release
         calls = self.configure()
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
-        controller = '/etc/systemd/system/ce-browser-controller.service.d/ce-dev-phone.conf'
-        self.assertEqual(written[controller], '[Service]\nSupplementaryGroups=ce-dev-phone-client\n')
-        self.assertEqual(written['/etc/sysusers.d/ce-dev-phone.conf'], 'g ce-dev-phone-client -\n')
-        self.assertIn('/etc/tmpfiles.d/ce-dev-phone.conf', written)
-        self.assertIn('/etc/systemd/system/ce-dev-phone.service', written)
-        self.assertIn('/etc/systemd/system/ce-dev-phone.socket', written)
-        self.assertFalse(any('ce-dev-phone-client' in text and path != controller
+        controller = '/etc/systemd/system/om-browser-controller.service.d/om-phone.conf'
+        self.assertEqual(written[controller], '[Service]\nSupplementaryGroups=om-phone-client\n')
+        self.assertEqual(written['/etc/sysusers.d/om-phone.conf'], 'g om-phone-client -\n')
+        self.assertIn('/etc/tmpfiles.d/om-phone.conf', written)
+        self.assertIn('/etc/systemd/system/om-phone.service', written)
+        self.assertIn('/etc/systemd/system/om-phone.socket', written)
+        self.assertFalse(any('om-phone-client' in text and path != controller
                              for path, text in written.items() if '.service' in path))
 
     def test_dev_setup_never_enables_a_container_daemon_or_acquires_images(self):
@@ -1579,26 +1579,26 @@ class BrowserStagingTests(unittest.TestCase):
         argvs = [c for c in calls if c[0] != 'write']
         enables = [argv for argv in argvs if argv[:2] == ['systemctl', 'enable']]
         self.assertEqual(enables, [['systemctl', 'enable', '--now', *inst.BASE_SERVICES,
-                                   'ce-preview-local-expire.timer', 'ce-project-audit.timer', 'ce-disk-hygiene.timer',
-                                   'ce-root-hygiene.timer', 'ce-dev-phone.socket'],
-                                  ['systemctl', 'enable', 'ce-orca-restart-report.service']])
+                                   'om-preview-local-expire.timer', 'om-project-audit.timer', 'om-disk-hygiene.timer',
+                                   'om-root-hygiene.timer', 'om-phone.socket'],
+                                  ['systemctl', 'enable', 'om-orca-restart-report.service']])
         self.assertEqual(enables[0][3:], list(inst._inventory.SERVICES['dev']))
         self.assertLess(argvs.index(['systemctl', 'daemon-reload']), argvs.index(enables[0]))
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
         # FB-14: daily User=j3w1 disk hygiene + User=root paccache/rollback hygiene units & timers are installed and managed.
-        self.assertIn('/etc/systemd/system/ce-disk-hygiene.service', written)
-        self.assertIn('/etc/systemd/system/ce-disk-hygiene.timer', written)
-        self.assertIn('/etc/systemd/system/ce-root-hygiene.service', written)
-        self.assertIn('/etc/systemd/system/ce-root-hygiene.timer', written)
-        svc = written['/etc/systemd/system/ce-disk-hygiene.service']
-        tmr = written['/etc/systemd/system/ce-disk-hygiene.timer']
+        self.assertIn('/etc/systemd/system/om-disk-hygiene.service', written)
+        self.assertIn('/etc/systemd/system/om-disk-hygiene.timer', written)
+        self.assertIn('/etc/systemd/system/om-root-hygiene.service', written)
+        self.assertIn('/etc/systemd/system/om-root-hygiene.timer', written)
+        svc = written['/etc/systemd/system/om-disk-hygiene.service']
+        tmr = written['/etc/systemd/system/om-disk-hygiene.timer']
         self.assertIn('User=j3w1', svc)
         self.assertIn('Nice=19', svc)
         self.assertIn('IOSchedulingClass=idle', svc)
         self.assertIn('--user-hygiene', svc)
         self.assertIn('OnCalendar=', tmr)
-        rsvc = written['/etc/systemd/system/ce-root-hygiene.service']
-        rtmr = written['/etc/systemd/system/ce-root-hygiene.timer']
+        rsvc = written['/etc/systemd/system/om-root-hygiene.service']
+        rtmr = written['/etc/systemd/system/om-root-hygiene.timer']
         self.assertIn('User=root', rsvc)
         self.assertIn('Nice=19', rsvc)
         self.assertIn('IOSchedulingClass=idle', rsvc)
@@ -1607,10 +1607,10 @@ class BrowserStagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_reg:
             dev_units = inst.managed_units('dev', templates=support.ROOT / 'kit/templates',
                                            preview_reg=pathlib.Path(tmp_reg) / 'no-reg')
-        self.assertIn('ce-disk-hygiene.service', dev_units)
-        self.assertIn('ce-disk-hygiene.timer', dev_units)
-        self.assertIn('ce-root-hygiene.service', dev_units)
-        self.assertIn('ce-root-hygiene.timer', dev_units)
+        self.assertIn('om-disk-hygiene.service', dev_units)
+        self.assertIn('om-disk-hygiene.timer', dev_units)
+        self.assertIn('om-root-hygiene.service', dev_units)
+        self.assertIn('om-root-hygiene.timer', dev_units)
         for argv in argvs:
             self.assertNotIn(pathlib.Path(argv[0]).name,
                              ('docker', 'podman', 'useradd', 'usermod', 'groupadd', 'groupmod', 'gpasswd', 'setfacl'))
@@ -1628,23 +1628,23 @@ class BrowserStagingTests(unittest.TestCase):
     def test_the_release_writes_the_browser_files_and_creates_its_group_and_folders(self):
         calls = self.configure()
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
-        import ce_browser, ce_browser_download_cap as cap
+        import om_browser, om_browser_download_cap as cap
         self.assertEqual({k: v for k, v in written.items()
-                          if ('ce-browser' in k or k == str(cap.MOUNT_UNIT_PATH)) and not k.startswith('/etc/chromium/')
+                          if ('om-browser' in k or k == str(cap.MOUNT_UNIT_PATH)) and not k.startswith('/etc/chromium/')
                           and k != str(inst.BROWSER_POLICY)},
-                         ce_browser.documents(ROOT / 'kit/templates', 62.8))
+                         om_browser.documents(ROOT / 'kit/templates', 62.8))
         mount_unit = written[str(cap.MOUNT_UNIT_PATH)]
-        self.assertIn('What=/home/.ce-browser-downloads/downloads.img\n', mount_unit)
-        self.assertIn('Where=/home/j3w1/Downloads/ce-browser\n', mount_unit)
+        self.assertIn('What=/home/.om-browser-downloads/downloads.img\n', mount_unit)
+        self.assertIn('Where=/home/j3w1/Downloads/om-browser\n', mount_unit)
         self.assertIn('Options=loop,rw,nodev,nosuid,noexec,nodiscard\n', mount_unit)
         udev_rule = written[str(cap.UDEV_RULE_PATH)]
-        self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/downloads.img"', udev_rule)
-        self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/.downloads.img.stage"', udev_rule)
+        self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/downloads.img"', udev_rule)
+        self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/.downloads.img.stage"', udev_rule)
         self.assertIn('ATTR{queue/discard_max_bytes}="0"', udev_rule)
-        self.assertIn('MemoryMax=9G', written['/etc/systemd/system/ce-browser.slice'])
+        self.assertIn('MemoryMax=9G', written['/etc/systemd/system/om-browser.slice'])
         argvs = [c for c in calls if c[0] != 'write']
-        self.assertIn(['systemd-sysusers', '/etc/sysusers.d/ce-browser.conf'], argvs)
-        self.assertIn(['systemd-tmpfiles', '--create', '/etc/tmpfiles.d/ce-browser.conf'], argvs)
+        self.assertIn(['systemd-sysusers', '/etc/sysusers.d/om-browser.conf'], argvs)
+        self.assertIn(['systemd-tmpfiles', '--create', '/etc/tmpfiles.d/om-browser.conf'], argvs)
         self.assertIn(['udevadm', 'control', '--reload-rules'], argvs)
         self.assertFalse([argv for argv in argvs if cap.MOUNT_UNIT in argv],
                          'release stages the download mount inactive and never enables or starts it')
@@ -1654,13 +1654,13 @@ class BrowserStagingTests(unittest.TestCase):
                          'ordinary install must not write committed download-cap drop-ins')
         self.assertNotIn(str(cap.CONTROLLER_DROPIN_PATH), written,
                          'ordinary install must not write committed download-cap drop-ins')
-        self.assertFalse([k for k in written if '/Downloads/' in k or '.ce-browser-downloads' in k],
+        self.assertFalse([k for k in written if '/Downloads/' in k or '.om-browser-downloads' in k],
                          'ordinary install must not touch Downloads or create a backing image')
         reload = argvs.index(['systemctl', 'daemon-reload'])
-        self.assertLess(reload, argvs.index(['systemd-sysusers', '/etc/sysusers.d/ce-browser.conf']))
+        self.assertLess(reload, argvs.index(['systemd-sysusers', '/etc/sysusers.d/om-browser.conf']))
 
     def test_configure_units_reconciles_mounted_download_cap_loop_discard_without_restarting_browser(self):
-        import ce_install as inst
+        import om_install as inst
         calls = []
         loop_guard_calls = []
         with patch.object(inst, 'DEST', ROOT / 'kit'), patch.object(inst, 'visible_memory_gib', return_value=62.8), \
@@ -1677,21 +1677,21 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn(['udevadm', 'control', '--reload-rules'], calls)
         self.assertFalse([c for c in calls if c[:2] in (['systemctl', 'restart'], ['systemctl', 'try-restart'],
                                                         ['systemctl', 'stop'], ['systemctl', 'start'])
-                          and any('ce-browser' in w for w in c)])
+                          and any('om-browser' in w for w in c)])
 
     def test_reconcile_config_updates_stale_pre_rename_browser_extension_settings(self):
         """#746: normal dev config reconciliation updates exact stale /usr/local/lib/ce-devbox/browser/extension
-        in browser.json to /usr/local/lib/ce-dev/browser/extension while preserving
+        in browser.json to /usr/local/lib/om/browser/extension while preserving
         unrelated configuration and leaving custom or absent files untouched."""
         import functools
-        import ce_browser_launch as L
-        import ce_manage
-        import ce_release
+        import om_browser_launch as L
+        import om_manage
+        import om_release
 
         stale = '/usr/local/lib/ce-devbox/browser/extension'
-        installed = '/usr/local/lib/ce-dev/browser/extension'
+        installed = '/usr/local/lib/om/browser/extension'
         phones = [{'id': 'phone', 'address': '100.64.0.52', 'port': 5900, 'password_id': 'p1'}]
-        main_doc = {'schema': 1, 'extension': stale, 'native_host': 'com.example.ce_browser', 'phones': phones}
+        main_doc = {'schema': 1, 'extension': stale, 'native_host': 'com.example.om_browser', 'phones': phones}
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1707,7 +1707,7 @@ class BrowserStagingTests(unittest.TestCase):
 
             with contextlib.ExitStack() as stack:
                 for p in (
-                    patch.object(ce_manage, 'STATE', root / 'no-install-files.json'),
+                    patch.object(om_manage, 'STATE', root / 'no-install-files.json'),
                     patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'),
                     patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'),
                     patch.object(inst, 'write_sudoers'),
@@ -1720,7 +1720,7 @@ class BrowserStagingTests(unittest.TestCase):
                     patch.object(inst, 'agent_question_policy'),
                     patch.object(inst, 'visible_memory_gib', return_value=62.8),
                     patch.object(inst, 'apply_sysctl'),
-                    patch.object(inst, 'php_ini_target', return_value=('/etc/php/conf.d/60-ce-dev.ini', '')),
+                    patch.object(inst, 'php_ini_target', return_value=('/etc/php/conf.d/60-om.ini', '')),
                     patch.object(inst, 'write_completions'),
                     patch.object(inst, 'configure_units'),
                     patch.object(inst, 'as_owner', side_effect=lambda cmd: cmd),
@@ -1729,14 +1729,14 @@ class BrowserStagingTests(unittest.TestCase):
                     patch.object(L, 'read_settings', functools.partial(L.read_settings, trusted_uid=os.getuid())),
                 ):
                     stack.enter_context(p)
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
                 self.assertEqual(json.loads(browser_path.read_text()), dict(main_doc, extension=installed))
                 self.assertEqual(os.stat(browser_path).st_mode & 0o777, 0o644)
 
                 # Restrictive permissions (0600) on legacy settings are preserved.
                 browser_path.write_text(json.dumps(main_doc, indent=2) + '\n')
                 os.chmod(browser_path, 0o600)
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
                 self.assertEqual(json.loads(browser_path.read_text()), dict(main_doc, extension=installed))
                 self.assertEqual(os.stat(browser_path).st_mode & 0o777, 0o600)
 
@@ -1744,59 +1744,59 @@ class BrowserStagingTests(unittest.TestCase):
                 custom = dict(main_doc, extension='/opt/custom-extension')
                 browser_path.write_text(json.dumps(custom, indent=2) + '\n')
                 os.chmod(browser_path, 0o644)
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
                 self.assertEqual(json.loads(browser_path.read_text()), custom)
                 browser_path.unlink()
-                ce_release.reconcile_config('dev')
+                om_release.reconcile_config('dev')
                 self.assertFalse(browser_path.exists())
 
     def test_the_release_writes_the_native_messaging_manifest_world_readable(self):
         calls = self.configure()
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
-        path = '/etc/chromium/native-messaging-hosts/com.example.ce_browser.json'
+        path = '/etc/chromium/native-messaging-hosts/com.example.om_browser.json'
         self.assertEqual(str(inst.NATIVE_MESSAGING_MANIFEST), path)
         manifest = json.loads(written[path])
         self.assertEqual(manifest, json.loads((ROOT / 'kit/templates/chromium-native-messaging-host.json').read_text()))
-        self.assertEqual(manifest['path'], str(inst.DEST / 'bin/ce-browser-native'))
-        self.assertTrue((ROOT / 'kit/bin/ce-browser-native').is_file())
+        self.assertEqual(manifest['path'], str(inst.DEST / 'bin/om-browser-native'))
+        self.assertTrue((ROOT / 'kit/bin/om-browser-native').is_file())
         argvs = [c for c in calls if c[0] != 'write']
         folders = ['install', '-d', '-m', '0755', '/etc/chromium', '/etc/chromium/native-messaging-hosts',
-                   '/etc/chromium/policies', '/etc/chromium/policies/managed', '/etc/ce-dev/browser-policies']
+                   '/etc/chromium/policies', '/etc/chromium/policies/managed', '/etc/om/browser-policies']
         self.assertIn(folders, argvs)
         writes = [i for i, c in enumerate(calls) if c[0] == 'write' and c[1] == path]
         self.assertLess(writes[0], calls.index(folders), 'the folders are made readable after the write created them')
 
-    def test_the_release_stages_ce_browsers_policy_for_its_chromium_only(self):
+    def test_the_release_stages_om_browsers_policy_for_its_chromium_only(self):
         """HOST-2 and DELTAB-10: OM Browser's managed policy (user-level native hosts off; local file pages, the
-        remote-inspection page and the extensions page blocked) is staged in a CE folder that ce-browser.service
+        remote-inspection page and the extensions page blocked) is staged in a CE folder that om-browser.service
         binds; nothing is written where every other Chromium on dev reads its policies."""
         calls = self.configure()
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
-        path = '/etc/ce-dev/browser-policies/ce-browser.json'
+        path = '/etc/om/browser-policies/om-browser.json'
         self.assertEqual(str(inst.BROWSER_POLICY), path)
-        template = (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()
+        template = (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text()
         self.assertEqual(json.loads(written[path]), json.loads(instances.browser_policy(template, instances.MAIN)))
         self.assertNotIn('@', written[path])
         self.assertEqual([p for p in written if p.startswith('/etc/chromium/policies')], [],
                          'no managed policy for every Chromium on dev')
         folders = next(c for c in calls if c[:4] == ['install', '-d', '-m', '0755'])
-        self.assertIn('/etc/ce-dev/browser-policies', folders, 'Chromium reads its policy as the owner')
+        self.assertIn('/etc/om/browser-policies', folders, 'Chromium reads its policy as the owner')
         self.assertIn('/etc/chromium/policies/managed', folders, 'the empty mount point the unit binds onto')
         self.assertLess(next(i for i, c in enumerate(calls) if c[0] == 'write' and c[1] == path), calls.index(folders))
-        import ce_release
-        with patch.object(ce_release, 'visible_memory_gib', return_value=62.8):
-            docs = ce_release.generated_documents('dev')
+        import om_release
+        with patch.object(om_release, 'visible_memory_gib', return_value=62.8):
+            docs = om_release.generated_documents('dev')
             self.assertIn(path, docs, 'the plan shows it')
             self.assertEqual([p for p in docs if p.startswith('/etc/chromium/policies')], [])
 
     def test_every_release_stages_the_certificate_window_closed_and_lists_it_in_no_plan(self):
-        """PES #149 R12 c: the certificate window beside the policy (ce_pm_api.CERT_WINDOW_FILE) is runtime state the
+        """PES #149 R12 c: the certificate window beside the policy (om_pm_api.CERT_WINDOW_FILE) is runtime state the
         secrets broker writes for at most CERT_WINDOW_S. Every release writes it closed, root 0644, whatever the broker
         left there (forced: no REPLACE question for a window the broker had open), so no window outlives an install.
         It is no reviewed generated file: the plan never lists it, and nothing else is written in that folder."""
-        import ce_install as inst
-        import ce_password_manager as pm
-        import ce_pm_api
+        import om_install as inst
+        import om_password_manager as pm
+        import om_pm_api
         calls = []
         with patch.object(inst, 'DEST', ROOT / 'kit'), patch.object(inst, 'visible_memory_gib', return_value=62.8), \
                 patch.object(inst, 'cleanup_stale_units', return_value=[]), \
@@ -1804,7 +1804,7 @@ class BrowserStagingTests(unittest.TestCase):
                 patch.object(inst, 'run', side_effect=lambda argv, **k: None), \
                 patch.object(inst, 'quiet', side_effect=lambda argv, **k: None):
             inst.configure_units()
-        self.assertEqual(str(inst.CERT_WINDOW), ce_pm_api.CERT_WINDOW_FILE)
+        self.assertEqual(str(inst.CERT_WINDOW), om_pm_api.CERT_WINDOW_FILE)
         window = [c for c in calls if c[0] == str(inst.CERT_WINDOW)]
         self.assertEqual(len(window), 1)
         self.assertEqual(window[0][1].encode(), pm.WINDOW_CLOSED, 'the same bytes the broker writes when it closes it')
@@ -1814,10 +1814,10 @@ class BrowserStagingTests(unittest.TestCase):
                          [str(inst.BROWSER_POLICY), str(inst.CERT_WINDOW)])
         browser = [i for i, c in enumerate(calls) if c[0] == str(inst.BROWSER_POLICY)]
         self.assertLess(browser[0], calls.index(window[0]))
-        import ce_release
-        with patch.object(ce_release, 'visible_memory_gib', return_value=62.8):
-            self.assertNotIn(str(inst.CERT_WINDOW), ce_release.generated_documents('dev'))
-        policy = json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())
+        import om_release
+        with patch.object(om_release, 'visible_memory_gib', return_value=62.8):
+            self.assertNotIn(str(inst.CERT_WINDOW), om_release.generated_documents('dev'))
+        policy = json.loads((ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text())
         self.assertIs(policy['SSLErrorOverrideAllowed'], False, 'nobody clicks through a certificate error by default')
         self.assertNotIn('SSLErrorOverrideAllowedForOrigins', policy, 'the per-host list is the window file\'s alone')
 
@@ -1825,21 +1825,21 @@ class BrowserStagingTests(unittest.TestCase):
         """DELTAB-10: the policy reaches OM Browser's Chromium through its own unit. The bind has no "-", so a missing
         policy stops the unit instead of starting Chromium without it, and the launcher checks the path its own
         process sees, inside that bind."""
-        import ce_browser_launch
+        import om_browser_launch
         bind = 'BindReadOnlyPaths=' + str(inst.BROWSER_POLICIES) + ':' + str(inst.CHROMIUM_POLICIES)
-        import ce_browser_instances as I
-        units = {p.name: I.render(p.read_text(), I.MAIN) for p in (ROOT / 'kit/templates').glob('ce-browser*')}
-        self.assertIn(bind, units['ce-browser.service'].splitlines())
+        import om_browser_instances as I
+        units = {p.name: I.render(p.read_text(), I.MAIN) for p in (ROOT / 'kit/templates').glob('om-browser*')}
+        self.assertIn(bind, units['om-browser.service'].splitlines())
         binds = [n for n, t in units.items() if any(line.startswith(('BindPaths=', 'BindReadOnlyPaths='))
                                                     and str(inst.BROWSER_POLICIES) in line for line in t.splitlines())]
-        self.assertEqual(binds, ['ce-browser.service'])
+        self.assertEqual(binds, ['om-browser.service'])
         # Besides it, only the certificate window's guard names the folder: it writes the window file there, closing an
         # old window (PR B review B6), as the secrets broker does.
         self.assertEqual(sorted(n for n, t in units.items() if str(inst.BROWSER_POLICIES) in t),
-                         ['ce-browser-cert-window.service', 'ce-browser.service'])
+                         ['om-browser-cert-window.service', 'om-browser.service'])
         self.assertIn('ReadWritePaths=-' + str(inst.BROWSER_POLICIES),
-                      units['ce-browser-cert-window.service'].splitlines())
-        self.assertEqual(ce_browser_launch.CHROMIUM_POLICY, inst.CHROMIUM_POLICIES / inst.BROWSER_POLICY.name)
+                      units['om-browser-cert-window.service'].splitlines())
+        self.assertEqual(om_browser_launch.CHROMIUM_POLICY, inst.CHROMIUM_POLICIES / inst.BROWSER_POLICY.name)
         self.assertEqual(str(inst.CHROMIUM_POLICIES), '/etc/chromium/policies/managed', "Chromium's own folder")
 
     def test_the_policy_leaves_the_controllers_cdp_pipe_and_extension_reloads_working(self):
@@ -1849,11 +1849,11 @@ class BrowserStagingTests(unittest.TestCase):
         ExtensionDeveloperModeSettings 1 turns the developer mode setup seeds off, and an unpacked extension that calls
         chrome.runtime.reload() is then disabled for good (Extensions.loadUnpacked does not bring it back). The
         template sets none of them."""
-        policy = json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())
+        policy = json.loads((ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text())
         for name in ('DeveloperToolsAvailability', 'RemoteDebuggingAllowed', 'ExtensionDeveloperModeSettings'):
             self.assertNotIn(name, policy)
-        import ce_browser
-        self.assertIs(json.loads(ce_browser.seed_documents()['Default/Preferences'])['extensions']['ui']['developer_mode'],
+        import om_browser
+        self.assertIs(json.loads(om_browser.seed_documents()['Default/Preferences'])['extensions']['ui']['developer_mode'],
                       True)
         self.assertIs(policy['NativeMessagingUserLevelHosts'], False)
         self.assertTrue(all(isinstance(p, str) for p in policy['URLBlocklist']))
@@ -1866,7 +1866,7 @@ class BrowserStagingTests(unittest.TestCase):
         allowlist names only the LAN suffixes, and the policy sets nothing global: no HTTPS-Upgrades or HTTPS-First
         switch, no Local Network Access opt-out or wildcard, no certificate-error override, so public sites keep
         Chromium's defaults."""
-        policy = json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())
+        policy = json.loads((ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text())
         self.assertEqual(policy['HttpAllowlist'], ['[*.]home.arpa', '[*.]lan', '[*.]local'])
         for name in ('HttpsUpgradesEnabled', 'HttpsOnlyMode', 'LocalNetworkAccessRestrictionsTemporaryOptOut',
                      'LocalNetworkAccessAllowedForUrls', 'LocalNetworkAllowedForUrls', 'LocalNetworkAccessIpAddressSpaceOverrides',
@@ -1875,65 +1875,65 @@ class BrowserStagingTests(unittest.TestCase):
             self.assertNotIn(name, policy)
         self.assertIs(policy.get('SSLErrorOverrideAllowed'), False)
 
-    def test_the_policy_closes_the_ce_extensions_own_pages_and_its_worker_list(self):
+    def test_the_policy_closes_the_om_extensions_own_pages_and_its_worker_list(self):
         """FINALB-3: the CE extension's contexts receive every password a page submits, and DevTools stays, so its pages
         (typed, opened by a tab, its toolbar popup) and chrome://serviceworker-internals (which inspects its worker) are
         blocked. The pattern is the extension's host alone: a URLBlocklist path is a literal prefix, and Chromium 154
         loaded every CE page under ".../*" (scratch runs, fix8-host-report.md in the PES #137 evidence)."""
         import base64
         import hashlib
-        import ce_browser_native
+        import om_browser_native
         key = json.loads((ROOT / 'kit/browser/extension/manifest.json').read_text())['key']
         digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
         extension_id = ''.join(chr(ord('a') + int(c, 16)) for c in digest)
-        self.assertEqual(extension_id, ce_browser_native.EXTENSION_ID)
-        blocked = json.loads((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())['URLBlocklist']
+        self.assertEqual(extension_id, om_browser_native.EXTENSION_ID)
+        blocked = json.loads((ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text())['URLBlocklist']
         self.assertIn('chrome-extension://' + extension_id, blocked)
         self.assertIn('chrome://serviceworker-internals', blocked)
         self.assertEqual([b for b in blocked if b.startswith('chrome-extension://') and '/' in b[len('chrome-extension://'):]],
                          [], 'no path in an extension pattern')
 
     def test_the_native_messaging_template_is_not_staged_as_a_unit(self):
-        import ce_browser, ce_browser_download_cap as cap
-        self.assertFalse([k for k in ce_browser.documents(ROOT / 'kit/templates', 62.8) if 'native-messaging' in k])
+        import om_browser, om_browser_download_cap as cap
+        self.assertFalse([k for k in om_browser.documents(ROOT / 'kit/templates', 62.8) if 'native-messaging' in k])
         docs = inst.browser_documents(ROOT / 'kit/templates', 62.8)
         self.assertEqual([k for k in docs if not k.startswith(('/etc/systemd/', '/etc/sysusers.d/', '/etc/tmpfiles.d/'))],
                          [str(cap.UDEV_RULE_PATH),
                           str(inst.NATIVE_MESSAGING_MANIFEST), str(inst.BROWSER_POLICY)])
 
-    def test_the_release_enables_and_starts_nothing_of_ce_browser(self):
+    def test_the_release_enables_and_starts_nothing_of_om_browser(self):
         for argv in (c for c in self.configure() if c[0] != 'write'):
-            self.assertFalse([w for w in argv if w.startswith('ce-browser')], argv)
+            self.assertFalse([w for w in argv if w.startswith('om-browser')], argv)
 
     def test_the_vault_broker_units_are_staged_and_none_is_started(self):
         # PES #149: the relay's confirmation socket and service and the adoption oneshot join the broker's units.
         # Staging enables nothing: vault configure enables the sockets, and adoption runs only when started.
         docs = inst.secrets_documents(ROOT / 'kit/templates')
         self.assertEqual(sorted(docs), ['/etc/systemd/system/' + name for name in sorted(
-            ('ce-secrets-broker.socket', 'ce-secrets-broker@.service', 'ce-secrets-relay.socket',
-             'ce-secrets-relay@.service', 'ce-pm-adopt.service'))])
+            ('om-secrets-broker.socket', 'om-secrets-broker@.service', 'om-secrets-relay.socket',
+             'om-secrets-relay@.service', 'om-pm-adopt.service'))])
         for path, text in docs.items():
             self.assertEqual(text, (ROOT / 'kit/templates' / pathlib.Path(path).name).read_text())
-        import ce_release
-        with patch.object(ce_release, 'visible_memory_gib', return_value=78.0):
-            generated = ce_release.generated_documents('dev')
+        import om_release
+        with patch.object(om_release, 'visible_memory_gib', return_value=78.0):
+            generated = om_release.generated_documents('dev')
         self.assertLessEqual(set(docs), set(generated))
         calls = self.configure()
         self.assertEqual({c[1]: c[2] for c in calls if c[0] == 'write' and c[1] in docs}, docs, 'every release writes them')
         for argv in (c for c in calls if c[0] != 'write'):
-            self.assertFalse([w for w in argv if w.startswith(('ce-secrets', 'ce-pm-adopt'))], argv)
+            self.assertFalse([w for w in argv if w.startswith(('om-secrets', 'om-pm-adopt'))], argv)
 
     def test_the_plan_lists_the_browser_files_and_leaves_the_slice_out_when_memory_is_unknown(self):
-        import ce_release
-        with patch.object(ce_release, 'visible_memory_gib', side_effect=OSError('no /proc')):
-            docs = ce_release.generated_documents('dev')
-        self.assertIn('/etc/systemd/system/ce-browser.service', docs)
-        self.assertNotIn('/etc/systemd/system/ce-browser.slice', docs)
-        with patch.object(ce_release, 'visible_memory_gib', return_value=78.0):
-            docs = ce_release.generated_documents('dev')
-        self.assertIn('MemoryMax=11G', docs['/etc/systemd/system/ce-browser.slice'])
-        self.assertIn('/etc/chromium/native-messaging-hosts/com.example.ce_browser.json', docs)
-        import ce_browser_download_cap as cap
+        import om_release
+        with patch.object(om_release, 'visible_memory_gib', side_effect=OSError('no /proc')):
+            docs = om_release.generated_documents('dev')
+        self.assertIn('/etc/systemd/system/om-browser.service', docs)
+        self.assertNotIn('/etc/systemd/system/om-browser.slice', docs)
+        with patch.object(om_release, 'visible_memory_gib', return_value=78.0):
+            docs = om_release.generated_documents('dev')
+        self.assertIn('MemoryMax=11G', docs['/etc/systemd/system/om-browser.slice'])
+        self.assertIn('/etc/chromium/native-messaging-hosts/com.example.om_browser.json', docs)
+        import om_browser_download_cap as cap
         self.assertIn(str(cap.MOUNT_UNIT_PATH), docs)
         self.assertIn(str(cap.UDEV_RULE_PATH), docs)
 
@@ -1941,8 +1941,8 @@ class BrowserStagingTests(unittest.TestCase):
 class RulesLinkInstallTests(links.LinkFixture):
     def test_unpack_and_install_with_and_without_link(self):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/ce_demo.py': 'V = 1\n',
-                'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+        base = {'VERSION': '5.0.0\n', 'AGENTS.md': 'rules\n', 'kit/lib/om_demo.py': 'V = 1\n',
+                'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
                 'kit/bin/omctl': '#!/usr/bin/env python3\nprint("ok")\n',
                 **{'docs/' + n: 'Policy\n' for n in inst._inventory.RUNTIME_POLICY_DOCUMENTS}}
         for label, extra, symlink in (('link', {}, ('CLAUDE.md', 'AGENTS.md')), ('regular', {'CLAUDE.md': '@AGENTS.md\n'}, None)):
@@ -1969,7 +1969,7 @@ class RulesLinkInstallTests(links.LinkFixture):
                 with (patch.object(inst, 'KIT', out / 'kit'), patch.object(inst, 'DEST', dest),
                       patch.object(inst, 'ROLLBACK', tmp / ('rb-' + label)), patch.object(inst, 'BINDIR', bindir)):
                     inst._sync_source('dev')
-                self.assertEqual((dest / 'lib/ce_demo.py').read_text(), 'V = 1\n')
+                self.assertEqual((dest / 'lib/om_demo.py').read_text(), 'V = 1\n')
                 self.assertFalse((dest / 'CLAUDE.md').exists() or (dest / 'CLAUDE.md').is_symlink())
                 self.assertEqual((out / 'AGENTS.md').read_bytes(), b'rules\n')
                 self.assertEqual(stat.S_IMODE((out / 'AGENTS.md').lstat().st_mode), mode_before)
@@ -1986,8 +1986,8 @@ class NotInstalledTests(unittest.TestCase):
         for policy in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             (policies / policy).parent.mkdir(parents=True, exist_ok=True)
             (policies / policy).write_text('Fixture runtime policy.\n')
-        for rel, text in (('lib/ce_install.py', 'DOCKER_FREE_DEV_KIT = True\n'),
-                          ('lib/ce_x.py', 'X = 1\n'), ('browser/engine/package.json', '{}'),
+        for rel, text in (('lib/om_install.py', 'DOCKER_FREE_DEV_KIT = True\n'),
+                          ('lib/om_x.py', 'X = 1\n'), ('browser/engine/package.json', '{}'),
                           ('browser/engine/engine.js', '//'), ('browser/engine/test/fake-browser.js', '//'),
                           ('browser/engine/test/live/launcher.js', '//'), ('browser/extension/manifest.json', '{}'),
                           ('browser/extension/lib/common.js', '//'), ('browser/extension/test/index.js', '//'),
@@ -2098,30 +2098,30 @@ class NotInstalledTests(unittest.TestCase):
 
 
 class StaleUnitCleanupTests(unittest.TestCase):
-    """Mocked. Releases disable, stop and remove stale ce-*.{service,timer,socket,path} units
-    and stale ce-*.{service,socket,timer}.d drop-in directories per role."""
+    """Mocked. Releases disable, stop and remove stale om-*.{service,timer,socket,path} units
+    and stale om-*.{service,socket,timer}.d drop-in directories per role."""
 
     def test_dev_role_removes_stale_units_and_dropins_and_preserves_managed_and_foreign(self):
         with tempfile.TemporaryDirectory() as tmp:
             unit_dir = pathlib.Path(tmp)
-            keep_managed = ('ce-monitor.timer', 'ce-monitor.service', 'ce-hermes.service',
-                            'ce-hermes-env.path', 'ce-browser-controller.socket', 'ce-gov-admission.socket',
-                            'ce-dev-phone.socket', 'ce-preview-local-expire.timer', 'ce-postgresql-dev.service')
+            keep_managed = ('om-monitor.timer', 'om-monitor.service', 'om-hermes.service',
+                            'om-hermes-env.path', 'om-browser-controller.socket', 'om-gov-admission.socket',
+                            'om-phone.socket', 'om-preview-local-expire.timer', 'om-postgresql-dev.service')
             keep_foreign = ('sshd.service', 'orca-serve.service', 'nginx.service', 'custom.timer',
                             'custom.socket', 'custom.path')
-            stale = ('ce-obsolete.service', 'ce-obsolete.timer', 'ce-obsolete.socket', 'ce-obsolete.path',
-                     'ce-retired-worker.service')
+            stale = ('om-obsolete.service', 'om-obsolete.timer', 'om-obsolete.socket', 'om-obsolete.path',
+                     'om-retired-worker.service')
             for name in (*keep_managed, *keep_foreign, *stale):
                 (unit_dir / name).write_text('[Unit]\nDescription=test\n')
-            stale_dropins = ('ce-obsolete.service.d', 'ce-obsolete.socket.d', 'ce-obsolete.timer.d')
+            stale_dropins = ('om-obsolete.service.d', 'om-obsolete.socket.d', 'om-obsolete.timer.d')
             for dname in stale_dropins:
                 (unit_dir / dname).mkdir()
-            owner_stale_dropin = unit_dir / 'ce-obsolete-owner.service.d'
+            owner_stale_dropin = unit_dir / 'om-obsolete-owner.service.d'
             owner_stale_dropin.mkdir()
             (owner_stale_dropin / 'override.conf').write_text('[Unit]\n# owner drop-in\n')
-            keep_dropins = ('ce-browser-controller.service.d',
-                            'ce-gov-admission.socket.d', 'ce-monitor.timer.d',
-                            'ce-workloads.slice.d', 'sshd.service.d')
+            keep_dropins = ('om-browser-controller.service.d',
+                            'om-gov-admission.socket.d', 'om-monitor.timer.d',
+                            'om-workloads.slice.d', 'sshd.service.d')
             for dname in keep_dropins:
                 ddir = unit_dir / dname
                 ddir.mkdir()
@@ -2129,30 +2129,30 @@ class StaleUnitCleanupTests(unittest.TestCase):
             outside = unit_dir / 'outside-target'
             outside.mkdir()
             (outside / 'keep.conf').write_text('keep\n')
-            (unit_dir / 'ce-linked.service.d').symlink_to(outside)
+            (unit_dir / 'om-linked.service.d').symlink_to(outside)
             calls = []
-            import ce_manage
+            import om_manage
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', unit_dir / 'no-install-files.json'), \
+                 patch.object(om_manage, 'STATE', unit_dir / 'no-install-files.json'), \
                  patch.object(inst, 'capture', side_effect=lambda argv, **k: (calls.append(list(argv)), (0, ''))[1]), \
                  contextlib.redirect_stdout(io.StringIO()):
                 removed = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=unit_dir / 'no-previews')
             self.assertEqual(removed, [
-                'ce-obsolete.timer', 'ce-obsolete.path', 'ce-obsolete.socket',
-                'ce-obsolete.service', 'ce-retired-worker.service',
-                'ce-obsolete.service.d', 'ce-obsolete.socket.d', 'ce-obsolete.timer.d',
+                'om-obsolete.timer', 'om-obsolete.path', 'om-obsolete.socket',
+                'om-obsolete.service', 'om-retired-worker.service',
+                'om-obsolete.service.d', 'om-obsolete.socket.d', 'om-obsolete.timer.d',
             ])
             self.assertEqual(calls, [
-                ['systemctl', 'disable', '--now', 'ce-obsolete.timer'],
-                ['systemctl', 'stop', 'ce-obsolete.timer'],
-                ['systemctl', 'disable', '--now', 'ce-obsolete.path'],
-                ['systemctl', 'stop', 'ce-obsolete.path'],
-                ['systemctl', 'disable', '--now', 'ce-obsolete.socket'],
-                ['systemctl', 'stop', 'ce-obsolete.socket'],
-                ['systemctl', 'disable', '--now', 'ce-obsolete.service'],
-                ['systemctl', 'stop', 'ce-obsolete.service'],
-                ['systemctl', 'disable', '--now', 'ce-retired-worker.service'],
-                ['systemctl', 'stop', 'ce-retired-worker.service'],
+                ['systemctl', 'disable', '--now', 'om-obsolete.timer'],
+                ['systemctl', 'stop', 'om-obsolete.timer'],
+                ['systemctl', 'disable', '--now', 'om-obsolete.path'],
+                ['systemctl', 'stop', 'om-obsolete.path'],
+                ['systemctl', 'disable', '--now', 'om-obsolete.socket'],
+                ['systemctl', 'stop', 'om-obsolete.socket'],
+                ['systemctl', 'disable', '--now', 'om-obsolete.service'],
+                ['systemctl', 'stop', 'om-obsolete.service'],
+                ['systemctl', 'disable', '--now', 'om-retired-worker.service'],
+                ['systemctl', 'stop', 'om-retired-worker.service'],
             ])
             for name in (*stale, *stale_dropins):
                 self.assertFalse((unit_dir / name).exists(), name)
@@ -2161,19 +2161,19 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 self.assertTrue((unit_dir / name).exists(), name)
             for dname in keep_dropins:
                 self.assertTrue((unit_dir / dname / 'override.conf').is_file(), dname)
-            self.assertTrue((unit_dir / 'ce-linked.service.d').is_symlink())
+            self.assertTrue((unit_dir / 'om-linked.service.d').is_symlink())
             self.assertTrue((outside / 'keep.conf').is_file())
 
     def test_configure_units_runs_stale_cleanup_before_daemon_reload(self):
-        import ce_manage
+        import om_manage
         with tempfile.TemporaryDirectory() as tmp:
             unit_dir = pathlib.Path(tmp)
-            (unit_dir / 'ce-stale.timer').write_text('[Timer]\n')
-            (unit_dir / 'ce-stale.service').write_text('[Service]\n')
+            (unit_dir / 'om-stale.timer').write_text('[Timer]\n')
+            (unit_dir / 'om-stale.service').write_text('[Service]\n')
             events = []
             with patch.object(inst, 'SYSTEMD_DIR', unit_dir), \
                  patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', unit_dir / 'no-install-files.json'), \
+                 patch.object(om_manage, 'STATE', unit_dir / 'no-install-files.json'), \
                  patch.object(inst, 'visible_memory_gib', return_value=62.8), \
                  patch.object(inst, 'managed_write', return_value=False), \
                  patch.object(inst, 'quiet'), \
@@ -2184,9 +2184,9 @@ class StaleUnitCleanupTests(unittest.TestCase):
                  )[1]), \
                  contextlib.redirect_stdout(io.StringIO()):
                 inst.configure_units()
-            self.assertFalse((unit_dir / 'ce-stale.timer').exists())
-            self.assertFalse((unit_dir / 'ce-stale.service').exists())
-            self.assertLess(events.index(['systemctl', 'disable', '--now', 'ce-stale.timer']),
+            self.assertFalse((unit_dir / 'om-stale.timer').exists())
+            self.assertFalse((unit_dir / 'om-stale.service').exists())
+            self.assertLess(events.index(['systemctl', 'disable', '--now', 'om-stale.timer']),
                             events.index(['systemctl', 'daemon-reload']))
 
     def test_unknown_role_and_missing_unit_dir(self):
@@ -2207,36 +2207,36 @@ class StaleUnitCleanupTests(unittest.TestCase):
             preview_reg = base / 'preview-local'
             preview_reg.mkdir()
             (preview_reg / 'demo.json').write_text(json.dumps({'id': 'demo', 'port': 18080}) + '\n')
-            (unit_dir / 'ce-preview-demo.service').write_text('[Unit]\nDescription=live preview\n')
-            (unit_dir / 'ce-preview-demo.service.d').mkdir()
-            (unit_dir / 'ce-preview-demo.service.d' / 'override.conf').write_text('[Service]\n')
-            (unit_dir / 'ce-preview-orphan.service').write_text('[Unit]\nDescription=orphan preview\n')
-            (unit_dir / 'ce-preview-orphan.service.d').mkdir()
-            (unit_dir / 'ce-preview-orphan-owner.service.d').mkdir()
-            (unit_dir / 'ce-preview-orphan-owner.service.d' / 'override.conf').write_text('[Service]\n# owner\n')
+            (unit_dir / 'om-preview-demo.service').write_text('[Unit]\nDescription=live preview\n')
+            (unit_dir / 'om-preview-demo.service.d').mkdir()
+            (unit_dir / 'om-preview-demo.service.d' / 'override.conf').write_text('[Service]\n')
+            (unit_dir / 'om-preview-orphan.service').write_text('[Unit]\nDescription=orphan preview\n')
+            (unit_dir / 'om-preview-orphan.service.d').mkdir()
+            (unit_dir / 'om-preview-orphan-owner.service.d').mkdir()
+            (unit_dir / 'om-preview-orphan-owner.service.d' / 'override.conf').write_text('[Service]\n# owner\n')
             calls = []
-            import ce_manage
+            import om_manage
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', base / 'no-install-files.json'), \
+                 patch.object(om_manage, 'STATE', base / 'no-install-files.json'), \
                  patch.object(inst, 'capture', side_effect=lambda argv, **k: (calls.append(list(argv)), (0, ''))[1]), \
                  contextlib.redirect_stdout(io.StringIO()):
                 removed = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=preview_reg)
-            self.assertEqual(removed, ['ce-preview-orphan.service', 'ce-preview-orphan.service.d'])
-            self.assertTrue((unit_dir / 'ce-preview-demo.service').is_file())
-            self.assertTrue((unit_dir / 'ce-preview-demo.service.d' / 'override.conf').is_file())
-            self.assertFalse((unit_dir / 'ce-preview-orphan.service').exists())
-            self.assertFalse((unit_dir / 'ce-preview-orphan.service.d').exists())
-            self.assertEqual((unit_dir / 'ce-preview-orphan-owner.service.d' / 'override.conf').read_text(),
+            self.assertEqual(removed, ['om-preview-orphan.service', 'om-preview-orphan.service.d'])
+            self.assertTrue((unit_dir / 'om-preview-demo.service').is_file())
+            self.assertTrue((unit_dir / 'om-preview-demo.service.d' / 'override.conf').is_file())
+            self.assertFalse((unit_dir / 'om-preview-orphan.service').exists())
+            self.assertFalse((unit_dir / 'om-preview-orphan.service.d').exists())
+            self.assertEqual((unit_dir / 'om-preview-orphan-owner.service.d' / 'override.conf').read_text(),
                              '[Service]\n# owner\n')
-            self.assertFalse(any('ce-preview-demo' in arg for argv in calls for arg in argv))
+            self.assertFalse(any('om-preview-demo' in arg for argv in calls for arg in argv))
 
     def test_dev_cleanup_fails_closed_when_preview_registry_is_unreadable_or_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             unit_dir = base / 'systemd'
             unit_dir.mkdir()
-            (unit_dir / 'ce-preview-demo.service').write_text('[Unit]\n')
-            (unit_dir / 'ce-obsolete.service').write_text('[Unit]\n')
+            (unit_dir / 'om-preview-demo.service').write_text('[Unit]\n')
+            (unit_dir / 'om-obsolete.service').write_text('[Unit]\n')
             preview_reg = base / 'preview-local'
             preview_reg.mkdir()
             (preview_reg / 'corrupt.json').write_text('{not valid json\n')
@@ -2247,8 +2247,8 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 removed = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=preview_reg)
             self.assertEqual(removed, [])
             self.assertIn('Skipping stale-unit cleanup', out.getvalue())
-            self.assertTrue((unit_dir / 'ce-preview-demo.service').is_file())
-            self.assertTrue((unit_dir / 'ce-obsolete.service').is_file())
+            self.assertTrue((unit_dir / 'om-preview-demo.service').is_file())
+            self.assertTrue((unit_dir / 'om-obsolete.service').is_file())
 
             # Unreadable directory (OSError) also fails closed.
             out2 = io.StringIO()
@@ -2259,54 +2259,54 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 removed2 = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=preview_reg)
             self.assertEqual(removed2, [])
             self.assertIn('Skipping stale-unit cleanup', out2.getvalue())
-            self.assertTrue((unit_dir / 'ce-preview-demo.service').is_file())
+            self.assertTrue((unit_dir / 'om-preview-demo.service').is_file())
 
     def test_cleanup_fails_closed_when_managed_ledger_is_unreadable_or_corrupt(self):
-        import ce_manage
+        import om_manage
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             unit_dir = base / 'systemd'
             unit_dir.mkdir()
-            (unit_dir / 'ce-obsolete.service').write_text('[Unit]\n')
+            (unit_dir / 'om-obsolete.service').write_text('[Unit]\n')
             state = base / 'install-files.json'
             state.write_text('{not valid json\n')
             out = io.StringIO()
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', state), \
+                 patch.object(om_manage, 'STATE', state), \
                  patch.object(inst, 'capture', side_effect=AssertionError('must fail closed without systemctl')), \
                  contextlib.redirect_stdout(out):
                 removed = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=base / 'no-previews')
             self.assertEqual(removed, [])
             self.assertIn('cannot read managed file ledger', out.getvalue())
-            self.assertTrue((unit_dir / 'ce-obsolete.service').is_file())
+            self.assertTrue((unit_dir / 'om-obsolete.service').is_file())
 
     def test_recorded_stale_units_and_dropins_honor_replace_ledger_and_symlinks(self):
-        import ce_manage
+        import om_manage
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             unit_dir = base / 'systemd'
             unit_dir.mkdir()
             state = base / 'install-files.json'
             rollback = base / 'rollback'
-            stock_unit = unit_dir / 'ce-retired-stock.service'
-            edited_unit = unit_dir / 'ce-monitor-om.service'
-            edited_unit_drop = unit_dir / 'ce-monitor-om.service.d'
+            stock_unit = unit_dir / 'om-retired-stock.service'
+            edited_unit = unit_dir / 'om-monitor-om.service'
+            edited_unit_drop = unit_dir / 'om-monitor-om.service.d'
             edited_unit_drop.mkdir()
             (edited_unit_drop / 'override.conf').write_text('[Service]\n# owner override\n')
-            drop_dir = unit_dir / 'ce-old-drop.service.d'
+            drop_dir = unit_dir / 'om-old-drop.service.d'
             drop_dir.mkdir()
             edited_drop = drop_dir / '10-managed.conf'
-            unrecorded = unit_dir / 'ce-unrecorded.service'
+            unrecorded = unit_dir / 'om-unrecorded.service'
             unrecorded.write_text('[Unit]\nDescription=unrecorded\n')
             outside = base / 'outside'
             outside.mkdir()
             (outside / 'keep.conf').write_text('keep\n')
-            (unit_dir / 'ce-linked.service.d').symlink_to(outside)
+            (unit_dir / 'om-linked.service.d').symlink_to(outside)
 
-            with patch.object(ce_manage, 'STATE', state), patch.object(ce_manage, 'ROLLBACK', rollback):
-                ce_manage.managed_write(stock_unit, '[Unit]\nDescription=stock\n')
-                ce_manage.managed_write(edited_unit, '[Unit]\nDescription=stock-om\n')
-                ce_manage.managed_write(edited_drop, '[Service]\nEnvironment=STOCK=1\n')
+            with patch.object(om_manage, 'STATE', state), patch.object(om_manage, 'ROLLBACK', rollback):
+                om_manage.managed_write(stock_unit, '[Unit]\nDescription=stock\n')
+                om_manage.managed_write(edited_unit, '[Unit]\nDescription=stock-om\n')
+                om_manage.managed_write(edited_drop, '[Service]\nEnvironment=STOCK=1\n')
             edited_unit.write_text('[Unit]\nDescription=owner-edited-om\n')
             edited_drop.write_text('[Service]\nEnvironment=OWNER=1\n')
 
@@ -2316,25 +2316,25 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 calls1.append((list(argv), (unit_dir / argv[-1]).exists()))
                 return (0, '')
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', state), \
-                 patch.object(ce_manage, 'ROLLBACK', rollback), \
+                 patch.object(om_manage, 'STATE', state), \
+                 patch.object(om_manage, 'ROLLBACK', rollback), \
                  patch.object(inst, 'capture', side_effect=fake_capture1), \
-                 patch.object(ce_manage.sys.stdin, 'isatty', return_value=True), \
+                 patch.object(om_manage.sys.stdin, 'isatty', return_value=True), \
                  patch('builtins.input', return_value=''), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 removed1 = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=base / 'no-previews')
-            self.assertEqual(removed1, ['ce-retired-stock.service', 'ce-unrecorded.service'])
+            self.assertEqual(removed1, ['om-retired-stock.service', 'om-unrecorded.service'])
             self.assertFalse(stock_unit.exists())
             self.assertFalse(unrecorded.exists())
             self.assertTrue(edited_unit.exists())
             self.assertTrue((edited_unit_drop / 'override.conf').is_file())
             self.assertTrue(edited_drop.exists())
-            self.assertTrue((unit_dir / 'ce-linked.service.d').is_symlink())
+            self.assertTrue((unit_dir / 'om-linked.service.d').is_symlink())
             self.assertTrue((outside / 'keep.conf').is_file())
             # Hand-edited unit was NOT disabled or stopped on decline.
-            self.assertFalse(any('ce-monitor-om.service' in argv for argv, _ in calls1))
+            self.assertFalse(any('om-monitor-om.service' in argv for argv, _ in calls1))
             # Unedited recorded unit was disabled/stopped while file still existed.
-            self.assertIn((['systemctl', 'disable', '--now', 'ce-retired-stock.service'], True), calls1)
+            self.assertIn((['systemctl', 'disable', '--now', 'om-retired-stock.service'], True), calls1)
             self.assertEqual(sorted(json.loads(state.read_text())), sorted([str(edited_unit), str(edited_drop)]))
 
             # Pass 2: accept REPLACE -> stop/disable before unlink, rollback saved, ledger cleared;
@@ -2344,33 +2344,33 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 calls2.append((list(argv), (unit_dir / argv[-1]).exists()))
                 return (0, '')
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', state), \
-                 patch.object(ce_manage, 'ROLLBACK', rollback), \
+                 patch.object(om_manage, 'STATE', state), \
+                 patch.object(om_manage, 'ROLLBACK', rollback), \
                  patch.object(inst, 'capture', side_effect=fake_capture2), \
-                 patch.object(ce_manage.sys.stdin, 'isatty', return_value=True), \
+                 patch.object(om_manage.sys.stdin, 'isatty', return_value=True), \
                  patch('builtins.input', return_value='REPLACE'), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 removed2 = inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=base / 'no-previews')
-            self.assertEqual(removed2, ['ce-monitor-om.service', 'ce-old-drop.service.d'])
-            self.assertIn((['systemctl', 'disable', '--now', 'ce-monitor-om.service'], True), calls2)
-            self.assertIn((['systemctl', 'stop', 'ce-monitor-om.service'], True), calls2)
+            self.assertEqual(removed2, ['om-monitor-om.service', 'om-old-drop.service.d'])
+            self.assertIn((['systemctl', 'disable', '--now', 'om-monitor-om.service'], True), calls2)
+            self.assertIn((['systemctl', 'stop', 'om-monitor-om.service'], True), calls2)
             self.assertFalse(edited_unit.exists())
             self.assertEqual((edited_unit_drop / 'override.conf').read_text(), '[Service]\n# owner override\n')
             self.assertFalse(drop_dir.exists())
             self.assertEqual(json.loads(state.read_text()), {})
-            self.assertEqual(len(list(rollback.glob('*-ce-monitor-om.service'))), 1)
+            self.assertEqual(len(list(rollback.glob('*-om-monitor-om.service'))), 1)
             self.assertEqual(len(list(rollback.glob('*-10-managed.conf'))), 1)
-            self.assertTrue((unit_dir / 'ce-linked.service.d').is_symlink())
+            self.assertTrue((unit_dir / 'om-linked.service.d').is_symlink())
             self.assertTrue((outside / 'keep.conf').is_file())
 
             # Recorded symlinked stale unit is refused without calling systemctl or unlinking.
             victim = base / 'victim.service'
             victim.write_text('[Unit]\n')
-            sym_unit = unit_dir / 'ce-sym.service'
+            sym_unit = unit_dir / 'om-sym.service'
             sym_unit.symlink_to(victim)
             state.write_text(json.dumps({str(sym_unit): '0' * 64}) + '\n')
             with patch.object(inst, 'DEST', ROOT / 'kit'), \
-                 patch.object(ce_manage, 'STATE', state), \
+                 patch.object(om_manage, 'STATE', state), \
                  patch.object(inst, 'capture', side_effect=AssertionError('must not stop symlink')):
                 with self.assertRaisesRegex(ValueError, 'symlink'):
                     inst.cleanup_stale_units('dev', unit_dir=unit_dir, preview_reg=base / 'no-previews')
@@ -2378,7 +2378,7 @@ class StaleUnitCleanupTests(unittest.TestCase):
             self.assertTrue(victim.exists())
 
     def test_stale_dropins_preserve_unrecorded_owner_files_on_dev_and_repeat_runs(self):
-        import ce_manage
+        import om_manage
         for role in ('dev',):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
                 base = pathlib.Path(tmp)
@@ -2387,28 +2387,28 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 state = base / 'install-files.json'
                 rollback = base / 'rollback'
 
-                empty_dir = unit_dir / 'ce-empty.service.d'
+                empty_dir = unit_dir / 'om-empty.service.d'
                 empty_dir.mkdir()
-                owner_only_dir = unit_dir / 'ce-owner-only.service.d'
+                owner_only_dir = unit_dir / 'om-owner-only.service.d'
                 owner_only_dir.mkdir()
                 owner_only_file = owner_only_dir / '99-owner.conf'
                 owner_only_file.write_text('[Service]\n# owner only\n')
 
-                mixed_dir = unit_dir / 'ce-mixed.service.d'
+                mixed_dir = unit_dir / 'om-mixed.service.d'
                 mixed_dir.mkdir()
                 mixed_stock = mixed_dir / '10-stock.conf'
                 mixed_edited = mixed_dir / '20-edited.conf'
                 mixed_owner = mixed_dir / '99-owner.conf'
                 mixed_owner.write_text('[Service]\n# owner sibling\n')
 
-                managed_only_dir = unit_dir / 'ce-managed-only.service.d'
+                managed_only_dir = unit_dir / 'om-managed-only.service.d'
                 managed_only_dir.mkdir()
                 managed_only_edited = managed_only_dir / '10-managed.conf'
 
-                with patch.object(ce_manage, 'STATE', state), patch.object(ce_manage, 'ROLLBACK', rollback):
-                    ce_manage.managed_write(mixed_stock, '[Service]\nEnvironment=STOCK=1\n')
-                    ce_manage.managed_write(mixed_edited, '[Service]\nEnvironment=OLD=1\n')
-                    ce_manage.managed_write(managed_only_edited, '[Service]\nEnvironment=OLD2=1\n')
+                with patch.object(om_manage, 'STATE', state), patch.object(om_manage, 'ROLLBACK', rollback):
+                    om_manage.managed_write(mixed_stock, '[Service]\nEnvironment=STOCK=1\n')
+                    om_manage.managed_write(mixed_edited, '[Service]\nEnvironment=OLD=1\n')
+                    om_manage.managed_write(managed_only_edited, '[Service]\nEnvironment=OLD2=1\n')
                 mixed_edited.write_text('[Service]\nEnvironment=OWNER_EDITED=1\n')
                 managed_only_edited.write_text('[Service]\nEnvironment=OWNER_EDITED2=1\n')
 
@@ -2416,21 +2416,21 @@ class StaleUnitCleanupTests(unittest.TestCase):
                     kwargs = {'preview_reg': base / 'no-previews'} if role == 'dev' else {}
                     with contextlib.ExitStack() as stack:
                         stack.enter_context(patch.object(inst, 'DEST', ROOT / 'kit'))
-                        stack.enter_context(patch.object(ce_manage, 'STATE', state))
-                        stack.enter_context(patch.object(ce_manage, 'ROLLBACK', rollback))
+                        stack.enter_context(patch.object(om_manage, 'STATE', state))
+                        stack.enter_context(patch.object(om_manage, 'ROLLBACK', rollback))
                         stack.enter_context(patch.object(inst, 'capture', return_value=(0, '')))
                         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
                         if allow_prompt:
-                            stack.enter_context(patch.object(ce_manage.sys.stdin, 'isatty', return_value=True))
+                            stack.enter_context(patch.object(om_manage.sys.stdin, 'isatty', return_value=True))
                             stack.enter_context(patch('builtins.input', return_value=answer))
                         else:
-                            stack.enter_context(patch.object(ce_manage, 'offer', side_effect=AssertionError('must not prompt')))
+                            stack.enter_context(patch.object(om_manage, 'offer', side_effect=AssertionError('must not prompt')))
                         return inst.cleanup_stale_units(role, unit_dir=unit_dir, **kwargs)
 
                 # Pass 1 (decline REPLACE): empty dir & stock recorded child removed; edited recorded & all owner files stay.
                 removed1 = run_cleanup('')
-                self.assertEqual(removed1, ['ce-empty.service.d'])
+                self.assertEqual(removed1, ['om-empty.service.d'])
                 self.assertFalse(empty_dir.exists())
                 self.assertFalse(mixed_stock.exists())
                 self.assertEqual(mixed_edited.read_text(), '[Service]\nEnvironment=OWNER_EDITED=1\n')
@@ -2442,7 +2442,7 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 # Pass 2 (accept REPLACE): recorded children removed with rollback; managed-only dir removed (now empty);
                 # mixed dir and owner-only dir remain because of unrecorded owner files; ledger is empty.
                 removed2 = run_cleanup('REPLACE')
-                self.assertEqual(removed2, ['ce-managed-only.service.d'])
+                self.assertEqual(removed2, ['om-managed-only.service.d'])
                 self.assertFalse(managed_only_dir.exists())
                 self.assertFalse(mixed_edited.exists())
                 self.assertTrue(mixed_dir.is_dir())
@@ -2462,13 +2462,13 @@ class StaleUnitCleanupTests(unittest.TestCase):
                 # Once the owner removes their unrecorded file, the now-empty stale drop-in dir is cleaned up.
                 mixed_owner.unlink()
                 removed4 = run_cleanup('', allow_prompt=False)
-                self.assertEqual(removed4, ['ce-mixed.service.d'])
+                self.assertEqual(removed4, ['om-mixed.service.d'])
                 self.assertFalse(mixed_dir.exists())
                 self.assertEqual(owner_only_file.read_text(), '[Service]\n# owner only\n')
 
 
 class AgyPolicyPluginTests(unittest.TestCase):
-    """Mocked. Antigravity loads global standing orders from ~/.gemini/config/plugins/ce-dev/."""
+    """Mocked. Antigravity loads global standing orders from ~/.gemini/config/plugins/om/."""
 
     def run_plugin(self, home):
         chowned = []
@@ -2482,13 +2482,13 @@ class AgyPolicyPluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
             changed, chowned = self.run_plugin(home)
-            manifest = home / '.gemini/config/plugins/ce-dev/plugin.json'
-            rules = home / '.gemini/config/plugins/ce-dev/rules/AGENTS.md'
+            manifest = home / '.gemini/config/plugins/om/plugin.json'
+            rules = home / '.gemini/config/plugins/om/rules/AGENTS.md'
             self.assertEqual(changed, [manifest, rules])
             self.assertFalse((home / '.gemini/GEMINI.md').exists(), 'agy ignores ~/.gemini/GEMINI.md')
             data = json.loads(manifest.read_text())
             self.assertEqual(data['name'], 'omctl')
-            self.assertIn('/etc/ce-dev/AGENTS.md', data['description'])
+            self.assertIn('/etc/om/AGENTS.md', data['description'])
             rules_text = rules.read_text()
             self.assertFalse(rules_text.startswith('---'), 'rules/AGENTS.md must be plain markdown with no frontmatter')
             templates = ROOT / 'kit/templates'
@@ -2506,8 +2506,8 @@ class AgyPolicyPluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
             self.run_plugin(home)
-            manifest = home / '.gemini/config/plugins/ce-dev/plugin.json'
-            rules = home / '.gemini/config/plugins/ce-dev/rules/AGENTS.md'
+            manifest = home / '.gemini/config/plugins/om/plugin.json'
+            rules = home / '.gemini/config/plugins/om/rules/AGENTS.md'
             before = [(f.read_bytes(), f.stat().st_mtime_ns) for f in (manifest, rules)]
             changed, _ = self.run_plugin(home)
             self.assertEqual(changed, [])
@@ -2524,7 +2524,7 @@ class AgyPolicyPluginTests(unittest.TestCase):
             home = pathlib.Path(d)
             target = pathlib.Path(outside) / 'AGENTS.md'
             target.write_text('outside\n')
-            rules = home / '.gemini/config/plugins/ce-dev/rules/AGENTS.md'
+            rules = home / '.gemini/config/plugins/om/rules/AGENTS.md'
             rules.parent.mkdir(parents=True)
             rules.symlink_to(target)
             with self.assertRaisesRegex(ValueError, 'escapes HOME'):
@@ -2553,18 +2553,18 @@ class AgyPolicyPluginTests(unittest.TestCase):
             agy.assert_called_once_with()
 
     def test_stage_d_sentinel_directory_declared_in_admin_tmpfiles_and_home_stage_without_widening_var_lib(self):
-        tmpfiles = (ROOT / 'kit/templates/ce-admin.tmpfiles').read_text()
-        self.assertIn('d /var/lib/ce-dev-stage-d 0755 root root -\n', tmpfiles)
-        self.assertNotIn('d /var/lib/ce-dev ', tmpfiles)
+        tmpfiles = (ROOT / 'kit/templates/om-admin.tmpfiles').read_text()
+        self.assertIn('d /var/lib/om-hold 0755 root root -\n', tmpfiles)
+        self.assertNotIn('d /var/lib/om ', tmpfiles)
         docs = inst.admin_documents(ROOT / 'kit/templates')
-        self.assertIn('d /var/lib/ce-dev-stage-d 0755 root root -\n', docs[inst.ADMIN_TMPFILES])
+        self.assertIn('d /var/lib/om-hold 0755 root root -\n', docs[inst.ADMIN_TMPFILES])
         home_sh = (ROOT / 'kit/00-prepare-home.sh').read_text()
-        self.assertIn('install -d -m 0700 /var/lib/ce-dev\n', home_sh)
-        self.assertIn('install -d -m 0755 /var/lib/ce-dev-stage-d\n', home_sh)
+        self.assertIn('install -d -m 0700 /var/lib/om\n', home_sh)
+        self.assertIn('install -d -m 0755 /var/lib/om-hold\n', home_sh)
 
 
 class AgySurveySettingTests(unittest.TestCase):
-    """#1378: ce_install reconciles showFeedbackSurvey: false in ~/.gemini/antigravity-cli/settings.json safely."""
+    """#1378: om_install reconciles showFeedbackSurvey: false in ~/.gemini/antigravity-cli/settings.json safely."""
 
     def _settings_path(self, home):
         p = home / '.gemini/antigravity-cli/settings.json'

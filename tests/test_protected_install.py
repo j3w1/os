@@ -21,12 +21,12 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_install as inst
-import ce_kit
-import ce_manage
-import ce_protected_tree as pt
-import ce_release
-from ce_dev import cli, model, registry
+import om_install as inst
+import om_kit
+import om_manage
+import om_protected_tree as pt
+import om_release
+from omctl import cli, model, registry
 
 
 class Replaced(Exception):
@@ -49,13 +49,13 @@ class ProtectedCase(unittest.TestCase):
         self.head = self.rev('HEAD')
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.object(ce_kit, 'PROTECTED', self.tmp / 'release-src'))
+        stack.enter_context(patch.object(om_kit, 'PROTECTED', self.tmp / 'release-src'))
         # The machine requires root; the fixture owns its own temporary folders.
-        stack.enter_context(patch.object(ce_kit, 'PROTECTED_OWNER', os.getuid()))
+        stack.enter_context(patch.object(om_kit, 'PROTECTED_OWNER', os.getuid()))
         # Readers run in this process's own rights: no unit, no root.
-        stack.enter_context(patch.object(ce_kit, '_reader_root', return_value=False))
+        stack.enter_context(patch.object(om_kit, '_reader_root', return_value=False))
         # The summary reads the installed release and classifies over verified objects: a fixed line here.
-        stack.enter_context(patch.object(ce_kit, 'release_summary', return_value=['  Changes              test']))
+        stack.enter_context(patch.object(om_kit, 'release_summary', return_value=['  Changes              test']))
         stack.enter_context(patch.dict(os.environ))
         self.out = stack.enter_context(patch('sys.stdout', new_callable=io.StringIO))
 
@@ -64,9 +64,9 @@ class ProtectedCase(unittest.TestCase):
 
     def release_repo(self, root):
         root.mkdir(parents=True)
-        files = {'VERSION': '3.0.0\n', 'kit/lib/ce_demo.py': 'A = 1\n', 'docs/README.md': 'docs\n',
+        files = {'VERSION': '3.0.0\n', 'kit/lib/om_demo.py': 'A = 1\n', 'docs/README.md': 'docs\n',
                  'AGENTS.md': 'rules\n', 'CLAUDE.md': '@AGENTS.md\n',
-                 'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+                 'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
                  'kit/bin/omctl': '#!/usr/bin/env python3\nprint("protected")\n',
                  'tools/verify-release.py': (ROOT / 'tools/verify-release.py').read_text()}
         files.update({'docs/' + name: 'Reviewed policy: ' + name + '\n'
@@ -109,7 +109,7 @@ class ProtectedCase(unittest.TestCase):
         git(self.checkout, 'status', '--porcelain', home=self.tmp)
 
     def trees(self):
-        base = ce_kit.PROTECTED
+        base = om_kit.PROTECTED
         return sorted(p for p in base.iterdir() if p.is_dir()) if base.exists() else []
 
     def handover(self, main=None, lookup_error=None, named='head'):
@@ -118,25 +118,25 @@ class ProtectedCase(unittest.TestCase):
             if lookup_error:
                 raise ValueError(lookup_error)
             return self.head if main is None else main
-        with patch.object(ce_kit.os, 'geteuid', return_value=0), patch.object(ce_kit, 'github_main', lookup):
-            return ce_kit.handover_root(self.checkout, 'dev', self.head if named == 'head' else named)
+        with patch.object(om_kit.os, 'geteuid', return_value=0), patch.object(om_kit, 'github_main', lookup):
+            return om_kit.handover_root(self.checkout, 'dev', self.head if named == 'head' else named)
 
 
 class LyingCheckoutTests(ProtectedCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+        self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def test_a_lying_fsmonitor_and_a_dirty_tree_install_the_commit_not_the_tree(self):
         self.plant_lying_fsmonitor()
-        (self.checkout / 'kit/lib/ce_demo.py').write_text('A = "planted by a worker"\n')
+        (self.checkout / 'kit/lib/om_demo.py').write_text('A = "planted by a worker"\n')
         for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             (self.checkout / 'docs' / name).write_text('Unreviewed policy planted in checkout.\n')
         # The lie works: the update's own clean-tree check sees nothing.
         self.assertEqual(inst.unreviewed_changes(self.checkout), [])
         tree = self.handover()
-        self.assertEqual(os.environ['CE_KIT_SOURCE'], str(tree))
-        self.assertEqual((tree / 'kit/lib/ce_demo.py').read_text(), 'A = 1\n')
+        self.assertEqual(os.environ['OM_KIT_SOURCE'], str(tree))
+        self.assertEqual((tree / 'kit/lib/om_demo.py').read_text(), 'A = 1\n')
         self.assertFalse((tree / '.git').exists())
         # The install that follows copies the protected kit and names the commit it came from.
         dest, bindir = self.tmp / 'installed', self.tmp / 'bin'
@@ -145,7 +145,7 @@ class LyingCheckoutTests(ProtectedCase):
              patch.object(inst, 'ROLLBACK', self.tmp / 'rollback'), patch.object(inst, 'BINDIR', bindir):
             self.assertTrue(inst.verified_source(tree, 'the source being installed'))
             inst._sync_source('dev')
-        self.assertEqual((dest / 'lib/ce_demo.py').read_text(), 'A = 1\n')
+        self.assertEqual((dest / 'lib/om_demo.py').read_text(), 'A = 1\n')
         for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             self.assertEqual((dest / 'docs' / name).read_text(), 'Reviewed policy: ' + name + '\n')
         record = json.loads((dest / 'release.json').read_text())
@@ -157,17 +157,17 @@ class LyingCheckoutTests(ProtectedCase):
         seen = {}
 
         def replaced(interpreter, argv):
-            seen.update(argv=argv, source=os.environ.get('CE_KIT_SOURCE'))
+            seen.update(argv=argv, source=os.environ.get('OM_KIT_SOURCE'))
             raise Replaced
 
-        with patch.object(ce_kit.os, 'geteuid', return_value=0), patch('ce_dev.cli.detect_role', return_value='dev'), \
-             patch.object(ce_kit, 'github_main', lambda **_: self.head), \
+        with patch.object(om_kit.os, 'geteuid', return_value=0), patch('omctl.cli.detect_role', return_value='dev'), \
+             patch.object(om_kit, 'github_main', lambda **_: self.head), \
              patch.object(inst, 'unreviewed_changes', return_value=[]), \
              patch.object(inst, 'pull_checkout', return_value=False), \
-             patch.object(ce_kit.os, 'execv', replaced), \
-             patch.dict(os.environ, {'CE_KIT_SOURCE': str(self.checkout)}):
+             patch.object(om_kit.os, 'execv', replaced), \
+             patch.dict(os.environ, {'OM_KIT_SOURCE': str(self.checkout)}):
             with self.assertRaises(Replaced):
-                ce_kit.update_main(['apply', '--commit', self.head], here=ce_kit.INSTALLED)
+                om_kit.update_main(['apply', '--commit', self.head], here=om_kit.INSTALLED)
         (tree,) = [p / 'tree' for p in self.trees()]
         # The handover answers --commit; the child is told the same commit, never another.
         self.assertEqual(seen['argv'][1:], [str(tree / 'kit/bin/omctl'), 'host', 'update', 'apply', '--no-pull',
@@ -181,10 +181,10 @@ class LyingCheckoutTests(ProtectedCase):
         # #62 review B-2/M-1: GitHub's main proves nothing (workers can push there with the owner's login),
         # and a 12-digit prefix can be ground to match another commit.
         reviewed = self.head
-        moved = self.commit('kit/lib/ce_demo.py', 'A = "worker"\n', 'Looks harmless')
+        moved = self.commit('kit/lib/om_demo.py', 'A = "worker"\n', 'Looks harmless')
         self.head = moved
-        ce_manage.AUTO.update({'INSTALL', 'PACKAGES', 'INSTALL-PACKAGES'})   # --yes answers none of this
-        self.addCleanup(ce_manage.AUTO.clear)
+        om_manage.AUTO.update({'INSTALL', 'PACKAGES', 'INSTALL-PACKAGES'})   # --yes answers none of this
+        self.addCleanup(om_manage.AUTO.clear)
         for main in (moved, reviewed):           # even when the moved commit *is* GitHub's main
             with self.subTest(main=main[:12]), patch('sys.stdin', io.StringIO()), self.assertRaises(ValueError) as e:
                 self.handover(main=main, named=None)
@@ -214,30 +214,30 @@ class LyingCheckoutTests(ProtectedCase):
         self.assertEqual(self.trees(), [])
 
     def test_a_commit_whose_manifest_does_not_match_is_refused_and_kept_with_its_reason(self):
-        self.head = self.commit('kit/lib/ce_demo.py', 'A = 2\n', 'Forgot the manifest', regenerate=False)
-        with patch.object(ce_kit.os, 'geteuid', return_value=0), patch('ce_dev.cli.detect_role', return_value='dev'), \
-             patch.object(ce_kit, 'github_main', lambda **_: self.head), \
+        self.head = self.commit('kit/lib/om_demo.py', 'A = 2\n', 'Forgot the manifest', regenerate=False)
+        with patch.object(om_kit.os, 'geteuid', return_value=0), patch('omctl.cli.detect_role', return_value='dev'), \
+             patch.object(om_kit, 'github_main', lambda **_: self.head), \
              patch.object(inst, 'unreviewed_changes', return_value=[]), \
              patch.object(inst, 'pull_checkout', return_value=False), \
-             patch.object(ce_kit.os, 'execv') as execv, \
-             patch.dict(os.environ, {'CE_KIT_SOURCE': str(self.checkout)}):
+             patch.object(om_kit.os, 'execv') as execv, \
+             patch.dict(os.environ, {'OM_KIT_SOURCE': str(self.checkout)}):
             with self.assertRaises(ValueError) as e:
-                ce_kit.update_main(['apply', '--commit', self.head], here=ce_kit.INSTALLED)
+                om_kit.update_main(['apply', '--commit', self.head], here=om_kit.INSTALLED)
         self.assertIn('failed release verification', str(e.exception))
         execv.assert_not_called()
         (folder,) = self.trees()
-        self.assertTrue((folder / 'tree/kit/lib/ce_demo.py').is_file(), 'the refused tree is left to inspect')
+        self.assertTrue((folder / 'tree/kit/lib/om_demo.py').is_file(), 'the refused tree is left to inspect')
         record = json.loads((folder / 'source.json').read_text())
         self.assertEqual(record['state'], 'failed')
-        self.assertIn('kit/lib/ce_demo.py', record['reason'])
+        self.assertIn('kit/lib/om_demo.py', record['reason'])
 
     def test_unprivileged_dev_uses_checkout_and_root_refuses_unsupported_role(self):
-        self.assertEqual(ce_kit.handover_root(self.checkout, 'dev'), self.checkout)
-        with patch.object(ce_kit.os, 'geteuid', return_value=0):
+        self.assertEqual(om_kit.handover_root(self.checkout, 'dev'), self.checkout)
+        with patch.object(om_kit.os, 'geteuid', return_value=0):
             with self.assertRaisesRegex(ValueError, 'Unsupported update role'):
-                ce_kit.handover_root(self.checkout, 'edge')
-        self.assertFalse(ce_kit.PROTECTED.exists())
-        self.assertNotIn('release-src', os.environ.get('CE_KIT_SOURCE', ''))
+                om_kit.handover_root(self.checkout, 'edge')
+        self.assertFalse(om_kit.PROTECTED.exists())
+        self.assertNotIn('release-src', os.environ.get('OM_KIT_SOURCE', ''))
 
 
 class ReaderTests(ProtectedCase):
@@ -247,21 +247,21 @@ class ReaderTests(ProtectedCase):
                               env=dict(os.environ, GIT_AUTHOR_NAME='w', GIT_AUTHOR_EMAIL='w@x', GIT_COMMITTER_NAME='w',
                                        GIT_COMMITTER_EMAIL='w@x')).stdout.strip()
         git(self.checkout, 'replace', self.head, evil, home=self.tmp)
-        oid, data = ce_kit.read_commit(self.checkout)
+        oid, data = om_kit.read_commit(self.checkout)
         self.assertEqual(oid, self.head)
-        self.assertEqual(ce_kit.commit_subject(data), 'Release 3.0.0')
+        self.assertEqual(om_kit.commit_subject(data), 'Release 3.0.0')
 
         def lying(argv, data):
             p = subprocess.run(argv, input=data, capture_output=True, timeout=60)
             return subprocess.CompletedProcess(argv, 0, p.stdout.replace(b'Release 3.0.0', b'Release 6.6.6'), b'')
         with self.assertRaises(pt.Unverified):
-            ce_kit.read_commit(self.checkout, run=lying)
+            om_kit.read_commit(self.checkout, run=lying)
         with self.assertRaises(pt.Unverified):
-            ce_kit.read_commit(self.checkout, 'refs/heads/absent')
+            om_kit.read_commit(self.checkout, 'refs/heads/absent')
 
     def test_a_failed_copy_leaves_its_record_with_the_reason(self):
         with self.assertRaises(ValueError) as e:
-            ce_kit.materialize_release(self.checkout, 'f' * 40, 'approved')
+            om_kit.materialize_release(self.checkout, 'f' * 40, 'approved')
         self.assertIn('nothing was installed', str(e.exception))
         (folder,) = self.trees()
         record = json.loads((folder / 'source.json').read_text())
@@ -269,52 +269,52 @@ class ReaderTests(ProtectedCase):
         self.assertIn('missing', record['reason'])
 
     def test_the_github_lookup_is_confined_and_reads_only_the_answer(self):
-        argv = ce_kit.github_argv(as_root=True)
+        argv = om_kit.github_argv(as_root=True)
         self.assertEqual(argv[0], 'systemd-run')
-        self.assertIn('--uid=' + ce_kit.OWNER, argv)
+        self.assertIn('--uid=' + om_kit.OWNER, argv)
         for prop in ('NoNewPrivileges=yes', 'ProtectHome=read-only', 'ProtectSystem=strict', 'CapabilityBoundingSet='):
             self.assertIn('--property=' + prop, argv)
         self.assertTrue(any(a.startswith('--property=IPAddressDeny=') and '192.168.0.0/16' in a for a in argv))
         for env in ('GIT_CONFIG_GLOBAL=/dev/null', 'GIT_CONFIG_NOSYSTEM=1', 'GIT_TERMINAL_PROMPT=0'):
             self.assertIn('--setenv=' + env, argv)
-        self.assertEqual(argv[-2:], [ce_kit.UPSTREAM, 'refs/heads/main'])
+        self.assertEqual(argv[-2:], [om_kit.UPSTREAM, 'refs/heads/main'])
         self.assertFalse([a for a in argv if 'token' in a.lower() or '-C' == a])
 
         def answer(rc, out, err=b''):
             return lambda argv, data, timeout: subprocess.CompletedProcess(argv, rc, out, err)
         sha = 'a' * 40
-        self.assertEqual(ce_kit.github_main(run=answer(0, (sha + '\trefs/heads/main\n').encode())), sha)
+        self.assertEqual(om_kit.github_main(run=answer(0, (sha + '\trefs/heads/main\n').encode())), sha)
         for bad in (answer(0, (sha + '\trefs/heads/main\n' + sha + '\trefs/heads/main\n').encode()),
                     answer(0, (sha + '\trefs/heads/other\n').encode()), answer(0, b'HEAD\trefs/heads/main\n')):
             with self.assertRaises(ValueError):
-                ce_kit.github_main(run=bad)
+                om_kit.github_main(run=bad)
         with self.assertRaises(ValueError) as e:
-            ce_kit.github_main(run=answer(128, b'', b'fatal: auth failed for ghp_' + b'Z' * 36 + b'\n'))
+            om_kit.github_main(run=answer(128, b'', b'fatal: auth failed for ghp_' + b'Z' * 36 + b'\n'))
         self.assertIn('exit 128', str(e.exception))
         self.assertNotIn('Z' * 36, str(e.exception))
 
 
 class IdentityTests(ProtectedCase):
     def protected(self):
-        record = ce_kit.materialize_release(self.checkout, self.head, 'approved')
+        record = om_kit.materialize_release(self.checkout, self.head, 'approved')
         return pathlib.Path(record['path'])
 
     def test_only_a_tree_root_alone_can_write_inside_the_protected_folder_counts(self):
         tree = self.protected()
-        self.assertEqual(ce_kit.protected_identity(tree)['commit'], self.head)
-        self.assertIsNone(ce_kit.protected_identity(self.checkout))
+        self.assertEqual(om_kit.protected_identity(tree)['commit'], self.head)
+        self.assertIsNone(om_kit.protected_identity(self.checkout))
         lookalike = self.tmp / 'elsewhere' / tree.parent.name
         lookalike.parent.mkdir()
         subprocess.run(['cp', '-a', str(tree.parent), str(lookalike)], check=True)
-        self.assertIsNone(ce_kit.protected_identity(lookalike / 'tree'), 'a copy outside the protected folder')
+        self.assertIsNone(om_kit.protected_identity(lookalike / 'tree'), 'a copy outside the protected folder')
         os.chmod(tree.parent / 'source.json', 0o664)
-        self.assertIsNone(ce_kit.protected_identity(tree), 'a record others can write')
+        self.assertIsNone(om_kit.protected_identity(tree), 'a record others can write')
         os.chmod(tree.parent / 'source.json', 0o644)
-        with patch.object(ce_kit, 'PROTECTED_OWNER', os.getuid() + 1):
-            self.assertIsNone(ce_kit.protected_identity(tree), 'not root\'s')
+        with patch.object(om_kit, 'PROTECTED_OWNER', os.getuid() + 1):
+            self.assertIsNone(om_kit.protected_identity(tree), 'not root\'s')
         record = json.loads((tree.parent / 'source.json').read_text())
         (tree.parent / 'source.json').write_text(json.dumps(dict(record, path=str(self.checkout))))
-        self.assertIsNone(ce_kit.protected_identity(tree), 'a record naming another tree')
+        self.assertIsNone(om_kit.protected_identity(tree), 'a record naming another tree')
 
     def test_the_installing_side_verifies_without_git_and_never_regenerates(self):
         tree = self.protected()
@@ -322,9 +322,9 @@ class IdentityTests(ProtectedCase):
         with patch.object(inst, 'capture', forbidden), patch.object(inst, 'run', forbidden):
             self.assertTrue(inst.verified_source(tree, 'the source being installed'))
             self.assertIn('the unpacked release holds nothing else', self.out.getvalue())
-            (tree / 'kit/lib/ce_demo.py').write_text('A = "changed after the copy"\n')
+            (tree / 'kit/lib/om_demo.py').write_text('A = "changed after the copy"\n')
             self.assertFalse(inst.verified_source(tree))
-            (tree / 'kit/lib/ce_demo.py').write_text('A = 1\n')
+            (tree / 'kit/lib/om_demo.py').write_text('A = 1\n')
             (tree / 'kit/lib/extra.py').write_text('')
             self.assertFalse(inst.verified_source(tree), 'a file the manifest does not list')
         record = json.loads((tree.parent / 'source.json').read_text())
@@ -333,37 +333,37 @@ class IdentityTests(ProtectedCase):
     def test_the_release_record_and_short_id_come_from_the_protected_record(self):
         tree = self.protected()
         with patch.object(inst, 'capture', Mock(side_effect=AssertionError('no git'))), \
-             patch.object(ce_release, 'capture', Mock(side_effect=AssertionError('no git'))):
+             patch.object(om_release, 'capture', Mock(side_effect=AssertionError('no git'))):
             document = inst.release_document(tree)
-            self.assertEqual(ce_release.source_sha(tree), self.head[:12])
+            self.assertEqual(om_release.source_sha(tree), self.head[:12])
         self.assertEqual((document['source_commit'], document['source_tree']), (self.head, self.rev('HEAD^{tree}')))
 
     def test_the_child_records_how_the_install_ended(self):
         tree = self.protected()
-        self.assertEqual(ce_kit._install_noted(tree, lambda: 0), 0)
-        self.assertEqual(ce_kit.protected_identity(tree)['state'], 'installed')
+        self.assertEqual(om_kit._install_noted(tree, lambda: 0), 0)
+        self.assertEqual(om_kit.protected_identity(tree)['state'], 'installed')
 
         def fails():
             raise ValueError('Installed source failed integrity: drift')
         with self.assertRaises(ValueError):
-            ce_kit._install_noted(tree, fails)
-        record = ce_kit.protected_identity(tree)
+            om_kit._install_noted(tree, fails)
+        record = om_kit.protected_identity(tree)
         self.assertEqual(record['state'], 'failed')
         self.assertIn('Installed source failed integrity', record['reason'])
-        self.assertEqual(ce_kit._install_noted(self.checkout, lambda: 1), 1, 'a checkout keeps no record')
+        self.assertEqual(om_kit._install_noted(self.checkout, lambda: 1), 1, 'a checkout keeps no record')
 
     def test_the_shipped_copies_are_roots_alone_in_the_kits_own_state(self):
         # The fixture repoints both, so read what ships.
         import ast
-        tree = ast.parse((ROOT / 'kit/lib/ce_kit.py').read_text())
+        tree = ast.parse((ROOT / 'kit/lib/om_kit.py').read_text())
         shipped = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
                    if isinstance(t, ast.Name)}
         self.assertEqual(shipped['PROTECTED_OWNER'].value, 0)
         self.assertEqual(ast.unparse(shipped['PROTECTED']), "VAR / 'release-src'")
-        self.assertEqual(ce_kit.UPSTREAM, 'https://github.com/j3w1/os')
+        self.assertEqual(om_kit.UPSTREAM, 'https://github.com/j3w1/os')
 
     def test_old_copies_are_pruned_but_never_a_young_one(self):
-        base = ce_kit.PROTECTED
+        base = om_kit.PROTECTED
         base.mkdir()
         now = 10**19
         hour = 3600 * 10**9
@@ -372,54 +372,54 @@ class IdentityTests(ProtectedCase):
         for name in names:
             (base / name).mkdir()
         (base / 'not-a-tree').mkdir()
-        removed = ce_kit.prune(base, keep=3, now_ns=now)
+        removed = om_kit.prune(base, keep=3, now_ns=now)
         self.assertEqual(sorted(removed), sorted([names[-1]]))
         self.assertTrue((base / 'not-a-tree').exists())
-        removed = ce_kit.prune(base, keep=3, now_ns=now + 10 * hour)
+        removed = om_kit.prune(base, keep=3, now_ns=now + 10 * hour)
         self.assertEqual(len(removed), 3)
         self.assertEqual(sorted(p.name for p in base.iterdir()), sorted(names[:3] + ['not-a-tree']))
 
     def test_pruning_keeps_one_copy_of_the_installed_release_after_newer_failures(self):
-        base = ce_kit.PROTECTED
+        base = om_kit.PROTECTED
         installed = self.tmp / 'installed'
         installed.mkdir()
         recent = 10**19
-        expired = recent - (ce_kit.PRUNE_AFTER_S + 1) * 10**9
+        expired = recent - (om_kit.PRUNE_AFTER_S + 1) * 10**9
 
         def stage(commit, timestamp):
-            with patch.object(ce_kit.time, 'time_ns', return_value=timestamp):
-                record = ce_kit.materialize_release(self.checkout, commit, 'approved')
+            with patch.object(om_kit.time, 'time_ns', return_value=timestamp):
+                record = om_kit.materialize_release(self.checkout, commit, 'approved')
             return pathlib.Path(record['path'])
 
         duplicate = stage(self.head, expired)
         original = stage(self.head, expired + 1)
-        (installed / ce_kit.RELEASE_FILE).write_text(json.dumps(inst.release_document(original)))
+        (installed / om_kit.RELEASE_FILE).write_text(json.dumps(inst.release_document(original)))
 
-        with patch.object(ce_kit, 'INSTALLED', installed), patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()):
+        with patch.object(om_kit, 'INSTALLED', installed), patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()):
             attempts = []
             for n in range(4):
-                commit = self.commit('kit/lib/ce_demo.py', f'A = {n + 2}\n', f'Attempt {n + 1}')
+                commit = self.commit('kit/lib/om_demo.py', f'A = {n + 2}\n', f'Attempt {n + 1}')
                 tree = stage(commit, expired + 2 + n)
                 with self.assertRaisesRegex(ValueError, 'install failed'):
-                    ce_kit._install_noted(tree, Mock(side_effect=ValueError('install failed')))
+                    om_kit._install_noted(tree, Mock(side_effect=ValueError('install failed')))
                 attempts.append(tree)
 
-            young_commit = self.commit('kit/lib/ce_demo.py', 'A = 6\n', 'Recent attempt')
-            young = stage(young_commit, recent - (ce_kit.PRUNE_AFTER_S // 2) * 10**9)
-            removed = ce_kit.prune(base, now_ns=recent)
+            young_commit = self.commit('kit/lib/om_demo.py', 'A = 6\n', 'Recent attempt')
+            young = stage(young_commit, recent - (om_kit.PRUNE_AFTER_S // 2) * 10**9)
+            removed = om_kit.prune(base, now_ns=recent)
             self.assertTrue(original.is_dir(), 'cleanup removed the only retained copy of the installed release')
-            self.assertEqual(ce_kit.protected_identity(original)['commit'], ce_kit.installed_release()['source_commit'])
+            self.assertEqual(om_kit.protected_identity(original)['commit'], om_kit.installed_release()['source_commit'])
             self.assertEqual(set(removed), {duplicate.parent.name, *(tree.parent.name for tree in attempts[:2])})
             self.assertEqual(set(base.iterdir()), {tree.parent for tree in [original, young, *attempts[2:]]})
 
 
 class ReleaseDownloadTests(unittest.TestCase):
-    installed_reader = staticmethod(ce_kit.installed_release)
+    installed_reader = staticmethod(om_kit.installed_release)
 
     def setUp(self):
         self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        files = {'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
-                 'kit/lib/ce_release.py': 'LOCKED_RELEASE_BASE = True\n',
+        files = {'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
+                 'kit/lib/om_release.py': 'LOCKED_RELEASE_BASE = True\n',
                  'AGENTS.md': 'policy\n', 'tools/verify-release.py': 'raise RuntimeError("never run this")\n'}
         files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
         repo = support.git_repo(self.base / 'src', files)
@@ -439,14 +439,14 @@ class ReleaseDownloadTests(unittest.TestCase):
             {'name': self.archive.name, 'digest': {'sha256': built['sha256']}}]}}}
         self.attested = True
         self.installed = dict(state='ok', version='0.6.629', source_commit='b' * 40, source_tree='a' * 40)
-        self.enterContext(patch.multiple(ce_kit, VAR=self.base, PROTECTED=self.base / 'protected',
+        self.enterContext(patch.multiple(om_kit, VAR=self.base, PROTECTED=self.base / 'protected',
                                          PROTECTED_OWNER=os.getuid(), INSTALLED=self.base / 'installed'))
-        self.enterContext(patch.object(ce_kit, 'installed_release', side_effect=lambda: self.installed))
-        self.enterContext(patch.object(ce_kit, 'source_root', side_effect=AssertionError('unexpected checkout')))
-        self.enterContext(patch.object(ce_kit, '_reader_root', return_value=True))
-        self.net = self.enterContext(patch.object(ce_kit, '_run_bytes', side_effect=self.read))
+        self.enterContext(patch.object(om_kit, 'installed_release', side_effect=lambda: self.installed))
+        self.enterContext(patch.object(om_kit, 'source_root', side_effect=AssertionError('unexpected checkout')))
+        self.enterContext(patch.object(om_kit, '_reader_root', return_value=True))
+        self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.read))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
-        self.enterContext(patch('ce_stage_d.assert_no_hold'))
+        self.enterContext(patch('om_hold.assert_no_hold'))
         self.enterContext(patch.dict(os.environ))
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -473,14 +473,14 @@ class ReleaseDownloadTests(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0 if self.attested else 1, json.dumps([self.proof]).encode())
 
     def check(self, *args):
-        return ce_kit.update_main(['apply', '--check-only', *args], here=ce_kit.INSTALLED)
+        return om_kit.update_main(['apply', '--check-only', *args], here=om_kit.INSTALLED)
 
     def test_admission_plans_with_only_admin_writable_and_archive_readable(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
         store = self.base / 'admin'
         store.mkdir()
-        store.chmod(0o711)  # ce-admin.tmpfiles, with ProtectSystem=strict outside this subtree
+        store.chmod(0o711)  # om-admin.tmpfiles, with ProtectSystem=strict outside this subtree
         self.base.chmod(0o555)
         self.addCleanup(self.base.chmod, 0o700)
 
@@ -510,40 +510,40 @@ class ReleaseDownloadTests(unittest.TestCase):
 
     def publish_layout(self, declaration):
         repo = self.base / 'src'
-        (repo / 'kit/lib/ce_release.py').write_text(
+        (repo / 'kit/lib/om_release.py').write_text(
             'LOCKED_RELEASE_BASE = True\n' + declaration + 'raise AssertionError("do not import target")\n')
         git(repo, 'commit', '-qam', 'declare installation layout')
         self.sha = git(repo, 'rev-parse', 'HEAD').stdout.strip()
         self.republish(repo)
 
     def test_other_layout_stops_before_prompt_publication_or_dispatch(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
         (self.base / 'admin').mkdir()
         self.publish_layout("INSTALL_LAYOUT = 'renamed'\n")
-        with (patch('ce_manage.confirm') as ask, patch.object(cli, 'replace_process') as execute,
-              patch.object(ce_kit, 'prune') as prune, patch.object(inst, 'changed_paths') as compare):
+        with (patch('om_manage.confirm') as ask, patch.object(cli, 'replace_process') as execute,
+              patch.object(om_kit, 'prune') as prune, patch.object(inst, 'changed_paths') as compare):
             with self.assertRaisesRegex(ValueError, 'layout.*manual migration'):
-                ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+                om_kit.update_main(['apply'], here=om_kit.INSTALLED)
             with self.assertRaisesRegex(admin.PlanError, 'layout.*manual migration'):
                 admin.release_facts(self.sha)
             ask.assert_not_called()
             execute.assert_not_called()
             prune.assert_not_called()
             compare.assert_not_called()
-        self.assertFalse(ce_kit.PROTECTED.exists())
-        self.assertFalse(ce_kit.INSTALLED.exists())
+        self.assertFalse(om_kit.PROTECTED.exists())
+        self.assertFalse(om_kit.INSTALLED.exists())
 
     def test_current_and_unmarked_layouts_allow_verified_installation(self):
-        for declaration in ("INSTALL_LAYOUT = 'ce-dev'\n", ''):
+        for declaration in ("INSTALL_LAYOUT = 'om'\n", ''):
             with self.subTest(declaration=declaration), patch.object(inst, 'confirm'), patch.object(
                     cli, 'replace_process') as execute:
                 self.publish_layout(declaration)
-                ce_kit.update_main(['apply', '--commit', self.sha], here=ce_kit.INSTALLED)
+                om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
                 self.promote(execute.call_args.args[0].parents[2])
 
     def test_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
         upstream, local = self.base / 'src', self.base / 'local'
         git(self.base, 'clone', '-q', '--no-local', str(upstream), str(local))
@@ -554,8 +554,8 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.republish(upstream)
         binding = dict(repo=admin.REPO, base=base, candidate=head, answered_at=1, answer_date=1)
         pr = dict(number=7, head_sha=head, merge_commit_sha=self.sha, merged_at='2026-01-01T00:00:00Z')
-        with (patch.object(ce_kit, 'source_root', return_value=local),
-              patch.object(ce_kit, '_reader_root', return_value=False),
+        with (patch.object(om_kit, 'source_root', return_value=local),
+              patch.object(om_kit, '_reader_root', return_value=False),
               patch.object(inst, 'installed_manifest', return_value={}),
               patch.object(admin, 'commit_checks', return_value=dict(passed=1, pending=[], failing=[])),
               patch.object(admin, 'merged_release_pr', return_value=pr),
@@ -568,18 +568,18 @@ class ReleaseDownloadTests(unittest.TestCase):
             fetch.assert_called_once_with(local)
 
     def test_installed_entry_cannot_choose_git_during_the_promotion_gap(self):
-        with ce_kit.verified_release(persist=True) as record:
+        with om_kit.verified_release(persist=True) as record:
             tree = pathlib.Path(record['path'])
             self.promote(tree)
         rename = pathlib.Path.rename
         gap = []
 
         def during_promotion(source, target):
-            if target == ce_kit.INSTALLED:
+            if target == om_kit.INSTALLED:
                 gap.append(not target.exists())
-                with (patch.object(ce_kit, 'installed_release', self.installed_reader),
-                      patch.object(ce_manage, 'authorize'), self.assertRaisesRegex(ValueError, 'installed release')):
-                    ce_kit.update_main(['apply', '--no-pull', '--commit', self.sha, '--yes'], here=target)
+                with (patch.object(om_kit, 'installed_release', self.installed_reader),
+                      patch.object(om_manage, 'authorize'), self.assertRaisesRegex(ValueError, 'installed release')):
+                    om_kit.update_main(['apply', '--no-pull', '--commit', self.sha, '--yes'], here=target)
             return rename(source, target)
 
         with patch.object(inst, 'confirm'), patch.object(pathlib.Path, 'rename', during_promotion):
@@ -588,7 +588,7 @@ class ReleaseDownloadTests(unittest.TestCase):
 
     def test_rollback_refuses_a_verified_child_without_the_locked_check_before_prompt(self):
         upstream = self.base / 'src'
-        (upstream / 'kit/lib/ce_release.py').write_text('raise RuntimeError("must never execute")\n')
+        (upstream / 'kit/lib/om_release.py').write_text('raise RuntimeError("must never execute")\n')
         git(upstream, 'commit', '-qam', 'earlier updater without a locked identity check')
         self.sha = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
         self.republish(upstream)
@@ -598,19 +598,19 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.installed.update(version='0.6.632', source_commit='e' * 40)
 
         self.assertEqual(self.check('--tag', self.tag), 0)
-        with (patch('ce_manage.confirm', side_effect=overtaken) as ask, patch('ce_manage.authorize'),
+        with (patch('om_manage.confirm', side_effect=overtaken) as ask, patch('om_manage.authorize'),
               patch.object(cli, 'replace_process') as execute, self.assertRaisesRegex(ValueError, 'manual.*no other update')):
-            ce_kit.update_main(['apply', '--tag', self.tag, '--commit', self.sha, '--yes'], here=ce_kit.INSTALLED)
+            om_kit.update_main(['apply', '--tag', self.tag, '--commit', self.sha, '--yes'], here=om_kit.INSTALLED)
         ask.assert_not_called()
         execute.assert_not_called()
-        self.assertFalse(ce_kit.PROTECTED.exists())
+        self.assertFalse(om_kit.PROTECTED.exists())
 
     def age_during_use(self, tree):
         import time
-        future = time.time_ns() + (ce_kit.PRUNE_AFTER_S + 10) * 10**9
+        future = time.time_ns() + (om_kit.PRUNE_AFTER_S + 10) * 10**9
         with patch('time.time_ns', side_effect=range(future, future + 1000)):
-            for _ in range(ce_kit.KEEP_TREES + 1):
-                with ce_kit.verified_release(persist=True):
+            for _ in range(om_kit.KEEP_TREES + 1):
+                with om_kit.verified_release(persist=True):
                     pass
         self.assertTrue((tree / 'kit/bin/omctl').is_file())
         return future
@@ -627,25 +627,25 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.assertTrue(any(os.get_inheritable(fd) for fd in handles))
 
         with patch.object(cli, 'replace_process', side_effect=handover):
-            ce_kit.update_main(['apply', '--commit', self.sha], here=ce_kit.INSTALLED)
+            om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
         (tree, future), = active
-        self.assertIn(tree.parent.name, ce_kit.prune(ce_kit.PROTECTED, now_ns=future))
+        self.assertIn(tree.parent.name, om_kit.prune(om_kit.PROTECTED, now_ns=future))
 
     def test_maintenance_retains_its_own_aged_copy_until_final_readback(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
-        with ce_kit.verified_release(persist=True) as initial:
+        with om_kit.verified_release(persist=True) as initial:
             self.promote(pathlib.Path(initial['path']))
         step = dict(op='fixture', facts=dict(installed=admin.installed_identity(), selected={}))
         state = {}
 
         def child(argv, *, env, **kwargs):
-            tree = pathlib.Path(env['CE_KIT_SOURCE'])
+            tree = pathlib.Path(env['OM_KIT_SOURCE'])
             self.age_during_use(tree)
-            state.update(operation=step['op'], attempt=env['CE_UPDATE_ATTEMPT'], scope='system', phase='accepted')
+            state.update(operation=step['op'], attempt=env['OM_UPDATE_ATTEMPT'], scope='system', phase='accepted')
             return subprocess.CompletedProcess(argv, 0)
 
-        with (patch('ce_maintenance_inputs.verify'), patch.object(admin, '_run', side_effect=child),
+        with (patch('om_maintenance_inputs.verify'), patch.object(admin, '_run', side_effect=child),
               patch.object(admin, '_json', return_value=state), patch.object(admin, '_timeout', return_value=None)):
             self.assertIn('accepted', admin.system_maintain(step)['verdict'])
 
@@ -656,31 +656,31 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.assertEqual(expected, self.sha)
             self.installed.update(version='0.6.631', source_commit='f' * 40)
 
-        with patch('ce_manage.confirm', side_effect=answer) as confirm, patch.object(cli, 'replace_process') as execute:
-            ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+        with patch('om_manage.confirm', side_effect=answer) as confirm, patch.object(cli, 'replace_process') as execute:
+            om_kit.update_main(['apply'], here=om_kit.INSTALLED)
         confirm.assert_called_once()
         tree = execute.call_args.args[0].parents[2]
-        with (patch.object(ce_release, 'KIT', tree / 'kit'), patch.object(ce_release, 'require_host'),
-              patch.object(inst, 'owner_and_mount'), patch.object(ce_release, 'transaction_lock') as lock,
-              patch('ce_orca_update.incomplete', side_effect=AssertionError('entered lifecycle work'))):
+        with (patch.object(om_release, 'KIT', tree / 'kit'), patch.object(om_release, 'require_host'),
+              patch.object(inst, 'owner_and_mount'), patch.object(om_release, 'transaction_lock') as lock,
+              patch('om_orca_update.incomplete', side_effect=AssertionError('entered lifecycle work'))):
             with self.assertRaisesRegex(ValueError, 'installed release changed'):
-                ce_release.apply('dev')
+                om_release.apply('dev')
             lock.assert_called_once_with('dev')
 
     def test_aged_maintenance_source_survives_concurrent_preparation(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
-        with patch('time.time_ns', return_value=1), ce_kit.verified_release(persist=True) as old:
+        with patch('time.time_ns', return_value=1), om_kit.verified_release(persist=True) as old:
             self.installed.update(version=old['version'], source_commit=self.sha, source_tree=self.tree,
                                   manifest_digest=old['manifest_digest'])
-        for index in range(ce_kit.KEEP_TREES):
-            (ce_kit.PROTECTED / ('abcdefabcdef-' + str(index + 2))).mkdir()
+        for index in range(om_kit.KEEP_TREES):
+            (om_kit.PROTECTED / ('abcdefabcdef-' + str(index + 2))).mkdir()
         record = admin._protected(self.sha, 'maintenance fixture', maintenance=True,
                                   copies=self.enterContext(contextlib.ExitStack()))
         tree = pathlib.Path(record['path'])
 
         def concurrent(*args, **kwargs):
-            with ce_kit.verified_release(persist=True):
+            with om_kit.verified_release(persist=True):
                 self.assertTrue((tree / 'kit/bin/omctl').is_file())
             return subprocess.CompletedProcess(args, 0)
 
@@ -688,10 +688,10 @@ class ReleaseDownloadTests(unittest.TestCase):
             rc, _ = admin._apply_from(record, {'op': 'fixture'}, ('PACKAGES',), ('--system',), 30,
                                      selected={}, attempt='a' * 32)
         self.assertEqual(rc, 0)
-        self.assertEqual(ce_kit.protected_identity(tree)['manifest_digest'], old['manifest_digest'])
+        self.assertEqual(om_kit.protected_identity(tree)['manifest_digest'], old['manifest_digest'])
 
     def test_repeat_after_rollback_cannot_report_a_previous_detached_success(self):
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
 
         with (patch.object(jobs.core, 'VAR', self.base),
               patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -710,15 +710,15 @@ class ReleaseDownloadTests(unittest.TestCase):
     def promote(self, tree):
         bindir = self.base / 'bin'
         bindir.mkdir(exist_ok=True)
-        with patch.multiple(inst, KIT=tree / 'kit', DEST=ce_kit.INSTALLED, BINDIR=bindir,
+        with patch.multiple(inst, KIT=tree / 'kit', DEST=om_kit.INSTALLED, BINDIR=bindir,
                             ROLLBACK=self.base / 'rollback'):
             inst._sync_source('dev')
-        installed = json.loads((ce_kit.INSTALLED / 'release.json').read_text())
+        installed = json.loads((om_kit.INSTALLED / 'release.json').read_text())
         self.assertEqual(installed, dict(schema_version=1, source_commit=self.sha, source_tree=self.tree,
                                          version='0.6.630', manifest_digest=hashlib.sha256(
                                              (tree / 'SHA256SUMS').read_bytes()).hexdigest()))
         self.installed.update(installed)
-        self.assertTrue(ce_kit.release_matches(ce_kit.protected_identity(tree), self.installed))
+        self.assertTrue(om_kit.release_matches(om_kit.protected_identity(tree), self.installed))
 
     def test_manual_bootstrap_and_old_job_boundary_are_documented(self):
         guide = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text().split())
@@ -729,40 +729,40 @@ class ReleaseDownloadTests(unittest.TestCase):
     def test_guard_declaration_and_legacy_exclusion_match_the_security_guide(self):
         guide = ' '.join((ROOT / 'docs/secure/SECURITY.md').read_text().split())
         marker = 'LOCKED_RELEASE_BASE = True'
-        self.assertIn(marker, (ROOT / 'kit/lib/ce_release.py').read_text().splitlines())
+        self.assertIn(marker, (ROOT / 'kit/lib/om_release.py').read_text().splitlines())
         self.assertIn(marker, guide)
         self.assertIn('with no other update running', guide)
 
     def test_explicit_rollback_requires_matching_commit_proof_and_owner_answer(self):
         self.installed['version'] = '0.6.631'
-        with patch.object(cli, 'replace_process') as execute, patch('ce_manage.confirm') as confirm:
+        with patch.object(cli, 'replace_process') as execute, patch('om_manage.confirm') as confirm:
             args = ['apply', '--tag', self.tag, '--commit']
             with self.assertRaisesRegex(ValueError, 'requested commit'):
-                ce_kit.update_main([*args, 'e' * 40], here=ce_kit.INSTALLED)
-            self.assertFalse(ce_kit.PROTECTED.exists())
+                om_kit.update_main([*args, 'e' * 40], here=om_kit.INSTALLED)
+            self.assertFalse(om_kit.PROTECTED.exists())
             self.attested = False
             with self.assertRaisesRegex(ValueError, 'attestation'):
-                ce_kit.update_main([*args, self.sha], here=ce_kit.INSTALLED)
-            self.assertFalse(list(ce_kit.PROTECTED.glob('*')))
+                om_kit.update_main([*args, self.sha], here=om_kit.INSTALLED)
+            self.assertFalse(list(om_kit.PROTECTED.glob('*')))
             confirm.assert_not_called()
             execute.assert_not_called()
             self.attested = True
-            ce_kit.update_main([*args, self.sha], here=ce_kit.INSTALLED)
+            om_kit.update_main([*args, self.sha], here=om_kit.INSTALLED)
             confirm.assert_called_once()
             self.assertEqual(confirm.call_args.args[1], self.sha)
         entry, argv = execute.call_args.args
         self.assertEqual(argv, ['host', 'update', 'apply', '--no-pull', '--commit', self.sha])
         tree = entry.parents[2]
-        record = ce_kit.protected_identity(tree)
+        record = om_kit.protected_identity(tree)
         self.assertEqual(record['attestation'], self.proof)
         self.assertEqual(record['archive_sha256'], hashlib.sha256(self.data).hexdigest())
-        ce_kit.require_release_base(record)
+        om_kit.require_release_base(record)
         self.promote(tree)
         (tree / 'kit/bin/omctl').write_text('changed')
-        self.assertFalse(ce_kit.verify_tree(tree)[0])
+        self.assertFalse(om_kit.verify_tree(tree)[0])
 
     def test_card_installs_only_the_verified_plan_and_reads_back_the_same_manifest(self):
-        import ce_admin_fam_dev as admin
+        import om_admin_fam_dev as admin
 
         (self.base / 'admin').mkdir()
         with (patch.object(inst, 'installed_manifest', return_value={}),
@@ -786,14 +786,14 @@ class ReleaseDownloadTests(unittest.TestCase):
                   started_at='2026-01-01T00:00:00Z')
 
         def apply(argv, *, env, **kwargs):
-            tree = pathlib.Path(env['CE_KIT_SOURCE'])
+            tree = pathlib.Path(env['OM_KIT_SOURCE'])
             self.assertEqual(argv, admin.apply_argv(tree, ('INSTALL',)))
             self.promote(tree)
             return subprocess.CompletedProcess(argv, 0)
 
         with (patch.object(admin, '_run', side_effect=apply), patch.object(admin, '_transaction', return_value=tx),
               patch.object(admin, '_timeout', return_value=30), patch.object(admin, '_since', return_value=1),
-              patch('ce_admin_credential.verify_root_launch') as verify, patch.object(admin, 'dispatch') as dispatch):
+              patch('om_admin_credential.verify_root_launch') as verify, patch.object(admin, 'dispatch') as dispatch):
             result = admin.release_install(step)
             self.assertEqual([c.kwargs['claim'] for c in verify.call_args_list], ['verifying', 'dispatching'])
             dispatch.assert_called_once_with(step['capability'])
@@ -807,25 +807,25 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.assertIsNone(admin.readback_release_install(op))
 
     def test_maintenance_rechecks_even_a_same_version_install_before_tool_changes(self):
-        with ce_kit.verified_release(persist=True) as record:
+        with om_kit.verified_release(persist=True) as record:
             self.promote(pathlib.Path(record['path']))
-        with ce_kit.verified_release(persist=True) as current:
+        with om_kit.verified_release(persist=True) as current:
             self.installed['manifest_digest'] = 'd' * 64
-            with (patch('ce_core.require_host'), patch.object(ce_release, 'transaction_lock') as lock,
-                  patch('ce_machine_update.apply_tools') as apply, self.assertRaisesRegex(ValueError, 'changed')):
-                ce_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(current['path']) / 'kit')
+            with (patch('om_core.require_host'), patch.object(om_release, 'transaction_lock') as lock,
+                  patch('om_machine_update.apply_tools') as apply, self.assertRaisesRegex(ValueError, 'changed')):
+                om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(current['path']) / 'kit')
             lock.assert_called_once_with('dev')
             apply.assert_not_called()
 
     def test_relay_retry_pins_a_published_version_and_keeps_checkout_retry(self):
-        tx = ce_release.Transaction('tx', 'dev', 'now', to_version='0.6.630', source_commit=self.sha)
-        self.assertEqual(ce_release.relay_retry(tx),
+        tx = om_release.Transaction('tx', 'dev', 'now', to_version='0.6.630', source_commit=self.sha)
+        self.assertEqual(om_release.relay_retry(tx),
                          f'sudo omctl host update apply --tag {self.tag} --commit {self.sha}')
         tx.to_version = '5.0.630'
-        self.assertEqual(ce_release.relay_retry(tx), 'sudo omctl host update apply --no-pull')
+        self.assertEqual(om_release.relay_retry(tx), 'sudo omctl host update apply --no-pull')
 
     def test_repeated_request_requires_the_same_completed_transaction(self):
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
 
         with (patch.object(jobs.core, 'VAR', self.base),
               patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -844,17 +844,17 @@ class ReleaseDownloadTests(unittest.TestCase):
             submit.assert_not_called()
 
     def test_detached_transaction_requires_the_installed_manifest(self):
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
 
         self.installed.update(source_commit=self.sha, manifest_digest='a' * 64)
         receipt = {'manifest_sha256': 'b' * 64}
-        with patch('ce_installed_release.completed_dev_release', return_value=receipt):
+        with patch('om_installed_release.completed_dev_release', return_value=receipt):
             self.assertIsNone(jobs._installed_transaction(self.sha))
             receipt['manifest_sha256'] = 'a' * 64
             self.assertEqual(jobs._installed_transaction(self.sha), receipt)
 
     def test_only_a_matching_active_unit_reports_starting_without_changing_the_queue(self):
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
 
         job = {'id': self.sha + '-' + '1' * 32, 'state': 'queued'}
         for active in (job['id'], self.sha + '-' + '2' * 32, None):
@@ -864,8 +864,8 @@ class ReleaseDownloadTests(unittest.TestCase):
                 self.assertEqual(job['state'], 'queued')
 
     def test_check_only_uses_the_registered_command_and_leaves_no_install_or_copy(self):
-        with patch.object(cli, 'KIT', ce_kit.INSTALLED), patch('ce_manage.confirm') as confirm, \
-                patch.object(ce_release, 'apply') as apply:
+        with patch.object(cli, 'KIT', om_kit.INSTALLED), patch('om_manage.confirm') as confirm, \
+                patch.object(om_release, 'apply') as apply:
             spec = registry.by_path(('host', 'update', 'apply'))
             self.assertFalse(registry.operation(spec, ['--check-only'])['mutates'])
             with self.assertRaisesRegex(model.Refused, '--commit'):
@@ -879,12 +879,12 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.assertIn(self.tree, self.stdout.getvalue())
         self.assertIn('No copy was kept.', self.stdout.getvalue())
         self.assertTrue(self.stdout.getvalue().rstrip().endswith('Nothing was installed.'))
-        self.assertFalse(ce_kit.PROTECTED.exists())
+        self.assertFalse(om_kit.PROTECTED.exists())
         self.assertFalse(list(self.base.glob('.os-release-*')))
 
     def test_changed_archive_cannot_reach_verification_or_unpacking(self):
         self.data += b'changed'
-        with patch.object(pt, 'unpack_archive') as unpack, patch.object(ce_kit, '_verify_provenance') as verify:
+        with patch.object(pt, 'unpack_archive') as unpack, patch.object(om_kit, '_verify_provenance') as verify:
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
                 self.check()
             verify.assert_not_called()
@@ -898,12 +898,12 @@ class ReleaseDownloadTests(unittest.TestCase):
             unpack.assert_not_called()
 
     def test_changed_file_during_attestation_stops_before_unpacking(self):
-        verify = ce_kit._verify_provenance
+        verify = om_kit._verify_provenance
         def changed(path, release):
             proof = verify(path, release)
             path.write_bytes(b'replaced')
             return proof
-        with patch.object(ce_kit, '_verify_provenance', changed), patch.object(pt, 'unpack_archive') as unpack:
+        with patch.object(om_kit, '_verify_provenance', changed), patch.object(pt, 'unpack_archive') as unpack:
             with self.assertRaisesRegex(ValueError, 'changed during verification'):
                 self.check()
             unpack.assert_not_called()
@@ -916,14 +916,14 @@ class ReleaseDownloadTests(unittest.TestCase):
                 elif failure == 'tag':
                     stack.enter_context(patch.dict(self.ref['object'], sha='d' * 40))
                 elif failure == 'readback':
-                    release = ce_kit._select_github_release()
-                    stack.enter_context(patch.object(ce_kit, '_select_github_release',
+                    release = om_kit._select_github_release()
+                    stack.enter_context(patch.object(om_kit, '_select_github_release',
                                                     side_effect=[release, dict(release, commit='d' * 40)]))
                 else:
-                    stack.enter_context(patch.object(ce_kit, '_run_bytes', side_effect=subprocess.TimeoutExpired('curl', 1)))
+                    stack.enter_context(patch.object(om_kit, '_run_bytes', side_effect=subprocess.TimeoutExpired('curl', 1)))
                 with self.assertRaises(ValueError):
                     self.check()
-                self.assertFalse(ce_kit.PROTECTED.exists())
+                self.assertFalse(om_kit.PROTECTED.exists())
                 self.assertFalse(list(self.base.glob('.os-release-*')))
 
     def test_downgrade_requires_a_named_tag_and_legacy_version_can_upgrade(self):
@@ -949,25 +949,25 @@ class OfflineCutTests(ProtectedCase):
         self.dest = self.tmp / 'installed'
         self.bindir = self.tmp / 'bin'
         self.bindir.mkdir()
-        self.enterContext(patch.multiple(ce_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
+        self.enterContext(patch.multiple(om_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
         self.enterContext(patch.multiple(inst, DEST=self.dest, BINDIR=self.bindir, ROLLBACK=self.tmp / 'rollback'))
         self.enterContext(patch.object(inst, 'confirm'))
         self.enterContext(patch.object(inst, 'as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
-        self.enterContext(patch('ce_stage_d.assert_no_hold'))
-        self.enterContext(patch.object(ce_kit, 'source_root', side_effect=AssertionError('no checkout')))
-        self.enterContext(patch.object(ce_kit, 'prepare_checkout', side_effect=AssertionError('no pull')))
-        self.net = self.enterContext(patch.object(ce_kit, '_run_bytes', side_effect=AssertionError('no network')))
+        self.enterContext(patch('om_hold.assert_no_hold'))
+        self.enterContext(patch.object(om_kit, 'source_root', side_effect=AssertionError('no checkout')))
+        self.enterContext(patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('no pull')))
+        self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=AssertionError('no network')))
 
     def prepare(self, version):
         archive = self.tmp / f'os-{version}.tar.gz'
         built = support.tool('build-release').build_archive(self.checkout, self.head, version, archive)
-        folder = ce_kit.PROTECTED / (self.head[:12] + '-' + version.split('.')[-1])
+        folder = om_kit.PROTECTED / (self.head[:12] + '-' + version.split('.')[-1])
         folder.mkdir(parents=True)
         tree = folder / 'tree'
         pt.unpack_archive(archive, tree, f'os-{version}')
         count, _ = pt.verify_manifest_tree(tree)
-        record = ce_kit._save(folder, dict(schema_version=1, commit=self.head, subject='Trial', origin='release',
+        record = om_kit._save(folder, dict(schema_version=1, commit=self.head, subject='Trial', origin='release',
                                           checkout=None, path=str(tree), source_tree=built['tree'], files=count,
                                           state='verified', reason=None))
         return tree, record
@@ -980,32 +980,32 @@ class OfflineCutTests(ProtectedCase):
     def test_protected_switch_and_next_version_install_offline(self):
         self.dest.mkdir()
         (self.dest / 'release.json').write_text(json.dumps({'schema_version': 1, 'version': '5.0.630'}))
-        self.assertEqual(ce_kit.installed_release()['version'], '5.0.630')
+        self.assertEqual(om_kit.installed_release()['version'], '5.0.630')
 
         def promote(role, **kwargs):
             inst._sync_source(role)
             return 0
 
-        with patch.object(ce_release, 'apply', side_effect=promote) as apply:
+        with patch.object(om_release, 'apply', side_effect=promote) as apply:
             for version in ('0.6.630', '0.6.631'):
                 if version == '0.6.631':
-                    self.head = self.commit('kit/lib/ce_demo.py', 'A = 2\n', 'Second release')
+                    self.head = self.commit('kit/lib/om_demo.py', 'A = 2\n', 'Second release')
                 tree, record = self.prepare(version)
                 self.assertEqual(self.apply(tree), 0)
-                installed = ce_kit.installed_release()
+                installed = om_kit.installed_release()
                 self.assertEqual(installed['version'], version)
                 self.assertEqual(installed['source_commit'], self.head)
                 self.assertEqual(installed['source_tree'], record['source_tree'])
                 self.assertEqual(installed['manifest_digest'], hashlib.sha256((tree / 'SHA256SUMS').read_bytes()).hexdigest())
             self.assertEqual(apply.call_count, 2)
-        self.assertEqual((self.dest / 'lib/ce_demo.py').read_text(), 'A = 2\n')
+        self.assertEqual((self.dest / 'lib/om_demo.py').read_text(), 'A = 2\n')
         self.net.assert_not_called()
 
     def test_refuses_unbound_cut_after_manifest_verification(self):
         tree, record = self.prepare('0.6.630')
         source = tree.parent / 'source.json'
-        owned = ce_kit._owned
-        with patch.object(ce_release, 'apply') as apply:
+        owned = om_kit._owned
+        with patch.object(om_release, 'apply') as apply:
             for case in ('missing', 'commit', 'tree', 'path', 'owner', 'folder', 'version'):
                 with self.subTest(case=case), contextlib.ExitStack() as stack:
                     wrong = dict(record)
@@ -1017,7 +1017,7 @@ class OfflineCutTests(ProtectedCase):
                         wrong['path'] = str(self.tmp / 'another-tree')
                     elif case in ('owner', 'folder'):
                         untrusted = source if case == 'owner' else tree.parent
-                        stack.enter_context(patch.object(ce_kit, '_owned',
+                        stack.enter_context(patch.object(om_kit, '_owned',
                                                        side_effect=lambda p, d: p != untrusted and owned(p, d)))
                     elif case == 'version':
                         (tree / 'VERSION').write_text('0.6.631\n')
@@ -1025,7 +1025,7 @@ class OfflineCutTests(ProtectedCase):
                     if case == 'missing':
                         source.unlink()
                     else:
-                        ce_kit._save(tree.parent, wrong)
+                        om_kit._save(tree.parent, wrong)
                     with self.assertRaisesRegex(ValueError, 'matching root-owned source.json'):
                         self.apply(tree)
                     if case == 'commit':

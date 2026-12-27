@@ -17,8 +17,8 @@ from contextlib import asynccontextmanager, closing
 from unittest.mock import patch
 
 import support  # noqa: F401
-from ce_work import live_feed as comms
-from ce_browser_ui import server as ui_server
+from om_work import live_feed as comms
+from om_browser_ui import server as ui_server
 
 
 def _make_orca_db() -> sqlite3.Connection:
@@ -402,7 +402,7 @@ class RosterTests(unittest.TestCase):
             conn.execute("INSERT INTO tasks(id, task_title, spec) VALUES (?, ?, ?)", ('t_' + ctx, title, spec))
             conn.execute("INSERT INTO dispatch_contexts(id, task_id, assignee_handle, creator_handle) VALUES (?, ?, ?, 'term_dir')",
                          (ctx, 't_' + ctx, 'term_' + ctx))
-            options = {'resolvedWorktreeId': 'wt::/home/j3w1/worktrees/os/ce-dev-501',
+            options = {'resolvedWorktreeId': 'wt::/home/j3w1/worktrees/os/om-501',
                        'launch': {'effective': route or {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'}}}
             conn.execute("INSERT INTO worker_dispatches(dispatch_id, state, agent_terminal_handle, start_options) "
                          "VALUES (?, 'ready', ?, ?)", (ctx, 'term_' + ctx, json.dumps(options)))
@@ -411,7 +411,7 @@ class RosterTests(unittest.TestCase):
         by = {a['dispatch_id']: a for a in comms.live_roster(conn, comms.NodeResolver())}
         # the dispatcher's own Role: line wins; a title alone cannot prove a standing role
         self.assertEqual([by[k]['role'] for k in ('ctx_d', 'ctx_b', 'ctx_c')], ['designer', 'builder', 'worker'])
-        self.assertEqual(by['ctx_d']['worktree'], '/home/j3w1/worktrees/os/ce-dev-501')
+        self.assertEqual(by['ctx_d']['worktree'], '/home/j3w1/worktrees/os/om-501')
         # no launch model: the worker dock's model, with its effort suffix split, and its source named
         self.assertEqual((by['ctx_b']['model'], by['ctx_b']['effort'], by['ctx_b']['pool'], by['ctx_b']['route_source']),
                          ('gemini-4-neon', 'high', 'agy-gemini', 'Orca worker dock'))
@@ -441,11 +441,11 @@ class RosterTests(unittest.TestCase):
         lines.append('- Browser scope: none')
         if role == 'implement':
             lines += [
-                '- Change only: kit/lib/ce_work/live_feed.py',
+                '- Change only: kit/lib/om_work/live_feed.py',
                 '- Commit your work on the branch you are given. Do not push, merge or open a pull request.',
             ]
         elif role == 'review':
-            lines += [f'- Review commit {base}, these paths: kit/lib/ce_work/live_feed.py']
+            lines += [f'- Review commit {base}, these paths: kit/lib/om_work/live_feed.py']
         else:
             lines.append('- Read only. Change nothing.')
         lines += [
@@ -757,7 +757,7 @@ class RosterTests(unittest.TestCase):
         self.assertLessEqual(len(tailer._seen_dispatches), 50)
 
     def test_live_roster_preserves_public_shape_derives_new_child_worktree_and_stores_private_proofs(self):
-        from ce_work import wake
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -874,7 +874,7 @@ class RosterTests(unittest.TestCase):
                 ),
             )
             # Verify SSE payload omits all raw internal provenance IDs
-            import ce_browser_ui.server as srv
+            import om_browser_ui.server as srv
             writer = comms.RosterWriter(roster_path)
             writer.publish(rows)
             published = comms.read_roster(roster_path)
@@ -1300,7 +1300,7 @@ class RingWriterAndSSEStreamTests(unittest.TestCase):
             self.assertEqual(recovered_doc['agents'][0]['parent_id'], 'director')
 
             # Safe error helper never leaks raw exception payloads or host paths
-            err = comms.safe_role_error(RuntimeError('PRIVATE_DETAIL_VALUE /var/lib/ce-dev/admin/roles/director.json'))
+            err = comms.safe_role_error(RuntimeError('PRIVATE_DETAIL_VALUE /var/lib/om/admin/roles/director.json'))
             self.assertEqual(err, 'role records unreadable: RuntimeError')
             self.assertNotIn('PRIVATE_DETAIL_VALUE', err)
             self.assertNotIn('/var/lib', err)
@@ -1437,7 +1437,7 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
     def setUp(self):
         # The watcher rebuilds Store(root=admin_dir) with the default anchor, which expects a root-owned store;
         # these fixtures are owned by the test user, so the state reader's owner check must expect that user.
-        import ce_admin_store as st_mod
+        import om_admin_store as st_mod
         original = st_mod.Store.__init__
 
         def init(store, root=st_mod.ROOT, anchor=st_mod.ANCHOR):
@@ -1503,8 +1503,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 asyncio.run(exercise(root, writer, db_path))
 
     def test_real_inotify_ignores_slow_cache_commits_and_keeps_quota_wakes(self):
-        from ce_work import slow_inputs as inputs
-        from ce_work import wake
+        from om_work import slow_inputs as inputs
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1561,9 +1561,9 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_real_inotify_nested_pod_append_atomic_replace_rearm_and_monitor_state_ignored(self):
         import os
-        import ce_admin_store as st
-        import ce_monitor as mon
-        from ce_work import wake
+        import om_admin_store as st
+        import om_monitor as mon
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1684,12 +1684,12 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
         import threading
         import time
         import types
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import projection as proj
-        from ce_work import status as om_st
-        from ce_work import wake
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import projection as proj
+        from om_work import status as om_st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1743,7 +1743,7 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 loop = asyncio.get_running_loop()
                 wake_clock = _WakeClock()
 
-                # Real PathExists wake driver (emulates ce-om-projection.path -> oneshot project-status):
+                # Real PathExists wake driver (emulates om-projection.path -> oneshot project-status):
                 # ONLY invokes Monitor.project_status() when wake.pending or refresh.req exists on disk.
                 async def path_exists_driver():
                     while not stop.is_set():
@@ -1892,8 +1892,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_db_removal_invalidates_evidence_wakes_once_and_recovers_without_modifying_public_comms(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1979,8 +1979,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
             asyncio.run(exercise())
 
     def test_truncated_65_worker_dock_model_wakes_and_explicit_unknown_without_authoritative_generation(self):
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         for with_dock_rev in (True, False):
             with self.subTest(with_dock_rev=with_dock_rev), tempfile.TemporaryDirectory() as tmp:
@@ -2090,8 +2090,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_first_event_bounded_debounce_under_sustained_20ms_pod_and_wal_traffic(self):
         import math
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         debounce_s = 0.075
         tick_s = 0.020
@@ -2190,8 +2190,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 conn.close()
 
     def test_deleted_roster_and_transient_atomic_fail_retry_updates_memo_and_wakes_only_after_persistence(self):
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2315,8 +2315,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 conn.close()
 
     def test_truncated_metadata_query_enforces_sqlite_work_bound_on_100k_closed_pk_only(self):
-        from ce_work import projection as proj
-        from ce_work import wake
+        from om_work import projection as proj
+        from om_work import wake
 
         # Confirm zero raw sqlite3 usage in hot projection modules.
         proj_src = pathlib.Path(proj.__file__).read_text(encoding='utf-8')
@@ -2407,8 +2407,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_roster_binds_rows_to_db_incarnation_on_mid_read_atomic_replace(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2527,7 +2527,7 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     @asynccontextmanager
     async def _wake_scheduler(self):
-        from ce_work import wake
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2745,8 +2745,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_roster_dir_move_self_rearms_replacement_inode_for_subsequent_deletion(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2828,8 +2828,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 conn.close()
 
     def test_roster_before_message_preserved_across_recoverable_publish_failure(self):
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3080,8 +3080,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 w1.close()
 
     def test_pending_events_held_across_transient_roster_read_and_unavailable_companion_failures(self):
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3212,8 +3212,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_pending_ring_retry_distinguishes_post_append_error_from_failed_append(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3374,8 +3374,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_transient_roster_hold_expires_delivers_ordered_accounts_overflow_and_recovers_without_wake(self):
         import time
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3583,8 +3583,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
                 conn3.close()
 
     def test_post_append_trim_unicode_decode_error_acknowledges_once_without_duplicates(self):
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3706,8 +3706,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_partial_write_with_failed_rollback_restores_boundary_and_delivers_parseable_events(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -3860,8 +3860,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def test_daemon_holds_single_db_pin_preventing_ext4_inode_reuse_and_closes_cleanly(self):
         import os
-        from ce_work import projection as proj
-        from ce_work import wake
+        from om_work import projection as proj
+        from om_work import wake
 
         with support.real_fs_tempdir() as root:
             ws = support.init_om_workspace(root, release='5.0.27')
@@ -4072,8 +4072,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
         then B->C where ext4 would otherwise reuse A's freed inode. C must get a distinct inode and consumer
         must reject the stale A roster as `orca-roster:db-replaced` (never authoritative)."""
         import os
-        from ce_work import projection as proj
-        from ce_work import wake
+        from om_work import projection as proj
+        from om_work import wake
 
         with support.real_fs_tempdir() as root:
             ws = support.init_om_workspace(root, release='5.0.28')
@@ -4175,8 +4175,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
     def test_daemon_db_pin_releases_old_claim_after_retirement_and_recovers_on_retry(self):
         """Keep the old inode pinned through companion retirement and reject the roster until a write succeeds."""
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with support.real_fs_tempdir() as root:
             store = st.Store(root / 'admin', root / 'anchor')
@@ -4307,8 +4307,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
         """Regression (#590 item 33d a3.2 / R2): graceful shutdown writes an `unavailable` companion BEFORE
         closing the DB pin, so an offline replacement that reuses the freed inode cannot fool consumers."""
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with support.real_fs_tempdir() as root:
             store = st.Store(root / 'admin', root / 'anchor')
@@ -4398,8 +4398,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
         companion write, zero after shutdown, and zero descriptor leaks across 40 consecutive swaps."""
         import inspect
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         pin_check = comms._DbInodePin()
         self.assertNotIn('_id', vars(pin_check))
@@ -4492,9 +4492,9 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
             asyncio.run(exercise())
 
     def test_a11_4_ordinary_wal_growth_keeps_public_roster_sse_wake_and_invalidates_private_proof_only(self):
-        import ce_admin_store as st
-        import ce_browser_ui.server as srv
-        from ce_work import wake
+        import om_admin_store as st
+        import om_browser_ui.server as srv
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -4816,8 +4816,8 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
     def test_daemon_quiet_heartbeat_refreshes_companion_without_wake_or_roster_churn_and_distrusts_dead_startup_companion(self):
         """Regression (#612): living quiet daemon refreshes companion liveness without rewriting roster.json
         or firing artificial semantic wakes, and startup distrusts a leftover companion from a dead daemon."""
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -4914,10 +4914,10 @@ class WakeWatcherAndDurableLatchTests(unittest.TestCase):
 
     def _exercise_roster_publish_failure(self, *, fail_companion):
         import errno
-        import ce_admin_store as st
-        from ce_work import board, wake
+        import om_admin_store as st
+        from om_work import board, wake
 
-        with tempfile.TemporaryDirectory(prefix='ce-roster-fault-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-roster-fault-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -5071,7 +5071,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
         }
 
     def test_localapi_allowlist_and_response_validation(self):
-        from ce_work import link_latency
+        from om_work import link_latency
 
         async def run():
             with tempfile.TemporaryDirectory() as tmp:
@@ -5109,7 +5109,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
             self.assertEqual(reason, 'malformed_response')
 
     def test_localapi_http_over_unix_socket_ok_and_refusal(self):
-        from ce_work import link_latency
+        from om_work import link_latency
 
         async def run():
             with tempfile.TemporaryDirectory() as tmp:
@@ -5160,7 +5160,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
         asyncio.run(run())
 
     def test_sampler_bounds_backoff_warning_unavailable_and_cpu_budget(self):
-        from ce_work import link_latency
+        from om_work import link_latency
 
         async def run():
             now_m = [100.0]
@@ -5248,10 +5248,10 @@ class LinkLatencyD63Tests(unittest.TestCase):
         asyncio.run(run())
 
     def test_no_viewer_regression_multiple_viewers_disconnect_and_sse_isolation(self):
-        import ce_peer
-        from ce_browser_ui import server as ui_server
-        from ce_browser_ui import web as ui_web
-        from ce_work import link_latency
+        import om_peer
+        from om_browser_ui import server as ui_server
+        from om_browser_ui import web as ui_web
+        from om_work import link_latency
 
         uid = os.geteuid()
         controller_facts = {
@@ -5263,7 +5263,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
         async def run():
             with tempfile.TemporaryDirectory() as tmp, \
                  patch.object(link_latency, '_owner_uid', return_value=uid), \
-                 patch.object(ce_peer, 'proc_facts', return_value=controller_facts):
+                 patch.object(om_peer, 'proc_facts', return_value=controller_facts):
                 root = pathlib.Path(tmp)
                 link_sock = root / 'link-latency.sock'
                 comms_path = root / 'comms.ndjson'
@@ -5397,8 +5397,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
         asyncio.run(run())
 
     def test_peer_gating_admits_main_controller_and_refuses_non_controller_zero_probes(self):
-        import ce_peer
-        from ce_work import link_latency
+        import om_peer
+        from om_work import link_latency
 
         uid = os.geteuid()
 
@@ -5428,8 +5428,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
                     # Same-UID non-controller callers and UID/NNP mismatches must be refused with zero probes.
                     refused_cases = [
                         ('login_session', uid, {'uids': [uid] * 4, 'no_new_privileges': 0, 'cgroup': f'/user.slice/user-{uid}.slice/session-1.scope'}),
-                        ('browser_unit', uid, {'uids': [uid] * 4, 'no_new_privileges': 1, 'cgroup': '/ce.slice/ce-browser.slice/ce-browser.service'}),
-                        ('other_controller', uid, {'uids': [uid] * 4, 'no_new_privileges': 1, 'cgroup': '/ce.slice/ce-other.slice/ce-other-controller.service'}),
+                        ('browser_unit', uid, {'uids': [uid] * 4, 'no_new_privileges': 1, 'cgroup': '/om.slice/om-browser.slice/om-browser.service'}),
+                        ('other_controller', uid, {'uids': [uid] * 4, 'no_new_privileges': 1, 'cgroup': '/om.slice/om-other.slice/om-other-controller.service'}),
                         ('nested_cgroup', uid, {'uids': [uid] * 4, 'no_new_privileges': 1, 'cgroup': link_latency.MAIN_CONTROLLER_CGROUP + '/child'}),
                         ('wrong_nnp', uid, {'uids': [uid] * 4, 'no_new_privileges': 0, 'cgroup': link_latency.MAIN_CONTROLLER_CGROUP}),
                         ('mixed_uids', uid, {'uids': [uid, uid, uid + 1, uid], 'no_new_privileges': 1, 'cgroup': link_latency.MAIN_CONTROLLER_CGROUP}),
@@ -5437,7 +5437,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                     ]
                     for label, owner_uid, fake_facts in refused_cases:
                         with patch.object(link_latency, '_owner_uid', return_value=owner_uid), \
-                             patch.object(ce_peer, 'proc_facts', return_value=fake_facts):
+                             patch.object(om_peer, 'proc_facts', return_value=fake_facts):
                             r, w = await asyncio.open_unix_connection(str(link_sock))
                             try:
                                 data = await asyncio.wait_for(r.read(), timeout=1.0)
@@ -5458,7 +5458,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
                         'cgroup': link_latency.MAIN_CONTROLLER_CGROUP,
                     }
                     with patch.object(link_latency, '_owner_uid', return_value=uid), \
-                         patch.object(ce_peer, 'proc_facts', return_value=good_facts):
+                         patch.object(om_peer, 'proc_facts', return_value=good_facts):
                         r, w = await asyncio.open_unix_connection(str(link_sock))
                         try:
                             raw_line = await asyncio.wait_for(r.readline(), timeout=2.0)
@@ -5482,7 +5482,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
     def test_socket_cleanup_safety_files_symlinks_live_and_stale(self):
         import socket as sock_mod
-        from ce_work import link_latency
+        from om_work import link_latency
 
         async def run():
             with tempfile.TemporaryDirectory() as tmp:
@@ -5605,7 +5605,7 @@ class ReadEventsSafetyTests(unittest.TestCase):
     """#903: bounded regular-file tail reader for snapshots while keeping shared read_events behavior unchanged."""
 
     def test_read_events_tail_rejects_symlink_fifo_bool_seq_and_handles_seeking_and_trailing(self):
-        with tempfile.TemporaryDirectory(prefix='ce-comms-safe-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-comms-safe-') as tmp:
             root = pathlib.Path(tmp)
             real = root / 'real.ndjson'
             writer = comms.CommsRingWriter(real)
@@ -5719,7 +5719,7 @@ class ReadEventsSafetyTests(unittest.TestCase):
             conn.execute("INSERT INTO message_dispatch_provenance(message_id, dispatch_id, task_id) VALUES (?, 'ctx_a', 't_a')", (f'msg_e_{idx}',))
         conn.commit()
 
-        with tempfile.TemporaryDirectory(prefix='ce-comms-large-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-comms-large-') as tmp:
             ring_path = pathlib.Path(tmp) / 'comms.ndjson'
             writer = comms.CommsRingWriter(ring_path)
             tailer = comms.CommsTailer(None, conn=conn, initial_limit=0)

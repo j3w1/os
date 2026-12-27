@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_core as c
-import ce_projects as w
+import om_core as c
+import om_projects as w
 
 
 class WorkspaceMigrationTests(unittest.TestCase):
@@ -212,7 +212,7 @@ class WorkspaceMigrationTests(unittest.TestCase):
         real_capture = c.capture
         def service_capture(argv, timeout=20):
             if argv[:2] == ['systemctl', 'is-active']: return 3, 'inactive'
-            if argv[:2] == ['systemctl', 'list-units']: return 0, 'ce-agent-deadbeef.service loaded active running'
+            if argv[:2] == ['systemctl', 'list-units']: return 0, 'om-agent-deadbeef.service loaded active running'
             return real_capture(argv, timeout)
         with patch.object(c, 'records', return_value=[]), patch.object(c, 'capture', side_effect=service_capture), \
              self.assertRaises(ValueError) as caught:
@@ -501,10 +501,10 @@ class WorkspaceMigrationTests(unittest.TestCase):
     def test_the_shipped_record_owner_is_root(self):
         self.assertEqual(w.__dict__['MIGRATIONS_OWNER'], os.getuid())
         self.assertEqual(w.MIGRATIONS, self.ledger)
-        source = (ROOT / 'kit/lib/ce_projects.py').read_text()
+        source = (ROOT / 'kit/lib/om_projects.py').read_text()
         self.assertIn('MIGRATIONS_OWNER=0', source)
         self.assertIn("MIGRATIONS=c.VAR/'project-migrations.jsonl'", source)
-        self.assertEqual(c.VAR, pathlib.Path('/var/lib/ce-dev'))
+        self.assertEqual(c.VAR, pathlib.Path('/var/lib/om'))
 
     def test_an_unreadable_head_refuses_before_anything_moves(self):
         root, linked = self.seed_repository()

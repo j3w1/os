@@ -15,8 +15,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-from ce_dev import cli, live, registry, style
-from ce_dev.model import Usage
+from omctl import cli, live, registry, style
+from omctl.model import Usage
 
 DEV = registry.DEV
 ESC = '\x1b['
@@ -61,7 +61,7 @@ class ColourPolicyTests(unittest.TestCase):
         self.assertNotIn('38;2;', painted)
 
     def test_the_palette_is_the_pinned_theme(self):
-        from ce_dev.theme import ROLES
+        from omctl.theme import ROLES
         painted = style.Style(color=True, truecolor=True).paint('x', 'ok')
         r, g, b = (int(ROLES['status-success-text'][i:i + 2], 16) for i in (1, 3, 5))
         self.assertIn('38;2;%d;%d;%d' % (r, g, b), painted)
@@ -242,7 +242,7 @@ class ErrorStyleTests(unittest.TestCase):
         self.assertNotIn('ERROR:', err); self.assertNotIn('REFUSED:', err)
 
     def test_a_refusal_says_refused(self):
-        from ce_dev import model
+        from omctl import model
         with patch.object(cli, 'public_dispatch', side_effect=model.Refused('not here')):
             code, err = self.run_cli(['net', 'status'], {'NO_COLOR': '1'})
         self.assertEqual((code, err.strip()), (3, 'refused: not here'))
@@ -295,7 +295,7 @@ class ReportStyleTests(unittest.TestCase):
         self.assertTrue(style.decorate('PASS x', self.STYLED).startswith('✅ '))
 
     def test_the_fleet_report_is_redacted_before_it_is_coloured(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         token = 'ghp_' + 'A' * 36
         fleet['forge'].probes['x'] = probes.Probe('x', probes.FAIL, 'leaked ' + token)
@@ -309,7 +309,7 @@ class ReportStyleTests(unittest.TestCase):
         self.assertEqual(report.render(fleet, ctx, [], True, style.PLAIN), plain)
 
     def test_the_workspace_doctor_is_plain_unless_styled(self):
-        import ce_project_contract as contract
+        import om_project_contract as contract
         findings = [contract.finding('mutable-workspace-parent', contract.FAIL, 'a forbidden ~/repos exists')]
         plain = contract.render(findings)
         self.assertNotIn(ESC, plain)
@@ -318,60 +318,60 @@ class ReportStyleTests(unittest.TestCase):
         self.assertIn('mutable-workspace-parent: a forbidden ~/repos exists', style.strip(styled))
 
     def test_the_toolchain_table_keeps_its_alignment_when_coloured(self):
-        import ce_toolchain
+        import om_toolchain
         rows = [{'tool': 'kit', 'installed': '2.19.0', 'reviewed': '2.19.0', 'verdict': 'current'},
                 {'tool': 'neonctl', 'installed': '5.0.1', 'reviewed': '6.0.0', 'verdict': 'drifted'}]
-        self.assertEqual(style.strip(ce_toolchain.render(rows, self.STYLED)), ce_toolchain.render(rows))
+        self.assertEqual(style.strip(om_toolchain.render(rows, self.STYLED)), om_toolchain.render(rows))
 
     def test_the_replace_diff_is_verbatim_when_plain_and_coloured_on_a_terminal(self):
         import difflib
-        import ce_manage
+        import om_manage
         expected = ''.join(difflib.unified_diff(['a\n'], ['b\n'], fromfile='/etc/x', tofile='proposed'))
         with patch('sys.stderr', new_callable=io.StringIO):
-            self.assertEqual(ce_manage.diff_text('a\n', 'b\n', '/etc/x'), expected)
+            self.assertEqual(om_manage.diff_text('a\n', 'b\n', '/etc/x'), expected)
         with patch('sys.stderr', new_callable=Tty), patch.dict(os.environ, {'FORCE_COLOR': '', 'NO_COLOR': '', 'TERM': 'xterm'}):
-            coloured = ce_manage.diff_text('a\n', 'b\n', '/etc/x')
+            coloured = om_manage.diff_text('a\n', 'b\n', '/etc/x')
         self.assertIn(ESC, coloured)
         self.assertEqual(style.strip(coloured), expected)
 
     def test_a_confirmation_compares_the_bare_word_whatever_the_look(self):
-        import ce_manage
+        import om_manage
         with patch('sys.stdout', new_callable=Tty), patch('sys.stdin', new_callable=Tty), \
              patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
              patch('builtins.input', return_value='DRAINED') as asked:
-            ce_manage.confirm('This ends Orca sessions.', 'DRAINED')
+            om_manage.confirm('This ends Orca sessions.', 'DRAINED')
         self.assertIn(ESC, asked.call_args.args[0])
         self.assertIn('DRAINED', style.strip(asked.call_args.args[0]))
         with patch('sys.stdout', new_callable=io.StringIO), patch('sys.stdin', new_callable=Tty), \
              patch('builtins.input', return_value='DRAINED') as asked:
-            ce_manage.confirm('This ends Orca sessions.', 'DRAINED')
+            om_manage.confirm('This ends Orca sessions.', 'DRAINED')
         self.assertEqual(asked.call_args.args[0], 'Type DRAINED to continue: ')
 
     def test_json_outputs_stay_plain_when_colour_is_forced(self):
-        import ce_kit, ce_release
+        import om_kit, om_release
         with patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             patch.object(ce_release, 'plan') as planned, patch('sys.stdout', new_callable=Tty) as out:
+             patch.object(om_release, 'plan') as planned, patch('sys.stdout', new_callable=Tty) as out:
             planned.return_value.as_dict.return_value = {'schema': 1, 'mode': 'maintenance',
                                                          'maintenance': {'scope': 'system'}}
-            ce_kit.update_main(['plan', '--system', '--json'], here=ROOT / 'kit')
+            om_kit.update_main(['plan', '--system', '--json'], here=ROOT / 'kit')
         self.assertNotIn(ESC, out.getvalue())
         self.assertEqual(json.loads(out.getvalue())['data']['maintenance']['scope'], 'system')
 
     def test_what_other_programs_parse_never_imports_the_style(self):
         """deploy list/local, auth status and completion are read by the console,
         units and shells; they print exactly what they always printed."""
-        for rel in ('ce_preview.py', 'ce_auth.py', 'ce_dev/completion.py'):
+        for rel in ('om_preview.py', 'om_auth.py', 'omctl/completion.py'):
             with self.subTest(rel):
                 self.assertNotIn('style', (ROOT / 'kit/lib' / rel).read_text())
 
     def test_the_domain_parsers_name_the_real_command(self):
-        import ce_network, ce_access, ce_orca, ce_database, ce_projects, ce_doctor, \
-            ce_preflight, ce_auth
-        cases = {ce_network: 'omctl link dns', ce_access: 'omctl link access',
-                 ce_orca: 'omctl host orca',
-                 ce_database: 'omctl host db', ce_projects: 'omctl projects',
-                 ce_doctor: 'omctl host check',
-                 ce_preflight: 'omctl link preflight', ce_auth: 'omctl auth'}
+        import om_network, om_access, om_orca, om_database, om_projects, om_doctor, \
+            om_preflight, om_auth
+        cases = {om_network: 'omctl link dns', om_access: 'omctl link access',
+                 om_orca: 'omctl host orca',
+                 om_database: 'omctl host db', om_projects: 'omctl projects',
+                 om_doctor: 'omctl host check',
+                 om_preflight: 'omctl link preflight', om_auth: 'omctl auth'}
         for module, prog in cases.items():
             with self.subTest(module.__name__), patch('sys.stdout', new_callable=io.StringIO) as out, \
                     patch('sys.stderr', new_callable=io.StringIO):
@@ -428,7 +428,7 @@ class ReadableLayoutTests(unittest.TestCase):
                 self.assertEqual(unicodedata.east_asian_width(emoji), 'W')
 
     def test_a_long_line_folds_under_its_value_column_and_keeps_every_word(self):
-        line = '    not_tested  /etc/sudoers.d/10-ce-editor  (not inspectable from this context; plan in an owner shell)'
+        line = '    not_tested  /etc/sudoers.d/10-om-editor  (not inspectable from this context; plan in an owner shell)'
         folded = style.fold(line, 60)
         self.assertGreater(len(folded), 1)
         self.assertTrue(all(len(piece) <= 60 for piece in folded))
@@ -455,7 +455,7 @@ class ReadableLayoutTests(unittest.TestCase):
         self.assertFalse(any(l.rstrip().endswith('omctl') for l in text.split('\n')))
 
     def test_a_path_that_contains_the_command_name_is_not_a_command(self):
-        painted = style.decorate('    rewrite     bin/omctl  /etc/ce-dev/AGENTS.md', self.STYLED)
+        painted = style.decorate('    rewrite     bin/omctl  /etc/om/AGENTS.md', self.STYLED)
         self.assertNotIn(self.STYLED.command('omctl'), painted)
         self.assertIn(self.STYLED.command('omctl help'), style.decorate('Run omctl help now.', self.STYLED))
 
@@ -478,7 +478,7 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_semantic_roles_only_and_identity_values(self):
-        from ce_dev.theme import ROLES
+        from omctl.theme import ROLES
         self.assertNotIn('primitive', ' '.join(ROLES))
         self.assertEqual(ROLES['surface-canvas'], '#000000')          # True Black
         self.assertEqual(ROLES['interaction-selection-bg'], '#531310')  # selection is a fill (v1.2.0, D-027)
@@ -487,12 +487,12 @@ class ThemeTests(unittest.TestCase):
             self.assertIn(k, ROLES)
 
     def test_glyph_channel_exists(self):
-        from ce_dev.theme import GLYPHS
+        from omctl.theme import GLYPHS
         for k in ('ok', 'fail', 'warn', 'info', 'neutral', 'busy'):
             self.assertTrue(GLYPHS[k])
 
     def test_lock_pin_matches(self):
-        from ce_dev.theme import PIN
+        from omctl.theme import PIN
         lock = json.loads((ROOT / 'theme.lock.json').read_text())
         self.assertEqual(lock['ref'], PIN)
         self.assertRegex(lock['revision'], r'^[0-9a-f]{40}$')
@@ -505,7 +505,7 @@ class ThemePinTests(unittest.TestCase):
         self.gen = support.tool('gen-theme')
 
     def test_the_lock_pins_the_approved_release_by_commit(self):
-        from ce_dev.theme import PIN, REVISION
+        from omctl.theme import PIN, REVISION
         revision = 'cd721dafa43f6de05abd8b81803216022eb70bea'
         self.assertEqual(self.lock['version'], '4.0.0')
         self.assertEqual((self.lock['ref'], self.lock['revision']), (revision, revision))
@@ -546,7 +546,7 @@ class ThemePinTests(unittest.TestCase):
         self.assertEqual(self.gen.digest(b'a\r\nb\n'), self.gen.digest(b'a\nb\n'))
 
     def test_identity_values(self):
-        from ce_dev.theme import ROLES
+        from omctl.theme import ROLES
         # 4.0.0 recesses the raised surface; the canvas, selection, primary action and focus ring keep their values.
         self.assertEqual(ROLES['surface-canvas'], '#000000')
         self.assertEqual(ROLES['surface-raised'], '#140b0b')

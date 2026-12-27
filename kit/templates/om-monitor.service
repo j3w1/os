@@ -1,0 +1,27 @@
+[Unit]
+# An already-active timer adopts the projection after an upgrade on its next health trigger.
+Wants=om-projection.timer om-projection.path om-projection-inputs.timer om-comms.service
+Description=CE monitor: one deterministic health sweep (managed by omctl; idle unless monitoring is active)
+# Never Requires= the relay or Hermes: a sweep reports them down instead of waiting for them.
+After=network-online.target om-telegram-relay.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+Environment=LANG=C.UTF-8
+# The gate: the administrator store's monitoring state must be active (the owner's activation sets
+# it). Exit 1 skips the sweep without a failed unit, so the timer and the OnFailure= prompt sweeps
+# of om-hermes.service and om-telegram-relay.service do nothing before activation or after a stop.
+ExecCondition=/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor active
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor sweep
+# The collectors take a minute or two; at most one bounded investigation (600 s) and its hand-back follow.
+TimeoutStartSec=20min
+# Root by necessity (host check, the operation store, systemd-run); no process it starts gains privileges.
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+Nice=10
+IOSchedulingClass=idle

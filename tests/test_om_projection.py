@@ -16,28 +16,28 @@ from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401
-from ce_work import projection as proj
-from ce_browser_ui import server as ui_server
+from om_work import projection as proj
+from om_browser_ui import server as ui_server
 
 
 def setUpModule():
     root = pathlib.Path(unittest.enterModuleContext(tempfile.TemporaryDirectory()))
-    unittest.enterModuleContext(patch('ce_roles_thin.CLAUDE_STATUS_DIR', root / 'status'))
+    unittest.enterModuleContext(patch('om_roles_thin.CLAUDE_STATUS_DIR', root / 'status'))
     # Keep projection size independent of revisions to roles in the installed guide.
     catalogue = [
         {'role': role, 'route': route, 'owns': owns}
         for role, route, owns in (
-            ('Concierge', 'Hermes', 'Routes messages and answers routine questions.'),
+            ('OM Hermes', 'Hermes', 'Routes messages and answers routine questions.'),
             ('Director', 'Claude Opus', 'Directs work across repositories and handles owner requests.'),
             ('Repository lead', 'Claude Sonnet', 'Reviews candidates and owns delivery for a repository.'),
             ('Coordinator', 'Codex Sol or Gemini Neon', 'Runs one issue, coordinates workers and reports evidence.'),
             ('Workers and reviewers', 'Role profile', 'Implement or review a bounded assignment.'),
             ('Analyst', 'Claude Opus or Gemini Neon', 'Evaluates evidence and proposes decisions.'),
-            ('Switchboard and monitor', 'OS services', 'Route events and report status.'),
+            ('OS and monitor', 'OS services', 'Route events and report status.'),
             ('Owner', 'Direct', 'Decides priorities and approves owner-only actions.'),
         )
     ]
-    unittest.enterModuleContext(patch('ce_work.board.role_catalogue', return_value=catalogue))
+    unittest.enterModuleContext(patch('om_work.board.role_catalogue', return_value=catalogue))
 
 
 class PriorityQueuePublicationTests(unittest.TestCase):
@@ -59,9 +59,9 @@ class PriorityQueuePublicationTests(unittest.TestCase):
         self.assertFalse(stale['expired'])
 
     def test_owed_follow_up_deadline_and_delivery_invalidate_the_published_board(self):
-        from ce_admin_store import Store
-        from ce_telegram_results import FOLLOW_UP_READ_GAP, FOLLOW_UP_SECONDS, ResultStore
-        from ce_work import board
+        from om_admin_store import Store
+        from om_telegram_results import FOLLOW_UP_READ_GAP, FOLLOW_UP_SECONDS, ResultStore
+        from om_work import board
 
         now = 1_800_000_000
         with tempfile.TemporaryDirectory() as directory:
@@ -71,7 +71,7 @@ class PriorityQueuePublicationTests(unittest.TestCase):
             admin = types.SimpleNamespace(store=store, registered=('os',))
             results = ResultStore(store.root / 'telegram-results')
             path = root / 'om.json'
-            with patch('ce_telegram_results.time.time', return_value=now):
+            with patch('om_telegram_results.time.time', return_value=now):
                 results.record('tg-part', 'The build passed.', reply_to=77, follow_up_owed=True)
                 results.record('tg-final', 'The release is ready.', reply_to=77)
             due = now + FOLLOW_UP_SECONDS
@@ -125,7 +125,7 @@ class PriorityQueuePublicationTests(unittest.TestCase):
                 self.assertEqual(proj.read_published(path, now=due + 3)['board']['work'], [])
 
     def test_queue_carries_omissions_inside_final_reply_budget(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         view = {'build': {}, 'priority_queue': {'rows': [{'work': '#968', 'reason': 'waiting for slot'}] * 10,
                                                 'omitted': 3}}
@@ -135,7 +135,7 @@ class PriorityQueuePublicationTests(unittest.TestCase):
 
 
     def test_publish_fits_priority_after_shaping_without_reusing_now_space(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         now = 1_800_000_000
         with tempfile.TemporaryDirectory() as directory:
@@ -261,10 +261,10 @@ class ModelChipAndPoolTests(unittest.TestCase):
             cfg = pathlib.Path(tmp) / 'config.yaml'
             cfg.write_text(
                 'paused_agents:\n'
-                f'  agy-gemini: owner=ce-quota agy 5-hour window empty ttl=1800 until={active_until}\n'
-                f'  agy-claude: owner=ce-quota agy 5-hour window empty ttl=600 until={expired_until}\n'
+                f'  agy-gemini: owner=om-quota agy 5-hour window empty ttl=1800 until={active_until}\n'
+                f'  agy-claude: owner=om-quota agy 5-hour window empty ttl=600 until={expired_until}\n'
                 'soft_drained_agents:\n'
-                '  codex: owner=ce-quota quota drain\n',
+                '  codex: owner=om-quota quota drain\n',
                 encoding='utf-8',
             )
             holds = proj.read_pod_holds(cfg, now=now)
@@ -272,7 +272,7 @@ class ModelChipAndPoolTests(unittest.TestCase):
             self.assertEqual(holds['expired_paused'], {'agy-claude'})
             self.assertEqual(holds['paused_meta']['agy-gemini'], {
                 'agent': 'agy-gemini',
-                'owner': 'ce-quota',
+                'owner': 'om-quota',
                 'reason': 'agy 5-hour window empty',
                 'until': active_until,
                 'ttl': 1800,
@@ -301,7 +301,7 @@ class ModelChipAndPoolTests(unittest.TestCase):
                 'state': 'paused',
                 'scope': 'pool',
                 'target': 'agy-gemini',
-                'owner': 'ce-quota',
+                'owner': 'om-quota',
                 'reason': 'agy 5-hour window empty',
                 'until': active_until,
             }])
@@ -324,11 +324,11 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
     def test_full_board_publishes_pod_queue_facts_beside_global_pause(self):
         from dataclasses import replace
 
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work import status
-        import ce_orca_quota as quota
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work import status
+        import om_orca_quota as quota
         from test_om_board import NOW, by_id, readings
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -439,8 +439,8 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_bytes()), {'version': 2})
 
     def test_resident_board_rebuilds_at_local_midnight(self):
-        import ce_admin_store as st
-        from ce_work import board as ob
+        import om_admin_store as st
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -478,12 +478,12 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             outside.mkdir(mode=0o700)
             alias = root / ('ws-' + 'b' * 32)
             expected = root / ('ws-' + 'a' * 32)
-            with patch('ce_roles_thin.CLAUDE_STATUS_DIR', root.parent):
+            with patch('om_roles_thin.CLAUDE_STATUS_DIR', root.parent):
                 self.assertEqual(proj._lab_status_tokens(4), (['lab-status:absent'], []))
                 root.parent.mkdir(mode=0o700)
                 root.symlink_to(outside, target_is_directory=True)
                 self.assertEqual(proj._lab_status_tokens(4), (['lab-status'], ['lab-status:inaccessible']))
-                with patch('ce_roles_thin.CLAUDE_STATUS_DIR', root):
+                with patch('om_roles_thin.CLAUDE_STATUS_DIR', root):
                     self.assertEqual(proj._lab_status_tokens(4), (['lab-status'], ['lab-status:inaccessible']))
                 root.unlink()
                 expected.mkdir(parents=True, mode=0o700)
@@ -502,11 +502,11 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 self.assertEqual(proj._lab_status_tokens(2)[1], ['lab-status:truncated'])
 
     def test_atomic_lab_receipt_rebuilds_board_and_scoped_agents(self):
-        import ce_admin_store as st
-        import ce_coordinator_launch as launch
-        from ce_work import board
-        from ce_work import status
-        from ce_roles_thin import write_status_file
+        import om_admin_store as st
+        import om_coordinator_launch as launch
+        from om_work import board
+        from om_work import status
+        from om_roles_thin import write_status_file
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -566,7 +566,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 rows = board._agents(data, set())
                 facts = board._agent_facts(read, data, [], [], [], [], {}, now)
                 board._apply_agent_facts(rows, facts)
-                return {'text': 'OS OM status', 'generated_at': now,
+                return {'text': 'OS status status', 'generated_at': now,
                         'board': {'agents': rows, 'work': [], 'releases': []}}
 
             def refresh(observed_at=now):
@@ -596,9 +596,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
 
             with ExitStack() as stack:
                 for fixture in (
-                    patch('ce_core.HOME', home),
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())),
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', home / 'status'),
+                    patch('om_core.HOME', home),
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())),
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', home / 'status'),
                     patch.dict(os.environ, {'POD_STATE_HOME': str(pod)}),
                     patch.object(launch, '_is_registered_repo', side_effect=lambda repo: repo == project),
                     patch.object(launch, 'boot_id', return_value=boot),
@@ -685,7 +685,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             def fake_builder(adm, cache, ts):
                 builds.append(ts)
                 return {
-                    'text': 'OS OM status ok',
+                    'text': 'OS status status ok',
                     'board': {'work': [], 'releases': [], 'agents': [
                         {'agent': 'antigravity', 'model': 'claude-opus-5-5-high', 'effort': ''}],
                         'steps': [], 'build': [{'stale': False}]},
@@ -745,7 +745,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
         self.assertEqual(first, third)
 
     def test_sleeping_work_summary_uses_core_dev_root_by_default(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -973,7 +973,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
 
     def test_sleeping_work_summary_uses_owner_boundary_when_running_as_root(self):
         import os
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1009,7 +1009,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                     ['demo'], dev_root=dev_root, worktrees_root=wt_root, open_worktrees={str(wt_land)},
                 )
 
-            # All three Git stages must cross c.as_owner when running as root (ce-om-projection.service)
+            # All three Git stages must cross c.as_owner when running as root (om-projection.service)
             self.assertEqual(len(recorded), 4)  # worktree list, rev-parse main (miss), rev-parse origin/main (hit), for-each-ref
             for cmd in recorded:
                 self.assertEqual(cmd[0], '/usr/bin/unshare')
@@ -1113,8 +1113,8 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertEqual((ro_res['rows'][0]['ahead'], ro_res['rows'][0]['behind']), (1, 0))
 
     def test_expiry_revokes_ready_release_steps_in_every_view_without_republishing(self):
-        from ce_work import board as ob
-        from ce_work import status
+        from om_work import board as ob
+        from om_work import status
         from test_om_board import SENDER, OwnerAnswersSocketTests, readings
 
         records = OwnerAnswersSocketTests()
@@ -1183,9 +1183,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
         self.assertEqual(records.call(records.request)['answers'], answers)
 
     def test_read_published_preserves_source_stale_flags_and_ages_snapshot_in_lockstep(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
 
         def matches_tab(tab_name, tab_doc, base_build):
             tb = tab_doc['build']
@@ -1346,9 +1346,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertTrue(synth_read['first']['stale'])
 
     def test_default_build_publishes_now_with_strict_tab_observation_and_releases_seed(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1405,7 +1405,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 },
             }
             (mon_dir / 'om-status.json').write_text(json.dumps(om_status_doc), encoding='utf-8')
-            (mon_dir / 'om-status.txt').write_text('OS OM status ok\n', encoding='utf-8')
+            (mon_dir / 'om-status.txt').write_text('OS status status ok\n', encoding='utf-8')
 
             dev_root = root / 'dev'
             wt_root = root / 'worktrees'
@@ -1469,7 +1469,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertIn('sleeping_work', doc['board'])
             self.assertNotIn('sleeping_work', doc['tabs']['agents'])
             self.assertNotIn('sleeping_work', doc['tabs']['agents']['build'])
-            # Dashboard consumer contract: ce-dashboard.js reads build[0].sleeping_work
+            # Dashboard consumer contract: om-dashboard.js reads build[0].sleeping_work
             for loc_name, sw in (
                 ('board.build[0]', board_build.get('sleeping_work')),
                 ('now.build[0]', now_build.get('sleeping_work')),
@@ -1506,9 +1506,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                                 f'stale {tab_name} tab observation did not match stale Now build')
 
     def test_default_build_keeps_now_and_steps_consistent_across_concurrent_board_change(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1622,9 +1622,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertNotIn('step_expectations', next_doc['board']['build'][0])
 
     def test_default_build_fits_now_budget_retaining_scoped_shape_and_releases_seed(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1807,9 +1807,9 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
 
     def test_default_build_preserves_catalog_omissions_and_gives_seed_priority_over_folded_ops(self):
         import re
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1938,10 +1938,10 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
             self.assertEqual(nb_f['sleeping_work']['total'], 1)
 
     def test_sleeping_work_worktree_list_failure_is_explicit_and_uncached(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2031,7 +2031,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 ts = float(now)
                 return {
                     'generated_at': ts,
-                    'text': 'OS OM status ok',
+                    'text': 'OS status status ok',
                     'digest': 'ok',
                     'board': {'work': [], 'agents': [], 'releases': [], 'gaps': [], 'incomplete': []},
                 }
@@ -2055,7 +2055,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
                   patch.object(proj, '_read_usage_projection', return_value={'providers': [], 'gaps': []}),
-                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',
+                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'OM Hermes',
                                                                        'project': '', 'agent': 'hermes', 'model': '',
                                                                        'effort': '', 'state': 'idle', 'source': ''}),
                   patch.object(subprocess, 'check_output', side_effect=controlled_git)):
@@ -2157,10 +2157,10 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 self.assertEqual(warm, rebuilt)
 
     def test_monitor_refresh_and_publish_share_ten_minute_sleeping_work_cache(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2187,7 +2187,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                 ts = float(now)
                 return {
                     'generated_at': ts,
-                    'text': 'OS OM status ok',
+                    'text': 'OS status status ok',
                     'digest': 'ok',
                     'board': {'work': [], 'agents': [], 'releases': [], 'gaps': [], 'incomplete': []},
                 }
@@ -2211,7 +2211,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
                   patch.object(proj, '_read_usage_projection', return_value={'providers': [], 'gaps': []}),
-                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',
+                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'OM Hermes',
                                                                        'project': '', 'agent': 'hermes', 'model': '',
                                                                        'effort': '', 'state': 'idle', 'source': ''}),
                   patch.object(proj, 'sleeping_work_summary', side_effect=fake_sleeping)):
@@ -2256,12 +2256,12 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
 
 
 class ServerDirectReadTests(unittest.TestCase):
-    """FB-13 Acceptance: /api/om* reads /run/ce-admin/om/om.json directly with ETag; ANY Popen or socket raises."""
+    """FB-13 Acceptance: /api/om* reads /run/om-admin/om/om.json directly with ETag; ANY Popen or socket raises."""
 
     def test_bound_steps_fit_the_compact_resident_replies_across_expiry(self):
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import slow_inputs as inputs
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import slow_inputs as inputs
         from test_om_board import OwnerAnswersSocketTests, readings
 
         records = OwnerAnswersSocketTests()
@@ -2371,7 +2371,7 @@ class ServerDirectReadTests(unittest.TestCase):
                 'as_of': '2026-11-26T10:00:00+08:00',
                 'max_age_s': proj.MAX_AGE_S,
                 'fingerprint': 'sha256:' + 'a' * 64,
-                'text': 'OS OM snapshot text',
+                'text': 'OS status snapshot text',
                 'board': {'work': [], 'releases': [], 'agents': [
                     {'agent': 'antigravity', 'model': 'claude-opus-5-5-high', 'effort': 'high', 'pool': 'agy-claude'}],
                     'steps': [], 'build': [{'stale': False, 'sleeping_work': sleeping}]},
@@ -2448,9 +2448,9 @@ class ServerDirectReadTests(unittest.TestCase):
             asyncio.run(exercise())
 
     def test_r8_monitor_project_status_skips_refresh_when_inputs_unchanged(self):
-        import ce_admin_store as st
-        import ce_monitor as mon
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_monitor as mon
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -2480,7 +2480,7 @@ class ServerDirectReadTests(unittest.TestCase):
                 refresh_calls.append(now)
                 return {'status': 'generated', 'at': int(now)}
 
-            import ce_core as c
+            import om_core as c
             monitor = mon.Monitor(store=store, root=mon_dir, admin=lambda: admin, clock=lambda: now[0])
             with patch.object(c, 'HOME', base), \
                     patch.object(proj, '_default_build', side_effect=fake_build), \
@@ -2494,31 +2494,31 @@ class ServerDirectReadTests(unittest.TestCase):
                 second = monitor.project_status()
                 self.assertEqual(second['om_status']['status'], 'unchanged')
                 self.assertTrue(second['om_status']['skipped'])
-                self.assertEqual(len(refresh_calls), 1, 'Unchanged tick must not call ce_work.status.refresh()')
+                self.assertEqual(len(refresh_calls), 1, 'Unchanged tick must not call om_work.status.refresh()')
                 self.assertEqual(len(calls), 1, 'Unchanged tick must perform 0 rebuilds')
 
     def test_r9_refresh_drop_folder_tmpfiles_and_controller_sandbox(self):
         root = pathlib.Path(__file__).resolve().parent.parent
-        tmpfiles = (root / 'kit/templates/ce-admin.tmpfiles').read_text()
-        self.assertIn('d /run/ce-admin/om 0750 root j3w1 -', tmpfiles)
-        self.assertIn('d /run/ce-admin/om-refresh 0770 root j3w1 -', tmpfiles)
-        controller = (root / 'kit/templates/ce-browser-controller.service').read_text()
+        tmpfiles = (root / 'kit/templates/om-admin.tmpfiles').read_text()
+        self.assertIn('d /run/om-admin/om 0750 root j3w1 -', tmpfiles)
+        self.assertIn('d /run/om-admin/om-refresh 0770 root j3w1 -', tmpfiles)
+        controller = (root / 'kit/templates/om-browser-controller.service').read_text()
         self.assertIn('ProtectSystem=strict', controller)
-        self.assertIn('ReadWritePaths=@I_RUNTIME@ -/run/ce-admin/om-refresh', controller)
-        path_unit = (root / 'kit/templates/ce-om-projection.path').read_text()
-        self.assertIn('PathExists=/run/ce-admin/om/wake.pending', path_unit)
-        self.assertIn('PathExists=/run/ce-admin/om-refresh/refresh.req', path_unit)
+        self.assertIn('ReadWritePaths=@I_RUNTIME@ -/run/om-admin/om-refresh', controller)
+        path_unit = (root / 'kit/templates/om-projection.path').read_text()
+        self.assertIn('PathExists=/run/om-admin/om/wake.pending', path_unit)
+        self.assertIn('PathExists=/run/om-admin/om-refresh/refresh.req', path_unit)
         self.assertNotIn('PathChanged=', path_unit)
         self.assertNotIn('PathModified=', path_unit)
         self.assertIn('WantedBy=timers.target', path_unit)
-        self.assertEqual(proj.REFRESH_REQUEST_PATH, pathlib.Path('/run/ce-admin/om-refresh/refresh.req'))
+        self.assertEqual(proj.REFRESH_REQUEST_PATH, pathlib.Path('/run/om-admin/om-refresh/refresh.req'))
 
     def test_default_build_keeps_snapshots_in_sync_as_installed_tools_change(self):
         from unittest.mock import Mock
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2580,20 +2580,20 @@ class ServerDirectReadTests(unittest.TestCase):
                 with patch.object(c, 'DEV_ROOT', dev_root), \
                         patch.object(c, 'WORKTREES', wt_root), \
                         patch.object(c, 'HOME', root), \
-                        patch('ce_admin_fam_pod.Native.orca', side_effect=fake_native_orca), \
+                        patch('om_admin_fam_pod.Native.orca', side_effect=fake_native_orca), \
                         patch.object(om_st, 'Sources', side_effect=make_sources), \
                         patch.object(om_st, '_relay_public_bot', return_value=None), \
                         patch.object(om_st.c, 'uidgid', return_value=(1000, 1000)), \
                         patch.object(om_st, 'workboard_usage', return_value={}), \
                         patch.object(om_st, 'concierge_agent', return_value={
-                            'id': 'role:concierge', 'who': 'Concierge', 'project': '', 'agent': 'hermes',
+                            'id': 'role:concierge', 'who': 'OM Hermes', 'project': '', 'agent': 'hermes',
                             'model': '', 'effort': '', 'state': 'idle', 'source': 'fixture'}), \
                         patch.object(om_st, '_read_dev_receipt', side_effect=FileNotFoundError), \
-                        patch('ce_kit.installed_release', return_value=phase['dev']), \
-                        patch('ce_owner_requests.Requests.rows', return_value=[]), \
-                        patch('ce_roles_thin.RoleRecords.rows', return_value=[]), \
-                        patch('ce_orca_resume._manifests', return_value=[]), \
-                        patch('ce_admin_fam_edge.check_target', return_value=None), \
+                        patch('om_kit.installed_release', return_value=phase['dev']), \
+                        patch('om_owner_requests.Requests.rows', return_value=[]), \
+                        patch('om_roles_thin.RoleRecords.rows', return_value=[]), \
+                        patch('om_orca_resume._manifests', return_value=[]), \
+                        patch('om_admin_fam_edge.check_target', return_value=None), \
                         patch.object(store, 'list', return_value=[]):
                     res = proj.publish(admin, publish_path=publish_path, state_dir=mon_dir, now=ts,
                                        force=True, pod_dir=pod_dir, pod_config=pod_cfg, refresh_status=True)
@@ -2643,9 +2643,9 @@ class ServerDirectReadTests(unittest.TestCase):
     def test_halted_publish_reports_only_verified_current_pod(self):
         from hashlib import sha256
 
-        import ce_admin_store as st
-        from ce_work import status as om_st
-        import ce_toolchain
+        import om_admin_store as st
+        from om_work import status as om_st
+        import om_toolchain
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2668,7 +2668,7 @@ class ServerDirectReadTests(unittest.TestCase):
             monitor.mkdir()
             snapshot = monitor / 'om-status.json'
             now = 1_790_000_000.0
-            unit = 'ce-hermes-observe-112233445566'
+            unit = 'om-hermes-observe-112233445566'
             historical = {'id': 'pod:0.23.30', 'product': 'Pod', 'version': '0.23.30', 'date': '2026-09-30',
                           'summary': 'OS pin', 'issues': [], 'dev': 'now'}
 
@@ -2697,8 +2697,8 @@ class ServerDirectReadTests(unittest.TestCase):
                           patch.object(om_st, 'running_orca_release', return_value=None),
                           patch.object(om_st, 'workboard_usage', return_value={}),
                           patch.object(proj, '_read_usage_projection', return_value={}),
-                          patch.object(ce_toolchain, 'HOME', root),
-                          patch.object(ce_toolchain, 'pod_material', wraps=ce_toolchain.pod_material) as verify,
+                          patch.object(om_toolchain, 'HOME', root),
+                          patch.object(om_toolchain, 'pod_material', wraps=om_toolchain.pod_material) as verify,
                           patch.object(subprocess, 'Popen', side_effect=AssertionError('native read after halt')) as run):
                         doc = proj._default_build(admin, {}, now, monitor_dir=monitor, cached_inputs={})
                         verify.assert_called_once_with()
@@ -2718,9 +2718,9 @@ class ServerDirectReadTests(unittest.TestCase):
 
     def test_publish_tool_only_empty_miss_recovery(self):
         from unittest.mock import Mock
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2779,20 +2779,20 @@ class ServerDirectReadTests(unittest.TestCase):
                 with patch.object(c, 'DEV_ROOT', dev_root), \
                         patch.object(c, 'WORKTREES', wt_root), \
                         patch.object(c, 'HOME', root), \
-                        patch('ce_admin_fam_pod.Native.orca', side_effect=fake_native_orca), \
+                        patch('om_admin_fam_pod.Native.orca', side_effect=fake_native_orca), \
                         patch.object(om_st, 'Sources', side_effect=make_sources), \
                         patch.object(om_st, '_relay_public_bot', return_value=None), \
                         patch.object(om_st.c, 'uidgid', return_value=(1000, 1000)), \
                         patch.object(om_st, 'workboard_usage', return_value={}), \
                         patch.object(om_st, 'concierge_agent', return_value={
-                            'id': 'role:concierge', 'who': 'Concierge', 'project': '', 'agent': 'hermes',
+                            'id': 'role:concierge', 'who': 'OM Hermes', 'project': '', 'agent': 'hermes',
                             'model': '', 'effort': '', 'state': 'idle', 'source': 'fixture'}), \
                         patch.object(om_st, '_read_dev_receipt', side_effect=FileNotFoundError), \
-                        patch('ce_kit.installed_release', return_value={}), \
-                        patch('ce_owner_requests.Requests.rows', return_value=[]), \
-                        patch('ce_roles_thin.RoleRecords.rows', return_value=[]), \
-                        patch('ce_orca_resume._manifests', return_value=[]), \
-                        patch('ce_admin_fam_edge.check_target', return_value=None), \
+                        patch('om_kit.installed_release', return_value={}), \
+                        patch('om_owner_requests.Requests.rows', return_value=[]), \
+                        patch('om_roles_thin.RoleRecords.rows', return_value=[]), \
+                        patch('om_orca_resume._manifests', return_value=[]), \
+                        patch('om_admin_fam_edge.check_target', return_value=None), \
                         patch.object(store, 'list', return_value=[]):
                     res = proj.publish(admin, publish_path=publish_path, state_dir=mon_dir, now=ts,
                                        force=True, pod_dir=pod_dir, pod_config=pod_cfg, refresh_status=True)
@@ -2827,7 +2827,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
     """#590 item 26: normalized Orca quota cache/history wired into /om projection page & tab readback."""
 
     def setUp(self):
-        from ce_work import agy_token_usage, token_usage
+        from om_work import agy_token_usage, token_usage
 
         # Projection fixtures control their own publication age. Token scans should
         # cover all fixture rows regardless of how fast the runner reads them.
@@ -2850,7 +2850,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
 
     def test_publish_compact_usage_badge_preserves_task_usage_and_priority_queue_within_budget(self):
         import copy
-        from ce_work import board as ob
+        from om_work import board as ob
 
         now = 1_800_000_000.0
         fresh = proj.iso(now + 3600)
@@ -2917,7 +2917,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertLessEqual(ob._wire(board_doc, compact=True), ob.REPLY_BYTES)
 
     def test_readback_usage_badge_guards_stale_tab_and_preserves_priority_queue_under_budget(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         now = 1_800_000_000.0
         fresh = proj.iso(now + 3600)
@@ -2984,7 +2984,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertLessEqual(ob._wire(tight_read['board'], compact=True), ob.REPLY_BYTES)
 
     def test_expired_task_timeline_retains_only_settled_review_facts(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         wid = 'fixture#1'
         now = 1_795_764_600.0
@@ -3038,9 +3038,9 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         return json.loads(path.read_text(encoding='utf-8'))
 
     def test_real_capture_fixture_flows_through_single_orca_read_to_board_now_and_usage_tab(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         # Fixture updatedAt ~ 1795764537.674s; choose now shortly after so all readings are fresh & unexpired.
@@ -3234,7 +3234,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
                 self.assertEqual(codex['used_percent'], 19 if codex_current else None)
 
     def test_build_fingerprint_excludes_quota_replaced_after_observation(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = 1_795_764_600.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -3278,7 +3278,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(usage['history']['code'], 'invalid')
 
     def test_daily_usage_rollup_respects_china_days_and_never_fabricates_across_reset(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         base_fixture = self._fixture()
         t0 = 1_795_764_600.0  # China day 1
@@ -3322,10 +3322,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertTrue(day['partial'])
 
     def test_board_and_usage_tab_share_one_observation_even_when_status_is_stale_or_refreshes(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -3360,7 +3360,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             transcripts = root / '.local/state/claude/projects/fixture'
             transcripts.mkdir(parents=True)
             transcript = transcripts / '00000000-0000-0000-0000-000000000001.jsonl'
-            from ce_work.token_usage import CHINA
+            from om_work.token_usage import CHINA
             row = {'type': 'assistant', 'timestamp': datetime.datetime.fromtimestamp(now, CHINA).isoformat(),
                    'cwd': str(root / 'dev' / 'fixture'),
                    'message': {'model': 'claude-sonnet-5-5', 'usage': {'input_tokens': 1000, 'output_tokens': 200}}}
@@ -3394,10 +3394,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
 
     def test_projection_publishes_agy_usage_only_sqlite_fixture_without_message_content(self):
         import sqlite3
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import token_prices
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import token_prices
+        import om_orca_quota as oq
         from test_claude_usage import _agy_step_metadata, _agy_traj_blob
 
         raw_fixture = self._fixture()
@@ -3486,11 +3486,11 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(projected['idle_projects'], ['idle-repo'])
 
     def test_projection_publishes_codex_gpt63_astra_short_and_long_context_usage(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import token_prices, token_usage
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import token_prices, token_usage
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -3564,8 +3564,8 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(projected['top_worktrees'], [{'worktree': 'fixture/astra-63', 'usd': 3.088016}])
 
     def test_usage_top_worktrees_recover_exact_issue_labels_from_closed_pod_records(self):
-        import ce_pod_reads as pod
-        from ce_work.projection import _label_historical_usage_worktrees
+        import om_pod_reads as pod
+        from om_work.projection import _label_historical_usage_worktrees
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -3606,7 +3606,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertTrue(all('issues' not in row for row in rows[3:]))
 
     def test_usage_top_worktrees_use_verified_board_labels_when_cost_rows_have_none(self):
-        import ce_pod_reads as pod
+        import om_pod_reads as pod
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -3631,9 +3631,9 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             ])
 
     def test_default_publisher_resolves_only_corroborated_usage_worktree_aliases(self):
-        import ce_core as c
-        import ce_pod_reads as pod
-        from ce_work import board, status, token_usage
+        import om_core as c
+        import om_pod_reads as pod
+        from om_work import board, status, token_usage
 
         now = 1_795_764_600.0
         repo = 'os'
@@ -3703,10 +3703,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             ])
 
     def test_projection_reuses_board_worktree_metadata_and_pod_rounds_for_usage(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -3964,9 +3964,9 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(len(stale_by_wt['fixture/usage-865']['models']), 2)
 
     def test_usage_projection_avoids_duplicate_status_board_lookup_when_absent_or_unreadable(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4002,11 +4002,11 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
                     self.assertEqual(read_spy.call_count, 1)
 
     def test_usage_tab_fits_serialized_byte_cap_with_readback_growth_and_no_32_cap(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4119,11 +4119,11 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(fitted_stage2['worktree_summary']['task_count'], 40)
 
     def test_usage_tab_budget_headroom_and_worst_case_long_unpriced_models_through_aged_readback(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4235,12 +4235,12 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
                 self.assertTrue(any('unpriced model details omitted' in g for g in u['gaps']))
 
     def test_usage_tab_fallback_bounds_oversized_pod_hold_reasons_through_aged_readback(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work import token_prices
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work import token_prices
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4349,11 +4349,11 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
 
     def test_review_rounds_publish_exact_subsecond_pod_dispatch_and_accept_edges(self):
         from dataclasses import replace
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
         from test_om_board import readings
 
         raw_fixture = self._fixture()
@@ -4473,10 +4473,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
                                  datetime.datetime.fromtimestamp(r2_end, CHINA).isoformat(timespec='seconds'))
 
     def test_task_backed_lead_slug_keeps_task_metrics_while_verified_standing_seats_stay_excluded(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4606,10 +4606,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(by_place['director']['claude_tokens'], 110)
 
     def test_verified_issue_titles_shaped_like_fallback_preserved_while_synthetic_labels_omitted(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work.token_usage import CHINA
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work.token_usage import CHINA
+        import om_orca_quota as oq
 
         raw_fixture = self._fixture()
         now = 1_795_764_600.0
@@ -4727,7 +4727,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
     HISTORY_759_CLAUDE_GPT = [0.0] * 7
 
     def _history_759_usage(self, root: pathlib.Path):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         doc = self._history_759()
         (root / oq.HISTORY_NAME).write_text(json.dumps(doc), encoding='utf-8')
@@ -4772,10 +4772,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertTrue(all('never as zero' in g for g in notes))
 
     def test_production_history_publishes_the_same_days_in_the_sliced_usage_tab(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import board as ob
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        from om_work import board as ob
+        import om_orca_quota as oq
 
         doc = self._history_759()
         now = max(row['sampled_at'] for row in doc['samples']) + 60.0
@@ -4812,7 +4812,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertEqual(published['board']['build'][0]['usage']['per_day'], usage['per_day'])
 
     def test_unobserved_pool_stays_none_and_never_becomes_a_zero_or_bridged_bar(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         doc = self._history_759()
         for row in doc['samples']:
@@ -4836,7 +4836,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertEqual(before['partial_pools'], ['agy_gemini', 'agy_claude'])
 
     def test_stale_history_outside_seven_day_window_is_marked_stale_in_projection(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = 1_795_764_600.0
         snap = oq.parse_rate_limits(self._fixture(), now=now)
@@ -4974,11 +4974,11 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
     def test_authoritative_fingerprint_detects_worker_pod_route_role_ops_and_skips_messages(self):
         import os
         import sqlite3
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import live_feed as comms
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import live_feed as comms
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5012,7 +5012,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             roster_writer = comms.RosterWriter(roster_path)
 
             def sync_producer():
-                from ce_work import wake
+                from om_work import wake
                 agents = tailer.roster()
                 self.assertIsNotNone(agents)
                 roster_writer.publish(agents)
@@ -5185,11 +5185,11 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_hot_fingerprint_never_opens_sqlite_or_creates_root_shm(self):
         import sqlite3
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import live_feed as comms
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import live_feed as comms
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5212,7 +5212,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             mon_dir.mkdir()
             roster_path = mon_dir / 'roster.json'
             comms.RosterWriter(roster_path).publish([])
-            from ce_work import wake
+            from om_work import wake
             st_db = orca_db.stat()
             self.assertTrue(wake.write_roster_state(
                 roster_path, status='ok', db_identity=[st_db.st_dev, st_db.st_ino],
@@ -5244,9 +5244,9 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_cold_permission_malformed_truncated_and_pod_cap_skip_dispositions(self):
         import os
-        import ce_admin_store as st
-        from ce_work import live_feed as comms
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import live_feed as comms
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5395,11 +5395,11 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertIn('pod-objectives:repos-truncated', inc_repos)
 
     def test_truncated_fingerprint_backs_off_latch_retries_across_projector_processes(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import status as om_st
-        from ce_work import wake
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import status as om_st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5517,11 +5517,11 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(status['retry_in_s'], 120)
 
     def test_mid_build_wake_and_explicit_refresh_latch_ordering_through_exit(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import status as om_st
-        from ce_work import wake
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import status as om_st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5602,7 +5602,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(len(builds), 3)
 
     def test_slow_input_fingerprint_skips_timestamps_and_tracks_aging_both_ways(self):
-        from ce_work import slow_inputs as inputs
+        from om_work import slow_inputs as inputs
 
         start = 1_790_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -5649,7 +5649,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertNotEqual(recovered['fingerprint'], aged['fingerprint'])
 
     def test_slow_input_fingerprint_tracks_closed_and_sleeping_deadlines(self):
-        from ce_work import slow_inputs as inputs
+        from om_work import slow_inputs as inputs
 
         now = 1_790_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -5674,7 +5674,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                     self.assertIsNone(proj.fingerprint_check(None, now=now + 1, **paths)[0])
 
     def test_missing_closed_rows_stay_named_through_a_failed_refresh(self):
-        from ce_work import slow_inputs as inputs
+        from om_work import slow_inputs as inputs
 
         now = 1_790_000_000.0
         source = Mock(return_value=[{'number': 1}], closed_missing=34)
@@ -5698,7 +5698,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(source.closed_known, known)
 
     def test_slow_cache_replace_failure_keeps_content_and_dates_together(self):
-        from ce_work import slow_inputs as inputs
+        from om_work import slow_inputs as inputs
 
         now = 1_790_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -5716,7 +5716,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [inputs.cache_path(root)])
 
     def test_slow_input_fingerprint_handles_invalid_dates_and_unreadable_cache(self):
-        from ce_work import slow_inputs as inputs
+        from om_work import slow_inputs as inputs
 
         now = 1_790_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -5756,11 +5756,11 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                           proj.fingerprint_check(None, now=now, **paths)[1].incomplete)
 
     def test_hot_vs_slow_separation_cold_warm_failure_and_no_git_gh_guard(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import slow_inputs
-        from ce_work import status as om_st
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import slow_inputs
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -5848,7 +5848,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                   patch.object(om_st, 'Sources', side_effect=make_sources),
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
-                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',
+                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'OM Hermes',
                                                                        'project': '', 'agent': 'hermes', 'model': '',
                                                                        'effort': '', 'state': 'idle', 'source': ''}),
                   patch.object(om_st, 'running_orca_release', return_value=None),
@@ -5977,12 +5977,12 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_concurrent_hot_publish_during_slow_refresh_and_mid_rebuild_event(self):
         import threading
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_monitor as mon
-        from ce_work import slow_inputs
-        from ce_work import status as om_st
-        from ce_work import wake
+        import om_admin_store as st
+        import om_core as c
+        import om_monitor as mon
+        from om_work import slow_inputs
+        from om_work import status as om_st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -6062,7 +6062,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                   patch.object(om_st.Sources, 'release_tool_versions', return_value={}),
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
-                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',
+                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'OM Hermes',
                                                                        'project': '', 'agent': 'hermes', 'model': '',
                                                                        'effort': '', 'state': 'idle', 'source': ''}),
                   patch.object(proj, '_read_usage_projection', return_value={'providers': [], 'gaps': []}),
@@ -6157,9 +6157,9 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(after_follow_up['sleeping_work']['total'], 1)
 
     def test_fingerprint_tracks_release_receipts_and_usage_quota_but_ignores_monitor_state(self):
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_core as c
+        import om_orca_quota as oq
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -6254,7 +6254,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(len(builds), 4)
 
     def test_sleeping_work_reconciles_beyond_64_display_rows_and_marks_hard_scan_cap_partial(self):
-        from ce_work import slow_inputs
+        from om_work import slow_inputs
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -6335,8 +6335,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_scan_budgets_bound_enumeration_before_sorting_across_projection_and_watcher(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         class FakeDirEntry:
             def __init__(self, name: str, path: str, *, is_dir: bool = False):
@@ -6470,7 +6470,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertTrue(piw._pod_objectives_truncated)
 
     def test_roster_metadata_token_rejects_oversize_invalid_rows_invalid_time_and_removed_db(self):
-        from ce_work import wake
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -6534,9 +6534,9 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertEqual(inc_gone, 'orca-roster:unavailable')
 
     def test_publish_classifies_sleeping_work_with_1000_full_live_bindings_before_display_fitting(self):
-        import ce_admin_store as st
-        import ce_core as c
-        from ce_work import slow_inputs
+        import om_admin_store as st
+        import om_core as c
+        from om_work import slow_inputs
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -6576,7 +6576,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 })
             om_status_doc = {
                 'generated_at': now - 5.0,
-                'text': 'OS OM ok',
+                'text': 'OS status ok',
                 'digest': 'ok',
                 'board': {
                     'work': work_1000,
@@ -6666,7 +6666,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertIn('scan cap (2) exceeded', sw_p['gap'])
 
     def test_malformed_regular_file_for_required_dirs_or_pod_root_invalidates_unchanged(self):
-        import ce_admin_store as st
+        import om_admin_store as st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -6765,8 +6765,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_roster_token_includes_validated_orca_db_identity_for_atomic_replacement_same_rows(self):
         import os
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -6858,7 +6858,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             self.assertEqual(inc_bad, 'orca-roster:unavailable')
 
     def test_sleeping_work_transient_for_each_ref_failure_marks_stale_retains_good_rows_and_recovers(self):
-        from ce_work import slow_inputs
+        from om_work import slow_inputs
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -6992,8 +6992,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
 
     def test_missing_companion_identity_is_incomplete_and_cannot_reuse_complete_fingerprint(self):
         import types
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7087,8 +7087,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
     def test_roster_metadata_rejects_actual_fifo_and_non_regular_without_blocking(self):
         import os
         import time
-        from ce_work import live_feed as comms
-        from ce_work import wake
+        from om_work import live_feed as comms
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7133,8 +7133,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
     def test_roster_metadata_token_detects_db_replacement_immediately_before_consuming_roster(self):
         import os
         import types
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7287,8 +7287,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
         reuses it while the daemon is down is not detectable until the daemon restarts.
         """
         import asyncio
-        from ce_work import live_feed as comms
-        from ce_work import wake
+        from om_work import live_feed as comms
+        from om_work import wake
 
         async def _wait_for(pred, timeout: float = 3.0) -> bool:
             deadline = asyncio.get_running_loop().time() + timeout
@@ -7385,7 +7385,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
     def test_request_wake_and_roster_state_use_descriptor_fchown_fchmod_and_clean_temp_files(self):
         import os
         import stat
-        from ce_work import wake
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7468,8 +7468,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
         import asyncio
         import sqlite3
         import types
-        from ce_work import live_feed as comms
-        from ce_work import wake
+        from om_work import live_feed as comms
+        from om_work import wake
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7621,13 +7621,13 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
         zero churn and authoritative-absent semantics remain exact when no DB exists."""
         import datetime as dt
         import hashlib
-        import ce_admin_store as st
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import wake
 
         def iso_utc(ts: float) -> str:
             return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
-        def make_proc_stat(pid: int, state: str, start_ticks: int, comm: str = 'python3 (ce-om)') -> str:
+        def make_proc_stat(pid: int, state: str, start_ticks: int, comm: str = 'python3 (om-om)') -> str:
             # Fields 1..22: pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt
             # cmajflt utime stime cutime cstime priority nice num_threads itrealvalue starttime
             middle = ' '.join(['1'] * 18)
@@ -7881,10 +7881,10 @@ class SeatAbsencePublishedReadbackTests(unittest.TestCase):
     """Published /om readback carries typed seat_absence with freshness deadlines and never publishes stale absence."""
 
     def test_published_readback_carries_fresh_seat_absence_and_gates_stale_publish_and_expiry(self):
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import status
-        from ce_roles_thin import RoleRecords, SCHEMA as ROLE_SCHEMA, placement
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import status
+        from om_roles_thin import RoleRecords, SCHEMA as ROLE_SCHEMA, placement
 
         def persisted(role, project, *, state='running', runtime='rt-pub', agent='claude', model='claude-sonnet-5-5'):
             slug = project if role == 'lead' else 'director'
@@ -8083,8 +8083,8 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
 
     def _publish_and_fetch_agents(self, admin, *, root, monitor, db_path, roster_path, publish_at):
         import asyncio
-        from ce_browser_ui import server as ui_server
-        from ce_work import board as ob
+        from om_browser_ui import server as ui_server
+        from om_work import board as ob
 
         pod_dir = root / 'pod'
         pod_dir.mkdir(exist_ok=True)
@@ -8185,14 +8185,14 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
     def test_live_scout_reaches_agents_view_with_strict_or_heartbeat_companion(self):
         import math
         import time
-        import ce_admin_store as st
-        from ce_roles_thin import RoleRecords, SCHEMA as ROLE_SCHEMA, placement
-        from ce_work import live_feed
-        from ce_work import status
-        from ce_work import wake
+        import om_admin_store as st
+        from om_roles_thin import RoleRecords, SCHEMA as ROLE_SCHEMA, placement
+        from om_work import live_feed
+        from om_work import status
+        from om_work import wake
 
         runtime = 'rt-roster-846'
-        with tempfile.TemporaryDirectory(prefix='ce-roster-846-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-roster-846-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -8249,7 +8249,7 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
             # Cover both companion shapes:
             # - strict: full automation-grade binding (db_generation + roster_sha256/stat + dispatch_proofs)
             # - live_heartbeat_only: status=ok + db_identity + producer heartbeat, without db_generation/binding/proofs
-            #   (matches observed live /run/ce-admin/om/roster-state.json where wake.read_verified_roster returns None).
+            #   (matches observed live /run/om-admin/om/roster-state.json where wake.read_verified_roster returns None).
             for companion_mode in ('strict', 'live_heartbeat_only'):
                 with self.subTest(companion_mode=companion_mode):
                     state_kwargs = dict(
@@ -8363,13 +8363,13 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
         import sqlite3
         import time
         from contextlib import closing
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import live_feed
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import live_feed
+        from om_work import wake
         from test_om_comms import _make_orca_db
 
-        with tempfile.TemporaryDirectory(prefix='ce-roster-846-jobs-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-roster-846-jobs-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -8491,12 +8491,12 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
         """Issue #846 a4 req 1: publish uses one coherent display-roster read honoring explicit roster_path/orca_db."""
         import math
         import time
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import live_feed
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import live_feed
+        from om_work import wake
 
-        with tempfile.TemporaryDirectory(prefix='ce-roster-846-explicit-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-roster-846-explicit-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -8599,13 +8599,13 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
         import sqlite3
         import time
         from contextlib import closing
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import live_feed
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import live_feed
+        from om_work import wake
         from test_om_comms import _make_orca_db
 
-        with tempfile.TemporaryDirectory(prefix='ce-roster-846-cap-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-roster-846-cap-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -8712,13 +8712,13 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
         import sqlite3
         import time
         from contextlib import closing
-        import ce_admin_store as st
-        from ce_work import board as ob
-        from ce_work import live_feed
-        from ce_work import wake
+        import om_admin_store as st
+        from om_work import board as ob
+        from om_work import live_feed
+        from om_work import wake
         from test_om_comms import _make_orca_db
 
-        with tempfile.TemporaryDirectory(prefix='ce-pod-workers-861-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-pod-workers-861-') as tmp:
             root = pathlib.Path(tmp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -8742,8 +8742,8 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
                     lines.append(f'- Profile: {profile} (mcp: off)')
                 lines += [
                     '- Browser scope: none',
-                    '- Change only: kit/lib/ce_work/board.py' if role == 'implement'
-                    else ('- Review commit c8682ef8b319b9ae71b286be33177d590c396133, these paths: kit/lib/ce_work/board.py'
+                    '- Change only: kit/lib/om_work/board.py' if role == 'implement'
+                    else ('- Review commit c8682ef8b319b9ae71b286be33177d590c396133, these paths: kit/lib/om_work/board.py'
                           if role == 'review' else '- Read only. Change nothing.'),
                     "- Leave this terminal's name as it is.",
                     '', '## Result', '',
@@ -9060,7 +9060,7 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
             self.assertNotIn('designer:ctx_w04', nodes2)
 
     def test_read_published_preserves_fresh_pod_waits_and_expires_them_when_stale(self):
-        import ce_admin_store as st
+        import om_admin_store as st
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -9113,8 +9113,8 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
         import datetime as dt
         import time
         from unittest import mock
-        import ce_admin_store as st
-        from ce_work import live_feed as comms, wake
+        import om_admin_store as st
+        from om_work import live_feed as comms, wake
 
         def write_preview(reg: pathlib.Path, ident: str, *, expires_iso: str):
             (reg / f'{ident}.json').write_text(json.dumps({
@@ -9245,12 +9245,12 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
                 'work': [], 'agents': [], 'steps': [], 'releases': [],
                 'build': [{'stale': False, 'snapshot_at': proj.iso(now), 'gaps': []}],
             }
-            with mock.patch('ce_work.board._page_read', side_effect=page_stub), \
-                 mock.patch('ce_work.board.first_work_view', return_value={'stale': False}), \
-                 mock.patch('ce_work.board.tab_page', return_value={'agents': [], 'build': {'stale': False}}), \
-                 mock.patch('ce_work.status.read_text', return_value='ok'), \
-                 mock.patch('ce_work.projection._read_usage_projection', return_value={'providers': [], 'gaps': []}), \
-                 mock.patch('ce_work.token_usage.snapshot', return_value={}):
+            with mock.patch('om_work.board._page_read', side_effect=page_stub), \
+                 mock.patch('om_work.board.first_work_view', return_value={'stale': False}), \
+                 mock.patch('om_work.board.tab_page', return_value={'agents': [], 'build': {'stale': False}}), \
+                 mock.patch('om_work.status.read_text', return_value='ok'), \
+                 mock.patch('om_work.projection._read_usage_projection', return_value={'providers': [], 'gaps': []}), \
+                 mock.patch('om_work.token_usage.snapshot', return_value={}):
                 first = proj.publish(
                     admin, publish_path=pub_path, state_dir=mon_dir, now=now,
                     pod_dir=pod_dir, pod_config=root / 'pod.yaml',
@@ -9393,13 +9393,13 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
 
                 res_halted = proj.publish(
                     admin, cached_inputs={'k': 1}, native_halted=True,
-                    native_halt_unit='ce-om-projection.service',
+                    native_halt_unit='om-projection.service',
                     monitor_findings_path=mf_path, **common,
                 )
                 self.assertEqual(res_halted['status'], 'generated')
                 self.assertTrue(res_halted['native_halted'])
-                self.assertEqual(res_halted['native_halt_unit'], 'ce-om-projection.service')
-            self.assertEqual(calls, [(None, False, None), ({'k': 1}, True, 'ce-om-projection.service')])
+                self.assertEqual(res_halted['native_halt_unit'], 'om-projection.service')
+            self.assertEqual(calls, [(None, False, None), ({'k': 1}, True, 'om-projection.service')])
 
             # Explicit custom builder keeps its own payload untouched by default-build count attachment.
             def custom_builder(adm, cache, ts):
@@ -9418,7 +9418,7 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
 
     def test_usage_forecast_issue_ref_halt_and_exact_reset_readback(self):
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         china = dt.timezone(dt.timedelta(hours=8))
         t_now = dt.datetime(2026, 12, 3, 16, 0, tzinfo=china).timestamp()
@@ -9606,11 +9606,11 @@ class AgentsLogProjectionTests(unittest.TestCase):
         import datetime as dt
         import types
         from unittest import mock
-        from ce_work import board as ob
-        from ce_work import live_feed
+        from om_work import board as ob
+        from om_work import live_feed
 
         t_now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=proj.CHINA).timestamp()
-        with tempfile.TemporaryDirectory(prefix='ce-proj-log-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-proj-log-') as tmp:
             root = pathlib.Path(tmp)
             publish_path = root / 'om.json'
             state_dir = root / 'monitor'
@@ -9679,11 +9679,11 @@ class AgentsLogProjectionTests(unittest.TestCase):
         import datetime as dt
         import types
         from unittest import mock
-        from ce_work import board as ob
-        from ce_work import live_feed, wake
+        from om_work import board as ob
+        from om_work import live_feed, wake
 
         t_now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=proj.CHINA).timestamp()
-        with tempfile.TemporaryDirectory(prefix='ce-proj-comp-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-proj-comp-') as tmp:
             root = pathlib.Path(tmp)
             publish_path = root / 'om.json'
             state_dir = root / 'monitor'
@@ -9825,11 +9825,11 @@ class AgentsLogProjectionTests(unittest.TestCase):
         modifies ETag, keeps independently proved rows and current direct residents, and leaves
         public agent/Usage/state_since fields untouched."""
         import datetime as dt
-        from ce_work import board as ob
-        from ce_work import wake
+        from om_work import board as ob
+        from om_work import wake
 
         t_now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=proj.CHINA).timestamp()
-        with tempfile.TemporaryDirectory(prefix='ce-proj-a53-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-proj-a53-') as tmp:
             root = pathlib.Path(tmp)
             publish_path = root / 'om.json'
             roster_path = proj._default_roster_path(publish_path=publish_path)
@@ -10057,9 +10057,9 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
     """Issue #1017 B5: Idle/adopted coordinators, resumed folder seats, and matched workers project observed routes."""
 
     def test_adopted_coordinator_route_fills_idle_coordinator_and_preserves_trust_bounds(self):
-        from ce_work import board
-        import ce_coordinator_launch as ccl
-        import ce_core as c
+        from om_work import board
+        import om_coordinator_launch as ccl
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -10103,7 +10103,7 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
             }
 
             def write_adopted(payload):
-                import ce_roles_thin as rt
+                import om_roles_thin as rt
                 path = ccl.coordinator_adopted_path(str(worktree), handle)
                 dir_fd = rt.status_directory(path.parent, create=True)
                 os.close(dir_fd)
@@ -10122,7 +10122,7 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'WORKTREES', wt_root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_root), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_root), \
                     patch.object(ccl, 'boot_id', return_value=boot), \
                     patch.object(ccl, 'read_coordinator_launch', return_value=None):
                 write_adopted(base_payload)
@@ -10170,7 +10170,7 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
                         self.assertEqual(board._direct_coordinator_route(data, term, objective='issue-976'), (None, None))
 
     def test_live_folder_titles_fill_model_without_claiming_a_role_or_route(self):
-        from ce_work import board
+        from om_work import board
 
         folder = {
             'path': '/tmp/Analysts', 'hostId': 'local', 'worktreeId': 'wt-live-folder',
@@ -10191,7 +10191,7 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
             ps = {'runtime': 'rt', 'worktrees': [dict(folder, agents=agents)], 'totalCount': 1,
                   'truncated': False, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
                   **inventory}
-            with patch('ce_coordinator_launch.analysts_root', return_value=pathlib.Path(folder['path'])):
+            with patch('om_coordinator_launch.analysts_root', return_value=pathlib.Path(folder['path'])):
                 rows = board._agents({'orca': ps}, set())
             return board.page({'agents': rows, 'build': [{'stale': stale}]})['agents']
 
@@ -10218,7 +10218,7 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
                 self.assertTrue(all(not row['model'] for row in rows))
 
     def test_merge_pod_worker_tab_rows_fills_missing_model_for_matching_provider_only(self):
-        from ce_work import board
+        from om_work import board
 
         coord = {
             'node': 'orca:/home/j3w1/worktrees/os/issue-1017:t0:l0',

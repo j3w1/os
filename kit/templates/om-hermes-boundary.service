@@ -1,0 +1,10 @@
+[Unit]
+Description=OM Hermes current-boot boundary certification
+After=om-hermes.service om-hermes-broker.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 /usr/bin/python3 -I /usr/local/lib/om/bin/om-hermes-boundary
+UMask=0077
+TimeoutStartSec=420
+NoNewPrivileges=yes

@@ -5,7 +5,7 @@ import unittest
 import json
 
 import support  # noqa: F401
-import ce_orca_names as names
+import om_orca_names as names
 
 
 class OrcaNamesTests(unittest.TestCase):
@@ -378,7 +378,7 @@ class OrcaNamesTests(unittest.TestCase):
         # Mixed visible descriptions scrub absolute/relative path tokens and stock profile keywords while preserving plain topics.
         self.assertEqual(
             names.tab_title('analyst', model='gemini-4-neon', effort='high',
-                            topic='Audit /home/j3w1/dev/foo ~/evidence/demo/PLAN.md ./rel ../up kit/lib/ce_orca_names.py scout'),
+                            topic='Audit /home/j3w1/dev/foo ~/evidence/demo/PLAN.md ./rel ../up kit/lib/om_orca_names.py scout'),
             'Analyst │ neon/high │ Audit',
         )
         self.assertEqual(
@@ -465,7 +465,7 @@ class SidebarRuleNamesTests(unittest.TestCase):
             names.title_problems('Builder │ neon/med', 'worker_shared')
 
     def test_review_a4_a_trailing_version_is_dropped_and_keeps_issue_tags(self):
-        max_len_slug = 'a-654-v' + '1' * 33   # 40 chars, within ce_core.SLUG
+        max_len_slug = 'a-654-v' + '1' * 33   # 40 chars, within om_core.SLUG
         for task, name in (('phone-stream-562-v5', 'Phone stream #562'),
                            ('rename-internal-548-v5', 'Rename internal #548'),
                            ('demo-messages-539-v5', 'Demo messages #539'),

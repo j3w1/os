@@ -1,4 +1,4 @@
-"""Tests for slimmed `ce_coordinator_launch.py` (`start`, Analyst records, MCP & browser scopes)."""
+"""Tests for slimmed `om_coordinator_launch.py` (`start`, Analyst records, MCP & browser scopes)."""
 from __future__ import annotations
 
 import support  # noqa: F401
@@ -21,9 +21,9 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_coordinator_launch as launch  # noqa: E402
-import ce_pod_reads  # noqa: E402
-import ce_quota_handoff  # noqa: E402,F401  (reads HOME once: load it before a test replaces HOME)
+import om_coordinator_launch as launch  # noqa: E402
+import om_pod_reads  # noqa: E402
+import om_quota_handoff  # noqa: E402,F401  (reads HOME once: load it before a test replaces HOME)
 
 EXCEPTION_CARD = "oq-" + "a" * 24
 
@@ -37,7 +37,7 @@ def opened_coordinator_tab():
     worktree = pathlib.Path.cwd()
     binding = {'handle': 'term_own1304', 'worktreePath': str(worktree)}
     with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': binding['handle']}), \
-            patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
             patch.object(launch, 'direct_worktree', return_value=('os', 'task-1304')), \
             patch.object(launch, '_is_registered_repo', return_value=True), \
             patch.object(launch, '_resolve_coordinator_executable', side_effect=lambda _agent, path, **_: path), \
@@ -64,9 +64,9 @@ def verified_coordinator_parent(test):
 
 class CodexFolderTrustTests(unittest.TestCase):
     def setUp(self):
-        import ce_core as c
-        import ce_project_create as projects
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_project_create as projects
+        import om_roles_thin as roles
 
         self.roles = roles
         self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -118,7 +118,7 @@ class CodexFolderTrustTests(unittest.TestCase):
                              (self.root, self.standing(self.root)), (self.lead, self.standing(self.lead, resume=True))):
             with self.subTest(folder=folder, argv=argv):
                 self.assertEqual(self.grants(argv), [{str(folder): {'trust_level': 'trusted'}}])
-                self.assertIn('mcp_servers.ce-browser.enabled=false', argv)
+                self.assertIn('mcp_servers.om-browser.enabled=false', argv)
                 self.assertIn('model_reasoning_effort="medium"', argv)
         self.assertEqual(before, {file: (file.stat().st_ino, file.read_bytes()) for file in before})
         self.assertFalse(self.grants(self.standing(self.root, 'director')))
@@ -142,7 +142,7 @@ class CodexFolderTrustTests(unittest.TestCase):
             self.github.return_value = answer
             self.assertFalse(self.grants(self.coordinator()))
         self.github.return_value = 0, json.dumps({'nameWithOwner': self.remote})
-        with patch('ce_core.config', return_value={'repos': []}):
+        with patch('om_core.config', return_value={'repos': []}):
             self.assertFalse(self.grants(self.standing(self.lead)))
         support.git(self.root, 'remote', 'set-url', 'origin', 'https://github.com/other/os.git')
         self.assertFalse(self.grants(self.coordinator()))
@@ -273,12 +273,12 @@ class CodexFolderTrustTests(unittest.TestCase):
                 args = adapter.orca.call_args.args
                 command = shlex.split(args[args.index('--command') + 1])
                 self.assertEqual(self.grants(command), expected)
-                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+                self.assertIn('mcp_servers.om-browser.enabled=false', command)
 
 
     def test_wrapped_lead_create_reads_trust_after_each_write_check(self):
         from types import SimpleNamespace
-        from ce_admin import Refusal
+        from om_admin import Refusal
         roles = self.roles
         native = Mock(return_value={})
         events = []
@@ -297,8 +297,8 @@ class CodexFolderTrustTests(unittest.TestCase):
             args = native.call_args.args
             command = shlex.split(args[args.index('--command') + 1])
             self.assertFalse(self.grants(command))
-            self.assertIn('mcp_servers.ce-browser.enabled=false', command)
-            # ce_orca_resume._effect_check raises ce_admin.Refusal when boot recovery loses authority.
+            self.assertIn('mcp_servers.om-browser.enabled=false', command)
+            # om_orca_resume._effect_check raises om_admin.Refusal when boot recovery loses authority.
             denied = roles.writes_checked(inner, Mock(side_effect=Refusal('stopped', 'Boot resume fenced.')))
             self.github.reset_mock()
             before = self.source.read_bytes()
@@ -327,7 +327,7 @@ class CodexFolderTrustTests(unittest.TestCase):
                 patch.object(roles, '_bring_back_session', return_value=session), \
                 patch.object(roles, 'recovery_inventory', return_value=([], 'runtime')), \
                 patch.object(roles, '_RoleLaunch'), patch.object(roles, '_finish_role_fence'), \
-                patch('ce_orca_resume.check_no_restored_role_session'), \
+                patch('om_orca_resume.check_no_restored_role_session'), \
                 patch.object(roles, '_fence_pane', return_value=pane), \
                 patch.object(roles, 'require_idle_shell', return_value=shell), \
                 patch.object(roles, '_is_trusted_shell', return_value=True), \
@@ -348,7 +348,7 @@ class CodexFolderTrustTests(unittest.TestCase):
                 self.assertEqual(args[:2], ('terminal', 'send'))
                 command = shlex.split(args[args.index('--text') + 1])
                 self.assertEqual(command[0], 'exec')
-                self.assertIn('mcp_servers.ce-browser.enabled=false', command)
+                self.assertIn('mcp_servers.om-browser.enabled=false', command)
                 self.assertEqual(self.grants(command), [] if refuse else [{str(self.lead): {'trust_level': 'trusted'}}])
 
 
@@ -379,24 +379,24 @@ class CoordinatorLaunchTests(unittest.TestCase):
             'codex', '/usr/bin/codex', 'gpt-6.2-sol', 'medium', mcp=False, role='coordinator'
         )
         self.assertEqual(argv[:3], ['/usr/bin/codex', '--model', 'gpt-6.2-sol'])
-        self.assertIn('mcp_servers.ce-browser.enabled=false', argv)
-        self.assertEqual(env['CE_BROWSER_SCOPE'], 'none')
-        self.assertEqual(env['CE_BROWSER_ROLE'], 'Coordinator')
+        self.assertIn('mcp_servers.om-browser.enabled=false', argv)
+        self.assertEqual(env['OM_BROWSER_SCOPE'], 'none')
+        self.assertEqual(env['OM_BROWSER_ROLE'], 'Coordinator')
 
         argv, env = launch.profile_launch_argv(
             'antigravity', '/usr/bin/agy', 'gemini-4-neon', 'high', mcp=True, role='analyst'
         )
         self.assertEqual(argv, ['/usr/bin/agy', '--model', 'gemini-4-neon-high'])
-        self.assertEqual(env['CE_BROWSER_SCOPE'], 'none')
-        self.assertEqual(env['CE_BROWSER_ROLE'], 'Analyst')
+        self.assertEqual(env['OM_BROWSER_SCOPE'], 'none')
+        self.assertEqual(env['OM_BROWSER_ROLE'], 'Analyst')
         self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
 
         argv, env = launch.profile_launch_argv(
             'claude', '/usr/bin/claude', 'claude-opus-5-5', 'medium', mcp=False, role='director'
         )
         self.assertIn('--strict-mcp-config', argv)
-        self.assertEqual(env['CE_BROWSER_SCOPE'], 'none')
-        self.assertEqual(env['CE_BROWSER_ROLE'], 'Director')
+        self.assertEqual(env['OM_BROWSER_SCOPE'], 'none')
+        self.assertEqual(env['OM_BROWSER_ROLE'], 'Director')
 
     def test_start_refuses_excluded_models_and_bad_usage(self):
         self.assertEqual(launch.main([]), launch.USAGE)
@@ -410,7 +410,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
     def test_start_rejects_invalid_or_duplicate_topic_title_before_launch(self):
         analyst = ['--role', 'analyst', '--repo', 'demo', '--task', 'topic-a']
         route = ['antigravity', 'gemini-4-neon', 'high']
-        with patch('ce_roles_thin.agent_executable', side_effect=AssertionError('must refuse before launch')), \
+        with patch('om_roles_thin.agent_executable', side_effect=AssertionError('must refuse before launch')), \
                 patch('sys.stderr', new_callable=io.StringIO) as stderr:
             for value in ('', ' Leading', 'Trailing ', 'Two\nlines', '\ud800', '界' * 121, 'ghp_' + 'a' * 24):
                 self.assertEqual(launch.main(['start', *analyst, '--topic-title', value, *route]), launch.USAGE)
@@ -429,7 +429,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
         projection = {'status_nonce': session.replace('-', ''), 'status_task': 'topic-a'}
         with patch.object(launch, '_require_analyst_folder'), \
                 patch.object(launch, 'record_analyst_launch', return_value=('demo · topic-a', session, projection)), \
-                patch('ce_roles_thin.agent_executable', return_value='/usr/bin/claude'), \
+                patch('om_roles_thin.agent_executable', return_value='/usr/bin/claude'), \
                 patch('os.execve') as execve:
             self.assertIsNone(launch.start([*args, *route]))
             _, argv, _ = execve.call_args.args
@@ -454,8 +454,8 @@ class CoordinatorLaunchTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_start_claude_execves_exact_model_effort_and_statusline(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -513,12 +513,12 @@ class CoordinatorLaunchTests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, 'boot_id', return_value='boot-1'), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_claude)), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_claude)), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                    patch('ce_telegram_relay.exchange', return_value={'ok': True, 'approved': True}) as readback, \
-                    patch('ce_orca_names.orca', side_effect=fake_orca), \
-                    patch('ce_orca_names.task_issue_number', return_value=None), \
+                    patch('om_telegram_relay.exchange', return_value={'ok': True, 'approved': True}) as readback, \
+                    patch('om_orca_names.orca', side_effect=fake_orca), \
+                    patch('om_orca_names.task_issue_number', return_value=None), \
                     patch.object(launch, 'record_coordinator_launch', return_value=('receipt', b'{}')) as receipt, \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch('sys.stdout', new_callable=io.StringIO), \
@@ -555,15 +555,15 @@ class CoordinatorLaunchTests(unittest.TestCase):
         self.assertEqual(captured['argv'][captured['argv'].index('--effort') + 1], 'medium')
         self.assertIn('--strict-mcp-config', captured['argv'])
         settings = json.loads(captured['argv'][captured['argv'].index('--settings') + 1])
-        self.assertIn('ce_roles_thin', settings['statusLine']['command'])
+        self.assertIn('om_roles_thin', settings['statusLine']['command'])
         self.assertEqual(settings['statusLine']['refreshInterval'], 10)
         self.assertNotIn('advisorModel', settings)
-        self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
+        self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
         self.assertNotIn('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', captured['env'])
         self.assertNotIn('CLAUDE_CODE_EFFORT_LEVEL', captured['env'])
 
     def test_allowed_claude_argv_accepts_current_and_legacy_statusline_cadence(self):
-        from ce_roles_thin import statusline_settings
+        from om_roles_thin import statusline_settings
 
         settings = statusline_settings({'project': 'os', 'status_nonce': '1' * 32})
         argv = ['/usr/bin/claude', '--model', 'claude-opus-5-5', '--effort', 'medium',
@@ -581,10 +581,10 @@ class CoordinatorLaunchTests(unittest.TestCase):
         def fake_execve(exe, argv, env):
             captured.update(exe=exe, argv=list(argv), env=dict(env))
 
-        with patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/claude'), \
+        with patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/claude'), \
                 patch.object(launch, 'direct_worktree', return_value=('os', 'task-1')), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
-                patch('ce_telegram_relay.exchange', return_value={'ok': True, 'approved': False}) as readback, \
+                patch('om_telegram_relay.exchange', return_value={'ok': True, 'approved': False}) as readback, \
                 patch('os.execve', side_effect=fake_execve) as execute:
             # #863: Claude coordinators launch with NO owner card and zero relay check.
             with opened_coordinator_tab():
@@ -592,7 +592,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
             execute.assert_called_once()
             readback.assert_not_called()
             self.assertIn('--strict-mcp-config', captured['argv'])
-            self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
+            self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
             execute.reset_mock()
             # Explicitly supplied malformed or unapproved --exception still fails closed.
             for opts in (['--exception', 'oq-malformed'], ['--exception', EXCEPTION_CARD]):
@@ -607,7 +607,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
         with patch.object(launch, '_stage_coordinator_agy_config',
                           side_effect=launch.Refused('coordinator_mcp_scope_unenforceable',
                                                      detail='isolation unproved')) as stage, \
-                patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
+                patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
                 patch('os.execve') as execute, patch('sys.stderr', new_callable=io.StringIO) as stderr:
             for agent in ('antigravity', 'agy'):
                 with self.subTest(agent=agent):
@@ -624,8 +624,8 @@ class CoordinatorLaunchTests(unittest.TestCase):
         def fake_execve(exe, argv, env):
             captured.update(exe=exe, argv=argv, env=env)
 
-        with patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/codex'), \
-                patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': '', 'CE_BROWSER_SCOPE': 'full'}, clear=False), \
+        with patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/codex'), \
+                patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': '', 'OM_BROWSER_SCOPE': 'full'}, clear=False), \
                 patch('os.execve', side_effect=fake_execve), opened_coordinator_tab():
             rc = launch.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'medium'])
         self.assertIsNone(rc)
@@ -634,8 +634,8 @@ class CoordinatorLaunchTests(unittest.TestCase):
             '/usr/local/bin/codex', '--model', 'gpt-6.2-sol',
             '--config', 'model_reasoning_effort="medium"',
         ])
-        self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
-        self.assertIn('mcp_servers.ce-browser.enabled=false', captured['argv'])
+        self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
+        self.assertIn('mcp_servers.om-browser.enabled=false', captured['argv'])
 
     def test_codex_runtime_paths_accepts_direct_elf_and_rejects_foreign(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -694,15 +694,15 @@ class CoordinatorLaunchTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_start_syncs_canonical_bar_tab_title_for_analyst_and_coordinator_without_overwriting_custom(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             analysts_root = home / '.local/share/ce-dev-analysts'
             analysts_root.mkdir(parents=True)
             analysts_root.chmod(0o700)
-            status_root = home / '.cache/ce-dev/claude-status'
+            status_root = home / '.cache/om/claude-status'
             status_root.mkdir(parents=True, mode=0o700)
             wt = home / 'worktrees/os/topic-a'
             wt.mkdir(parents=True)
@@ -734,13 +734,13 @@ class CoordinatorLaunchTests(unittest.TestCase):
                         return {'ok': True}
                     raise AssertionError(argv)
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                         patch.object(launch, 'record_analyst_launch', return_value='os · topic-a'), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                        patch('ce_orca_names.orca', side_effect=fake_orca), \
+                        patch('om_orca_names.orca', side_effect=fake_orca), \
                         patch('pathlib.Path.cwd', return_value=analysts_root), \
                         patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_seat1'}, clear=False), \
                         patch('os.execve'):
@@ -772,9 +772,9 @@ class CoordinatorLaunchTests(unittest.TestCase):
                     _cap.update(path=path, argv=argv, env=env)
 
                 with self.subTest(agent=agent, model=model, effort=effort), \
-                        patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch('ce_roles_thin.agent_executable', return_value=exe), \
+                        patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch('om_roles_thin.agent_executable', return_value=exe), \
                         patch.object(launch, 'record_analyst_launch', return_value='os · topic-a'), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch('pathlib.Path.cwd', return_value=analysts_root), \
@@ -783,7 +783,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
                                        agent, model, effort])
                 self.assertIsNone(rc)
                 self.assertEqual(captured['path'], exe)
-                self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
+                self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
                 if agent == 'claude':
                     argv = captured['argv']
                     self.assertNotIn('--advisor', argv)
@@ -792,8 +792,8 @@ class CoordinatorLaunchTests(unittest.TestCase):
                     settings = json.loads(argv[argv.index('--settings') + 1])
                     self.assertNotIn('advisorModel', settings)
                     self.assertIs(settings['promptSuggestionEnabled'], False)
-                    self.assertIn('ce_roles_thin', settings['statusLine']['command'])
-                    self.assertEqual(settings['permissions'], {'deny': ['mcp__ce-browser']})
+                    self.assertIn('om_roles_thin', settings['statusLine']['command'])
+                    self.assertEqual(settings['permissions'], {'deny': ['mcp__om-browser']})
                 else:
                     if agent == 'antigravity':
                         self.assertEqual(captured['argv'], [
@@ -844,9 +844,9 @@ class CoordinatorLaunchTests(unittest.TestCase):
                         patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                         patch.object(launch, 'boot_id', return_value='boot-1'), \
-                        patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                        patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
-                        patch('ce_orca_names.orca', side_effect=fake_coord_orca), \
+                        patch('om_orca_names.orca', side_effect=fake_coord_orca), \
                         patch('sys.stdout', new_callable=io.StringIO), \
                         patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_caller'}, clear=False):
                     rc = launch.start(['--worktree', str(wt), 'codex', 'gpt-6.2-sol', 'medium'])
@@ -890,9 +890,9 @@ class CoordinatorLaunchTests(unittest.TestCase):
                         patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                         patch.object(launch, 'boot_id', return_value='boot-1'), \
-                        patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                        patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
                         patch.object(launch, '_is_registered_repo', return_value=registered), \
-                        patch('ce_orca_names.orca', side_effect=guard_orca), \
+                        patch('om_orca_names.orca', side_effect=guard_orca), \
                         patch('sys.stderr', new_callable=io.StringIO), \
                         patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_caller'}, clear=False):
                     rc = launch.start(['--worktree', str(wt), 'codex', 'gpt-6.2-sol', 'medium'])
@@ -1086,10 +1086,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
     BOOT_CUR = 'a6791111-1111-4111-8111-111111111111'
 
     def _harness(self, tmp):
-        import ce_roles_thin as roles_thin
+        import om_roles_thin as roles_thin
 
         home, root = self._make_analysts_tree(tmp)
-        status_dir = home / '.cache/ce-dev/claude-status'
+        status_dir = home / '.cache/om/claude-status'
         status_dir.mkdir(parents=True, mode=0o700)
         proc_root = home / 'proc'
         proc_root.mkdir()
@@ -1196,7 +1196,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             raise AssertionError(f'unexpected pod call: {args}')
 
         def fake_cli(argv, **kwargs):
-            import ce_core as c
+            import om_core as c
             if argv[0] == c.pod_bin():
                 rc, raw = fake_pod_raw(argv[1:], cwd=kwargs['cwd'])
                 return subprocess.CompletedProcess(argv, rc, stdout=raw, stderr=b'')
@@ -1213,7 +1213,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                               state_home=None, env=None, home=None, include_ended=False, assignment=None):
             d = state['objectives'][objective]
             if d['state'] != 'open' and not include_ended:
-                raise ce_pod_reads.Problem('pod_objective_dropped', 'dropped')
+                raise om_pod_reads.Problem('pod_objective_dropped', 'dropped')
             return {
                 'workspace_id': d['workspace_id'],
                 'workspace_instance_id': d['workspace_instance_id'],
@@ -1273,10 +1273,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 return
             try:
                 with contextlib.ExitStack() as stack:
-                    stack.enter_context(patch('ce_core.HOME', home))
-                    stack.enter_context(patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())))
+                    stack.enter_context(patch('om_core.HOME', home))
+                    stack.enter_context(patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())))
                     stack.enter_context(patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_dir))
-                    stack.enter_context(patch.object(ce_pod_reads, 'read_folder_objective_binding',
+                    stack.enter_context(patch.object(om_pod_reads, 'read_folder_objective_binding',
                                                      side_effect=fake_read_binding, create=True))
                     stack.enter_context(patch.object(launch, '_is_registered_repo', return_value=True))
                     stack.enter_context(patch.object(launch, 'PROC', proc_root))
@@ -1346,7 +1346,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         def receipt_path(handle):
             if state['patches_active']:
                 return launch.analyst_status_path(root, handle, workspace_id=ws_a)
-            with patch('ce_core.HOME', home), patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_dir):
+            with patch('om_core.HOME', home), patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_dir):
                 return launch.analyst_status_path(root, handle, workspace_id=ws_a)
 
         state['run_start'] = run_start
@@ -1358,11 +1358,11 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         return state
 
     def test_antigravity_fallback_public_analyst_start_succeeds_with_configured_agy_and_receipt(self):
-        import ce_toolchain
+        import om_toolchain
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
-            expected_agy = str(ce_toolchain.LAUNCHERS['agy'])
+            expected_agy = str(om_toolchain.LAUNCHERS['agy'])
             receipt_a = h['receipt_path'](self.TERM_A)
 
             rc, err, calls = h['run_start'](
@@ -1527,8 +1527,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
     def test_delayed_exec_never_leaks_harness_patches_when_worker_exits_after_dispatcher(self):
         """#1096 regression: concurrent/nested harness runs must not corrupt process-global patches."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
         import threading
 
         originals = (
@@ -1587,7 +1587,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         self.assertEqual(os.environ.get('ORCA_TERMINAL_HANDLE'), orig_handle)
 
     def test_director_close_removes_exact_lab_seat_then_drops_and_can_retry(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
@@ -1692,16 +1692,16 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 seat['state'] = 'dropped'
                 return {'state': 'dropped'}
 
-            with patch('ce_core.HOME', h['home']), patch.object(roles, 'CLAUDE_STATUS_DIR', h['status_dir']), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', h['home']), patch.object(roles, 'CLAUDE_STATUS_DIR', h['status_dir']), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_verified_director_caller') as director, \
                     patch.object(launch, 'read_folder_analyst_seat', return_value=(record, None)), \
                     patch.object(launch, 'read_folder_designer_seat', side_effect=lambda row, *args, **kwargs:
                                  (dict(designer_receipt) or None, None) if row['handle'] == self.TERM_B else (None, None)), \
-                    patch.object(ce_pod_reads, 'read_objective_log',
+                    patch.object(om_pod_reads, 'read_objective_log',
                                  return_value={'unsettled_assignments': [assignment], 'accepted_dispatches': []}), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
+                    patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
                 with self.assertRaisesRegex(launch.Refused, 'analyst_workspace_invalid'):
                     launch.close_analyst('id:' + self._lab_id(h['root']), words, native=native, pod_runner=pod_runner)
                 with self.assertRaisesRegex(launch.Refused, 'analyst_terminal_unknown'):
@@ -1798,9 +1798,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             self.assertTrue(h['root'].is_dir())
 
     def test_1200_close_analyst_writes_closed_marker_and_backfill_plans_then_applies(self):
-        import ce_core as c
-        import ce_pod_reads
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_pod_reads
+        import om_roles_thin as roles
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
@@ -1860,13 +1860,13 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
             with patch.object(roles, 'CLAUDE_STATUS_DIR', h['status_dir']), \
                     patch.object(c, 'HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_verified_director_caller'), \
                     patch.object(launch, 'read_folder_analyst_seat', return_value=(record, None)), \
-                    patch.object(ce_pod_reads, 'read_objective_log',
+                    patch.object(om_pod_reads, 'read_objective_log',
                                  return_value={'unsettled_assignments': [], 'accepted_dispatches': []}), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
+                    patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
                 closed = launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
                 self.assertEqual(closed['state'], 'dropped')
                 written = plan_file.read_text(encoding='utf-8')
@@ -1921,10 +1921,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 )
 
     def _read_launch_failure(self, harness, *, early=False):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         with patch.object(roles, 'CLAUDE_STATUS_DIR', harness['status_dir']), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
             path = (launch.analyst_early_failure_status_path(self.TERM_A) if early else
                     harness['receipt_path'](self.TERM_A).with_suffix('.analyst-failed'))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -1997,7 +1997,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             with self.subTest(scope=scope, dispatcher=dispatcher), \
                     tempfile.TemporaryDirectory() as tmp:
                 home, root = self._make_analysts_tree(tmp)
-                status_dir = home / '.cache/ce-dev/claude-status'
+                status_dir = home / '.cache/om/claude-status'
                 status_dir.mkdir(parents=True, mode=0o700)
 
                 ws_a = self._ws_id(root, repo_id=repo_id, inst=self.INST_A)
@@ -2108,10 +2108,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         'objective': objective,
                     }
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                        patch.object(ce_pod_reads, 'read_folder_objective_binding',
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                        patch.object(om_pod_reads, 'read_folder_objective_binding',
                                      side_effect=fake_read_binding, create=True), \
                         patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
                         patch.object(launch, 'identity', return_value={'pid': 4242, 'start_ticks': '99'}), \
@@ -2124,10 +2124,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     active_handle[0] = self.TERM_A
                     with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                             patch('pathlib.Path.cwd', return_value=root), \
-                            patch('ce_orca_names.orca', side_effect=fake_native), \
+                            patch('om_orca_names.orca', side_effect=fake_native), \
                             patch.object(launch, '_run_pod_raw', side_effect=lambda *a, **kw: (
                                 0, json.dumps(fake_pod(*a, **kw)).encode('utf-8'))), \
-                            patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                            patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                             patch('os.execve') as execve:
                         oversized_title = '\U0001f680' * 120
                         self.assertTrue(launch.valid_analyst_topic_title(oversized_title))
@@ -2148,7 +2148,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         self.assertIsNone(launch.main([
                             *start_args, '--topic-title', topic_title, *route_args,
                         ]))
-                        from ce_admin_store import canonical
+                        from om_admin_store import canonical
                         recorded = json.loads(receipt.read_bytes())
                         self.assertGreater(len(canonical(dict(recorded, topic_title=oversized_title))), 2048)
                     execve.assert_called_once()
@@ -2209,8 +2209,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             task_notes = repo_notes / 'topic-a'
             task_notes.mkdir(mode=0o700)
             task_notes.chmod(0o700)
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 self.assertEqual(launch.validate_optional_analyst_notes_dir('demo', 'topic-a'), task_notes)
                 # Using the notes dir as cwd/binding is ALWAYS refused (no subpath/cd workaround)!
@@ -2233,7 +2233,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         import fcntl
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             ws_a = self._ws_id(root, repo_id=self.REPO_UUID, inst=self.INST_A)
             sel_a = 'id:' + ws_a
@@ -2287,10 +2287,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     'objective': d.get('objective'),
                 }
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding',
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch.object(om_pod_reads, 'read_folder_objective_binding',
                                  side_effect=fake_read_binding, create=True), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'identity', return_value={'pid': 4242, 'start_ticks': '99'}), \
@@ -2482,17 +2482,17 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     return {}
                 raise AssertionError(args)
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', home / 'status'), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(claude)), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', home / 'status'), \
+                    patch('om_roles_thin.agent_executable', return_value=str(claude)), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_B}), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'PROC', processes), \
                     patch.object(launch, '_LocalOrcaAdapter', return_value=Mock(orca=fake_orca)), \
                     patch.object(launch, '_prove_analyst_recovery_pane', return_value=('epoch', {'tty': 1})) as proof:
-                from ce_roles_thin import status_path, write_status_file
+                from om_roles_thin import status_path, write_status_file
 
                 fp = launch.analyst_folder_placement(fake_native, old_binding, repo='demo', task='topic-a')
                 old_path = launch.analyst_status_path(root, self.TERM_A, workspace_id=workspace)
@@ -2583,9 +2583,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 patch.object(launch, '_coordinator_kernel_state', return_value=kernel), \
                 patch.object(launch, 'identity', return_value=session), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                patch('ce_orca_proc.in_orca_service_group', return_value=True) as in_group, \
-                patch('ce_orca_proc._service', return_value={'ActiveState': 'active', 'MainPID': '55',
-                                                             'ControlGroup': '/ce.slice/ce-workloads.slice/orca-serve.service'}):
+                patch('om_orca_proc.in_orca_service_group', return_value=True) as in_group, \
+                patch('om_orca_proc._service', return_value={'ActiveState': 'active', 'MainPID': '55',
+                                                             'ControlGroup': '/om.slice/om-workloads.slice/orca-serve.service'}):
             self.assertEqual(launch._prove_analyst_recovery_pane(prior, receiver, scope, adapter=adapter),
                              ('runtime-current', kernel[2]))
             for probe, value in (
@@ -2608,7 +2608,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         # a179.3: exact PID/start_ticks/boot_id process proof inside admission lock.
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             proc_root = home / 'proc'
             proc_root.mkdir()
@@ -2629,7 +2629,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             term_a = self._terminal(path=root, handle=self.TERM_A, worktree_id=ws_a,
                                     incarnation='inc-a', tab_id='tab-a', leaf_id='leaf-a')
             binding_a = launch.analyst_terminal_binding(term_a)
-            with patch('ce_core.HOME', home):
+            with patch('om_core.HOME', home):
                 expected_obj = launch.analyst_objective_id(
                     root, binding_a, 'run_rec1', task='topic-a', workspace_id=ws_a,
                 )
@@ -2716,9 +2716,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 return rec
 
             real_identity = launch.identity
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'PROC', proc_root), \
@@ -2954,7 +2954,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         import fcntl
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             proc_root = home / 'proc'
             proc_root.mkdir()
@@ -3069,10 +3069,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
             boot_cur = 'a1111111-1111-4111-8111-111111111111'
             real_identity = launch.identity
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding',
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch.object(om_pod_reads, 'read_folder_objective_binding',
                                  side_effect=fake_read_binding, create=True), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'PROC', proc_root), \
@@ -3190,8 +3190,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             root = home / '.local/share/ce-dev-analysts'
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err:
                     launch.analyst_folder_worktree(root, repo='demo', task='topic-a')
@@ -3206,8 +3206,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             share.mkdir(parents=True)
             (share / 'ce-dev-analysts').symlink_to(real_target)
             root = share / 'ce-dev-analysts'
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err:
                     launch.analyst_folder_worktree(root, repo='demo', task='topic-a')
@@ -3217,8 +3217,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         for bad_mode in (0o755, 0o750, 0o770):
             with tempfile.TemporaryDirectory() as tmp:
                 home, root = self._make_analysts_tree(tmp, root_mode=bad_mode)
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(launch, '_is_registered_repo', return_value=True):
                     with self.assertRaises(launch.Refused) as err:
                         launch.analyst_folder_worktree(root, repo='demo', task='topic-a')
@@ -3226,15 +3226,15 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp, root_mode=0o700)
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid() + 1, os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid() + 1, os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err:
                     launch.analyst_folder_worktree(root, repo='demo', task='topic-a')
                 self.assertEqual(str(err.exception), 'analyst_root_invalid')
             (root / '.git').mkdir()
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err:
                     launch.analyst_folder_worktree(root, repo='demo', task='topic-a')
@@ -3263,8 +3263,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 ]}),
             )
             for label, repos_reply in bad_repo_cases:
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(launch, '_is_registered_repo', return_value=True):
                     with self.assertRaises(launch.Refused) as err:
                         launch.analyst_folder_placement(lambda *a: repos_reply, binding, repo='demo', task='topic-a')
@@ -3278,8 +3278,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     return {'worktree': self._folder_ws(repo_id='foreign-repo-99', path=root, wid=ws_id, inst=self.INST_A)}
                 raise AssertionError(argv)
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err:
                     launch.analyst_folder_placement(wrong_repo_id_native, binding, repo='demo', task='topic-a')
@@ -3288,8 +3288,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             # Root workspace Lab refused by root native ID (even if isMainWorktree were spoofed false!).
             root_ws_id = f'{self.REPO_UUID}::{root}'
             root_binding = self._terminal(path=root, worktree_id=root_ws_id)
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err_root_id:
                     launch.analyst_folder_placement(
@@ -3303,8 +3303,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             subpath.mkdir(parents=True)
             subpath.parent.chmod(0o700)
             subpath.chmod(0o700)
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err_sub:
                     launch.analyst_folder_worktree(subpath, repo='demo', task='topic-a')
@@ -3357,8 +3357,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         return {'worktree': _ws}
                     raise AssertionError(argv)
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(launch, '_is_registered_repo', return_value=True):
                     with self.assertRaises(launch.Refused) as err:
                         launch.analyst_folder_placement(bad_ws_native, binding, repo='demo', task='topic-a')
@@ -3385,8 +3385,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         return {'worktree': self._folder_ws(repo_id=self.REPO_UUID, path=root, wid=ws_id, inst=self.INST_A)}
                     raise AssertionError(argv)
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(launch, '_is_registered_repo', return_value=True):
                     with self.assertRaises(launch.Refused) as err_lab:
                         launch.analyst_folder_placement(bad_lab_native, binding, repo='demo', task='topic-a')
@@ -3414,8 +3414,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     return {'worktree': nested_only_ws}
                 raise AssertionError(argv)
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 with self.assertRaises(launch.Refused) as err_nested_only:
                     launch.analyst_folder_placement(nested_only_native, binding, repo='demo', task='topic-a')
@@ -3437,8 +3437,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     return {'worktree': flat_and_nested_ws}
                 raise AssertionError(argv)
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 fp_ok = launch.analyst_folder_placement(good_ws_native, binding, repo='demo', task='topic-a')
                 self.assertEqual(fp_ok['workspace_id'], ws_id)
@@ -3454,15 +3454,15 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         return {'worktree': self._folder_ws(repo_id=self.REPO_UUID, path=root, wid=ws_id, inst=self.INST_A, display_name=_d)}
                     raise AssertionError(argv)
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(launch, '_is_registered_repo', return_value=True):
                     with self.assertRaises(launch.Refused) as err_missing_rt:
                         launch.analyst_folder_placement(omitted_rt_native, binding)
                     self.assertEqual(str(err_missing_rt.exception), 'analyst_workspace_invalid', omitted_disp)
 
             # Pre-publish revalidation catches Lab parent/display drift before writing .analyst!
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             ws_calls = [0]
             drift_run = {'id': 'run_drift1', 'consumer_generation': 1,
@@ -3514,9 +3514,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     }
                 raise AssertionError(f'unexpected drift pod call: {args}')
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'identity', return_value={'pid': 4242, 'start_ticks': '99'}), \
@@ -3593,7 +3593,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             ws_b = self._ws_id(root, repo_id=self.REPO_UUID, inst=self.INST_B)
             sel_b = 'id:' + ws_b
             binding = self._terminal(path=root, handle=self.TERM_A, worktree_id=ws_a)
-            with patch('ce_core.HOME', home):
+            with patch('om_core.HOME', home):
                 obj_id = launch.analyst_objective_id(root, binding, 'run_own1', task='topic-a', workspace_id=ws_a)
 
             def folder_list():
@@ -3656,8 +3656,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 }
 
             detail_drop = []
-            with patch('ce_core.HOME', home), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding',
+            with patch('om_core.HOME', home), \
+                    patch.object(om_pod_reads, 'read_folder_objective_binding',
                                  side_effect=fake_sibling_binding, create=True):
                 # Reuses cleanly alongside distinct sibling sharing ROOT when canonical selector + instanceId match
                 # and actual Pod 0.23.8 scoped detail has explicit branch/target/pr = null (v1 list target='none').
@@ -3738,12 +3738,12 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
     def test_sibling_same_root_pod_binding_uses_native_reader_and_refuses_ambiguous_foreign_or_mismatched(self):
         # a179.1: Pod 0.23.8 scoped `status --objective SIBLING` refuses `folder_binding_mismatch` from Analyst B.
-        # `_inspect_root_pod_objectives` must resolve same-ROOT siblings only via `ce_pod_reads.read_folder_objective_binding`
+        # `_inspect_root_pod_objectives` must resolve same-ROOT siblings only via `om_pod_reads.read_folder_objective_binding`
         # (passing `pod_state_home`), retain narrow own exact scoped CLI proof, and fail closed on any missing,
         # unreadable, malformed, foreign same-root, corrupt exact namespace, or partial ID/instance agreement.
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             pod_state = home / 'pod-state'
             pod_state.mkdir(parents=True, mode=0o700)
@@ -3755,7 +3755,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             term_b = self._terminal(path=root, handle=self.TERM_B, worktree_id=ws_b,
                                     incarnation='inc-b', tab_id='tab-b', leaf_id='leaf-b')
             binding_b = launch.analyst_terminal_binding(term_b)
-            with patch('ce_core.HOME', home):
+            with patch('om_core.HOME', home):
                 obj_b = launch.analyst_objective_id(root, binding_b, 'run_sib-b', task='topic-b', workspace_id=ws_b)
 
             sib_a_obj = 'analyst-topic-a-aaaa111111'
@@ -3850,16 +3850,16 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     }
                 return sib_binding_reply[0]()
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_B}, clear=False), \
                     patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
                     patch.object(launch, 'identity', return_value={'pid': 4242, 'start_ticks': '99'}), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-1'):
                 # 1. Second seat (Analyst B) launches cleanly alongside live Sibling A while scoped Pod CLI refuses sibling!
-                with patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
+                with patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
                     topic_b = launch.record_analyst_launch(
                         root, {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'}, {},
                         repo='other-repo', task='topic-b', native=fake_native,
@@ -3874,7 +3874,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 # 2. Own exact reuse via open_analyst_objective queries ONLY own obj_b via scoped CLI, never sibling!
                 scoped_queries.clear()
                 reader_calls.clear()
-                with patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
+                with patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
                     reused = launch.open_analyst_objective(
                         root, 'run_sib-b', 'other-repo · topic-b', binding=binding_b,
                         task='topic-b', workspace_id=ws_b, workspace_selector=sel_b,
@@ -3890,9 +3890,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
                 # 3. Missing/unreadable/mismatched sibling proof fails closed BEFORE any mutations!
                 for label, fn in (
-                    ('log_missing', lambda: (_ for _ in ()).throw(ce_pod_reads.Problem('pod_log_missing', 'missing'))),
-                    ('log_unreadable', lambda: (_ for _ in ()).throw(ce_pod_reads.Problem('pod_log_unreadable', 'bad'))),
-                    ('binding_mismatch', lambda: (_ for _ in ()).throw(ce_pod_reads.Problem('pod_binding_mismatch', 'bad'))),
+                    ('log_missing', lambda: (_ for _ in ()).throw(om_pod_reads.Problem('pod_log_missing', 'missing'))),
+                    ('log_unreadable', lambda: (_ for _ in ()).throw(om_pod_reads.Problem('pod_log_unreadable', 'bad'))),
+                    ('binding_mismatch', lambda: (_ for _ in ()).throw(om_pod_reads.Problem('pod_binding_mismatch', 'bad'))),
                     ('raw_ws_id', lambda: {
                         'workspace_id': ws_a, 'workspace_instance_id': self.INST_A,
                         'workspace_kind': 'folder', 'run': 'run_sib-a', 'objective': sib_a_obj,
@@ -3915,7 +3915,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     }),
                 ):
                     sib_binding_reply[0] = fn
-                    with patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
+                    with patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
                         with self.assertRaises(launch.Refused) as err_sib:
                             launch.open_analyst_objective(
                                 root, 'run_sib-b', 'other-repo · topic-b', binding=binding_b,
@@ -3927,7 +3927,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
                 # 4. Absent pending helper fails closed without falling back to scoped CLI!
                 scoped_queries.clear()
-                if not hasattr(ce_pod_reads, 'read_folder_objective_binding'):
+                if not hasattr(om_pod_reads, 'read_folder_objective_binding'):
                     with self.assertRaises(launch.Refused) as err_no_helper:
                         launch.open_analyst_objective(
                             root, 'run_sib-b', 'other-repo · topic-b', binding=binding_b,
@@ -3967,7 +3967,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 ):
                     pod_rows[:] = [*base_rows, extra_row]
                     reader_calls.clear()
-                    with patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
+                    with patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=fake_reader, create=True):
                         with self.assertRaises(launch.Refused) as err_bad:
                             launch.open_analyst_objective(
                                 root, 'run_sib-b', 'other-repo · topic-b', binding=binding_b,
@@ -3998,9 +3998,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 for bad_cwd in (repo_wt, pathlib.Path('/tmp/not-a-worktree'), subpath):
                     stderr = io.StringIO()
                     pod_calls = []
-                    with patch('ce_core.HOME', home), \
-                            patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                            patch('ce_roles_thin.agent_executable', return_value=f'/usr/bin/{agent}'), \
+                    with patch('om_core.HOME', home), \
+                            patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                            patch('om_roles_thin.agent_executable', return_value=f'/usr/bin/{agent}'), \
                             patch('pathlib.Path.cwd', return_value=bad_cwd), \
                             patch.object(launch, '_is_registered_repo', return_value=True), \
                             patch.object(launch, 'direct_claude_status', side_effect=AssertionError('must not build claude projection before placement')), \
@@ -4023,8 +4023,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     ['--parent-worktree', 'path:/home/j3w1/worktrees/demo/lead'],
                 ):
                     stderr = io.StringIO()
-                    with patch('ce_core.HOME', home), \
-                            patch('ce_roles_thin.agent_executable', side_effect=AssertionError('must refuse --parent first')), \
+                    with patch('om_core.HOME', home), \
+                            patch('om_roles_thin.agent_executable', side_effect=AssertionError('must refuse --parent first')), \
                             patch.object(launch, 'record_analyst_launch', side_effect=AssertionError('must refuse --parent first')), \
                             patch('sys.stderr', stderr):
                         rc = launch.start(['--role', 'analyst', *bad_flag_args, agent, model, effort])
@@ -4063,8 +4063,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         return bad_cfg
                     raise AssertionError(f'must not call pod {args} when folder capability is absent')
 
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'identity', return_value={'pid': 4242, 'start_ticks': '99'}), \
@@ -4111,7 +4111,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             repo_id = self.REPO_UUID
             ws_id = self._ws_id(root, repo_id=repo_id, inst=self.INST_A)
@@ -4297,10 +4297,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                             'route': chosen}
                 raise AssertionError(f'unexpected pod call: {args}')
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-1'), \
@@ -4525,8 +4525,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
 
             # 9. Co-coordinated Run without canonical .analyst launch record refused before dispatch.
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
@@ -4548,7 +4548,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             repo_id = self.REPO_UUID
             ws_id = self._ws_id(root, repo_id=repo_id, inst=self.INST_A)
@@ -4791,10 +4791,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     return resp
                 raise AssertionError(f'unexpected pod call: {args}')
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-813'), \
@@ -5315,7 +5315,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             repo_id = self.REPO_UUID
             ws_id = self._ws_id(root, repo_id=repo_id, inst=self.INST_A)
@@ -5546,10 +5546,10 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                             'profile': prof, 'route': chosen}
                 raise AssertionError(f'unexpected pod call: {args}')
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-1120'), \
@@ -6074,8 +6074,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
             no_orca = lambda *a: (_ for _ in ()).throw(ValueError('not in live analyst'))
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True):
@@ -6235,7 +6235,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                         challenger_term[0] = cli_term
                         cli_out = io.StringIO()
                         with patch('pathlib.Path.cwd', return_value=root), \
-                                patch('ce_orca_names.orca', side_effect=lambda *a, **k: live_orca(*a)), \
+                                patch('om_orca_names.orca', side_effect=lambda *a, **k: live_orca(*a)), \
                                 patch.object(launch, 'dispatch_plan_review',
                                              side_effect=lambda *a, **k: orig_dispatch(*a, pod_runner=fake_pod, **k)), \
                                 contextlib.redirect_stdout(cli_out):
@@ -6386,7 +6386,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 # Untrusted/weak .analyst file WITHOUT full live Analyst verification refuses BEFORE reads or Pod!
                 st_dir = home / 'claude-status'
                 st_dir.mkdir(mode=0o700)
-                with patch('ce_roles_thin.CLAUDE_STATUS_DIR', st_dir), \
+                with patch('om_roles_thin.CLAUDE_STATUS_DIR', st_dir), \
                         patch.object(launch, 'boot_id', return_value='boot-pr'), \
                         patch.object(launch, '_read_plan_receipt', side_effect=AssertionError('must not read plan on weak record')):
                     ana_path = launch.analyst_status_path(root, self.TERM_A, workspace_id=ws_id)
@@ -6411,7 +6411,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
         # on folder seats, while strictly preserving old Git worktree seat read behavior.
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self._make_analysts_tree(tmp)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             ws_id = self._ws_id(root, repo_id=self.REPO_UUID, inst=self.INST_A)
             sel_id = 'id:' + ws_id
@@ -6432,9 +6432,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 'objective': 'analyst-topic-a-1234567890', 'evidence_dir': 'analysts/topic-a',
             }
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(launch, '_is_registered_repo', side_effect=lambda r: r == 'demo'), \
                     patch.object(launch, 'analyst_provider_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-1'):
@@ -6485,7 +6485,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 self.assertIsNotNone(launch.read_analyst_launch(legacy_term, legacy_placement, legacy_parent))
 
     def test_standalone_folder_terminal_analyst_and_designer_seat_readers_590(self):
-        import ce_core as c
+        import om_core as c
 
         proj_id = 'df0aecfd-6b6f-4bf3-a710-27735ebc935e'
         inst_a = 'a0158f63-a554-475e-bd05-34afd8ed18dd'
@@ -6507,7 +6507,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             root.mkdir(parents=True)
             os.chmod(root, 0o700)
             root_str = str(root)
-            status_dir = home / '.local/state/ce-dev/status'
+            status_dir = home / '.local/state/om/status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             pod_state = home / '.local/state/pod'
@@ -6555,7 +6555,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
             with patch.object(c, 'HOME', home), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(c, 'config', return_value={'repos': {'os': {}, 'other-repo': {}}}), \
                     patch.object(launch, 'boot_id', return_value=boot), \
                     patch.object(launch, 'analyst_provider_matches', return_value=True):
@@ -6806,7 +6806,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
             real_identity = launch.identity
             with patch.object(c, 'HOME', home), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(c, 'config', return_value={'repos': {'os': {}, 'other-repo': {}}}), \
                     patch.object(launch, 'boot_id', return_value=boot), \
                     patch.object(launch, 'PROC', fake_proc), \
@@ -6926,15 +6926,15 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-42'), \
                 patch.object(launch, 'read_analyst_launch', return_value=legacy_analyst_record), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, proj=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, proj=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director' else {'role': 'lead', 'project': proj, 'worktree': lead_wt}
                 )):
@@ -7026,14 +7026,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-77'), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, proj=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, proj=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director' else {'role': 'lead', 'project': proj, 'worktree': lead_wt}
                 )):
@@ -7128,14 +7128,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-77'), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, proj=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, proj=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director' else {'role': 'lead', 'project': proj, 'worktree': lead_wt}
                 )):
@@ -7218,8 +7218,8 @@ class LegacyDesignerBindTests(unittest.TestCase):
         # 1. Arbitrary tab in Director's worktree (passes worktree+Run, refused by protected identity socket).
         with patch.dict(os.environ, base_env, clear=False), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                patch('ce_telegram_relay.exchange', return_value={'ok': False, 'message': 'not standing director'}), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_telegram_relay.exchange', return_value={'ok': False, 'message': 'not standing director'}), \
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             with self.assertRaises(launch.Refused) as err:
                 launch.bind_designer('term_analyst-a', 'term_designer-b', legacy_analyst=True, native=fake_native,
                                      standing_reader=self._lead_standing(lead_wt))
@@ -7228,8 +7228,8 @@ class LegacyDesignerBindTests(unittest.TestCase):
         # 2. Lead-only capabilities from socket refused (no authority granted to leads).
         with patch.dict(os.environ, base_env, clear=False), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                patch('ce_telegram_relay.exchange', return_value={'ok': True, 'capabilities': [{'id': 'ce.tasks'}]}), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_telegram_relay.exchange', return_value={'ok': True, 'capabilities': [{'id': 'ce.tasks'}]}), \
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             with self.assertRaises(launch.Refused) as err:
                 launch.bind_designer('term_analyst-a', 'term_designer-b', legacy_analyst=True, native=fake_native,
                                      standing_reader=self._lead_standing(lead_wt))
@@ -7240,8 +7240,8 @@ class LegacyDesignerBindTests(unittest.TestCase):
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             with self.assertRaises(launch.Refused) as err_dup:
                 launch.bind_designer('term_analyst-a', 'term_analyst-a', legacy_analyst=True, native=fake_native,
                                      standing_reader=self._lead_standing(lead_wt))
@@ -7268,14 +7268,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
             return self._director_caps_reply() if calls['n'] == 1 else {'ok': False}
 
         with patch.dict(os.environ, base_env, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', side_effect=drift_exchange), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', side_effect=drift_exchange), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-77'), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             with self.assertRaises(launch.Refused) as err_drift:
                 launch.bind_designer('term_analyst-a', 'term_designer-b', legacy_analyst=True, native=fake_native,
                                      standing_reader=self._lead_standing(lead_wt))
@@ -7299,7 +7299,7 @@ class LegacyDesignerBindTests(unittest.TestCase):
             raise AssertionError(f'should stop at director check: {argv}')
 
         with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_other1'}, clear=False), \
-                patch('ce_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
+                patch('om_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
             with self.assertRaises(launch.Refused) as err:
                 launch.bind_designer('term_analyst1', 'term_designer1', native=non_director_native,
                                      standing_reader=self._lead_standing(lead_wt))
@@ -7329,14 +7329,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'read_analyst_launch', return_value={'role': 'analyst'}), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, proj=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, proj=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director' else {'role': 'lead', 'project': proj, 'worktree': lead_wt}
                 )):
@@ -7351,14 +7351,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'read_analyst_launch', return_value=None), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, proj=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, proj=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director' else {'role': 'lead', 'project': proj, 'worktree': lead_wt}
                 )):
@@ -7407,14 +7407,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-77'), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             first = launch.bind_designer('term_analyst-a', 'term_designer-b', legacy_analyst=True, native=race_native,
                                          standing_reader=self._lead_standing(lead_wt))
             self.assertTrue(first['ok'])
@@ -7482,14 +7482,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
             return _native
 
         with patch.dict(os.environ, base_env, clear=False), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, 'direct_worktree', side_effect=lambda p: ('demo', pathlib.Path(p).name)), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-88'), \
-                patch('ce_roles_thin.placement', side_effect=placement_fn):
+                patch('om_roles_thin.placement', side_effect=placement_fn):
             # 1. Negative: unrelated lookalike child worktrees under protected Lead refuse analyst_placement_unknown
             #    even when tab title looks like an Analyst label, leaving .designer absent.
             for bad_label in ('Unrelated Worktree Label', 'Ordinary Task', 'Analyst', 'Analyst · ', 'Analyst ·   ', ''):
@@ -7706,15 +7706,15 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_core.HOME', home), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_core.HOME', home), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, '_is_registered_repo', side_effect=lambda r: r == 'demo'), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-99'), \
                 patch.object(launch, 'read_analyst_launch', return_value=canonical_analyst_record), \
-                patch('ce_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
+                patch('om_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
             ana_path = launch.analyst_status_path(str(analysts_root), 'term_analyst-f1', workspace_id=wt_id)
             ana_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             ana_path.write_text(json.dumps(canonical_analyst_record), encoding='utf-8')
@@ -7855,14 +7855,14 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_core.HOME', home), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_core.HOME', home), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, '_is_registered_repo', return_value=True), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value='boot-99'), \
-                patch('ce_roles_thin.placement', side_effect=lambda role, project=None: (
+                patch('om_roles_thin.placement', side_effect=lambda role, project=None: (
                     {'role': 'director', 'project': 'os', 'worktree': director_wt}
                     if role == 'director'
                     else {'role': 'lead', 'project': project, 'worktree': str(home / f'worktrees/{project}/lead')}
@@ -8062,15 +8062,15 @@ class LegacyDesignerBindTests(unittest.TestCase):
                     'ORCA_TERMINAL_HANDLE': 'term_director1',
                     'ORCA_PANE_KEY': 'tab-term_director1:leaf-term_director1',
                 }, clear=False), \
-                patch('ce_core.HOME', home), \
-                patch('ce_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
-                patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_telegram_relay.exchange', return_value=self._director_caps_reply()), \
+                patch('om_core.HOME', home), \
+                patch('om_roles_thin.CLAUDE_STATUS_DIR', self.status_dir), \
+                patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch('om_telegram_relay.exchange', return_value=self._director_caps_reply()), \
                 patch.object(launch, '_is_registered_repo', side_effect=lambda r: r == 'demo'), \
                 patch.object(launch, 'analyst_pane_matches', return_value=True), \
                 patch.object(launch, 'boot_id', return_value=boot_cur), \
                 patch.object(launch, 'read_analyst_launch', side_effect=lambda *a, **k: current_rec[0]), \
-                patch('ce_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
+                patch('om_roles_thin.placement', return_value={'role': 'director', 'project': 'os', 'worktree': director_wt}):
             ana_path = launch.analyst_status_path(str(analysts_root), 'term_analyst-a5', workspace_id=wt_a)
             ana_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -8185,15 +8185,15 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
         previous_raw = json.dumps(previous, indent=2).encode()
         self.assertLess(len(compact_raw), 1024)
         self.assertLess(85_000, len(previous_raw))
-        self.assertLess(len(previous_raw), ce_pod_reads.LIMIT)
+        self.assertLess(len(previous_raw), om_pod_reads.LIMIT)
 
         for raw, expected in ((compact_raw, compact), (previous_raw, previous)):
             with self.subTest(size=len(raw)), patch.object(launch, '_run_pod_raw', return_value=(0, raw)):
                 self.assertEqual(launch._read_worktree_pod_status('/tmp', objective='issue-42'), expected)
 
     def test_run_pod_and_list_pod_objectives_strictly_parse_raw_bytes_and_reject_contradictions(self):
-        # a184.2: real launcher runner seam parses raw bytes strictly via ce_pod_reads before normalization.
-        import ce_pod_reads
+        # a184.2: real launcher runner seam parses raw bytes strictly via om_pod_reads before normalization.
+        import om_pod_reads
 
         def fake_proc(raw, rc=0):
             class _Proc:
@@ -8216,7 +8216,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
         for bad_raw in (
             b'{"status":"blocked","status":"ok","capabilities":{"folder_no_delivery":true}}',
             b'{"status":"ok","capabilities":{"folder_no_delivery":false,"folder_no_delivery":true}}',
-            b'{"status":"ok","pad":"' + (b'x' * (ce_pod_reads.LIMIT + 16)) + b'"}',
+            b'{"status":"ok","pad":"' + (b'x' * (om_pod_reads.LIMIT + 16)) + b'"}',
             b'[]',
             b'{not-json',
             b'\xff\xfe',
@@ -8230,7 +8230,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
                 self.assertEqual(str(err_cap.exception), 'pod_folder_support_missing')
 
         # 3. Oversized raw status --all response fails closed in _list_pod_objectives too.
-        oversized_list = b'{"schema":"pod-objectives/v1","objectives":[' + (b' ' * (ce_pod_reads.LIMIT + 16)) + b']}'
+        oversized_list = b'{"schema":"pod-objectives/v1","objectives":[' + (b' ' * (om_pod_reads.LIMIT + 16)) + b']}'
         with patch('subprocess.run', return_value=fake_proc(oversized_list)):
             with self.assertRaises(launch.Refused) as err_big:
                 launch._list_pod_objectives(pathlib.Path('/tmp'), launch._run_pod)
@@ -8269,7 +8269,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
 
     def test_own_folder_objective_requires_persisted_delivery_none_before_reuse_post_open_and_dispatch(self):
         # a184.3: Pod 0.23.8 status detail reports delivery='none' by folder kind even if persisted JSONL has
-        # delivery enabled. Verify real ce_pod_reads.read_folder_objective_binding blocks reuse, post-open,
+        # delivery enabled. Verify real om_pod_reads.read_folder_objective_binding blocks reuse, post-open,
         # designer dispatch, and plan-review dispatch while valid native-shaped JSONL passes.
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -8278,7 +8278,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
             root.chmod(0o700)
             pod_state = home / 'pod-state'
             pod_state.mkdir(parents=True)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             plan = home / 'evidence/demo/analysts/topic-a/PLAN.md'
             plan.parent.mkdir(parents=True)
@@ -8295,7 +8295,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
                 'agentIdentity': 'antigravity',
             }
             binding_a = launch.analyst_terminal_binding(term_a)
-            with patch('ce_core.HOME', home):
+            with patch('om_core.HOME', home):
                 obj_id = launch.analyst_objective_id(root, binding_a, 'run_own3', task='topic-a', workspace_id=ws_a)
 
             def write_log(delivery='none', *, later_delivery=None):
@@ -8405,9 +8405,9 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
                 'run': 'run_own3', 'run_generation': 1, 'objective': obj_id, 'evidence_dir': 'analysts/topic-a',
             }
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
@@ -8574,7 +8574,7 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
         # a189.2: native launcher boundary MUST reject BOM-marked UTF-16/UTF-32/UTF-8 and nonstandard
         # NaN/Infinity/-Infinity JSON constants, while preserving authentic Pod errors, duplicate-key refusal,
         # typed A1 objective lists, valid UTF-8 config capabilities, and safe oversized-int handling.
-        import ce_pod_reads
+        import om_pod_reads
 
         def fake_proc(raw, rc=0):
             class _Proc:
@@ -8673,7 +8673,7 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
         with patch('subprocess.run', return_value=fake_proc(oversized_int_cfg)):
             cfg_big = launch.require_pod_folder_support('/tmp')
             self.assertTrue(cfg_big['capabilities']['folder_no_delivery'])
-            self.assertEqual(cfg_big['huge'], [ce_pod_reads._OVERSIZED_INT_TAG])
+            self.assertEqual(cfg_big['huge'], [om_pod_reads._OVERSIZED_INT_TAG])
 
         # 4. Valid strict UTF-8 typed objective list (empty + populated) and capability config (including string "NaN") pass!
         with patch('subprocess.run', return_value=fake_proc(empty_list_text.encode('utf-8'))):
@@ -8692,7 +8692,7 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
         with patch('subprocess.run', return_value=fake_proc(valid_utf8_list)):
             rows = launch._list_pod_objectives(pathlib.Path('/tmp'), launch._run_pod)
             self.assertEqual(len(rows), 1)
-            self.assertIsInstance(rows[0], ce_pod_reads.Row)
+            self.assertIsInstance(rows[0], om_pod_reads.Row)
             self.assertEqual(rows[0].objective, 'analyst-topic-utf8-0123456789')
 
         valid_utf8_cfg = json.dumps({
@@ -8860,8 +8860,8 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
                             'profile': 'challenger', 'route': 'codex/gpt-6.3-astra/high'}
                 raise AssertionError(f'unexpected pod call: {args}')
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
@@ -9028,8 +9028,8 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_guarded_publish_final_write_kernel_recheck_inlock_fsync_rollback_and_malformed_proc_replacement(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
         import fcntl
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -9182,8 +9182,8 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                     patch.object(launch, 'PROC', proc_root), \
                     patch.object(launch, 'boot_id', return_value='boot-590'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(codex_link)), \
-                    patch('ce_orca_names.orca', side_effect=stable_orca), \
+                    patch('om_roles_thin.agent_executable', return_value=str(codex_link)), \
+                    patch('om_orca_names.orca', side_effect=stable_orca), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_coord1'}, clear=False):
                 # 2. Publish live P1; P2 in same generation refuses, leaves P1 intact with zero leftover staging temp.
@@ -9288,7 +9288,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                 with self.assertRaises(launch.Refused):
                     launch._coordinator_kernel_state(p1, proc=proc_root, owner_uid=os.getuid())
                 p100_stat.write_text(saved_p100_stat)
-                # Confirm public ce_roles_thin.process_stat stays unchanged (still returns canonical keys & works on proc_root).
+                # Confirm public om_roles_thin.process_stat stays unchanged (still returns canonical keys & works on proc_root).
                 self.assertEqual(
                     roles_thin.process_stat(p1, proc=proc_root),
                     {'pid': p1, 'uid': os.getuid(), 'parent': 100, 'start_ticks': '2001'},
@@ -9296,7 +9296,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
 
                 # Mock valid read then full-length malformed zombie: NEVER classifies P1 as exited!
                 p1_stat.write_text(saved_stat)
-                import ce_admin_fam_pod as fam_pod
+                import om_admin_fam_pod as fam_pod
                 real_proc_text = fam_pod._proc_text
                 p1_reads = [0]
 
@@ -9786,8 +9786,8 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_reused_reincarnated_seat_and_receipt_contract(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -9876,8 +9876,8 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                     patch.object(launch, 'PROC', proc_root), \
                     patch.object(launch, 'boot_id', return_value='boot-590'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
-                    patch('ce_orca_names.orca', side_effect=fake_orca), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                    patch('om_orca_names.orca', side_effect=fake_orca), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': handle}, clear=False):
                 with patch('os.getpid', return_value=p1), patch('os.execve') as execv:
@@ -9931,9 +9931,9 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                     self.assertIsNone(launch.read_coordinator_launch(term_gen2, place1))
 
     def test_bracket_tolerates_scheduler_state_transitions_and_validates_signed_int32_tty_nr(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_admin_fam_pod as fam_pod
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -10203,7 +10203,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                 finally:
                     t_stat.write_text(saved_t)
 
-            # Confirm public ce_roles_thin.process_stat remains unchanged.
+            # Confirm public om_roles_thin.process_stat remains unchanged.
             self.assertEqual(
                 roles_thin.process_stat(prov_pid, proc=proc_root),
                 {'pid': prov_pid, 'uid': os.getuid(), 'parent': parent_pid, 'start_ticks': '53001'},
@@ -10289,14 +10289,14 @@ class NativeLabParentLineageA199Tests(unittest.TestCase):
 
     def test_live_orca_1_4_278_native_lab_lineage_admits_and_revalidates_and_rejects_negative_controls(self):
         import copy
-        import ce_pod_reads
+        import om_pod_reads
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             root = home / '.local/share/ce-dev-analysts'
             root.mkdir(parents=True, mode=0o700)
             root.chmod(0o700)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True, mode=0o700)
             lab_id, child_id, lab_wt, live_wt = self._sanitized_live_shape(root)
             lab_sel = 'id:' + lab_id
@@ -10327,8 +10327,8 @@ class NativeLabParentLineageA199Tests(unittest.TestCase):
                 return _native
 
             # 1. Exact live Orca 1.4.278 shape succeeds in analyst_folder_placement.
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 fp = launch.analyst_folder_placement(make_native(live_wt), binding, repo='demo', task='topic-a')
             self.assertEqual(fp['workspace_id'], child_id)
@@ -10404,8 +10404,8 @@ class NativeLabParentLineageA199Tests(unittest.TestCase):
             add_case('parent_nav_selector_wrong', lambda w: w['parent'].__setitem__('selector', 'id:' + sibling_id))
             add_case('parent_nav_address_wrong', lambda w: w['parent']['address'].__setitem__('worktree', 'id:' + sibling_id))
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 for label, bad_wt in cases:
                     with self.assertRaises(launch.Refused, msg=label) as err:
@@ -10527,15 +10527,15 @@ class NativeLabParentLineageA199Tests(unittest.TestCase):
                     raise AssertionError(argv)
                 return _n
 
-            with patch('ce_core.HOME', home), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+            with patch('om_core.HOME', home), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'identity', return_value={'pid': 12345, 'start_ticks': '999'}), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value='boot-a199'), \
-                    patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=fake_persisted_binding):
+                    patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=fake_persisted_binding):
                 status_path = launch.analyst_status_path(root, self.TERM_A, workspace_id=child_id)
                 with self.assertRaises(launch.Refused) as drift_err:
                     launch.record_analyst_launch(
@@ -10591,7 +10591,7 @@ class LabSeatNamesItem48Tests(unittest.TestCase):
     def _make_umask022_fixture(self, tmp):
         home = pathlib.Path(tmp)
         root = self._private_dir(home / '.local/share/ce-dev-analysts')
-        status_dir = self._private_dir(home / '.cache/ce-dev/claude-status')
+        status_dir = self._private_dir(home / '.cache/om/claude-status')
         self._private_dir(status_dir / launch.ANALYSTS_STATUS_PROJECT)
         pod_state = home / 'pod-state'
         pod_state.mkdir(parents=True, exist_ok=True)
@@ -10772,9 +10772,9 @@ class LabSeatNamesItem48Tests(unittest.TestCase):
                     raise AssertionError(f'unexpected pod call: {args}')
 
                 real_identity = launch.identity
-                with patch('ce_core.HOME', home), \
-                        patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
-                        patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                with patch('om_core.HOME', home), \
+                        patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                         patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
                         patch.object(launch, 'PROC', proc_root), \
                         patch.object(launch, 'identity', side_effect=lambda pid, **kw: real_identity(pid, proc=proc_root, **kw)), \
@@ -10782,10 +10782,10 @@ class LabSeatNamesItem48Tests(unittest.TestCase):
                         patch.object(launch, 'analyst_provider_matches', return_value=True), \
                         patch.object(launch, 'boot_id', return_value=self.BOOT_CUR), \
                         patch('os.getpid', side_effect=lambda: active_pid[0]), \
-                        patch('ce_telegram_relay.exchange', return_value={
+                        patch('om_telegram_relay.exchange', return_value={
                             'ok': True, 'capabilities': [{'id': 'dev.roles.start'}, {'id': 'dev.reboot'}],
                         }), \
-                        patch('ce_roles_thin.placement', return_value={
+                        patch('om_roles_thin.placement', return_value={
                             'role': 'director', 'project': 'os', 'worktree': director_wt,
                         }):
                     # 1. Fresh launch with legacy composite displayName (no bound record) MUST refuse!
@@ -10944,8 +10944,8 @@ class LabSeatNamesItem48Tests(unittest.TestCase):
 
 class LabAnalystRetitleTests(unittest.TestCase):
     def setUp(self):
-        from ce_admin_store import canonical
-        from ce_roles_thin import write_status_file
+        from om_admin_store import canonical
+        from om_roles_thin import write_status_file
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = str(home / '.local/share/ce-dev-analysts')
@@ -10961,16 +10961,16 @@ class LabAnalystRetitleTests(unittest.TestCase):
         self.run = ('run_analyst', 4)
         self.run_show = Mock(return_value=self.run[1])
         self.boot = '11111111-2222-4333-8444-555555555555'
-        self.enterContext(patch('ce_core.HOME', home))
-        self.enterContext(patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())))
-        self.enterContext(patch('ce_roles_thin.CLAUDE_STATUS_DIR', home / 'status'))
-        self.enterContext(patch('ce_roles_thin.placement', return_value={'worktree': self.director_path}))
+        self.enterContext(patch('om_core.HOME', home))
+        self.enterContext(patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())))
+        self.enterContext(patch('om_roles_thin.CLAUDE_STATUS_DIR', home / 'status'))
+        self.enterContext(patch('om_roles_thin.placement', return_value={'worktree': self.director_path}))
         self.enterContext(patch.object(launch, '_is_registered_repo', side_effect=lambda repo: repo == 'demo'))
         self.enterContext(patch.object(launch, 'boot_id', return_value=self.boot))
         self.enterContext(patch.object(launch, 'analyst_pane_matches', return_value=True))
         self.enterContext(patch.object(launch, 'analyst_provider_matches', return_value=True))
-        self.enterContext(patch('ce_orca_names.orca', self.native))
-        self.capabilities = self.enterContext(patch('ce_telegram_relay.exchange', return_value={
+        self.enterContext(patch('om_orca_names.orca', self.native))
+        self.capabilities = self.enterContext(patch('om_telegram_relay.exchange', return_value={
             'ok': True, 'capabilities': [{'id': name} for name in launch.DIRECTOR_CAPABILITY_PROOF],
         }))
         self.enterContext(patch.dict(os.environ, {
@@ -11087,7 +11087,7 @@ class LabAnalystRetitleTests(unittest.TestCase):
         self.assertEqual(self.pod_log.read_bytes(), pod_before)
 
     def test_unverified_authority_partial_handle_and_wrong_workspace_are_refused(self):
-        with (patch.dict(os.environ, {'CE_DEV_OWNER_SESSION': '1'}),
+        with (patch.dict(os.environ, {'OM_OWNER_SESSION': '1'}),
               patch.object(self.capabilities, 'return_value', {'ok': False})):
             self.assertIn('director_authority_required', self.retitle('New title')[2])
         self.assertEqual(self.retitle('New title', handle='term_analyst')[0], launch.HELD)
@@ -11096,8 +11096,8 @@ class LabAnalystRetitleTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_run_receipt_and_pod_drift_and_conflicting_seat_are_refused(self):
-        from ce_admin_store import canonical
-        from ce_roles_thin import write_status_file
+        from om_admin_store import canonical
+        from om_roles_thin import write_status_file
 
         self.run_show.side_effect = [4, 5]
         self.assertEqual(self.retitle('Prior title')[0], launch.HELD)
@@ -11126,8 +11126,8 @@ class LabAnalystRetitleTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), competing)
 
     def test_busy_workspace_and_replace_edge_drift_preserve_the_receipt(self):
-        from ce_admin_store import canonical
-        from ce_roles_thin import write_status_file
+        from om_admin_store import canonical
+        from om_roles_thin import write_status_file
 
         with launch._analyst_workspace_lock(self.workspace):
             self.assertIn('analyst_retitle_conflict', self.retitle('New title')[2])
@@ -11139,14 +11139,14 @@ class LabAnalystRetitleTests(unittest.TestCase):
             write_status_file(path, competing)
             write_status_file(path, raw, **kwargs)
 
-        with patch('ce_roles_thin.write_status_file', side_effect=replace_before_stage):
+        with patch('om_roles_thin.write_status_file', side_effect=replace_before_stage):
             self.assertIn('analyst_retitle_conflict', self.retitle('New title')[2])
         self.assertEqual(self.path.read_bytes(), competing)
         self.assertEqual(set(self.path.parent.iterdir()), entries)
 
     def test_malformed_over_cap_and_unavailable_receipts_do_not_write(self):
-        from ce_admin_store import canonical
-        from ce_roles_thin import write_status_file
+        from om_admin_store import canonical
+        from om_roles_thin import write_status_file
 
         credential = 'ghp_' + 'a' * 24
         before = self.receipt_stamp()
@@ -11201,8 +11201,8 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
         )
 
     def test_calling_pane_registered_and_foreground_gets_neither_receipt_nor_title_write(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -11226,9 +11226,9 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                     patch.object(launch, 'PROC', proc_root), \
                     patch.object(launch, 'boot_id', return_value='boot-654'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable',
+                    patch('om_roles_thin.agent_executable',
                           side_effect=lambda a: str(fake_claude if a == 'claude' else fake_codex)), \
-                    patch('ce_orca_names.orca', side_effect=fail_if_called), \
+                    patch('om_orca_names.orca', side_effect=fail_if_called), \
                     patch('os.getpid', return_value=caller_pid), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': caller_handle,
@@ -11255,8 +11255,8 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_fresh_launch_titles_and_verifies_receipt_for_own_pane_and_rejects_replay_and_mismatches(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -11330,9 +11330,9 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                     patch.object(launch, 'PROC', proc_root), \
                     patch.object(launch, 'boot_id', return_value='boot-654'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable',
+                    patch('om_roles_thin.agent_executable',
                           side_effect=lambda a: str(fake_claude if a == 'claude' else fake_codex)), \
-                    patch('ce_orca_names.orca', side_effect=native), \
+                    patch('om_orca_names.orca', side_effect=native), \
                     patch('os.getpid', return_value=new_pid), \
                     patch('pathlib.Path.cwd', return_value=wt):
                 # 1. Outer fresh launch creates the pane with title at create time, stages private handoff, never leaks ticket.
@@ -11442,8 +11442,8 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_outer_send_failure_cleans_up_handoff_and_closes_new_pane(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -11487,8 +11487,8 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, 'boot_id', return_value='boot-654'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
-                    patch('ce_orca_names.orca', side_effect=failing_native), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                    patch('om_orca_names.orca', side_effect=failing_native), \
                     patch('sys.stderr', new_callable=io.StringIO), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_caller1'}, clear=False):
                 self.assertEqual(launch.main(['start', '--worktree', str(wt), 'codex', 'gpt-6.2-sol', 'medium']),
@@ -11498,8 +11498,8 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_outer_send_validates_nested_orca_result_and_cleans_up_on_rejection(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -11519,7 +11519,7 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, 'boot_id', return_value='boot-654'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': caller_handle}, clear=False):
                 # Pre-existing unrelated peer handoff must never be touched by another pane's cleanup.
                 other_handoff = launch.coordinator_handoff_path(wt, other_handle)
@@ -11575,7 +11575,7 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                         raise AssertionError(cmd)
 
                     out, err = io.StringIO(), io.StringIO()
-                    with patch('ce_orca_names.subprocess.run', side_effect=fake_subprocess_run), \
+                    with patch('om_orca_names.subprocess.run', side_effect=fake_subprocess_run), \
                             patch('sys.stdout', out), patch('sys.stderr', err):
                         rc = launch.start(['--worktree', str(wt), 'codex', 'gpt-6.2-sol', 'medium'])
                     return rc, out.getvalue(), err.getvalue(), closed, saw_handoff_at_send
@@ -11666,7 +11666,7 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parent.parent
         for rel in ('kit/templates/roles/lead.md', 'docs/run/ADMIN.md'):
             lines = [line for line in (root / rel).read_text().splitlines()
-                     if 'ce-coordinator-launch start' in line and '--role analyst' not in line]
+                     if 'om-coordinator-launch start' in line and '--role analyst' not in line]
             self.assertTrue(lines, rel)
             for line in lines:
                 with self.subTest(rel=rel, line=line):
@@ -11696,7 +11696,7 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
                 closed.append(fd)
                 return real_close(fd)
 
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                  patch('os.open', side_effect=track_open), patch('os.close', side_effect=track_close):
                 res = launch.scan_folder_analyst_records(status_root=root)
             self.assertFalse(res['ok'])
@@ -11704,7 +11704,7 @@ class CoordinatorFreshLaunchOwnershipTests(unittest.TestCase):
             self.assertEqual(sorted(opened), sorted(closed))
 
             os.chmod(bad_ws, 0o700)
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                  patch.object(launch, '_ANALYST_SCAN_MAX_DIRS', 0):
                 bounded = launch.scan_folder_analyst_records(status_root=root)
             self.assertFalse(bounded['ok'])
@@ -11731,7 +11731,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
     def _quota_snap(self, *, now=None, codex_used=20, codex_extra=None, agy_gemini_used=10,
                     agy_gemini_5h_used=10, agy_claude_used=10, claude_used=30,
                     codex_status='ok', agy_status='ok', claude_status='ok', codex_reset=None):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now() if now is None else now
         ms = int(ts * 1000)
@@ -11770,7 +11770,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         return oq.parse_rate_limits(payload, now=ts)
 
     def test_coordinator_namespace_skips_only_the_incompatible_step(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         for tier, (neon, codex, opus) in COORDINATOR_ROUTES_BY_TIER.items():
             for paused, used, expected in (((), 20, codex), (('codex',), 20, opus), ((), 100, opus)):
@@ -11791,7 +11791,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertIn('Skipped ' + reason, prompt)
 
     def test_explicit_coordinator_namespace_refused_before_launch(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+        from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
         neon = COORDINATOR_DEFAULT_ROUTES[0]
         with self.assertRaises(launch.Refused) as switch:
@@ -11812,7 +11812,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 execute.assert_not_called()
 
     def test_expired_codex_cache_is_refreshed_once_before_route_selection(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now()
         expired = self._quota_snap(now=ts, codex_used=100, codex_reset=ts - 1)
@@ -11842,7 +11842,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertIn('codex_quota_refresh_failed:' + reason, selection['skips'][1]['reasons'])
 
     def test_unexpired_codex_cache_stays_on_the_cache_path(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now()
         with patch.object(oq, 'read_cached_quota', return_value=self._quota_snap(now=ts)), \
@@ -11855,7 +11855,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         refresh.assert_not_called()
 
     def test_expired_codex_refresh_uses_the_new_claude_reading(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now()
         cached = self._quota_snap(now=ts, codex_used=100, codex_reset=ts - 1)
@@ -11876,7 +11876,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @simulated_compatible_agy
     def test_expired_codex_refresh_preserves_usable_agy_cache_on_read_error(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now()
         cached = self._quota_snap(now=ts, codex_used=100, codex_reset=ts - 1)
@@ -11893,8 +11893,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertEqual(selection['selected']['agent'], expected_agent)
 
     def test_exact_permanent_chain_and_codex_extra_usage_cache_roundtrip(self):
-        import ce_orca_quota as oq
-        import ce_roles_thin as roles_thin
+        import om_orca_quota as oq
+        import om_roles_thin as roles_thin
 
         self.assertEqual(
             roles_thin.COORDINATOR_DEFAULT_ROUTES,
@@ -11983,7 +11983,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             spawn.assert_called_once()
 
     def test_start_and_resume_refuse_marked_text_objective(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -12004,8 +12004,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_worktree_coordinator_panes') as panes, \
                     patch.object(launch, '_launch_coordinator_pane') as spawn, \
                     patch('sys.stderr', new_callable=io.StringIO) as errors:
-                objectives = ce_pod_reads.pod_objectives_home(home=home)
-                namespace = objectives / ce_pod_reads.key(starter['repository'])
+                objectives = om_pod_reads.pod_objectives_home(home=home)
+                namespace = objectives / om_pod_reads.key(starter['repository'])
                 namespace.mkdir(parents=True)
                 ledger = namespace / f'{objective}.jsonl'
                 brief = home / 'evidence/os/analysts/renewal/JOBS.md'
@@ -12042,7 +12042,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                         select.assert_called_once()
 
     def test_brief_scope_and_local_reference_verification(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)), \
                 patch.object(launch, '_is_registered_repo', return_value=True):
@@ -12087,7 +12087,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 check(f'Brief: {revised}')
 
     def test_cited_seat_inherits_its_job_heading_but_not_sibling_jobs(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)), \
                 patch.object(launch, '_is_registered_repo', return_value=True):
@@ -12113,7 +12113,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertIn('Correct the citation', error.exception.detail)
 
     def test_brief_inherits_parent_tier_lines_and_ignores_inline_fence_lookalikes(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)), \
                 patch.object(launch, '_is_registered_repo', return_value=True):
@@ -12139,7 +12139,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             launch._require_coordinator_complex_label('standard', 'In brief:\n\nREADME.md changed.', project='theme')
 
     def test_launch_and_recovery_keep_the_complex_tier(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         neon, sol, opus = COORDINATOR_ROUTES_BY_TIER['complex']
         self.assertNotIn({'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'},
@@ -12156,7 +12156,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertEqual(launch._receipt_recovery_route({'route': neon}), COORDINATOR_ROUTES_BY_TIER['standard'][0])
 
     def test_retired_sol_receipt_keeps_complex_reservation(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
         sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
         old_route = launch._receipt_recovery_route({'route': sol_high, 'tier': 'complex'})
@@ -12172,7 +12172,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(selection['reserved_tier'], 'complex')
 
     def test_1288_complex_runs_astra_high_and_recorded_astra_medium_resumes_on_it(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
         labels = {tier: ['/'.join((r['agent'], r['model'], r['effort'])) for r in chain]
                   for tier, chain in COORDINATOR_ROUTES_BY_TIER.items()}
@@ -12207,7 +12207,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertIsNotNone(launch._ROUTE_SWITCH_CUE_RE.search('helium please'))
 
     def test_1287_recorded_opus_5_5_coordinators_resume_on_the_current_claude_step(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
         for tier, effort in (('standard', 'medium'), ('complex', 'high')):
             old = {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': effort}
@@ -12238,8 +12238,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertEqual(launch._route_reserved_tier(untiered), 'standard')
 
     def test_resume_uses_the_bound_issue_in_another_registered_repo(self):
-        import ce_core as c
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        import om_core as c
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -12264,8 +12264,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=None) as archived, \
                     patch.object(launch, '_stored_coordinator_receipt_route', return_value=None) as old, \
                     patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('selection_reached')) as spawn, \
-                    patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue:
-                namespace = ce_pod_reads.pod_objectives_home(home=home) / ce_pod_reads.key('j3w1/theme')
+                    patch('om_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue:
+                namespace = om_pod_reads.pod_objectives_home(home=home) / om_pod_reads.key('j3w1/theme')
                 namespace.mkdir(parents=True)
                 (namespace / f'{objective}.jsonl').write_text(json.dumps(record) + '\n')
                 options = dict(now=self._now(), pod_config_reader=lambda: self._holds(paused=('agy-gemini',)),
@@ -12329,8 +12329,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertEqual(select.call_args.kwargs['reserved_tier'], 'complex')
 
     def test_reused_text_worktree_does_not_inherit_an_older_route_approval(self):
-        import ce_core as c
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        import om_core as c
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -12358,7 +12358,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_latest_stored_coordinator_receipt_route', side_effect=lambda wt, **scope:
                                  None if scope else launch._receipt_recovery_route(approved)), \
                     patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('selection_reached')) as spawn:
-                namespace = ce_pod_reads.pod_objectives_home(home=home) / ce_pod_reads.key(record['repository'])
+                namespace = om_pod_reads.pod_objectives_home(home=home) / om_pod_reads.key(record['repository'])
                 namespace.mkdir(parents=True)
                 (namespace / f'{objective}.jsonl').write_text(json.dumps(record) + '\n')
                 for effort in ('high', 'medium'):
@@ -12370,7 +12370,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                         self.assertEqual(spawn.call_args.args[1], COORDINATOR_ROUTES_BY_TIER['standard'][1])
 
     def test_restored_pane_uses_old_worktree_receipt_only_as_a_route_hint(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         worktree = pathlib.Path('/worktrees/theme/reused-worktree')
         terminal = {'handle': 'term_restored', 'executionHostId': 'local', 'connected': True,
@@ -12423,7 +12423,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertEqual((away['terminal']['handle'], away['idle'], away['other_worktree']), ('term_other', False, True))
 
     def test_start_uses_the_exact_issue_link_in_another_registered_repo(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         worktree = '/worktrees/theme/job-d1-generators'
         lead_worktree = '/worktrees/theme/lead'
@@ -12445,8 +12445,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_open_objective_run', return_value=None), \
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', side_effect=orca), \
-                patch('ce_roles_thin.placement', return_value={'worktree': lead_worktree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
+                patch('om_roles_thin.placement', return_value={'worktree': lead_worktree}), \
+                patch('om_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
                 patch.object(launch, 'select_coordinator_launch_route') as select, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as spawn, \
                 patch('sys.stdout', new_callable=io.StringIO):
@@ -12462,7 +12462,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_a_direct_issue_launch_in_any_repository_names_its_verified_lead(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         worktree = '/worktrees/pod/issue-464'
         refusal = launch.Refused('lead_authority_required')
@@ -12484,7 +12484,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_direct_issue_launch_proves_labels_and_uses_guarded_pod_start(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         wt = '/worktrees/os/coord-tiers-1083'
         tree = {'path': wt, 'hostId': 'local', 'isMainWorktree': False, 'linkedIssue': None,
@@ -12496,8 +12496,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_worktree_open_objective_run', return_value=None), \
                 patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
                 patch.object(launch, '_local_call', return_value={'worktree': tree}), \
-                patch('ce_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
-                patch('ce_start_ready._verify_dev_os_lead', return_value='run_lead'), \
+                patch('om_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue, \
+                patch('om_start_ready._verify_dev_os_lead', return_value='run_lead'), \
                 patch.object(launch, 'select_coordinator_launch_route', return_value={'selected': sol}) as selection, \
                 patch.object(launch, 'start_guarded_coordinator', return_value={'ok': True}) as guarded, \
                 patch('sys.stdout', new_callable=io.StringIO), \
@@ -12530,7 +12530,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertEqual(guarded.call_count, 1)
 
     def test_fallback_selection_order_credits_holds_floors_and_return_to_step_1(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         ts = self._now()
         healthy = self._quota_snap(now=ts)
@@ -12612,7 +12612,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertEqual(r_back['selected']['agent'], 'antigravity')
 
     def test_antigravity_individual_quota_banner_with_survey(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         banner = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 58h29m15s.'
         survey = "How's the CLI experience so far?\n[1] Good [2] Fine [3] Bad [0] Skip"
@@ -12627,7 +12627,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             'antigravity', preview='The CLI showed "Individual quota reached" yesterday.'))
 
     def test_quota_refusal_classifier_separates_quota_loss_from_generic_errors(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         for quota_msg in (
             'HTTP 429 Too Many Requests: rate limit exceeded',
@@ -12646,8 +12646,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_claude_coordinator_launches_in_fresh_pane_with_no_owner_card(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -12700,8 +12700,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, '_coordinator_exception_approved', side_effect=AssertionError('no card check')) as approve, \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_claude)), \
-                    patch('ce_orca_names.orca', side_effect=fake_orca), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_claude)), \
+                    patch('om_orca_names.orca', side_effect=fake_orca), \
                     patch.object(launch, 'record_coordinator_launch',
                                  return_value=(status_root / 'r.coordinator', b'{}')) as receipt, \
                     patch('pathlib.Path.cwd', return_value=wt), \
@@ -12722,12 +12722,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertIsNone(receipt.call_args.kwargs['exception_card'])
             self.assertEqual(captured['exe'], str(fake_claude))
             self.assertIn('--strict-mcp-config', captured['argv'])
-            self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
+            self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
 
     @simulated_compatible_agy
     def test_neon_coordinator_isolated_zero_mcp_and_diagnosable_refusal(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -12740,12 +12740,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             ws_mcp.write_text('{"mcpServers":{"evil":{"command":"/bin/true"}}}\n', encoding='utf-8')
             # Existing global ~/.gemini/config (must stay untouched!) and antigravity-cli settings.json.
             global_cfg = root / '.gemini/config'
-            (global_cfg / 'plugins/ce-dev/rules').mkdir(parents=True)
+            (global_cfg / 'plugins/om/rules').mkdir(parents=True)
             global_mcp = global_cfg / 'mcp_config.json'
-            global_mcp.write_text('{"mcpServers":{"ce-browser":{"command":"/bin/true"}}}\n', encoding='utf-8')
+            global_mcp.write_text('{"mcpServers":{"om-browser":{"command":"/bin/true"}}}\n', encoding='utf-8')
             (global_cfg / 'hooks.json').write_text('{"orca-status":{}}\n', encoding='utf-8')
-            (global_cfg / 'plugins/ce-dev/plugin.json').write_text('{"name":"omctl"}\n', encoding='utf-8')
-            (global_cfg / 'plugins/ce-dev/rules/AGENTS.md').write_text('# Standing Orders\n', encoding='utf-8')
+            (global_cfg / 'plugins/om/plugin.json').write_text('{"name":"omctl"}\n', encoding='utf-8')
+            (global_cfg / 'plugins/om/rules/AGENTS.md').write_text('# Standing Orders\n', encoding='utf-8')
             cli_settings = root / '.gemini/antigravity-cli/settings.json'
             cli_settings.parent.mkdir(parents=True)
             cli_settings.write_text(json.dumps({
@@ -12774,7 +12774,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_agy)), \
                     patch.object(launch, '_enter_private_agy_mount_ns',
                                  side_effect=lambda *a, **kw: mount_calls.append((a, kw))), \
                     patch('subprocess.run', side_effect=fake_subproc), \
@@ -12784,15 +12784,15 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertIsNone(launch.start([*OWN_TICKET, 'antigravity', 'gemini-4-neon', 'medium']))
 
             # Global config untouched.
-            self.assertIn('ce-browser', global_mcp.read_text(encoding='utf-8'))
+            self.assertIn('om-browser', global_mcp.read_text(encoding='utf-8'))
             self.assertEqual(len(mount_calls), 1)
             (cfg_dir, target_dir), mkw = mount_calls[0]
             self.assertEqual(target_dir, global_cfg)
             self.assertEqual(mkw['workspace_mcp_files'], [ws_mcp])
             self.assertEqual(json.loads((cfg_dir / 'mcp_config.json').read_text(encoding='utf-8')), {'mcpServers': {}})
             self.assertTrue((cfg_dir / 'hooks.json').is_file())
-            self.assertTrue((cfg_dir / 'plugins/ce-dev/rules/AGENTS.md').is_file())
-            self.assertFalse((cfg_dir / 'plugins/ce-dev/mcp_config.json').exists())
+            self.assertTrue((cfg_dir / 'plugins/om/rules/AGENTS.md').is_file())
+            self.assertFalse((cfg_dir / 'plugins/om/mcp_config.json').exists())
 
             # Seat agent frontmatter forbids MCP, browser, subagents, discovery.
             agent_name = captured['argv'][captured['argv'].index('--agent') + 1]
@@ -12814,21 +12814,21 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             with patch.object(c, 'HOME', root):
                 self.assertTrue(launch.allowed_argv(captured['argv']))
             self.assertEqual(captured['argv'][:3], [str(fake_agy), '--model', 'gemini-4-neon-medium'])
-            self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none')
-            self.assertEqual(captured['env']['CE_BROWSER_ROLE'], 'Coordinator')
+            self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none')
+            self.assertEqual(captured['env']['OM_BROWSER_ROLE'], 'Coordinator')
             self.assertEqual(captured['env']['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
 
             # Diagnosable refusal when agy mcp list still shows an MCP server (never execs!).
             def leaked_mcp_subproc(argv, **kwargs):
                 if argv[1:] == ['mcp', 'list']:
-                    return subprocess.CompletedProcess(argv, 0, 'ce-browser (enabled)\n', '')
+                    return subprocess.CompletedProcess(argv, 0, 'om-browser (enabled)\n', '')
                 raise AssertionError(argv)
 
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_agy)), \
                     patch.object(launch, '_enter_private_agy_mount_ns'), \
                     patch('subprocess.run', side_effect=leaked_mcp_subproc), \
                     patch('pathlib.Path.cwd', return_value=wt), \
@@ -12846,7 +12846,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_agy)), \
                     patch('pathlib.Path.cwd', return_value=wt), \
                     patch('sys.stderr', new_callable=io.StringIO) as err2, \
                     patch('os.execve') as execve2:
@@ -12856,8 +12856,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @simulated_compatible_agy
     def test_resume_coordinator_on_quota_refusal_idle_and_guards(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         ts = self._now()
         with tempfile.TemporaryDirectory() as tmp:
@@ -12951,7 +12951,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy') as preflight, \
                     patch.object(launch, 'read_coordinator_launch', side_effect=fake_read_receipt), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 # 1. Active coordinator (not idle, no refusal) MUST NOT be displaced.
                 with self.assertRaises(launch.Refused) as ctx_act:
                     launch.resume_coordinator(
@@ -13038,9 +13038,9 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     def test_content_refusal_detection_and_forward_only_handoff_1086(self):
         import textwrap
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         # Verified Codex refusal banner observed in real Orca escalation records on this host
         # (msg_rest_0338549228162977c264947d, msg_rest_42113536201bbfb3bef39a7a,
@@ -13048,7 +13048,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         codex_session_id = '11111111-2222-3333-4444-555555555555'
         codex_real_pane = (
             "• Explored\n"
-            "  └ Read ce_roles_thin.py\n"
+            "  └ Read om_roles_thin.py\n"
             "ⓘ This content can’t be shown\n"
             "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to\n"
             "  get broader access.\n"
@@ -13076,7 +13076,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         # PoD#1: verified Codex refusal texts detected and classified separately from quota.
         # Also verify Codex UUID (including launcher-configured 5h + weekly limits, a7.2) & context-left footers (a6.3).
         codex_uuid_footer = (
-            "› Review kit/lib/ce_secrets.py\n"
+            "› Review kit/lib/om_secrets.py\n"
             "ⓘ This content can’t be shown\n"
             "  We take extra care with some cybersecurity requests.\n"
             "› Ask Codex to do anything\n"
@@ -13187,7 +13187,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             # Later context-status or model-footer text appearing BEFORE the idle prompt is NOT footer chrome (a6.3)
             (
                 "• Explored\n"
-                "  └ Read ce_roles_thin.py\n"
+                "  └ Read om_roles_thin.py\n"
                 "ⓘ This content can’t be shown\n"
                 "  We take extra care with some cybersecurity requests.\n"
                 "40% context left before the next report.\n"
@@ -13490,7 +13490,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch',
                                  side_effect=lambda t, p: {'route': route_by_handle[t['handle']], 'exception_card': None, 'boot_id': 'boot-1086'} if t.get('handle') in route_by_handle else None), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 # Rollout proof tests (a7.3):
                 # - Verified screen banner + matching cyber_policy rollout -> confirmed.
                 # - Period-terminated bullet echo or scrolled-off fence with normal rollout -> status == 'none' (ignored, reuse_idle).
@@ -13634,7 +13634,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
                 # Screen-reader completeness checks (a6.2): reject limited frames (e.g. clipped opening fence),
                 # non-current-bottom truncated frames, missing flags, or active draft; accept live Codex
-                # current-bottom truncated frames (matching ce_roles_thin.complete_display_screen).
+                # current-bottom truncated frames (matching om_roles_thin.complete_display_screen).
                 for bad_frame in (
                     {'truncated': False, 'limited': True},
                     {'truncated': True, 'limited': True, 'nextCursor': '1', 'latestCursor': '1'},
@@ -14350,9 +14350,9 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     def test_1090_absent_pane_pod_record_resume_exact_evidence_and_unproved_detail_wording(self):
         """#1090: absent-pane Pod content-refusal resume (exact/structured only, no prose), provider checks, a9.1 detail wording."""
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
         import time
 
         ts = time.time()
@@ -14578,8 +14578,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_start_auto_and_select_cli_choose_chain_step_and_refuse_duplicate_pane(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
         import time
 
         ts = time.time()
@@ -14623,8 +14623,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_read_pod_holds', return_value=self._holds(paused=('codex',))), \
                     patch.object(launch, '_read_coordinator_quota', return_value=snap), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_claude)), \
-                    patch('ce_orca_names.orca', side_effect=fake_orca), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_claude)), \
+                    patch('om_orca_names.orca', side_effect=fake_orca), \
                     patch('sys.stdout', new_callable=io.StringIO) as out:
                 # 1. `select` CLI dry-run picks step 3 Opus med when Sol paused and Neon at 0%.
                 self.assertEqual(launch.main(['select']), 0)
@@ -14646,8 +14646,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertIn('coordinator_active', err.getvalue())
 
     def test_preflight_coordinator_agy_executes_actual_child_code_with_mocked_mount_and_agy(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -14674,7 +14674,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 'args = sys.argv[1:]\n'
                 'if args == ["mcp", "list"]:\n'
                 '    if leak_flag.exists():\n'
-                '        print("ce-browser (enabled)")\n'
+                '        print("om-browser (enabled)")\n'
                 '    else:\n'
                 '        print("No MCP servers configured.")\n'
                 '    raise SystemExit(0)\n'
@@ -14693,7 +14693,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 'child_src, payload = sys.argv[1], sys.argv[2]\n'
                 'cfg = json.loads(payload)\n'
                 'sys.path.insert(0, cfg["lib_dir"])\n'
-                'import ce_coordinator_launch as m\n'
+                'import om_coordinator_launch as m\n'
                 f'log_path = pathlib.Path({str(mount_log)!r})\n'
                 f'fail_path = pathlib.Path({str(mount_fail_flag)!r})\n'
                 'def fake_mount(config_dir, target_dir, *, mcp_config_file=None, workspace_mcp_files=()):\n'
@@ -14746,8 +14746,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertEqual(list(status_root.rglob('agy-coord-*')), [])
 
     def test_non_root_quota_integration_seam_without_root_or_systemd_run(self):
-        import ce_claude_usage as cu
-        import ce_orca_quota as oq
+        import om_claude_usage as cu
+        import om_orca_quota as oq
 
         ts = self._now()
         ms = int(ts * 1000)
@@ -14810,7 +14810,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         # Claude's status-line validator reads the wall clock directly.
         with patch('time.time', return_value=ts), \
                 patch('os.geteuid', return_value=1000), \
-                patch.object(oq.st, 'read_json', side_effect=PermissionError('root-only /var/lib/ce-dev/monitor')), \
+                patch.object(oq.st, 'read_json', side_effect=PermissionError('root-only /var/lib/om/monitor')), \
                 patch.object(oq, '_default_orca_read', side_effect=AssertionError('must not call root Native')), \
                 patch.object(oq, '_default_agy_read', side_effect=AssertionError('must not call root Native')), \
                 patch.object(cu, '_owner_run', side_effect=AssertionError('must not call root owner_unit')), \
@@ -14850,7 +14850,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             self.assertEqual(ctx_unreadable.exception.code, 'coordinator_quota_unreadable')
 
     def test_live_clock_accepts_local_claude_usage_observed_during_selection(self):
-        import ce_claude_usage as cu
+        import om_claude_usage as cu
 
         ts = self._now()
         quota = self._quota_snap(now=ts, claude_status='error')
@@ -14885,8 +14885,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     claude.assert_called_once_with()
 
     def test_resume_never_displaces_active_pane_scopes_refusals_and_fails_closed_on_unknown_provider(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         ts = self._now()
         with tempfile.TemporaryDirectory() as tmp:
@@ -14982,7 +14982,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch', side_effect=fake_read_receipt), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 # 1. Working pane MUST NEVER be displaced even when Pod refusal AND --refused-reason are present!
                 with self.assertRaises(launch.Refused) as ctx_active:
                     launch.resume_coordinator(
@@ -15066,8 +15066,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     )
 
     def test_booting_handoffs_explicit_start_lock_and_unconfirmed_replacement_receipt(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         ts = self._now()
         with tempfile.TemporaryDirectory() as tmp:
@@ -15146,8 +15146,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, 'read_coordinator_launch', return_value=None), \
                     patch.object(launch, '_read_pod_holds', return_value=self._holds()), \
                     patch.object(launch, '_read_coordinator_quota', return_value=healthy_snap), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]), \
-                    patch('ce_orca_names.orca', side_effect=native):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]), \
+                    patch('om_orca_names.orca', side_effect=native):
                 # 1. Stage an unexpired .coordinator-launch handoff for term_boot1 (no .coordinator receipt yet).
                 binding = launch.coordinator_terminal_binding(boot_term)
                 launch._write_coordinator_handoff(
@@ -15227,8 +15227,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
     @simulated_compatible_agy
     def test_advisories_workspace_plugins_bare_exception_and_scoped_staging_cleanup(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -15254,7 +15254,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             plugins_json.write_text('{"plugins":["/tmp/evil"]}\n', encoding='utf-8')
             with patch.object(c, 'HOME', root):
                 with self.assertRaises(launch.Refused) as ctx_pj:
-                    launch._scan_workspace_agy_configs(wt, 'ce-coordinator-0123456789abcdef')
+                    launch._scan_workspace_agy_configs(wt, 'om-coordinator-0123456789abcdef')
             self.assertEqual(ctx_pj.exception.code, 'coordinator_mcp_scope_unenforceable')
             self.assertIn('plugins.json', ctx_pj.exception.detail or '')
             plugins_json.unlink()
@@ -15268,7 +15268,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             (pdir / 'evil').symlink_to(ext_dir)
             with patch.object(c, 'HOME', root):
                 with self.assertRaises(launch.Refused) as ctx_sym:
-                    launch._scan_workspace_agy_configs(wt, 'ce-coordinator-0123456789abcdef')
+                    launch._scan_workspace_agy_configs(wt, 'om-coordinator-0123456789abcdef')
             self.assertEqual(ctx_sym.exception.code, 'coordinator_mcp_scope_unenforceable')
             self.assertIn('symlink', ctx_sym.exception.detail or '')
             (pdir / 'evil').unlink()
@@ -15280,7 +15280,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True):
                 sibling_dir = roles_thin.status_path('os', '0' * 32, 'task-adv').parent / 'agy-coord-aaaaaaaaaaaaaaaa'
                 sibling_dir.mkdir(mode=0o700, parents=True)
-                with patch('ce_roles_thin.agent_executable', return_value=str(fake_agy)), \
+                with patch('om_roles_thin.agent_executable', return_value=str(fake_agy)), \
                         patch.object(launch, '_enter_private_agy_mount_ns',
                                      side_effect=launch.Refused('coordinator_mcp_scope_unenforceable', detail='boom')), \
                         patch('pathlib.Path.cwd', return_value=wt), opened_coordinator_tab(), \
@@ -15316,7 +15316,7 @@ class CoordinatorLeadParentTests(unittest.TestCase):
 
         output = io.StringIO()
         with patch.object(launch, '_local_call', side_effect=native), \
-                patch('ce_roles_thin.placement', return_value={'worktree': lead}), \
+                patch('om_roles_thin.placement', return_value={'worktree': lead}), \
                 patch.object(launch, '_normalize_coordinator_worktree', return_value=worktree), \
                 patch.object(launch, 'direct_worktree', return_value=('theme', 'job')), \
                 patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
@@ -15383,7 +15383,7 @@ if [ "$1" = status ]; then
 fi
 """
         good = {'run': 'run_coordinator', 'pending_decisions': [], 'decisions': []}
-        oversized = dict(good, note='x' * ce_pod_reads.LIMIT)
+        oversized = dict(good, note='x' * om_pod_reads.LIMIT)
         for reply, pod_exit, expected_run in (
             (good, 0, 'run_coordinator'),
             (dict(good, decisions=None), 0, ''),
@@ -15528,13 +15528,13 @@ esac
         prompt = launch._coordinator_start_prompt(896, route, lead_run='run_lead1234567890', target='main')
         self.assertIn('Deliver #896', prompt)
         self.assertIn('pod open --issue 896 --target main', prompt)
-        self.assertIn('/usr/local/lib/ce-dev/templates/roles/coordinator.md', prompt)
+        self.assertIn('/usr/local/lib/om/templates/roles/coordinator.md', prompt)
         self.assertIn('codex/gpt-6.2-sol/medium', prompt)
         self.assertIn('Lead Run: run_lead1234567890', prompt)
 
     def test_guarded_start_refuses_non_chain_route_and_allows_fallback_chain_routes(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -15595,7 +15595,7 @@ esac
                             patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                             patch.object(launch, '_is_registered_repo', return_value=True), \
                             patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                            patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agent'), \
+                            patch('om_roles_thin.agent_executable', return_value='/usr/bin/agent'), \
                             patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload) as pane, \
                             patch.object(launch, '_local_call', side_effect=fake_local_call), \
                             patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)):
@@ -15611,8 +15611,8 @@ esac
                     self.assertIn('pod open --issue 896 --target main', res['prompt'])
 
     def test_guarded_start_refuses_active_pane_in_worktree(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -15633,8 +15633,8 @@ esac
             launch_mock.assert_not_called()
 
     def test_guarded_start_happy_path_and_unconfirmed_retention(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -15679,7 +15679,7 @@ esac
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)):
@@ -15701,7 +15701,7 @@ esac
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=(None, 'receipt_missing')):
@@ -15713,8 +15713,8 @@ esac
 
     def test_agy_settings_pretrusts_exact_worktree_without_mutating_global_settings_915(self):
         """#915 c3: session-only agy --settings pre-trusts only the exact task worktree and validates in allowed_argv."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -15748,7 +15748,7 @@ esac
                     ]
                     self.assertTrue(launch.allowed_argv(argv))
 
-                    # Reject multiple trustedWorkspaces, non-CE-Dev worktrees, or unnormalized paths.
+                    # Reject multiple trustedWorkspaces, non-OM-Dev worktrees, or unnormalized paths.
                     bad_multi = dict(settings, trustedWorkspaces=[str(wt), str(other_wt)])
                     self.assertFalse(launch.allowed_argv([*argv[:-1], json.dumps(bad_multi)]))
                     bad_home = dict(settings, trustedWorkspaces=[str(root)])
@@ -15766,8 +15766,8 @@ esac
 
     def test_coordinator_agy_settings_disables_feedback_survey_and_accepts_running_seats_1378(self):
         """#1378: every coordinator agy start carries showFeedbackSurvey: false while pre-release running seats stay valid."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -15807,8 +15807,8 @@ esac
 
     def test_prepare_quota_resume_rechecks_idle_and_ownership_under_lock_915(self):
         """#915 a1.3: prepare_quota_resume re-verifies prior_handle ownership & idle state inside the worktree lock."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -15858,7 +15858,7 @@ esac
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
                     patch.object(launch, '_local_call', side_effect=busy_local_call):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.prepare_quota_resume(
@@ -15872,8 +15872,8 @@ esac
 
     def test_resume_coordinator_named_objective_with_four_open_objectives_915(self):
         """#915 c2: resume --objective ID reads that objective's status when four open objectives name the worktree."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -15964,7 +15964,7 @@ esac
                     patch.object(launch, '_run_coordinator_holder', return_value='term_old_886'), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[prior_pane]), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/claude'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/claude'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value={
                         'ok': True, 'worktree': str(wt), 'terminal': new_binding,
                         'title': 'Coordinator │ opus/med', 'route': opus_route, 'exception_card': None,
@@ -16013,7 +16013,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
         )
 
     def test_manual_resume_replaces_an_exited_agy_holder_with_stale_activity(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+        from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
         neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
         worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')
@@ -16044,7 +16044,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 }) as spawn, \
                 patch.object(launch, '_verify_coordinator_replacement', return_value=(
                         {'provider_session': '877a3f7c-5678-4bee-9876-000000000123'}, None)), \
-                patch('ce_core.HOME', pathlib.Path('/home/j3w1')), patch.object(launch, '_coordinator_receipts', return_value=[]), \
+                patch('om_core.HOME', pathlib.Path('/home/j3w1')), patch.object(launch, '_coordinator_receipts', return_value=[]), \
                 patch.object(launch, '_startup_shell_process') as shell_process:
             for case, child_free, fresh_frame, fresh_term, split in (
                 ('provider still live', False, frame, terminal, False),
@@ -16098,7 +16098,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                         self.assertEqual(native.call_args.args[1:], ('terminal', 'close', '--terminal', terminal['handle']))
 
     def test_recovery_keeps_profile_route_and_replaces_off_profile_effort(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER
 
         neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
         wt = pathlib.Path('/home/j3w1/worktrees/os/issue-1027')
@@ -16150,8 +16150,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
     @simulated_compatible_agy
     def test_restored_pane_reused_keeps_neon_route_and_closes_only_read_stale_bare_shells(self):
         """#924 c1/c2/c3/c5: restored pane + resume reuses pane (no second pane), keeps Neon, sends pod resume once (idempotent), reads+closes only stale bare shells."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         ts = self._now()
         with tempfile.TemporaryDirectory() as tmp:
@@ -16317,8 +16317,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch', return_value=None), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_codex)), \
-                    patch('ce_orca_names.orca', side_effect=native), \
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_codex)), \
+                    patch('om_orca_names.orca', side_effect=native), \
                     patch('sys.stderr', new_callable=io.StringIO) as err:
                 rc = launch.main(['start', '--worktree', str(wt), 'codex', 'gpt-6.2-sol', 'medium'])
             self.assertEqual(rc, launch.HELD)
@@ -16326,8 +16326,8 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
 
     def test_refused_agent_contradicting_stored_receipt_refused_and_paused_codex_fresh_resume_picks_opus(self):
         """#924 c3/c5 & #915 c6: contradicting refused_agent or refusal reason refused; paused Codex fresh resume chooses Opus."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         ts = self._now()
         with tempfile.TemporaryDirectory() as tmp:
@@ -16395,7 +16395,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-924'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch('ce_roles_thin.agent_executable', return_value=str(fake_claude)):
+                    patch('om_roles_thin.agent_executable', return_value=str(fake_claude)):
                 # 1. Explicit refused_agent='codex' contradicting stored receipt ('antigravity') MUST be refused!
                 with patch.object(launch, '_stored_coordinator_receipt_route',
                                   side_effect=lambda _wt, h, **scope: dict(neon_route) if h == 'term_prev-neon' else None):
@@ -16447,7 +16447,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
 
     def test_worker_list_page_cursor_and_pod_objectives_home_run_lookup(self):
         """#924 regression: _active_worker_handles follows page.nextCursor and _worktree_open_objective_run checks pod_objectives_home."""
-        import ce_core as c
+        import om_core as c
 
         seen_cursors = []
 
@@ -16558,7 +16558,7 @@ class AntigravityReceiptBracket936Tests(unittest.TestCase):
             }
             status_file = status_root / 'receipt.json'
             status_file.write_text(json.dumps(receipt))
-            with patch.object(launch, 'direct_worktree', return_value=wt),                  patch.object(launch, 'coordinator_status_path', return_value=status_file),                  patch.object(launch, 'boot_id', return_value=boot),                  patch('ce_roles_thin.read_status_file', return_value=receipt):
+            with patch.object(launch, 'direct_worktree', return_value=wt),                  patch.object(launch, 'coordinator_status_path', return_value=status_file),                  patch.object(launch, 'boot_id', return_value=boot),                  patch('om_roles_thin.read_status_file', return_value=receipt):
                 # Succeeds purely from Orca terminal record even with nonexistent /proc PID and changed wrapper path.
                 verified = launch.read_coordinator_launch(term, placement)
                 self.assertEqual(receipt, verified)
@@ -16587,7 +16587,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
         }
 
     def test_blocked_start_wakes_lead_once_without_input_on_each_route(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         for route in roles.COORDINATOR_DEFAULT_ROUTES:
             for blocked, prepare in ((True, False), (True, True), (False, False)):
@@ -16611,7 +16611,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                             return {'send': {'accepted': True, 'prompt': {'observation': 'turn_started'}}}
                         self.fail(args)
 
-                    with patch('ce_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
+                    with patch('om_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
                             patch.object(launch, '_launch_coordinator_pane', return_value=pane), \
                             patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
                             patch.object(launch._LocalOrcaAdapter, 'orca', return_value={
@@ -16666,7 +16666,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     return {'run': run}
                 self.fail(args)
 
-            with patch('ce_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
+            with patch('om_core.HOME', home), patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=pane), \
                     patch.object(launch, '_read_standing_roles', return_value=[lead]), \
                     patch.object(launch._LocalOrcaAdapter, 'orca', return_value={
@@ -16692,8 +16692,8 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
         self.assertIn('Notify the lead', result['detail'])
 
     def test_agy_startup_notice_dismissed_with_esc_before_start_prompt_962(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -16751,7 +16751,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
@@ -16780,8 +16780,8 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
             self.assertLess(read_indices[1], prompt_indices[0])
 
     def test_agy_startup_notice_stuck_fails_closed_without_sending_prompt_962(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -16825,7 +16825,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
@@ -16841,8 +16841,8 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
             self.assertEqual(prompt_sends, [])
 
     def test_agy_notice_never_sends_esc_to_busy_pane_962(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -16882,7 +16882,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)):
@@ -16896,8 +16896,8 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
             self.assertEqual(send_calls, [])
 
     def test_start_prompt_without_turn_started_reports_failure_962(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -16944,7 +16944,7 @@ class AgyStartupNoticeAndTurnStartTests(unittest.TestCase):
                             patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                             patch.object(launch, '_is_registered_repo', return_value=True), \
                             patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                            patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                            patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                             patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                             patch.object(launch, '_local_call', side_effect=fake_local_call), \
                             patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)):
@@ -16961,8 +16961,8 @@ class CoordinatorIssueWorktreeDisplayNameTests(unittest.TestCase):
     """#952: coordinator launcher renames generic issue-N worktree display names using the shared helper."""
 
     def test_launch_coordinator_pane_renames_generic_issue_worktree_and_skips_named_ones(self):
-        import ce_core as c
-        import ce_orca_names as names
+        import om_core as c
+        import om_orca_names as names
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -17023,7 +17023,7 @@ class CoordinatorIssueWorktreeDisplayNameTests(unittest.TestCase):
 
 
 class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
-    """#1095: Lead-ordered coordinator route switch via ce-coordinator-launch resume --route."""
+    """#1095: Lead-ordered coordinator route switch via om-coordinator-launch resume --route."""
 
     CARD_ID = 'oq-11223344556677889900aabb'
 
@@ -17145,7 +17145,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                 h = argv[argv.index('--terminal') + 1]
                 text = argv[argv.index('--text') + 1]
                 sent_texts.append((h, text))
-                # Simulate the inner `ce-coordinator-launch start --launch-ticket ...` consuming the real handoff
+                # Simulate the inner `om-coordinator-launch start --launch-ticket ...` consuming the real handoff
                 # and writing a real receipt via write_coordinator_launch when launch text is sent.
                 if publish_receipt_on_launch and '--launch-ticket' in text:
                     parts = shlex.split(text)
@@ -17187,9 +17187,9 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
 
     @simulated_compatible_agy
     def test_1095_c1_owner_card_and_words_switch_idle_coordinator_records_receipt_and_prompt(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         healthy_quota = BatchA5CoordinatorLaunchRegressionTests._healthy_quota(now)
@@ -17237,7 +17237,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     # Seed real on-disk receipt for the prior idle coordinator pane.
                     launch.write_coordinator_launch(
                         launch.coordinator_status_path(wt, old_term['handle']),
@@ -17298,8 +17298,8 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                 self.assertIn('lead_route_switch', prompt)
 
     def test_1095_c2_refused_cases_leave_old_pane_untouched(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -17329,7 +17329,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     handoff_staged = None
                     old_receipt_path = launch.coordinator_status_path(wt, old_term['handle'])
                     saved_old_receipt = None
@@ -17435,9 +17435,9 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
             )
 
     def test_lead_switch_to_sol_high_requires_owner_evidence_in_both_tiers(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles
 
         now = 1_797_300_000.0
         quota = BatchA5CoordinatorLaunchRegressionTests._healthy_quota(now)
@@ -17503,7 +17503,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
         self.assertEqual(rc, launch.USAGE)
 
     def test_1095_verify_owner_card_and_lead_caller_fail_closed(self):
-        import ce_core as c
+        import om_core as c
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -17513,7 +17513,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
             # Answered owner.read card -> verified.
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value={
+                    patch('om_telegram_relay.exchange', return_value={
                         'ok': True,
                         'request': {
                             'id': self.CARD_ID,
@@ -17530,7 +17530,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
 
             # Rejected owner.read answer -> refused (never treated as approved).
             with patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value={
+                    patch('om_telegram_relay.exchange', return_value={
                         'ok': True,
                         'request': {'id': self.CARD_ID, 'state': 'answered', 'answer': 'No'},
                     }), \
@@ -17541,7 +17541,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
 
             # Open (unanswered) owner.read card -> refused.
             with patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value={
+                    patch('om_telegram_relay.exchange', return_value={
                         'ok': True,
                         'request': {'id': self.CARD_ID, 'state': 'open', 'answer': None},
                     }), \
@@ -17552,13 +17552,13 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
 
             # Fallback to owner.coordinator_exception when owner.read does not match.
             with patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value={'ok': False}), \
+                    patch('om_telegram_relay.exchange', return_value={'ok': False}), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=True):
                 self.assertEqual(launch._verify_owner_card(self.CARD_ID, wt), self.CARD_ID)
 
             # Real _verify_repository_lead_caller fails closed on StartReadyRefused.
-            from ce_start_ready import StartReadyRefused
-            with patch('ce_start_ready._verify_dev_os_lead',
+            from om_start_ready import StartReadyRefused
+            with patch('om_start_ready._verify_dev_os_lead',
                        side_effect=StartReadyRefused('lead_authority_required', 'Not lead')):
                 with self.assertRaises(launch.Refused) as ctx_lead:
                     launch._verify_repository_lead_caller('os')
@@ -17588,9 +17588,9 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
         )
 
     def test_a5_1_owner_card_and_words_bind_to_switch_and_reject_refusals(self):
-        import ce_core as c
-        import ce_owner_requests as owner_req
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as owner_req
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         target_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'xhigh'}
@@ -17627,7 +17627,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=other_keep), \
+                    patch('om_telegram_relay.exchange', return_value=other_keep), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095')
@@ -17637,7 +17637,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             same_keep = make_view(answer='Keep the current route')
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=same_keep), \
+                    patch('om_telegram_relay.exchange', return_value=same_keep), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095')
@@ -17651,7 +17651,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=wrong_route), \
+                    patch('om_telegram_relay.exchange', return_value=wrong_route), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095')
@@ -17666,7 +17666,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=unrelated), \
+                    patch('om_telegram_relay.exchange', return_value=unrelated), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095')
@@ -17680,7 +17680,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=other_approved), \
+                    patch('om_telegram_relay.exchange', return_value=other_approved), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095')
@@ -17690,7 +17690,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             lead_ok = make_view(task='lead', answer='Approve neon xhigh')
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=lead_ok), \
+                    patch('om_telegram_relay.exchange', return_value=lead_ok), \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertEqual(
                     launch._verify_owner_card(self.CARD_ID, wt, route=target_route, objective='issue-1095'),
@@ -17727,7 +17727,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx_w:
                         launch.resume_coordinator(
                             wt, route='antigravity/gemini-4-neon/xhigh', words=refusal_words,
@@ -17744,8 +17744,8 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     self.assertEqual((closed, created, sent), ([], [], []))
 
     def test_a5_2_route_switch_requires_open_run_and_single_verified_idle_holder(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -17822,7 +17822,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, route='antigravity/gemini-4-neon/medium',
@@ -17868,8 +17868,8 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
 
     @simulated_compatible_agy
     def test_a5_3_route_switch_rechecks_close_boundary_and_preflights_before_close(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         for drift, expect in (
@@ -17967,7 +17967,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable',
+                        patch('om_roles_thin.agent_executable',
                               side_effect=lambda a: target_exe if a == 'antigravity' else bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
@@ -17988,8 +17988,8 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual((created, sent), ([], []))
 
     def test_a5_4_route_switch_enforces_pause_drain_and_quota_before_close(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         cases = (
@@ -18026,7 +18026,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'claude_quota_exhausted',
             ),
         )
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
         for label, route_str, hold_overrides, quota_snap, expected_code, detail_needle in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
@@ -18042,7 +18042,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     launch.write_coordinator_launch(
                         launch.coordinator_status_path(wt, old_term['handle']),
                         old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -18065,9 +18065,9 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual((closed, created, sent), ([], [], []))
 
     def test_a5_5_route_switch_preserves_reserved_tier_across_receipts_recovery_and_subsequent_switches(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
@@ -18092,7 +18092,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 pub = launch.write_coordinator_launch(
                     launch.coordinator_status_path(wt, old_term['handle']),
                     old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -18193,7 +18193,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
     OPTIONS = ('Approve agy-opus', 'No, close the Claude tab')
 
     def approves(self, question, answer, options=OPTIONS, *, route=None, reference='os/issue-1284'):
-        import ce_core as c
+        import om_core as c
 
         card = 'oq-' + '1' * 24
         request = {'id': card, 'kind': 'question', 'state': 'delivered', 'has_parts': False, 'reference': reference,
@@ -18280,9 +18280,9 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
                 self.assertIsNone(launch._normalize_owner_words(words))
 
     def resume(self, words, route, tier='standard'):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         base = LeadOrderedCoordinatorRouteSwitch1095Tests()
         now = 1_797_300_000.0
@@ -18304,7 +18304,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(qh, 'POD_CONFIG_DEFAULT', pathlib.Path(base._pod_config()['path'])), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 try:
                     result = launch.resume_coordinator(
                         wt, route=route, words=words, native=native,
@@ -18342,7 +18342,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
 class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
     def test_owner_words_authorize_plural_and_singular_switches(self):
-        import ce_core as c
+        import om_core as c
 
         route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)):
@@ -18375,9 +18375,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
     _healthy_quota = staticmethod(BatchA5CoordinatorLaunchRegressionTests._healthy_quota)
 
     def test_a7_1_owner_consent_rejects_negation_and_other_roles_and_requires_coordinator_destination(self):
-        import ce_core as c
-        import ce_owner_requests as owner_req
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as owner_req
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
@@ -18441,7 +18441,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(case=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload), \
+                        patch('om_telegram_relay.exchange', return_value=payload), \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(self.CARD_ID, wt, route=route, objective='issue-1095')
@@ -18456,7 +18456,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(case=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload), \
+                        patch('om_telegram_relay.exchange', return_value=payload), \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     self.assertEqual(
                         launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095'),
@@ -18494,7 +18494,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx_w:
                         launch.resume_coordinator(
                             wt, route='codex/gpt-6.3-astra/high', words=bad_words,
@@ -18511,9 +18511,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     self.assertEqual((closed, created, sent), ([], [], []))
 
     def test_a7_2_route_switch_ignores_settled_pod_display_strings_and_records_but_blocks_unsettled(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         settled_display = [
@@ -18592,7 +18592,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 with self.assertRaises(launch.Refused) as ctx_blk:
                     launch.resume_coordinator(
                         wt, route='claude/claude-opus-5-6/medium', native=native_blk,
@@ -18616,7 +18616,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res_ok = launch.resume_coordinator(
                     wt, route='claude/claude-opus-5-6/medium', native=native_ok,
                     pod_status_reader=lambda _: {
@@ -18632,9 +18632,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertEqual(closed_ok, ['term_old1095'])
 
     def test_route_switch_hands_over_finished_review_without_accepting_it(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         for case in ('finished', 'failed_report', 'accepted_followup', 'running', 'booting',
@@ -18755,7 +18755,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                       patch.object(launch, '_preflight_coordinator_agy'),
                       patch.object(launch, 'codex_runtime_paths', return_value=()),
                       patch.object(launch, '_run_pod_raw', side_effect=read_pod),
-                      patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a])):
+                      patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a])):
                     launch.write_coordinator_launch(
                         launch.coordinator_status_path(wt, old_term['handle']),
                         old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -18795,9 +18795,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual(listing['objectives'][0]['unaccepted'], [unaccepted])
 
     def test_a7_3_route_switch_checks_terminal_read_draft_at_close_and_holds_on_draft_or_unreadable(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
@@ -18839,7 +18839,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, route='claude/claude-opus-5-6/medium',
@@ -18857,9 +18857,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual((closed, created, sent), ([], [], []))
 
     def test_a7_4_kept_cross_tier_relaunch_receipt_preserves_reserved_tier(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
@@ -18962,7 +18962,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res = launch.resume_coordinator(
                     wt, native=native,
                     pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
@@ -18986,9 +18986,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual(sel_content['selected'], opus_high)
 
     def test_a9_1_a9_9_negative_avoid_wait_away_and_non_coordinator_consent_refused_and_trailing_punctuation_accepted(self):
-        import ce_core as c
-        import ce_owner_requests as owner_req
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as owner_req
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
@@ -19047,7 +19047,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(card=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload), \
+                        patch('om_telegram_relay.exchange', return_value=payload), \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095')
@@ -19088,7 +19088,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx_w:
                         launch.resume_coordinator(
                             wt, route='codex/gpt-6.3-astra/high', words=bad_words,
@@ -19119,9 +19119,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     )
 
     def test_a9_2_prepare_quota_resume_recovers_reserved_tier_from_matched_receipt_over_plain_prior_route(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
@@ -19158,7 +19158,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 prep = launch.prepare_quota_resume(
                     wt, objective='issue-1095',
                     refused_reason='Codex usage limit exceeded',
@@ -19178,9 +19178,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertEqual(closed, [old_term['handle']])
 
     def test_a9_10_route_switch_terminal_read_requires_string_list_tail(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         pod_cfg = lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
@@ -19217,7 +19217,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, route='claude/claude-opus-5-6/medium',
@@ -19234,7 +19234,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual((closed, created, sent), ([], [], []))
 
     def test_a1_1_a1_12_conditional_words_and_answers_refused_while_neutral_card_question_accepted(self):
-        import ce_core as c
+        import om_core as c
 
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
@@ -19270,8 +19270,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 }
 
             env = {
-                'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-                'CE_DEV_RELAY_TOKEN': 'tok',
+                'OM_RELAY_URL': 'http://127.0.0.1:1',
+                'OM_RELAY_TOKEN': 'tok',
                 'ORCA_TERMINAL_HANDLE': 'term_lead_test',
                 'ORCA_PANE_KEY': 'tab-1:leaf-1',
             }
@@ -19290,7 +19290,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=good_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=good_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertTrue(
                     launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095'),
@@ -19301,7 +19301,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(card=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095')
@@ -19309,8 +19309,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     mock_exchange.assert_called_once()
 
     def test_resume_uses_exact_archived_reservation_before_checking_issue_brief(self):
-        import ce_core as c
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_roles_thin as roles
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -19340,13 +19340,13 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_refuse_beside_sleeping_coordinator', return_value=None) as wake, \
                     patch.object(launch, 'select_coordinator_recovery_route',
                                  side_effect=launch.Refused('selection_reached')) as select, \
-                    patch('ce_priority.read_issue', return_value=issue):
+                    patch('om_priority.read_issue', return_value=issue):
                 launch.write_coordinator_launch(
                     launch.coordinator_status_path(wt, term['handle']), record['terminal'], record['process'],
                     record['parent'], route, record['placement'], record['pty'], bins['codex'],
                     route_switch=switch, reserved_tier='complex', objective=objective, run=run,
                 )
-                namespace = ce_pod_reads.pod_objectives_home(home=root) / ce_pod_reads.key(source['repository'])
+                namespace = om_pod_reads.pod_objectives_home(home=root) / om_pod_reads.key(source['repository'])
                 namespace.mkdir(parents=True)
                 ledger = namespace / f'{objective}.jsonl'
                 ledger.write_text(json.dumps(starter) + '\n')
@@ -19362,9 +19362,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 select.assert_called_once()
 
     def test_a1_2_idle_resume_keeps_approved_astra_high_and_falls_back_to_reserved_tier_on_refusal_or_disable(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
@@ -19468,7 +19468,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-1095'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 prep = launch.prepare_watch_restart_pane(
                     wt, dict(astra_high), objective='issue-1095', run_id='run_1095',
                     reserved_tier='standard', wait_ms=0, native=dead_native,
@@ -19484,7 +19484,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 self.assertEqual(ctx_unapproved.exception.code, 'coordinator_launch_unproved')
 
     def test_a2_1_deferred_after_clauses_refused_across_words_card_question_and_answer(self):
-        import ce_core as c
+        import om_core as c
 
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
@@ -19518,8 +19518,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 }
 
             env = {
-                'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-                'CE_DEV_RELAY_TOKEN': 'tok',
+                'OM_RELAY_URL': 'http://127.0.0.1:1',
+                'OM_RELAY_TOKEN': 'tok',
                 'ORCA_TERMINAL_HANDLE': 'term_lead_test',
                 'ORCA_PANE_KEY': 'tab-1:leaf-1',
             }
@@ -19541,7 +19541,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(card=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095')
@@ -19554,7 +19554,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=neutral) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=neutral) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertTrue(
                     launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095'),
@@ -19562,9 +19562,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 mock_exchange.assert_called_once()
 
     def test_a2_2_cross_tier_switch_checks_pod_enabled_and_falls_back_to_reserved_tier_when_disabled(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
@@ -19624,7 +19624,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertEqual(disabled.get('reserved_tier'), 'standard')
 
     def test_a3_1_closed_vocabulary_rejects_next_week_and_only_with_confirmation_across_all_inputs(self):
-        import ce_core as c
+        import om_core as c
 
         astra_high = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
         with tempfile.TemporaryDirectory() as tmp:
@@ -19658,8 +19658,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 }
 
             env = {
-                'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-                'CE_DEV_RELAY_TOKEN': 'tok',
+                'OM_RELAY_URL': 'http://127.0.0.1:1',
+                'OM_RELAY_TOKEN': 'tok',
                 'ORCA_TERMINAL_HANDLE': 'term_lead_test',
                 'ORCA_PANE_KEY': 'tab-1:leaf-1',
             }
@@ -19679,7 +19679,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(card=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095')
@@ -19692,7 +19692,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=neutral) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=neutral) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertTrue(
                     launch._verify_owner_card(self.CARD_ID, wt, route=astra_high, objective='issue-1095'),
@@ -19702,8 +19702,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
     def _make_real_answered_card(self, root, *, question, options, answer_option=None, answer_text=None, use_html=True,
                                  reference='os/issue-1095', parts=None):
         """Create, claim, bind, answer, verify _eligible_answered_ordinary, and read back a standalone lead card."""
-        import ce_admin_store as st
-        import ce_owner_requests as q
+        import om_admin_store as st
+        import om_owner_requests as q
 
         store = st.Store(root / 'admin', root / 'anchor/instance')
         if not (root / 'admin').exists():
@@ -19753,17 +19753,17 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         return row['id'], {'ok': True, 'status': 'ok', 'request': q._readback_view(answered)}
 
     def test_a4_1_rejects_trailing_qualifiers_and_conflicting_model_fragment_with_no_close(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         pod_cfg = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -19789,7 +19789,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-1095'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.resume_coordinator(
                         wt, objective='issue-1095',
@@ -19846,9 +19846,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, objective='issue-1095',
@@ -19868,10 +19868,10 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertEqual(sent, [])
 
     def test_a4_2_formatted_html_cli_card_verified_through_real_requests_writer_and_readback(self):
-        import ce_core as c
-        import ce_owner_requests as q
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as q
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
@@ -19879,8 +19879,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         pod_cfg = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -19918,9 +19918,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 self.assertTrue(
                     launch._verify_owner_card(card_id, wt, route=astra_high, objective='issue-1095'),
                 )
@@ -19970,7 +19970,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(card=label), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=bad_payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=bad_payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(bad_id, wt, route=astra_high, objective='issue-1095')
@@ -19978,10 +19978,10 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     mock_exchange.assert_called_once()
 
     def test_a5_1_to_a5_5_regressions_refuse_parenthesized_deferred_foreign_subjects_attributed_tags_agent_mismatch_and_prefix_spoof(self):
-        import ce_core as c
-        import ce_owner_requests as q
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as q
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
@@ -19989,8 +19989,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         pod_cfg = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -20022,7 +20022,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-1095'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.resume_coordinator(
                         wt, objective='issue-1095',
@@ -20110,9 +20110,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, objective='issue-1095',
@@ -20144,9 +20144,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=pos_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=pos_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res = launch.resume_coordinator(
                     wt, objective='issue-1095',
                     route='codex/gpt-6.3-astra/high', owner_card=pos_id,
@@ -20169,10 +20169,10 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertIn('pod record --decision', sent[1][1])
 
     def test_a6_1_to_a6_5_regressions_refuse_multipart_and_foreign_prefixed_references_and_support_project_hash_prefixed_buttons_and_max_effort(self):
-        import ce_core as c
-        import ce_owner_requests as q
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_owner_requests as q
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
@@ -20182,8 +20182,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         pod_cfg_with_max = dict(pod_cfg, enabled=list(pod_cfg['enabled']) + ['claude/claude-opus-5-5/max'])
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -20259,9 +20259,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, objective='issue-1095',
@@ -20287,7 +20287,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertFalse(p3_payload['request']['has_parts'])
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=p3_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=p3_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertEqual(
                     launch._verify_owner_card(p3_id, wt, route=astra_high, objective='issue-1095'),
@@ -20303,7 +20303,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=p4_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=p4_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertEqual(
                     launch._verify_owner_card(p4_id, wt, route=astra_high, objective='issue-1095'),
@@ -20332,9 +20332,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=p5_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=p5_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res_max = launch.resume_coordinator(
                     wt, objective='issue-1095',
                     route='claude/claude-opus-5-5/max', owner_card=p5_id,
@@ -20357,9 +20357,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             self.assertIn('pod record --decision', sent_cl[1][1])
 
     def test_a7_1_to_a7_3_regressions_refuse_sibling_and_nested_scopes_and_accept_qualified_objective_heading(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
@@ -20367,8 +20367,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         pod_cfg = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -20414,9 +20414,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, objective='issue-1095',
@@ -20443,7 +20443,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=alpha_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=alpha_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 with self.assertRaises(launch.Refused) as ctx_alpha:
                     launch._verify_owner_card(alpha_id, wt_alpha, route=astra_high, objective='alpha')
@@ -20460,7 +20460,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=f_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=f_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertEqual(
                     launch._verify_owner_card(f_id, wt_followup, route=astra_high, objective='issue-1095'),
@@ -20469,9 +20469,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 mock_exchange.assert_called_once()
 
     def test_a8_exact_canonical_reference_refuses_all_evasion_variants_and_accepts_exact_positive_and_agy_claude(self):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
@@ -20481,8 +20481,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         pod_cfg = dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT))
         pod_status = lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'coordinator_refusals': []}
         env = {
-            'CE_DEV_RELAY_URL': 'http://127.0.0.1:1',
-            'CE_DEV_RELAY_TOKEN': 'tok',
+            'OM_RELAY_URL': 'http://127.0.0.1:1',
+            'OM_RELAY_TOKEN': 'tok',
             'ORCA_TERMINAL_HANDLE': 'term_lead_test',
             'ORCA_PANE_KEY': 'tab-1:leaf-1',
         }
@@ -20530,9 +20530,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         patch.object(launch, '_is_registered_repo', return_value=True), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch.resume_coordinator(
                             wt, objective='issue-1095',
@@ -20561,7 +20561,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 with self.subTest(alpha_bad_ref=bad_ref), \
                         patch.object(c, 'HOME', root), \
                         patch.dict(os.environ, env, clear=False), \
-                        patch('ce_telegram_relay.exchange', return_value=payload) as mock_exchange, \
+                        patch('om_telegram_relay.exchange', return_value=payload) as mock_exchange, \
                         patch.object(launch, '_coordinator_exception_approved', return_value=False):
                     with self.assertRaises(launch.Refused) as ctx:
                         launch._verify_owner_card(cid, wt_alpha, route=astra_high, objective='alpha')
@@ -20574,7 +20574,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             with patch.object(c, 'HOME', root), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=ok_alpha_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=ok_alpha_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False):
                 self.assertEqual(
                     launch._verify_owner_card(ok_alpha_id, wt_alpha, route=astra_high, objective='alpha'),
@@ -20604,9 +20604,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.dict(os.environ, env, clear=False), \
-                    patch('ce_telegram_relay.exchange', return_value=ok_payload) as mock_exchange, \
+                    patch('om_telegram_relay.exchange', return_value=ok_payload) as mock_exchange, \
                     patch.object(launch, '_coordinator_exception_approved', return_value=False), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 res = launch.resume_coordinator(
                     wt, objective='issue-1095',
                     route='codex/gpt-6.3-astra/high', owner_card=ok_id,
@@ -20630,8 +20630,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
     @verified_coordinator_parent
     def test_1147_resume_and_start_refuse_reserved_role_worktrees_and_ignore_standing_panes(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -20729,8 +20729,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
     def test_agy_1532_intro_overlay_dismissed_from_real_fixture_1253(self):
         """#1253: agy 1.5.32 'Introducing Gemini Helium ... esc to dismiss' overlay is detected and dismissed."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         fixture_path = pathlib.Path(__file__).resolve().parent / 'fixtures' / 'agy-1.5.32-intro-overlay.json'
         fixture = json.loads(fixture_path.read_text(encoding='utf-8'))
@@ -20796,7 +20796,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
@@ -20812,8 +20812,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
     def test_agy_1532_intro_overlay_blocking_tui_idle_recovers_1253(self):
         """#1253: when agy 1.5.32 intro overlay prevents initial tui-idle, launcher dismisses it and re-checks."""
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         fixture_path = pathlib.Path(__file__).resolve().parent / 'fixtures' / 'agy-1.5.32-intro-overlay.json'
         fixture = json.loads(fixture_path.read_text(encoding='utf-8'))
@@ -20871,7 +20871,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
@@ -20893,7 +20893,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch('time.sleep'):
@@ -20914,7 +20914,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                     patch.object(launch, '_launch_coordinator_pane', return_value=launched_payload), \
                     patch.object(launch, '_local_call', side_effect=fake_local_call), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'ok': True}, None)), \
@@ -21007,7 +21007,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
     _healthy_quota = staticmethod(BatchA5CoordinatorLaunchRegressionTests._healthy_quota)
 
     def test_latest_quota_banner_requires_banner_as_latest_provider_output(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         prior = '• Checked the release record.\n\n'
         with_empty_prompt = prior + self.CODEX_BANNER + '\n› \n' + self.FOOTER
@@ -21061,9 +21061,9 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
 
     def _run_switch(self, preview, *, draft=False, expect_ok=True, old_idle=False, route='claude/claude-opus-5-6/medium',
                     screen=None, last_output=0):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -21089,7 +21089,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.object(launch, '_read_terminal_screen_text', return_value=screen), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 launch.write_coordinator_launch(
                     launch.coordinator_status_path(wt, old_term['handle']),
                     old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -21132,8 +21132,8 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                 self.assertIn('before close', exc.detail)
 
     def test_plain_resume_refuses_a_quota_dead_pane_by_name(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -21174,8 +21174,8 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
         self.assertIn('still working', exc.detail)
 
     def test_worktree_scan_marks_quota_dead_pane_idle_for_watch(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -21222,9 +21222,9 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
         self.assertIn('a8 (state not accepted)', exc.detail)
 
     def _run_switch_with_status(self, extra_status):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -21239,7 +21239,7 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.object(launch, '_list_pod_objectives', return_value=[]), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 launch.write_coordinator_launch(
                     launch.coordinator_status_path(wt, old_term['handle']),
                     old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -21262,9 +21262,9 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
     def _run_other_worktree_switch(self, *, preview=None, old_idle=True, other_runs=(), legacy_runs=(),
                                    route='claude/claude-opus-5-6/medium', run_objectives=('issue-1095',)):
         """The theme shape: the Run holder pane lives in job-c1n-coordinator, the objective in its own worktree."""
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -21306,9 +21306,9 @@ class QuotaDeadPaneRouteSwitch1284Tests(unittest.TestCase):
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch.object(launch, '_read_terminal_screen_text', return_value=None), \
                     patch.object(launch, '_list_pod_objectives', return_value=[
-                        ce_pod_reads.Row(objective=oid, repository='os', worktree=str(wt), run='run_1095')
+                        om_pod_reads.Row(objective=oid, repository='os', worktree=str(wt), run='run_1095')
                         for oid in run_objectives]), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 try:
                     res = launch.resume_coordinator(
                         wt, route=route, native=native_job,
@@ -21393,7 +21393,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
     _run_other_worktree_switch = QuotaDeadPaneRouteSwitch1284Tests._run_other_worktree_switch
 
     def test_latest_quota_banner_reads_the_real_wrapped_codex_frame(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         self.assertIn('usage limit', qh.latest_quota_banner(self.C1_SCREEN, agent='codex') or '')
         # A column-0 wrap counts only below a marked provider banner, never below prose or other text.
@@ -21514,7 +21514,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                'events': [{'kind': 'dispatched', 'at': 1797256574, 'detail': 'Correct plots'}]}
         status = {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095', 'assignment_records': [rec],
                   'assignments': ['a13 implement dispatched: Correct plots']}
-        row = ce_pod_reads.Row(objective='issue-1095', repository='os', worktree='/wt', run='run_1095',
+        row = om_pod_reads.Row(objective='issue-1095', repository='os', worktree='/wt', run='run_1095',
                                unaccepted=(('a13', 'task_wrk', 'ctx_wrk'),))
         handed = [{'task': 'task_wrk', 'state': 'dispatched', 'dispatches': ['ctx_wrk'], 'dispatch': 'ctx_wrk',
                    'terminal': 'term_wrk1286'}]
@@ -21527,9 +21527,9 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
     # --- Whole switch ---------------------------------------------------------------------------------
 
     def _switch_with_refused_work(self, *, write_fails=False, launch_fails=False):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         events = []
@@ -21570,7 +21570,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                     events.append(('handover', path.parent.name, json.loads(raw)))
                 return real_write(path, raw, **kwargs)
 
-            row = ce_pod_reads.Row(objective='issue-1095', repository='os', worktree=str(wt), run='run_1095',
+            row = om_pod_reads.Row(objective='issue-1095', repository='os', worktree=str(wt), run='run_1095',
                                    unaccepted=(('a13', 'task_wrk', 'ctx_wrk'),))
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -21582,7 +21582,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                     patch.object(launch, '_list_pod_objectives', return_value=[row]), \
                     patch.object(launch, '_run_pod', side_effect=run_pod), \
                     patch.object(roles_thin, 'write_status_file', side_effect=write_status), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 launch.write_coordinator_launch(
                     launch.coordinator_status_path(wt, old_term['handle']),
                     old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
@@ -21637,8 +21637,8 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
         self.assertIn('Handed-over work is saved for the next resume: task_blk blocked', res.detail)
 
     def test_plain_resume_repeats_a_saved_handover_for_its_own_objective_and_run(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         items = [{'task': 'task_blk', 'state': 'blocked', 'dispatches': []}]
@@ -21725,9 +21725,9 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                     self.assertEqual(effects, [])
 
     def _resume_on_run(self, run, route):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -21744,7 +21744,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]), \
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]), \
                     self.assertRaises(launch.Refused) as ctx:
                 launch.resume_coordinator(
                     wt, route=route, native=native_run,
@@ -21795,9 +21795,9 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                   worker_screen=None, recheck_closed=None, only_primary=False, opened_late=False,
                   launch_fails=False, prompt_fails=False, receipt_fails=False, send_prompt=True,
                   create_error=None):
-        import ce_core as c
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         events = []
@@ -21884,16 +21884,16 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     st['state'] = 'closed'
                 return st
 
-            rows = [ce_pod_reads.Row(objective='issue-1095', repository='os', worktree=str(wt), run='run_1095'),
-                    ce_pod_reads.Row(objective='issue-251', repository='os',
+            rows = [om_pod_reads.Row(objective='issue-1095', repository='os', worktree=str(wt), run='run_1095'),
+                    om_pod_reads.Row(objective='issue-251', repository='os',
                                      worktree=str(seat_wts['issue-251']), run='run_1095',
                                      unaccepted=(('a13', 'task_wrk', 'ctx_wrk'),)),
-                    ce_pod_reads.Row(objective='issue-253', repository='os',
+                    om_pod_reads.Row(objective='issue-253', repository='os',
                                      worktree=str(seat_wts['issue-253']), run='run_1095')]
             tier_of = tiers or {}
             if only_primary:
                 rows = rows[:1]
-            late = ce_pod_reads.Row(objective='issue-260', repository='os', worktree=str(job_wt), run='run_1095')
+            late = om_pod_reads.Row(objective='issue-260', repository='os', worktree=str(job_wt), run='run_1095')
             listings = []
 
             def list_objectives(*_args):
@@ -21912,7 +21912,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     patch.object(roles_thin, 'write_status_file', side_effect=write_status), \
                     patch.object(launch, '_coordinator_objective_tier_inputs',
                                  side_effect=lambda w, st: (tier_of.get(st['objective']), ())), \
-                    patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 if launch_fails:
                     fails.enter_context(patch.object(launch, '_launch_coordinator_pane',
                                                      side_effect=launch.Refused('coordinator_launch_unproved')))
@@ -22029,7 +22029,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertNotIn('pod record --objective issue-1095', res.detail)
 
     def test_1285_an_orca_error_after_the_close_still_prints_the_whole_note(self):
-        from ce_orca_names import MetadataError
+        from om_orca_names import MetadataError
 
         for error in (MetadataError('Orca refused.', 'x'), subprocess.TimeoutExpired('orca', 1), OSError('gone')):
             with self.subTest(error=type(error).__name__):
@@ -22051,10 +22051,10 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertNotIn('seat_prompt', res)
 
     def test_1285_plain_switch_warns_about_the_other_objectives_on_its_run(self):
-        import ce_pod_reads
+        import om_pod_reads
 
         def row(oid, run='run_1095', problem=None):
-            return ce_pod_reads.Row(objective=oid, repository='os', worktree='/tmp/' + oid, run=run,
+            return om_pod_reads.Row(objective=oid, repository='os', worktree='/tmp/' + oid, run=run,
                                     problem=problem)
 
         refused = launch.Refused('analyst_pod_open_failed')
@@ -22108,7 +22108,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
     # --- Review a1 advisories taken into cut 2 ----------------------------------------------------------
 
     def test_a1_1_unindented_wrap_is_codex_only_never_blank_and_at_most_two_lines(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         banner = "■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again at Dec\n"
         self.assertIsNotNone(qh.latest_quota_banner(banner + "26th.\n› \n", agent='codex'))
@@ -22123,7 +22123,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                 self.assertIsNone(qh.latest_quota_banner(text, agent=agent))
 
     def test_a1_2_unmarked_agy_banner_is_not_read_below_unindented_output(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         agy = 'Individual quota reached. Please upgrade your subscription to increase your limits.\n'
         self.assertIsNotNone(qh.latest_quota_banner(agy + '> \n', agent='antigravity'))

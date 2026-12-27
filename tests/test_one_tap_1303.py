@@ -15,18 +15,18 @@ from unittest.mock import Mock, patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
 
-import ce_admin as adm  # noqa: E402
-import ce_admin_capabilities as caps  # noqa: E402
-import ce_admin_exec as admin_exec  # noqa: E402
-import ce_admin_fam_dev as dev_fam  # noqa: E402
-import ce_admin_store as st  # noqa: E402
-import ce_decisions as decisions  # noqa: E402
-import ce_monitor as monitor  # noqa: E402
-import ce_orca_maintenance as om  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume as orca_resume  # noqa: E402
-import ce_seat_report as seat_report  # noqa: E402
-import ce_telegram_relay as telegram  # noqa: E402
+import om_admin as adm  # noqa: E402
+import om_admin_capabilities as caps  # noqa: E402
+import om_admin_exec as admin_exec  # noqa: E402
+import om_admin_fam_dev as dev_fam  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_decisions as decisions  # noqa: E402
+import om_monitor as monitor  # noqa: E402
+import om_orca_maintenance as om  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume as orca_resume  # noqa: E402
+import om_seat_report as seat_report  # noqa: E402
+import om_telegram_relay as telegram  # noqa: E402
 
 SHA40 = 'a' * 40
 DIGEST = 'sha256:' + 'b' * 64
@@ -38,7 +38,7 @@ START_INV = 'a' * 32
 
 def setUpModule():
     directory = unittest.enterModuleContext(tempfile.TemporaryDirectory())
-    unittest.enterModuleContext(patch('ce_neighbour.LIST', pathlib.Path(directory) / 'neighbour.json'))
+    unittest.enterModuleContext(patch('om_neighbour.LIST', pathlib.Path(directory) / 'neighbour.json'))
 
 
 def _row(handle, *, incarnation='inc-1', agent='claude', worktree='/home/j3w1/dev/os',
@@ -289,8 +289,8 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
         hold_mock = Mock()
         with patch.object(dev_fam, 'installed_identity', return_value={'version': '5.0.611', 'commit': SHA40}), \
              patch.object(dev_fam, '_protected', return_value={'path': '/tmp/prot'}), \
-             patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}), \
-             patch('ce_maintenance_inputs.verify', side_effect=ValueError('package SHA-256 mismatch')), \
+             patch('om_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}), \
+             patch('om_maintenance_inputs.verify', side_effect=ValueError('package SHA-256 mismatch')), \
              patch.object(om, '_acquire_maint_pod_hold', hold_mock):
             with self.assertRaises(admin_exec.StepError) as ctx:
                 dev_fam.system_maintain(step)
@@ -308,12 +308,12 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                           'step_seconds': {'pre_pacman_s': 10, 'pacman_s': 24, 'user_tools_s': 5, 'hermes_s': 2, 'verify_s': 3}}
             with patch.object(dev_fam, 'installed_identity', return_value={'version': '5.0.611', 'commit': SHA40}), \
                  patch.object(dev_fam, '_protected', return_value={'path': tmp}), \
-                 patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}), \
-                 patch('ce_maintenance_inputs.verify', return_value=None), \
+                 patch('om_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}), \
+                 patch('om_maintenance_inputs.verify', return_value=None), \
                  patch('secrets.token_hex', return_value='att'), \
                  patch.object(dev_fam, '_apply_from', return_value=(0, 'ok')), \
                  patch.object(dev_fam, '_json', side_effect=[state_data, {}]), \
-                 patch('ce_core.reboot_pending', return_value=False), \
+                 patch('om_core.reboot_pending', return_value=False), \
                  patch.object(dev_fam, '_reboot_store', return_value=store), \
                  patch.object(om, '_acquire_maint_pod_hold', hold_mock), \
                  patch.object(om, 'send_window_mail', mail_mock), \
@@ -344,7 +344,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                 mail_mock = Mock(return_value={'sent': ['run_dir1'], 'failed': []})
                 with patch.object(om, 'release_holds', release_holds_mock), \
                      patch.object(om, 'send_window_mail', mail_mock), \
-                     patch('ce_core.boot_id', return_value=cur_boot):
+                     patch('om_core.boot_id', return_value=cur_boot):
                     out = om.reconcile_one_tap_holds(
                         store, read=Mock(), clock=lambda: now, in_step=False)
                 self.assertTrue(out['released'])
@@ -358,7 +358,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                     'saved_runs': [], 'unanswered_save_seats': [],
                 }))
                 with patch.object(om, 'release_holds', return_value=[]), \
-                     patch('ce_core.boot_id', return_value=cur_boot):
+                     patch('om_core.boot_id', return_value=cur_boot):
                     out2 = om.reconcile_one_tap_holds(
                         store, read=Mock(), clock=lambda: now, in_step=True)
                 self.assertTrue(out2['released'])
@@ -431,13 +431,13 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                 for p in (
                     patch.object(dev_fam, 'installed_identity', return_value={'version': '5.0.611', 'commit': SHA40}),
                     patch.object(dev_fam, '_protected', return_value={'path': tmp}),
-                    patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}),
-                    patch('ce_maintenance_inputs.verify', return_value=None),
+                    patch('om_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}),
+                    patch('om_maintenance_inputs.verify', return_value=None),
                     patch('secrets.token_hex', return_value='att'),
                     patch.object(dev_fam, '_apply_from', return_value=(0, 'ok')),
                     patch.object(dev_fam, '_json', side_effect=[state_data, {}]),
-                    patch('ce_core.reboot_pending', return_value=True),
-                    patch('ce_core.boot_id', return_value=BOOT_A),
+                    patch('om_core.reboot_pending', return_value=True),
+                    patch('om_core.boot_id', return_value=BOOT_A),
                     patch.object(dev_fam, '_reboot_store', return_value=store),
                     patch('time.time', side_effect=lambda: next(times, 2220.0)),
                     patch.object(om, 'owner_reader', return_value=_idle_orca_reader),
@@ -448,7 +448,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                     patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt-1', 'count': 1, 'names': ['Director'], 'rows': [_row('term_dir1')], 'digest': DIGEST}),
                 ):
                     stack.enter_context(p)
-                disp_mock = stack.enter_context(patch('ce_admin_exec.dispatch'))
+                disp_mock = stack.enter_context(patch('om_admin_exec.dispatch'))
                 run_mock = stack.enter_context(patch.object(dev_fam, '_run', return_value=subprocess.CompletedProcess(['systemctl', 'reboot'], 0, '', '')))
                 res = dev_fam.system_maintain(step)
             self.assertTrue(res['data']['rebooted'])
@@ -479,7 +479,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                     with patch.object(om, 'send_window_mail', side_effect=fake_mail), \
                          patch.object(om, 'release_holds', return_value=[]) as rel_mock, \
                          patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt-1', 'rows': live_rows}), \
-                         patch('ce_core.boot_id', return_value=BOOT_A):
+                         patch('om_core.boot_id', return_value=BOOT_A):
                         res = om.begin_one_tap_reboot_window(
                             store, op_id=op_id, boot_id=BOOT_A, started_at=1000.0, sealed_rows=[_row('term_dir1')],
                             read=Mock(), acquire_hold=Mock(),
@@ -500,13 +500,13 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                         for p in (
                             patch.object(dev_fam, 'installed_identity', return_value={'version': '5.0.611', 'commit': SHA40}),
                             patch.object(dev_fam, '_protected', return_value={'path': tmp}),
-                            patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}),
-                            patch('ce_maintenance_inputs.verify', return_value=None),
+                            patch('om_maintenance_inputs.load_plan', return_value={'plan': {'selected': step['facts']['selected']}}),
+                            patch('om_maintenance_inputs.verify', return_value=None),
                             patch('secrets.token_hex', return_value='att'),
                             patch.object(dev_fam, '_apply_from', return_value=(0, 'ok')),
                             patch.object(dev_fam, '_json', side_effect=[state_data, {}]),
-                            patch('ce_core.reboot_pending', return_value=True),
-                            patch('ce_core.boot_id', return_value=BOOT_A),
+                            patch('om_core.reboot_pending', return_value=True),
+                            patch('om_core.boot_id', return_value=BOOT_A),
                             patch.object(dev_fam, '_reboot_store', return_value=store),
                             patch.object(om, 'owner_reader', return_value=_idle_orca_reader),
                             patch.object(om, '_acquire_maint_pod_hold', return_value={}),
@@ -514,7 +514,7 @@ class TestPoD3AndPoD5EndToEndAndEveryExit(unittest.TestCase):
                             patch.object(om, 'send_window_mail', side_effect=fake_mail),
                             patch.object(om, '_check_never_cut', return_value=None),
                             patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt-1', 'rows': [_row('term_dir1')], 'digest': DIGEST}),
-                            patch('ce_admin_exec.dispatch'),
+                            patch('om_admin_exec.dispatch'),
                             patch.object(dev_fam, '_run', return_value=subprocess.CompletedProcess(['systemctl', 'reboot'], 1, '', 'dbus down')),
                         ):
                             stack.enter_context(p)
@@ -616,7 +616,7 @@ class TestA1ContractRegressions(unittest.TestCase):
             }))
             # Failed pod hold release must NOT pop one_tap_window
             with patch.object(om, 'release_holds', return_value=[{'op': 'maint-pod-hold', 'failed': ['claude']}]), \
-                 patch('ce_core.boot_id', return_value=BOOT_A):
+                 patch('om_core.boot_id', return_value=BOOT_A):
                 res = om.reconcile_one_tap_holds(store, read=Mock(), clock=lambda: 1100.0)
             self.assertFalse(res['released'])
             self.assertEqual(res['reason'], 'release_failed')
@@ -625,7 +625,7 @@ class TestA1ContractRegressions(unittest.TestCase):
             # Post-boot race: reboot_dispatched=True on new boot BEFORE return_seats finishes -> sweep must wait
             store.update_state(lambda s: s['one_tap_window'].update(reboot_dispatched=True, unanswered_save_seats=['pod lead']))
             with patch.object(om, 'release_holds', return_value=[]) as rel_mock, \
-                 patch('ce_core.boot_id', return_value=BOOT_B):
+                 patch('om_core.boot_id', return_value=BOOT_B):
                 res_wait = om.reconcile_one_tap_holds(store, read=Mock(), clock=lambda: 1300.0)
             self.assertFalse(res_wait['released'])
             self.assertEqual(res_wait['reason'], 'waiting_for_recovery')
@@ -641,7 +641,7 @@ class TestA1ContractRegressions(unittest.TestCase):
                 {'kind': 'coordinator', 'label': 'coordinator pod/issue-9', 'run': 'run_coord1', 'handle': 'term_c1', 'status': 'BACK'},
                 {'kind': 'analyst', 'label': 'analyst theme/study', 'run': 'run_ana1', 'handle': 'term_a1', 'status': 'BACK'},
             ]}
-            with patch('ce_roles_thin.RoleRecords.rows', return_value=[
+            with patch('om_roles_thin.RoleRecords.rows', return_value=[
                 {'role': 'director', 'state': 'running', 'run': 'run_dir1', 'terminal': 'term_dir1'},
             ]), patch.object(seat_report, 'build_report', return_value=fake_report):
                 seats = om._live_window_seats(store)
@@ -660,7 +660,7 @@ class TestA1ContractRegressions(unittest.TestCase):
 
             with patch.object(om, 'send_window_mail', return_value={'sent': ['run_coord1'], 'failed': []}), \
                  patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt-1', 'rows': [_row('term_c1')]}), \
-                 patch('ce_core.boot_id', return_value=BOOT_A):
+                 patch('om_core.boot_id', return_value=BOOT_A):
                 res = om.begin_one_tap_reboot_window(
                     store, op_id=op_id, boot_id=BOOT_A, started_at=1000.0, sealed_rows=[_row('term_c1')],
                     drain_binding={'down': False, 'runtime': 'rt-1', 'rows': [_row('term_c1')]},
@@ -734,7 +734,7 @@ class TestA1ContractRegressions(unittest.TestCase):
                 'decision': {'type': 'confirm', 'capability': 'dev.system.maintain',
                              'args': {'plan_digest': PLAN_DIGEST, 'reboot': True}},
             }
-            with patch('ce_owner_requests.Requests._rows', return_value=[open_maint_card]):
+            with patch('om_owner_requests.Requests._rows', return_value=[open_maint_card]):
                 self.assertIsNone(admin._active_drain_hold(store.state()))
 
     def test_a1_7_readback_system_maintain_never_certifies_failed_or_undispatched_reboot(self):
@@ -750,19 +750,19 @@ class TestA1ContractRegressions(unittest.TestCase):
             # Failed packages + manual reboot to BOOT_B -> 'failed' (NEVER 'succeeded')
             failed_state = {'operation': base_op['id'], 'scope': 'system', 'phase': 'failed', 'updated_at': '2026-12-25T10:05:00Z'}
             with patch.object(dev_fam, '_json', return_value=failed_state), \
-                 patch('ce_core.boot_id', return_value=BOOT_B), \
+                 patch('om_core.boot_id', return_value=BOOT_B), \
                  patch.object(dev_fam, '_reboot_store', return_value=store):
                 self.assertEqual(dev_fam.readback_system_maintain(base_op), 'failed')
             # Accepted packages + crash before _dispatch_reboot + manual reboot -> None (NEVER 'succeeded')
             ok_state = {'operation': base_op['id'], 'scope': 'system', 'phase': 'accepted', 'updated_at': '2026-12-25T10:05:00Z'}
             with patch.object(dev_fam, '_json', return_value=ok_state), \
-                 patch('ce_core.boot_id', return_value=BOOT_B), \
+                 patch('om_core.boot_id', return_value=BOOT_B), \
                  patch.object(dev_fam, '_reboot_store', return_value=store):
                 self.assertIsNone(dev_fam.readback_system_maintain(base_op))
             # Accepted packages + explicit REBOOT_EFFECT dispatch + new boot -> 'succeeded'
             dispatched_op = dict(base_op, steps=[{'n': 1, 'state': 'unknown', 'started_at': '2026-12-25T10:00:00Z', 'dispatch': {'effect': dev_fam.REBOOT_EFFECT}}])
             with patch.object(dev_fam, '_json', return_value=ok_state), \
-                 patch('ce_core.boot_id', return_value=BOOT_B), \
+                 patch('om_core.boot_id', return_value=BOOT_B), \
                  patch.object(dev_fam, '_reboot_store', return_value=store):
                 self.assertEqual(dev_fam.readback_system_maintain(dispatched_op), 'succeeded')
 
@@ -774,7 +774,7 @@ class TestA1ContractRegressions(unittest.TestCase):
                           'args': {'plan_digest': PLAN_DIGEST, 'reboot': True}})
             acq = Mock()
             # Initial boot mismatch refuses BEFORE acquiring holds
-            with patch('ce_core.boot_id', return_value=BOOT_B):
+            with patch('om_core.boot_id', return_value=BOOT_B):
                 res = om.begin_one_tap_reboot_window(
                     store, op_id=op_id, boot_id=BOOT_A, started_at=1000.0, sealed_rows=[],
                     read=Mock(), acquire_hold=acq, clock=lambda: 1010.0)
@@ -783,7 +783,7 @@ class TestA1ContractRegressions(unittest.TestCase):
             acq.assert_not_called()
 
             # Orca crashed (live['down']==True) refuses via drain_census_mismatch
-            with patch('ce_core.boot_id', return_value=BOOT_A), \
+            with patch('om_core.boot_id', return_value=BOOT_A), \
                  patch.object(om, 'release_holds', return_value=[]), \
                  patch.object(om, 'drain_census', return_value={'down': True, 'runtime': None, 'rows': [], 'digest': 'sha256:' + '0' * 64}):
                 res_down = om.begin_one_tap_reboot_window(
@@ -828,7 +828,7 @@ class TestA1ContractRegressions(unittest.TestCase):
             action='system', elapsed_minutes=6,
         )
         self.assertIn('dev is updated', msg)
-        with patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['linux 6.12.1', 'git 2.47']}}):
+        with patch('om_maintenance_inputs.load_plan', return_value={'plan': {'upgrades': ['linux 6.12.1', 'git 2.47']}}):
             facts = om.restart_card_facts(None, {'type': 'confirm', 'capability': 'dev.system.maintain',
                                                  'args': {'plan_digest': PLAN_DIGEST, 'reboot': True}})
         self.assertEqual(facts.get('packages'), 2)
@@ -871,7 +871,7 @@ class TestA1ContractRegressions(unittest.TestCase):
             with patch.object(adm, 'read_policy', return_value=dict(adm.POLICY_DEFAULT, owner={'login': 'j3w1', 'github_id': 4242})), \
                  patch.object(adm, 'owner_telegram_id', return_value='12345'), \
                  patch.object(decisions, 'authentic', return_value=True), \
-                 patch('ce_owner_requests.Requests.get', return_value=card_row):
+                 patch('om_owner_requests.Requests.get', return_value=card_row):
                 admin = adm.Admin(store=store, registered={}, wall=lambda: now_box[0])
                 # 16 min running -> goes on
                 admin.effect_binding(op_base, cap)
@@ -932,7 +932,7 @@ class TestA1ContractRegressions(unittest.TestCase):
                 s.__setitem__('one_tap_window', {'op_id': op_id, 'boot_id': BOOT_A, 'started_at': 1000.0, 'reboot_dispatched': True}),
                 s.__setitem__('orca_start', {'boot_id': BOOT_B, 'status': 'busy'}),
             ))
-            with patch('ce_core.boot_id', return_value=BOOT_B):
+            with patch('om_core.boot_id', return_value=BOOT_B):
                 res = om.reconcile_one_tap_holds(store, read=Mock(), clock=lambda: 1200.0)
             self.assertFalse(res['released'])
             self.assertEqual(res['reason'], 'waiting_for_recovery')

@@ -102,7 +102,7 @@ the window pending. A later verified start records readiness. Multi-stop updates
 final accepted runtime, including a positively accepted rollback.
 
 Every live stop captures a private root-owned manifest under
-`/var/lib/ce-dev/admin/orca-resume/` before the fixed unit command. Captured terminal handles
+`/var/lib/om/admin/orca-resume/` before the fixed unit command. Captured terminal handles
 default to held for manual recovery. Most seats come back from their own records, by one service that
 runs once for every start of Orca. [Orca restart and reboot recovery](ROLES.md#orca-restart-and-reboot-recovery)
 says in which order, what it proves first and what it never closes.
@@ -110,7 +110,7 @@ says in which order, what it proves first and what it never closes.
 `sudo omctl host orca resume-owed apply` records readiness, checks for outstanding entries in the sealed
 maintenance manifests and brings owed seats back now.
 Once readiness is recorded, captured entries marked `held` and `manual_resume` stay readable in
-`/var/lib/ce-dev/admin/orca-resume/WINDOW.json` as manual holds rather than unfinished automated
+`/var/lib/om/admin/orca-resume/WINDOW.json` as manual holds rather than unfinished automated
 settlement. When only manual holds remain, the command exits 0, names those held entries and
 points to [manual seat recovery](ROLES.md#orca-restart-and-reboot-recovery) (starting with
 `sudo omctl tasks roles report --json`) without printing a
@@ -206,7 +206,7 @@ replies to the original ask, and informs the lead. A new decision goes to j3w1 b
 ## Trusted-owner execution
 
 The generated `/etc/systemd/system/orca-serve.service` runs as `j3w1`, with the owner's ordinary
-sudo, HOME, tools, SSH and user-system access. It retains firewall admission, `ce-workloads.slice`,
+sudo, HOME, tools, SSH and user-system access. It retains firewall admission, `om-workloads.slice`,
 and its restart and kill settings. The three legacy restriction drop-ins are removed on staging,
 with rollback copies; an unfamiliar edited file needs the owner's `REPLACE` decision. Unrelated
 drop-ins are retained; effective restrictions are checked rather than removed blindly. The binary
@@ -245,7 +245,7 @@ through the terminal's OSC 52 bridge to the viewer's clipboard instead of a virt
   file**; when the owner asks for an export, save large transcripts to an archive path.
 - OSC 52 has no acknowledgement, so **Copy unconfirmed** can appear when it worked. Paste on the
   viewer to check.
-- The originals stay in `CE_CODEX_SERVER_DISPLAY` and `CE_CODEX_SERVER_WAYLAND_DISPLAY` for a tool
+- The originals stay in `OM_CODEX_SERVER_DISPLAY` and `OM_CODEX_SERVER_WAYLAND_DISPLAY` for a tool
   that needs the virtual display. Children, hooks, MCP servers and a Codex daemon started from a
   masked session inherit the mask; a daemon already running keeps its own environment.
 - Running Codex sessions keep their old environment: exit and resume them.
@@ -260,7 +260,7 @@ retaining existing keys and aliases. SSH success does not prove Orca pairing. Pa
 to the **running dev service** with its own desktop grant; leave other grants and running work intact.
 In each remote Orca terminal, `hostname` must print the configured `machine_name`; local Windows terminals
 must print that workstation's actual hostname. Because `orca-serve.service` loads
-`/etc/ce-dev/environment` (`PATH` includes `~/.local/bin`), remote server mode on registered
+`/etc/om/environment` (`PATH` includes `~/.local/bin`), remote server mode on registered
 workstations automatically discovers `agy` installed on the development host without a
 Windows-local install or extra service configuration. Verify local and remote Codex/Claude/Antigravity readiness separately with each tool's native
 version/login readback, without copying provider state or starting a second server on dev.
@@ -332,15 +332,15 @@ unchanged, as are Orca's native managed-account selections. No provider cache or
 Version commands report the tool actually invoked. Running sessions can retain an older binary or
 environment until resumed; new sessions resolve the current owner launcher.
 
-OS prepends `/usr/local/lib/ce-dev/orca-terminal` on Orca's service and terminal PATH for its
-small command adapters: `codex` (clipboard routing), `adb` (directing Android work to OS Phone),
+OS prepends `/usr/local/lib/om/orca-terminal` on Orca's service and terminal PATH for its
+small command adapters: `codex` (clipboard routing), `adb` (directing Android work to Phone),
 and the `git` and `gh` [public write guards](../secure/SECURITY.md#the-administrator)
 (Git also refuses empty `orca/` push refspecs. Orca 1.4.322 itself refuses
-empty and unknown orchestration addresses). Seat launches and Orca also export `BASH_ENV=/usr/local/lib/ce-dev/templates/orca-bash-env.sh`
-so non-login `bash -c` shells (such as Antigravity `run_command`, Codex, and Claude) keep `/usr/local/lib/ce-dev/orca-terminal`
+empty and unknown orchestration addresses). Seat launches and Orca also export `BASH_ENV=/usr/local/lib/om/templates/orca-bash-env.sh`
+so non-login `bash -c` shells (such as Antigravity `run_command`, Codex, and Claude) keep `/usr/local/lib/om/orca-terminal`
 ahead of system binaries on `PATH`. Bash skips `BASH_ENV` when its input is a socket and `SHLVL` is
 unset or 0, so seat launches set `SHLVL` to at least 1. A running seat keeps its old `PATH` until it is launched again. Any pre-existing
-`BASH_ENV` is saved in `CE_SEND_GUARD_ORIG_BASH_ENV`, expanded with quote-safe leading `~`/`~/` and `$VAR`/`${VAR}` expansion (no
+`BASH_ENV` is saved in `OM_SEND_GUARD_ORIG_BASH_ENV`, expanded with quote-safe leading `~`/`~/` and `$VAR`/`${VAR}` expansion (no
 `eval` or command substitution), and sourced with native Bash `BASH_ENV` semantics (inheriting stdout/stderr, ignoring non-zero
 command/return status so managed seats still apply the wrapper afterward, and honoring explicit `exit N`). Each adapter resolves the current owner tool each time.
 For public writes the GitHub adapter pins inspected file and stdin content in memory.
@@ -375,11 +375,11 @@ chip, record the Orca client version and the affected rows on the affected works
 Use `sudo omctl tasks roles lead PROJECT reconcile apply` to retry a missing lead parent once Orca lists the Director. Lead start, recovery and reconcile apply the lead name and normalize legacy lead titles. The next monitoring sweep also checks for missing links after a mass bring-back and repairs a task only when its start-ready receipt identifies the exact live coordinator. A parentless task with ambiguous creation intent is reported for inspection.
 The same sweep keeps the os lead first under the Director. It changes only that lead's own place, also after another lead was moved above it by hand.
 
-**Comments and Lab hover notes:** Role seats' comments are OS-managed (`ce_orca_names.apply`); Lab rows' comments are the Analyst's. Each Lab row keeps its task-slug name (no renames/title writes), shows helper tabs only while running, sets its hover note on each stage change through Shipped (`orca worktree set --worktree <selector> --comment "<square> <stage> · <what it waits on>"`), and closes with its workspace and Run ([Analyst guide](/usr/local/lib/ce-dev/templates/roles/analyst.md#stages-and-triage)).
+**Comments and Lab hover notes:** Role seats' comments are OS-managed (`om_orca_names.apply`); Lab rows' comments are the Analyst's. Each Lab row keeps its task-slug name (no renames/title writes), shows helper tabs only while running, sets its hover note on each stage change through Shipped (`orca worktree set --worktree <selector> --comment "<square> <stage> · <what it waits on>"`), and closes with its workspace and Run ([Analyst guide](/usr/local/lib/om/templates/roles/analyst.md#stages-and-triage)).
 
 ### Tab names
 
-Coordinators do not rename worker tabs. Leads and coordinators name and place worktrees and tabs at creation (`omctl tasks add`, `ce-coordinator-launch`, `pod dispatch`, or `orca orchestration worker-start --task-title ... --worktree new-child`); OS runs no background tab renamer. The coordinator launcher names only the new pane it opens; it never renames an existing calling pane. An approved coordinator exception adds a trailing `│ ⚑ <short card ID>` segment. Keep square brackets, assignment IDs, profile words and stable dispatch markers in records.
+Coordinators do not rename worker tabs. Leads and coordinators name and place worktrees and tabs at creation (`omctl tasks add`, `om-coordinator-launch`, `pod dispatch`, or `orca orchestration worker-start --task-title ... --worktree new-child`); OS runs no background tab renamer. The coordinator launcher names only the new pane it opens; it never renames an existing calling pane. An approved coordinator exception adds a trailing `│ ⚑ <short card ID>` segment. Keep square brackets, assignment IDs, profile words and stable dispatch markers in records.
 
 On the OM refresh after a coordinator opens or resumes a Pod issue, the coordinator tab and Agent Map
 show the issue in the job segment. When several open objectives belong to the same coordinator, the most
@@ -532,9 +532,9 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
    service settings and waits up to 60 seconds for this run's ready message, the command channel,
    the TCP 6768 listener, the trusted-owner checks and matching version markers.
 4. A failure restores the previous release and profile. A profile path the failed run changed is
-   kept, not deleted, under `~/.local/state/ce-dev/orca-update/<transaction>/`; one it left as
+   kept, not deleted, under `~/.local/state/om/orca-update/<transaction>/`; one it left as
    backed up is kept nowhere, since there is nothing to keep. Nothing lands in your home folder. Journal and
-   backups are under `/var/lib/ce-dev/orca-update/`, root-only. The release a rolled-back update
+   backups are under `/var/lib/om/orca-update/`, root-only. The release a rolled-back update
    promoted stays beside the others until the same version is tried again, which first sets it aside
    as `/opt/orca/releases/.<version>.rolled-back-<transaction>`.
 5. An interrupted update blocks every other start of Orca until `update-recover apply` finishes.
@@ -605,7 +605,7 @@ branch names must use arrays (or explicit per-field variables) and check for emp
 sending; never rely on zsh word-splitting of a scalar string (such as `set -- $p`), which leaves
 positional fields empty and expands to `--to run:` or `HEAD:orca/`. Orca 1.4.322 itself refuses
 empty and unknown orchestration targets (`--to ""`, `--to run:`, unknown Runs/terminals, and `@`
-group addresses), and OS's `git` send guard (`/usr/local/lib/ce-dev/orca-terminal/git`) refuses
+group addresses), and OS's `git` send guard (`/usr/local/lib/om/orca-terminal/git`) refuses
 `git push` refspecs whose target ends in `orca/`.
 
 ## Through OM Hermes
@@ -656,12 +656,12 @@ records the generation and clears the pending marker. It then cleans only the re
 source through the existing root helper: daemon-reload removed its old stop hook. No live PTY is
 cleaned during staging, and confined workers retain their own PTY lifecycle. A failed trusted-runtime
 check retains the pending marker. A failed legacy cleanup reports a separate warning and keeps its
-state at `/run/ce-owner-pts/orca-serve.service` for inspection; activation remains verified. Inspect
-with `sudo ls -la /run/ce-owner-pts/orca-serve.service` before rollback. A marker left by an interrupted
+state at `/run/om-owner-pts/orca-serve.service` for inspection; activation remains verified. Inspect
+with `sudo ls -la /run/om-owner-pts/orca-serve.service` before rollback. A marker left by an interrupted
 command does not prove the running invocation is still confined: status reads its NNP and generation.
 
 After activation, a fresh terminal must prove `j3w1`, `sudo -n true`, controlled root write/read/remove
-under `/var/lib/ce-dev-trust-probe`, an ordinary owner file read and an authorized
+under `/var/lib/om-trust-probe`, an ordinary owner file read and an authorized
 `ssh -o BatchMode=yes` connection without printing a key. A fresh `agents run` worker must still
 prove confinement. Source fixtures and clean containers cannot replace that native evidence.
 
@@ -671,7 +671,7 @@ cannot stage the confined policy. From an owner SSH shell outside Orca, drain al
 
 ```bash
 sudo omctl host orca stop apply
-sudo ls -la /run/ce-owner-pts/orca-serve.service
+sudo ls -la /run/om-owner-pts/orca-serve.service
 git -C ~/dev/os status --short
 git -C ~/dev/os switch --detach PREVIOUS_REVIEWED_FULL_COMMIT
 sudo omctl host update apply --no-pull --commit PREVIOUS_REVIEWED_FULL_COMMIT
@@ -690,7 +690,7 @@ The inspection path must be absent before reinstalling. If legacy PTY state rema
 stopped, inspect the retained record and mounts, then use the existing validated cleanup helper:
 
 ```bash
-sudo /usr/bin/nsenter --mount=/proc/1/ns/mnt -- /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-owner-pts cleanup orca-serve.service
+sudo /usr/bin/nsenter --mount=/proc/1/ns/mnt -- /usr/bin/python3 -I /usr/local/lib/om/bin/om-owner-pts cleanup orca-serve.service
 ```
 
 Do not remove that state by hand or reinstall until cleanup succeeds and the path is absent.
@@ -699,4 +699,4 @@ whose resolved target is outside `/usr` and the owner's HOME. Preserve and resol
 owner-created launcher deliberately before starting the old service; never delete it to force
 the check through. The stopped reinstall generates the confined policy without the old running
 NNP check, and the final start loads it. Policy backups are under
-`/var/lib/ce-dev/rollback/orca-*`; no owner tool or login state is moved or removed by migration.
+`/var/lib/om/rollback/orca-*`; no owner tool or login state is moved or removed by migration.

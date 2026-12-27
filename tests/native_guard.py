@@ -1,6 +1,6 @@
 """The native-port guard (#236): a mocked test never reaches this machine's own native ports.
 
-tests/support installs it on import unless CE_LIVE_TESTS=1, so it holds in every mocked run. From then on, a call
+tests/support installs it on import unless OM_LIVE_TESTS=1, so it holds in every mocked run. From then on, a call
 that would reach one of this machine's default native ports raises DefaultNativePortCalled, naming the port and
 the test, before any process, socket, bus connection or systemd unit exists:
 
@@ -25,12 +25,12 @@ on a CI runner: pwd.getpwnam and grp.getgrnam raise KeyError for them, as tests/
 A program the test wrote in its own temporary folder, or one in this checkout, is a fake and is allowed, and so is
 a name the test's own PATH cannot find. A test that needs a real port patches it with an explicit fake. A test that
 runs a real program as its own isolated fixture (a private X display, a headless Chromium with a temporary profile)
-names it with `fixture(...)` and a reason; live tests (celive.requires_live, CE_LIVE_TESTS=1) are the only other
+names it with `fixture(...)` and a reason; live tests (celive.requires_live, OM_LIVE_TESTS=1) are the only other
 exemption. kit/lib programs the guard deliberately allows are listed in LOCAL with their reason, and
 tests/test_native_guard.py fails when kit/lib starts a program that is in neither list.
 
 Code under test may catch the error, so every hit is also recorded: the test that hit fails in its last cleanup,
-and tools/run-tests.py fails the unit whose process recorded one (through CE_TEST_NATIVE_HITS), even when
+and tools/run-tests.py fails the unit whose process recorded one (through OM_TEST_NATIVE_HITS), even when
 unittest itself says OK. The guard calls only functions it saved before any test ran (stat, lstat, readlink,
 getcwd, access, open, write), so a test that patches os.stat, os.lstat, os.open or os.path never changes what the
 guard decides.
@@ -66,7 +66,7 @@ KIT = str(ROOT / 'kit') + os.sep
 TESTS = str(ROOT / 'tests') + os.sep
 
 #: The environment variable tools/run-tests.py sets to the file each unit's hits are appended to.
-HITS_ENV = 'CE_TEST_NATIVE_HITS'
+HITS_ENV = 'OM_TEST_NATIVE_HITS'
 
 #: Host programs a mocked test must never run, by group. A program is matched by its file name.
 PROGRAMS = {
@@ -137,13 +137,13 @@ LOCAL = {
 #: Unix socket folders that belong to this machine's services.
 SOCKET_ROOTS = ('/run', '/var/run')
 #: Host runtime folders whose files belong to this machine's live OM projection and refresh trigger.
-HOST_FILE_ROOTS = ('/run/ce-admin/om', '/run/ce-admin/om-refresh',
-                   '/var/run/ce-admin/om', '/var/run/ce-admin/om-refresh')
+HOST_FILE_ROOTS = ('/run/om-admin/om', '/run/om-admin/om-refresh',
+                   '/var/run/om-admin/om', '/var/run/om-admin/om-refresh')
 #: ctypes libraries that reach the system bus, polkit or a key store (libc and friends stay allowed).
 SYSTEM_LIBRARIES = ('libsystemd', 'libdbus-', 'libpolkit', 'libsecret', 'libgnome-keyring', 'libkeyutils', 'libudev',
                     'libnm', 'libpam')
 
-_CE = {'installed': '/usr/local/lib/ce-dev', 'bindir': '/usr/local/bin', 'users': frozenset(), 'groups': frozenset(),
+_CE = {'installed': '/usr/local/lib/om', 'bindir': '/usr/local/bin', 'users': frozenset(), 'groups': frozenset(),
        'checkout_git': ()}
 _TCP = {'ports': frozenset(), 'ranges': ()}
 _POD_STATE_ROOTS = ()
@@ -323,11 +323,11 @@ def native_path(path, base=None) -> bool:
 
 
 def installed_ce(path, base=None) -> bool:
-    """An installed OS program or file: the release under /usr/local/lib/ce-dev, or /usr/local/bin/ce-*."""
+    """An installed OS program or file: the release under /usr/local/lib/om, or /usr/local/bin/om-*."""
     canonical = real(path, base)
     if _under(canonical, (_CE['installed'],)):
         return True
-    return real(_dirname(canonical) or '/') == _CE['bindir'] and _basename(canonical).startswith('ce-')
+    return real(_dirname(canonical) or '/') == _CE['bindir'] and _basename(canonical).startswith('om-')
 
 
 #: The folder of a find -execdir command: one per match, so the guard cannot tell it.
@@ -384,7 +384,7 @@ def _bin_path(word) -> bool:
 
 # ---------- launches ----------
 
-def _ce_port(host, port) -> bool:
+def _om_port(host, port) -> bool:
     return port in _TCP['ports'] or any(low <= port <= high for low, high in _TCP['ranges'])
 
 
@@ -448,7 +448,7 @@ def _contact(word, env, cwd, config=None, depth=0, allowed=frozenset()):
         return None if kind == 'fake' else 'ssh ' + word[:80] + ' through ' + (detail or 'this machine\'s ssh')
     if not _loopback(host):
         return 'network ' + word[:80]
-    if port is not None and _ce_port(host, port):
+    if port is not None and _om_port(host, port):
         return 'OS loopback port ' + word[:80]
     return None
 
@@ -972,7 +972,7 @@ def _interpreted(name, rest, env, cwd):
             if folder and installed_ce(folder, base):
                 return name + ' with the installed OS library on its ' + key
     for word in rest:
-        # -c code that puts the installed library on its path (as ce_claude_usage.BOOT does) runs installed code.
+        # -c code that puts the installed library on its path (as om_claude_usage.BOOT does) runs installed code.
         if re.search(r'(sys\.path\.(insert|append)|run_path|site\.addsitedir)\([^)]*' + re.escape(_CE['installed']), word):
             return name + ' runs installed OS code (' + word[:120] + ')'
     takes = {'-W', '-X', '-c', '-m', '-e', '-r', '--require', '--eval', '-p', '--print'}
@@ -1613,7 +1613,7 @@ def check_socket(family, address):
         host = os.fsdecode(host) if isinstance(host, bytes) else str(host)
         if not _loopback(host):
             return 'network', host + ':' + str(port)
-        if isinstance(port, int) and _ce_port(host, port):
+        if isinstance(port, int) and _om_port(host, port):
             return 'OS loopback port', host + ':' + str(port)
     return None
 
@@ -1643,7 +1643,7 @@ def check_url(url):
         return 'network', 'urlopen of ' + target[:120]
     if host not in ('127.0.0.1', 'localhost', '::1'):
         return 'network', 'urlopen of ' + target[:120]
-    if port is not None and _ce_port(host, port):
+    if port is not None and _om_port(host, port):
         return 'OS loopback port', 'urlopen of ' + target[:120]
     return None
 
@@ -1737,7 +1737,7 @@ def _audit_pod_write(event, args):
 # ---------- naming and recording a hit ----------
 
 #: Generic launch helpers: a port is named after the OS function that called them.
-_HELPERS = frozenset(('ce_core.run', 'ce_core.capture'))
+_HELPERS = frozenset(('om_core.run', 'om_core.capture'))
 
 
 def _kit_chain(frame):
@@ -1958,11 +1958,11 @@ def _fail_on_hits(test, mark, result):
                                   + first['detail'], test.id())
 
 
-def ce_accounts(owner):
+def om_accounts(owner):
     """(users, groups) OS creates on an installed machine and a CI runner lacks: the kit/templates/*.sysusers
     entries rendered for every registered browser instance (a user also gets its own group), and the owner's
     group. An unresolved NAME refuses guard arming, before any unit can run with incomplete account coverage."""
-    import ce_browser_instances as instances
+    import om_browser_instances as instances
     users, groups = set(), {owner}
     for path in sorted((ROOT / 'kit/templates').glob('*.sysusers')):
         source = path.read_text()
@@ -1998,7 +1998,7 @@ def _getgrnam(name):
 
 
 def install(core):
-    """Arm the guard in this process. `core` is ce_core, for OS's installed paths and fixed ports."""
+    """Arm the guard in this process. `core` is om_core, for OS's installed paths and fixed ports."""
     global _POD_STATE_ROOTS
     if _state['armed']:
         return
@@ -2007,7 +2007,7 @@ def install(core):
     _CE['bindir'] = real(str(core.BINDIR))
     _TCP['ports'] = frozenset((core.ORCA_PORT, core.RELAY_PORT, core.VIEWER_TLS_ADDRESS[1]))
     _TCP['ranges'] = (tuple(core.PREVIEW_PORTS),)
-    _CE['users'], _CE['groups'] = ce_accounts(core.OWNER)
+    _CE['users'], _CE['groups'] = om_accounts(core.OWNER)
     # This checkout's own git folders (for a linked worktree they sit in its main checkout) are the source under test.
     _CE['checkout_git'] = tuple(real(f) for f in (_git_dir(str(ROOT), {}) or ()))
     _state['hits_file'] = _environ.get(HITS_ENV) or None

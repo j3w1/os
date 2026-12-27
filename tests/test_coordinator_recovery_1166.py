@@ -16,16 +16,16 @@ from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import ce_admin  # noqa: E402
-import ce_admin_store as st  # noqa: E402
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_core as c  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_orca_status_prune as saved_profile  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_start_ready as ready  # noqa: E402
+import om_admin  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_core as c  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_orca_status_prune as saved_profile  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_start_ready as ready  # noqa: E402
 from test_seat_report import RT1, CoordinatorRegistry, OrcaRuns  # noqa: E402
 
 CLAUDE = {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'}
@@ -127,7 +127,7 @@ class Desk(OrcaRuns):
         if text == '/exit':
             if self.exits != 'slow':
                 self.end(handle, self.exits)
-        elif 'ce-coordinator-launch' in text:
+        elif 'om-coordinator-launch' in text:
             if self.starts in ('runs', 'runs, unanswered'):
                 self.start(handle, text)
             if self.starts != 'runs':
@@ -354,7 +354,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
         with patch.dict(os.environ, {'POD_STATE_HOME': str(self.home / 'pod'), 'ORCA_TERMINAL_HANDLE': handle}), \
                 patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))), \
                 patch('sys.stdout', stdout):
-            runpy.run_path(str(support.ROOT / 'kit/bin/ce-pod-verifier'), run_name='__main__')
+            runpy.run_path(str(support.ROOT / 'kit/bin/om-pod-verifier'), run_name='__main__')
         return request, json.loads(stdout.getvalue())
 
     def assertLead(self, lead, handle=OLD):
@@ -388,7 +388,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
                 self.desk.run(RUN, OLD, 4, 'tab-old:leaf-old')
                 self.receipt(OLD, CODEX, objective='issue-1166', run=RUN, lead_run=lead)
                 native = lambda *words, **_: self.desk.orca(*words, write=True)['result']
-                with patch('ce_orca_names.orca', side_effect=native):
+                with patch('om_orca_names.orca', side_effect=native):
                     launched = cl.prepare_watch_restart_pane(
                         self.worktree, CODEX, objective='issue-1166', run_id=RUN, wait_ms=0)
                 handle = launched['terminal']['handle']
@@ -413,7 +413,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
                 native = lambda *words, **_: self.desk.orca(*words, write=True)['result']
                 with patch.object(cl, 'select_coordinator_recovery_route', return_value=routes), \
                         patch.object(cl, '_coordinator_objective_tier_inputs', return_value=('standard', ())), \
-                        patch('ce_orca_names.orca', side_effect=native):
+                        patch('om_orca_names.orca', side_effect=native):
                     launched = resume_by(None)
                 self.assertNotEqual(launched['terminal']['handle'], OLD)
                 self.assertLead(self.LEAD, launched['terminal']['handle'])
@@ -433,7 +433,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
                 native = lambda *words, **_: desk.orca(*words, write=True)['result']
                 with patch.object(cl, '_coordinator_objective_tier_inputs', return_value=('standard', ())), \
                         patch.object(cl, 'select_coordinator_recovery_route') as select, \
-                        patch('ce_orca_names.orca', side_effect=native):
+                        patch('om_orca_names.orca', side_effect=native):
                     select.return_value = dict(selected=CLAUDE, reserved_tier='standard', step_index=1)
                     adopted = cl.resume_coordinator(self.worktree, pod_status_reader=lambda _: status, wait_ms=0)
                     self.assertEqual((adopted['action'], adopted['terminal']['handle']), ('reuse_restored', PANE))
@@ -462,7 +462,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
                 native = lambda *words, **_: desk.orca(*words, write=True)['result']
                 with patch.object(cl, 'select_coordinator_recovery_route',
                                   return_value=dict(selected=CODEX, reserved_tier='standard', step_index=2)), \
-                        patch('ce_orca_names.orca', side_effect=native):
+                        patch('om_orca_names.orca', side_effect=native):
                     fallback = cl.prepare_quota_resume(
                         self.worktree, objective='issue-1166', run_id=RUN, prior_handle=PANE, prior_route=CLAUDE,
                         refused_reason='usage limit reached', refused_agent='claude')
@@ -537,7 +537,7 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
                 out, item = self.recover()
                 self.assertBack(item, 'fenced_in_place')
                 self.assertEqual((item['handle'], item['old_handle'], out['ok']), (PANE, OLD, True))
-                self.assertEqual(desk.sent(), ['/exit', 'ce-coordinator-launch start', 'pod resume --objective issue-1166'])
+                self.assertEqual(desk.sent(), ['/exit', 'om-coordinator-launch start', 'pod resume --objective issue-1166'])
                 self.assertEqual((desk.processes[PANE]['argv'], desk.closed()), (fenced_argv(route, SESSION), []))
                 # The pane's own Run is read before the one command that would detach it.
                 commands = [words[1] for words in desk.calls if words[0] == 'orchestration']
@@ -696,9 +696,9 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
                         continue
                     self.assertEqual((item['code'], item['fenced'], desk.closed()),
                                      ('coordinator_relaunch_unverified', False, []))
-                    started = desk.sent().count('ce-coordinator-launch start')
+                    started = desk.sent().count('om-coordinator-launch start')
                     self.assertEqual(self.recover()[1]['code'], 'coordinator_launch_pending')
-                    self.assertEqual((started, desk.sent().count('ce-coordinator-launch start')), (1, 1))
+                    self.assertEqual((started, desk.sent().count('om-coordinator-launch start')), (1, 1))
 
     def test_a_refused_start_takes_its_handoff_back(self):
         desk = self.restored()
@@ -767,7 +767,7 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
                 def effect_check():
                     if not left[0]:
                         kept.append((files(), list(desk.sent()), len(desk.uses()), len(desk.closed())))
-                        raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+                        raise om_admin.Refusal('administration_stopped', 'Stopped.')
                     left[0] -= 1
 
                 with patch.object(cl, 'COORDINATORS_AT_ONCE', 1):  # It counts the seats after the stop.
@@ -812,7 +812,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         self.assertEqual((gap, receipt['provider_session'], receipt['objective']), (None, SESSION, 'issue-1166'))
         # submit_watch_start reads the file again and refuses another digest.
         self.assertEqual(ready.watch_receipt_digest(receipt), ready.watch_receipt_digest(roles.read_status_file(path)))
-        self.assertEqual(desk.sent(), ['ce-coordinator-launch start'])
+        self.assertEqual(desk.sent(), ['om-coordinator-launch start'])
 
     def test_watch_keeps_the_verified_receipt_when_orca_refuses_the_codex_screen(self):
         desk, native = self.desk, cl._orca_caller(self.desk, RT1)
@@ -898,10 +898,10 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
 
     def test_an_expired_stop_is_never_read_as_nothing_to_seal(self):
         """Only missing evidence leaves the coordinators out; an ended deadline or admission goes to the stop gate."""
-        import ce_orca_maintenance as maintenance
-        import ce_peer
+        import om_orca_maintenance as maintenance
+        import om_peer
 
-        for error in (maintenance.WaitExpired('wait_expired', 'The wait ended.'), ce_peer.Refusal('deadline', 'Ended.')):
+        for error in (maintenance.WaitExpired('wait_expired', 'The wait ended.'), om_peer.Refusal('deadline', 'Ended.')):
             for read in ('pod_objectives', 'orca'):
                 with self.subTest(error=type(error).__name__, read=read), patch.object(self.desk, read, side_effect=error):
                     with self.assertRaises(type(error)):
@@ -1010,7 +1010,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         def effect_check():
             if any(words[:2] == ('terminal', 'rename') for words in desk.calls):
                 refusals.append(1)
-                raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+                raise om_admin.Refusal('administration_stopped', 'Stopped.')
 
         out, item = self.recover(effect_check=effect_check)
         self.assertEqual((out.get('fenced'), item['status']), ('administration_stopped', 'held'), item)
@@ -1028,7 +1028,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         before = path.read_bytes()
 
         def stopped():
-            raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+            raise om_admin.Refusal('administration_stopped', 'Stopped.')
 
         out, item = self.recover(effect_check=stopped)
         self.assertEqual((out.get('fenced'), item['status'], path.read_bytes()), ('administration_stopped', 'held', before))
@@ -1060,7 +1060,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
                     'number': 9, 'state': 'OPEN', 'labels': []}}))),
                 ('issue_evidence_unavailable:9', lambda: rows(wait('issue', '#9'))),
                 ('unknown_waits', lambda: rows(None)),
-                ('on-hold:j3w1', lambda: labels('ready', 'on-hold:j3w1')),
+                ('on-hold:owner', lambda: labels('ready', 'on-hold:owner')),
                 ('github_unavailable', lambda: self.desk.issues.clear()),
                 ('pod_log_unreadable', lambda: log().unlink())):
             for absent in (False, True):
@@ -1070,7 +1070,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
                     if absent:
                         self.desk.end(PANE, 'gone')
                     change()
-                    if absent or code in ('on-hold:j3w1', 'github_unavailable', 'pod_log_unreadable'):
+                    if absent or code in ('on-hold:owner', 'github_unavailable', 'pod_log_unreadable'):
                         self.assertUntouched(self.recover()[1], code)
                     else:
                         self.assertBack(self.recover()[1], 'fenced_in_place')
@@ -1244,15 +1244,15 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                                      (True, 'fresh', 'fenced_fresh_session', True, True))
                     self.assertEqual(desk.runs[RUN]['coordinator_handle'], item['handle'])
                     self.assertEqual((len(desk.runs), len(desk.uses()), len(self.created())), (1, 1, 1))
-                    self.assertEqual(desk.sent(), ['ce-coordinator-launch start', 'pod resume --objective issue-1166'])
+                    self.assertEqual(desk.sent(), ['om-coordinator-launch start', 'pod resume --objective issue-1166'])
                 elif case == 'new launch unproved':
                     self.assertEqual((len(self.created()), desk.uses(), item['status']), (1, [], 'held'))
-                    self.assertEqual(desk.sent(), ['ce-coordinator-launch start'])
+                    self.assertEqual(desk.sent(), ['om-coordinator-launch start'])
                 else:
                     self.assertEqual((self.created(), desk.uses(), desk.sent(), item['status']), ([], [], [], 'held'))
 
     def test_fresh_process_requires_exact_receipt_native_binary_and_isolated_settings(self):
-        import ce_toolchain
+        import om_toolchain
 
         runtime = self.desk.runtime
         pane = self.desk.pane(PANE, str(self.worktree), agentIdentity='antigravity')
@@ -1286,7 +1286,7 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
         argv.extend(['--agent', cl.COORDINATOR_AGY_AGENT_PREFIX + token, '--settings', json.dumps(settings)])
         snap = {'process': receipt['process'], 'cwd': str(self.worktree)}
 
-        with (patch.object(ce_toolchain, 'HOME', self.home),
+        with (patch.object(om_toolchain, 'HOME', self.home),
               patch.object(cl, '_coordinator_kernel_state', return_value=(snap, receipt['parent'], receipt['pty'])),
               patch.object(cl, 'process_arguments', return_value=argv)):
             self.assertEqual(cl._prove_agy_coordinator_process(self.desk, seat, pane, proc=proc), receipt['process'])
@@ -1344,10 +1344,10 @@ class AntigravityCoordinatorRecoveryTests(CoordinatorDesk):
                         _, second = self.recover()
                         self.assertEqual(second['code'], 'coordinator_launch_pending')
                         self.assertEqual((len(self.created()), desk.uses(), desk.sent()),
-                                         (1, [], ['ce-coordinator-launch start']))
+                                         (1, [], ['om-coordinator-launch start']))
                     else:
                         self.assertEqual((item['status'], len(desk.uses())), ('fresh', 1))
-                        self.assertEqual(desk.sent(), ['ce-coordinator-launch start', 'pod resume --objective issue-1166'])
+                        self.assertEqual(desk.sent(), ['om-coordinator-launch start', 'pod resume --objective issue-1166'])
 
     def test_rekeyed_processless_antigravity_tab_is_replaced_only_while_proved_dead(self):
         for case in ('exact', 'unrelated leaf', 'split tab', 'wakes before close', 'foreign Run'):
@@ -1453,9 +1453,9 @@ class CoordinatorSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             status_path = pathlib.Path(tmp) / 'term_coord-1.coordinator'
             with patch.object(cl, 'boot_id', return_value='boot-1'), \
-                 patch('ce_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)), \
+                 patch('om_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)), \
                  patch.object(cl, 'coordinator_status_path', return_value=status_path), \
-                 patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+                 patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 # Write initial receipt without provider_session (normal first-run Codex start)
                 written = cl.write_coordinator_launch(
                     status_path, binding, proc_rec, parent, route, placement, pty,
@@ -1565,8 +1565,8 @@ class CoordinatorSessionTests(unittest.TestCase):
              patch.object(cl, '_verify_coordinator_replacement', return_value=(dict(receipt), None)), \
              patch.object(cl, 'update_coordinator_launch_metadata', side_effect=fake_update), \
              patch.object(cl, '_send_coordinator_prompt', return_value=(True, None)), \
-             patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/codex'), \
-             patch('ce_roles_thin.coordinator_route_tier', return_value='standard'):
+             patch('om_roles_thin.agent_executable', return_value='/usr/local/bin/codex'), \
+             patch('om_roles_thin.coordinator_route_tier', return_value='standard'):
             res = cl.start_guarded_coordinator(
                 wt, route, issue_number=1166, lead_run='run_lead1234', lock_held=True,
             )
@@ -1612,7 +1612,7 @@ class CoordinatorSessionTests(unittest.TestCase):
             fake_proc.mkdir()
             # Unrelated process: must return True (no TypeError from _session_descriptor_claim!)
             _fake_proc(fake_proc, 42001, uid=uid, cmdline=['/usr/bin/bash', '-l'], fds={'3': '/dev/null'})
-            with patch('ce_core.uidgid', return_value=(uid, os.getgid())):
+            with patch('om_core.uidgid', return_value=(uid, os.getgid())):
                 self.assertTrue(cl._prove_coordinator_session_absent(wt, sess, proc=fake_proc))
 
             # Process holding rollout FD for session -> must return False
@@ -1620,7 +1620,7 @@ class CoordinatorSessionTests(unittest.TestCase):
                 fake_proc, 42002, uid=uid, cmdline=['/usr/local/bin/codex'],
                 fds={'7': f'/home/j3w1/.config/orca/codex-runtime-home/home/sessions/2026/12/16/rollout-1-{sess}.jsonl'},
             )
-            with patch('ce_core.uidgid', return_value=(uid, os.getgid())):
+            with patch('om_core.uidgid', return_value=(uid, os.getgid())):
                 self.assertFalse(cl._prove_coordinator_session_absent(wt, sess, proc=fake_proc))
 
     def test_the_launcher_resumes_exactly_the_handed_over_session(self):
@@ -1806,7 +1806,7 @@ class EmptyInputTests(unittest.TestCase):
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp, \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(roles, 'orca_service_group_before', return_value=(4000, '/ce.slice/ce-workloads.slice/orca-serve.service')), \
+                    patch.object(roles, 'orca_service_group_before', return_value=(4000, '/om.slice/om-workloads.slice/orca-serve.service')), \
                     patch.object(roles, 'in_orca_service', return_value=in_grp), \
                     patch.object(cl, 'analyst_pane_matches', return_value=True), \
                     patch.object(roles, 'process_stat', return_value=dict(row, **changes)):

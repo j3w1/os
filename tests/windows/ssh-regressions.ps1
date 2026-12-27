@@ -95,13 +95,13 @@ $env:SystemRoot=[IO.Path]::GetTempPath()
     function Get-ClientCandidate {throw 'unexpected config construction'}
     function Assert-ClientAncestors {throw 'unexpected path traversal'}
     foreach ($Value in @($null,'second')) {
-        [Environment]::SetEnvironmentVariable('CE_SSH_TEST_IDENTITY',$Value)
-        $Literal=$Spec.Clone();$Literal.IdentityFile='C:\Users\owner\.ssh\id_${CE_SSH_TEST_IDENTITY}'
+        [Environment]::SetEnvironmentVariable('OM_SSH_TEST_IDENTITY',$Value)
+        $Literal=$Spec.Clone();$Literal.IdentityFile='C:\Users\owner\.ssh\id_${OM_SSH_TEST_IDENTITY}'
         foreach ($Apply in @($false,$true)) {
             Refuses {Invoke-WorkstationSSHClient $Literal $Apply $false} 'SSH environment expansion'
         }
     }
-    [Environment]::SetEnvironmentVariable('CE_SSH_TEST_IDENTITY',$null)
+    [Environment]::SetEnvironmentVariable('OM_SSH_TEST_IDENTITY',$null)
 }
 
 # One state table exercises both ACL predicates, including parent delete-child rights.
@@ -325,7 +325,7 @@ $env:SystemRoot=[IO.Path]::GetTempPath()
 # Windows identity/path/security/atomic-creation providers and key/pin ports are
 # modeled here; these descriptors are not native Windows ACL observations.
 & {
-    $ArtifactRoot=Join-Path ([IO.Path]::GetTempPath()) ('ce-child-inheritance-'+[guid]::NewGuid().ToString('N'))
+    $ArtifactRoot=Join-Path ([IO.Path]::GetTempPath()) ('om-child-inheritance-'+[guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $ArtifactRoot | Out-Null
     $RealReader=(Get-Command Read-ClientText).ScriptBlock
     $RealCandidate=(Get-Command Get-ClientCandidate).ScriptBlock
@@ -464,7 +464,7 @@ $env:SystemRoot=[IO.Path]::GetTempPath()
         Check ($script:ChildLeafQueries -contains $File) 'Generated file reached ssh-G without leaf admission'
         if ($File -eq $script:ChildSpec.ConfigPath) {
             $script:ChildInstalledUses++
-            $Saved=@(Get-ChildItem $script:ChildParent -Filter '*ce-rollback-*')
+            $Saved=@(Get-ChildItem $script:ChildParent -Filter '*om-rollback-*')
             Check ($Saved.Count -eq [int]$script:ChildHadConfig) 'Wrong rollback state at installed ssh-G'
             if ($script:ChildHadConfig) {Check ([IO.File]::ReadAllText($Saved[0].FullName) -ceq $script:ChildOriginal) 'Rollback did not retain original bytes'}
             if ($script:ChildState.Phase -eq 'rollback') {$script:ChildUnsafe=$true;throw 'injected installed failure and inherited grant'}
@@ -629,8 +629,8 @@ $env:SystemRoot=[IO.Path]::GetTempPath()
                             $Pattern=if (-not $State.Phase) {'ancestor'} elseif ($State.Phase -eq 'rollback') {'Client rollback failed; retain'} elseif ($State.Phase -eq 'cleanup' -or (-not $Apply -and $State.Phase -eq 'before-install')) {'Client cleanup refused; retain'} else {'Client transaction failed'}
                             Refuses {Invoke-WorkstationSSHClient $ChildSpec $Apply $false 6>$null} $Pattern
                         } else {Invoke-WorkstationSSHClient $ChildSpec $Apply $false 6>$null}
-                        $Candidates=@(Get-ChildItem $ChildParent -Filter '*ce-candidate-*')
-                        $Rollbacks=@(Get-ChildItem $ChildParent -Filter '*ce-rollback-*')
+                        $Candidates=@(Get-ChildItem $ChildParent -Filter '*om-candidate-*')
+                        $Rollbacks=@(Get-ChildItem $ChildParent -Filter '*om-rollback-*')
                         $Installed=$Apply -and ($State.Safe -or $State.Phase -in @('rollback','cleanup'))
                         foreach ($Stream in $script:ChildCreateStreams) {Check (-not $Stream.CanWrite) 'Candidate creation handle was not disposed'}
                         if ($Installed) {Check ([IO.File]::ReadAllText($ChildSpec.ConfigPath) -cne $ChildOriginal) "$($State.Name): installed state missing"}
@@ -696,7 +696,7 @@ function Get-FixtureLegacyClientBlock($Spec,[string]$Newline) {
     ) -join $Newline)
 }
 
-$Temp=Join-Path ([IO.Path]::GetTempPath()) ('ce-ssh-tests-'+[guid]::NewGuid().ToString('N'))
+$Temp=Join-Path ([IO.Path]::GetTempPath()) ('om-ssh-tests-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Temp | Out-Null
 try {
     # Client transaction uses real files and real ssh -G; no key generation or network.
@@ -762,10 +762,10 @@ try {
         if ($Phase -in @('before-candidate','before-install')) {Check ($Config -ceq $Before) "${Phase}: config changed before admission"}
         else {
             Check ($Config -cne $Before) "${Phase}: installed config state was hidden"
-            $Saved=@(Get-ChildItem $CaseDirectory -Filter '*ce-rollback-*')
+            $Saved=@(Get-ChildItem $CaseDirectory -Filter '*om-rollback-*')
             Check ($Saved.Count -eq 1 -and [IO.File]::ReadAllText($Saved[0].FullName) -ceq $Before) "${Phase}: missing original rollback diagnosis"
         }
-        Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-candidate-*').Count -eq [int]($Phase -eq 'before-install')) "${Phase}: unsafe candidate write or missing retained proposal"
+        Check (@(Get-ChildItem $CaseDirectory -Filter '*om-candidate-*').Count -eq [int]($Phase -eq 'before-install')) "${Phase}: unsafe candidate write or missing retained proposal"
     }
     $Spec.ConfigPath=$BaseConfigPath;$script:AncestorFaultPhase='';$script:AncestorUnsafe=$false
 
@@ -841,12 +841,12 @@ try {
                 }
             }
             if ($State.BeforeCandidate) {
-                Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-*').Count -eq 0) "$($State.Name): scope/review refusal wrote artifacts"
+                Check (@(Get-ChildItem $CaseDirectory -Filter '*om-*').Count -eq 0) "$($State.Name): scope/review refusal wrote artifacts"
             } elseif ($State.Failure) {
-                Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-rollback-*').Count -eq 1) "$($State.Name): missing rollback diagnostics"
-                Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-candidate-*').Count -eq 1) "$($State.Name): missing failed proposal"
+                Check (@(Get-ChildItem $CaseDirectory -Filter '*om-rollback-*').Count -eq 1) "$($State.Name): missing rollback diagnostics"
+                Check (@(Get-ChildItem $CaseDirectory -Filter '*om-candidate-*').Count -eq 1) "$($State.Name): missing failed proposal"
             } else {
-                Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-candidate-*').Count -eq 2) "$($State.Name): missing refused plan/apply proposals"
+                Check (@(Get-ChildItem $CaseDirectory -Filter '*om-candidate-*').Count -eq 2) "$($State.Name): missing refused plan/apply proposals"
             }
         } else {
             Invoke-WorkstationSSHClient $Spec $false ([bool]$State.Replace) 6>$null
@@ -871,7 +871,7 @@ try {
             if ($State.ManagedAgent) {Check (($Managed -split "`n") -contains 'identityagent none') "$($State.Name): lost trailing managed agent option"}
             Invoke-WorkstationSSHClient $Spec $true $false 6>$null
             Check ([IO.File]::ReadAllText($Spec.ConfigPath) -ceq $Applied) "$($State.Name): repeated apply changed bytes"
-            Check (@(Get-ChildItem $CaseDirectory -Filter '*ce-*').Count -eq 0) "$($State.Name): successful apply left artifacts"
+            Check (@(Get-ChildItem $CaseDirectory -Filter '*om-*').Count -eq 0) "$($State.Name): successful apply left artifacts"
         }
         Write-Host "Scope preservation state passed: $($State.Name)"
     }
@@ -891,7 +891,7 @@ try {
     Assert-ClientEffective (Invoke-ClientNative '' @('-F',$Spec.ConfigPath,'-G',$Spec.Destination)) $Spec
     Invoke-WorkstationSSHClient $Spec $true $false
     Check ([IO.File]::ReadAllText($Spec.ConfigPath) -ceq $Once) 'Client file changed on second apply'
-    Check (@(Get-ChildItem $Temp -Filter '*ce-*').Count -eq 0) 'Client success left rollback artifacts'
+    Check (@(Get-ChildItem $Temp -Filter '*om-*').Count -eq 0) 'Client success left rollback artifacts'
     $script:DerivedKey='ssh-ed25519 different'
     Refuses {Invoke-WorkstationSSHClient $Spec $true $false} 'do not match'
     $script:DerivedKey=$Public;$script:PinCount=2
@@ -905,8 +905,8 @@ try {
     $script:ClientFail=$true
     Refuses {Invoke-WorkstationSSHClient $Spec $true $false} 'transaction failed'
     Check ([IO.File]::ReadAllText($Spec.ConfigPath) -ceq $Original) 'Client rollback did not restore original'
-    Check (@(Get-ChildItem $Temp -Filter '*ce-rollback-*').Count -eq 1) 'Missing client failure diagnostics'
-    Check (@(Get-ChildItem $Temp -Filter '*ce-candidate-*').Count -ge 1) 'Missing failed client proposal'
+    Check (@(Get-ChildItem $Temp -Filter '*om-rollback-*').Count -eq 1) 'Missing client failure diagnostics'
+    Check (@(Get-ChildItem $Temp -Filter '*om-candidate-*').Count -ge 1) 'Missing failed client proposal'
     $script:ClientFail=$false
 
     # Windows firewall/filter cmdlets are mocked, including effective policy drift.
@@ -919,7 +919,7 @@ try {
     function Get-NetFirewallServiceFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {return $InputObject.Service}}
     $DefaultSecurity=[pscustomobject]@{OverrideBlockRules=$false;Authentication='NotRequired';Encryption='NotRequired';CimInstanceProperties=@{LocalUsers=@{Value=$null};RemoteUsers=@{Value=$null};RemoteMachines=@{Value=$null}}}
     function Get-NetFirewallSecurityFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {
-        if ($script:Fault -eq 'blockread' -and $InputObject.Name -eq 'CE-Workstation-SSH-Other-Sources') {throw 'injected blockread failure'}
+        if ($script:Fault -eq 'blockread' -and $InputObject.Name -eq 'OM-Workstation-SSH-Other-Sources') {throw 'injected blockread failure'}
         if ($InputObject.PSObject.Properties['Security']) {return $InputObject.Security};return $DefaultSecurity
     }}
     function Get-NetFirewallInterfaceFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {
@@ -927,7 +927,7 @@ try {
     }}
     function Get-NetFirewallInterfaceTypeFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {return @{InterfaceType='Any'}}}
     $Sshd=Join-Path $Temp 'System32/OpenSSH/sshd.exe'
-    $Rule=[pscustomobject]@{Name='CE-Workstation-SSH';DisplayName='managed';Enabled='True';Direction='Inbound';Action='Allow';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=@($ServerSpec.VerifiedTailnetIp);RemoteAddress=@($ServerSpec.VerifiedSourceTailnetIp)};App=@{Program=$Sshd};Service=@{Service='sshd'}}
+    $Rule=[pscustomobject]@{Name='OM-Workstation-SSH';DisplayName='managed';Enabled='True';Direction='Inbound';Action='Allow';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=@($ServerSpec.VerifiedTailnetIp);RemoteAddress=@($ServerSpec.VerifiedSourceTailnetIp)};App=@{Program=$Sshd};Service=@{Service='sshd'}}
     $script:Rules=@($Rule)
     Check ((Get-ServerFirewall $ServerSpec $Sshd).Managed.Count -eq 1) 'Valid firewall scope rejected'
     $Rule.Address.RemoteAddress='100.64.0.0/10'
@@ -943,7 +943,7 @@ try {
     $Rule.Security=@{}
     Refuses {Get-ServerFirewall $ServerSpec $Sshd} 'Unrelated inbound bypass'
     $Rule.Security=$DefaultSecurity
-    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$Sshd
+    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$Sshd
     # Supported Windows system-root forms must never hide a broader foreign allow.
     $WindowsSshd='C:\Windows\System32\OpenSSH\sshd.exe'
     foreach ($Program in @($WindowsSshd,'c:\WINDOWS\system32\openssh\SSHD.EXE','C:/Windows/System32/OpenSSH/sshd.exe','%SystemRoot%\System32\OpenSSH\sshd.exe','%windir%\System32\OpenSSH\sshd.exe','%sYsTeMrOoT%/system32/openssh/SSHD.exe')) {
@@ -954,7 +954,7 @@ try {
         Check ($Rule.Enabled -eq 'True') 'Classifier changed a foreign rule'
         $Rule.Name='OpenSSH-Server-In-TCP'
         Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 1) 'Equivalent built-in program not classified'
-        $Rule.Name='CE-Workstation-SSH';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
+        $Rule.Name='OM-Workstation-SSH';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
     }
     $Rule.Name='Foreign ambiguous';$Rule.Address.RemoteAddress='Any'
     foreach ($Program in @('%UNKNOWN_ROOT%\System32\OpenSSH\sshd.exe','sshd.exe','C:\Windows\System32\OpenSSH\..\OpenSSH\sshd.exe','C:\WINDOWS\SYSTEM~1\OpenSSH\sshd.exe','C:\Windows\*\sshd.exe','"C:\Windows\System32\OpenSSH\sshd.exe"','\\?\C:\Windows\System32\OpenSSH\sshd.exe','C:\Windows\System32\OpenSSH\sshd.exe ')) {
@@ -992,7 +992,7 @@ try {
         $Rule.App.Package=$BadPackage
         Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'package selector'
     }
-    $Rule.App.Remove('Package');$Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Port.LocalPort='22';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp;$Rule.Service.Service='sshd'
+    $Rule.App.Remove('Package');$Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Port.LocalPort='22';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp;$Rule.Service.Service='sshd'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Managed.Count -eq 1) 'Unpackaged managed sshd rule rejected'
     $Rule.App.Package=$PackageSid
     Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'exact'
@@ -1007,7 +1007,7 @@ try {
         $Rule.PackageFamilyName=$BadFamily
         Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'package family selector'
     }
-    $Rule.PackageFamilyName='Any';$Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
+    $Rule.PackageFamilyName='Any';$Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Managed.Count -eq 1) 'Unconstrained managed package family rejected'
     $Rule.PackageFamilyName='Microsoft.Win32WebViewHost_cw5n1h2txyewy'
     Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'exact'
@@ -1025,9 +1025,9 @@ try {
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 0) 'Unrelated port was not excluded'
     $Rule.Port.LocalPort='22';$Rule.Service.Service='other-service'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 0) 'Unrelated service was not excluded'
-    $PeerBlock=[pscustomobject]@{Name='CE-Workstation-SSH-Other-Sources';Enabled='True';Direction='Inbound';Action='Block';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=$ServerSpec.VerifiedTailnetIp;RemoteAddress=@(Get-ServerOtherSources $ServerSpec.VerifiedSourceTailnetIp)};App=@{Program='Any'};Service=@{Service='Any'};Security=$DefaultSecurity;Interface=@{InterfaceAlias='Any'}}
+    $PeerBlock=[pscustomobject]@{Name='OM-Workstation-SSH-Other-Sources';Enabled='True';Direction='Inbound';Action='Block';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=$ServerSpec.VerifiedTailnetIp;RemoteAddress=@(Get-ServerOtherSources $ServerSpec.VerifiedSourceTailnetIp)};App=@{Program='Any'};Service=@{Service='Any'};Security=$DefaultSecurity;Interface=@{InterfaceAlias='Any'}}
     Assert-ServerPeerBlock $PeerBlock $ServerSpec
-    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
+    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
     foreach ($Transport in @('Any',0)) {
         $PeerBlock.Port.DynamicTransport=$Transport;$Rule.Port.DynamicTransport=$Transport
         Assert-ServerPeerBlock $PeerBlock $ServerSpec
@@ -1075,7 +1075,7 @@ try {
     $PeerBlock.Address.IsNegated=$false
     Assert-ServerPeerBlock $PeerBlock $ServerSpec
     $script:Rules=@($Rule)
-    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$Sshd;$Rule.Service.Service='sshd';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
+    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$Sshd;$Rule.Service.Service='sshd';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
     $script:Listeners=@(@{LocalAddress=$ServerSpec.VerifiedTailnetIp;OwningProcess=42})
     function Get-CimInstance {return @{State='Running';ProcessId=42}}
     function Get-NetTCPConnection {return $script:Listeners}
@@ -1145,16 +1145,16 @@ try {
         Check ([IO.File]::ReadAllText($ServerSpec.SshdConfigPath) -ceq $ServerOriginal) "Config not restored after $Fault"
         Check ([IO.File]::ReadAllText($ServerSpec.AuthorizedKeysPath) -ceq $OldKeys) "Keys not restored after $Fault"
         Check ($LegacyRule.Enabled -eq 'True') "Firewall not restored after $Fault"
-        Check (@($script:Rules | Where-Object Name -like 'CE-Workstation-SSH*').Count -eq 0) "New allow/block rule retained after rollback: $Fault"
+        Check (@($script:Rules | Where-Object Name -like 'OM-Workstation-SSH*').Count -eq 0) "New allow/block rule retained after rollback: $Fault"
         Check ((@($Provider4,$Provider6) | ConvertTo-Json -Depth 6 -Compress) -ceq $ProviderBefore) "Provider rules changed after $Fault"
         if ($Fault -eq 'blockread') {Check ($script:Restarts -eq $RestartsBefore) 'sshd started before successful block readback'}
         Check (($script:Dependencies -join '/') -eq 'ExistingDependency') "Dependencies not restored after $Fault"
         Check ($script:Start -eq 3 -and $script:Recovery.Reset -eq 123) "Startup/recovery not restored after $Fault"
     }
-    Check (@(Get-ChildItem (Join-Path $Temp 'ssh') -Force -Filter '.ce-ssh-transaction-*').Count -eq 7) 'Missing server diagnostic journals'
+    Check (@(Get-ChildItem (Join-Path $Temp 'ssh') -Force -Filter '.om-ssh-transaction-*').Count -eq 7) 'Missing server diagnostic journals'
     $script:Fault='rollback';$script:Rules=@($LegacyRule,$Provider4,$Provider6);$script:Running=$true
     Refuses {Invoke-WorkstationSSHServer $ServerSpec $true} 'rollback=failed'
-    $Journals=@(Get-ChildItem (Join-Path $Temp 'ssh') -Force -Filter '.ce-ssh-transaction-*' | ForEach-Object {Get-Content (Join-Path $_.FullName 'journal.json') -Raw | ConvertFrom-Json})
+    $Journals=@(Get-ChildItem (Join-Path $Temp 'ssh') -Force -Filter '.om-ssh-transaction-*' | ForEach-Object {Get-Content (Join-Path $_.FullName 'journal.json') -Raw | ConvertFrom-Json})
     Check (@($Journals | Where-Object rollback -eq 'failed').Count -eq 1) 'Rollback failure was not retained in the journal'
     $script:Fault='';$script:Rules=@($LegacyRule,$Provider4,$Provider6)
     $script:Running=$true # Also prove restoration of an initially running service.
@@ -1168,7 +1168,7 @@ try {
     Check ($LegacyRule.Enabled -eq 'False') 'Broad built-in firewall remained enabled'
     Check ((Get-ServerFirewall $ServerSpec $Sshd).PeerBlock.Count -eq 1) 'Required complement block not retained'
     Check ((@($Provider4,$Provider6) | ConvertTo-Json -Depth 6 -Compress) -ceq $ProviderBefore) 'Successful apply/reapply changed provider rules'
-    $ExistingBlock=@($script:Rules | Where-Object Name -eq 'CE-Workstation-SSH-Other-Sources')[0]
+    $ExistingBlock=@($script:Rules | Where-Object Name -eq 'OM-Workstation-SSH-Other-Sources')[0]
     $ExistingBlockBefore=$ExistingBlock | ConvertTo-Json -Depth 6 -Compress
     $script:Rules=@($LegacyRule,$Provider4,$Provider6,$ExistingBlock);$LegacyRule.Enabled='True';$script:Fault='allow'
     Refuses {Invoke-WorkstationSSHServer $ServerSpec $true} 'injected allow'

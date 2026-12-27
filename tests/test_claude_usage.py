@@ -20,9 +20,9 @@ from urllib.error import HTTPError, URLError
 
 import support  # noqa: F401
 from test_pod_reads import pod_config  # Pod 0.22 `pod config --json`
-import ce_claude_usage as usage
+import om_claude_usage as usage
 from decimal import Decimal
-from ce_work import agy_token_usage, token_prices, token_usage
+from om_work import agy_token_usage, token_prices, token_usage
 
 PLACEHOLDER = 'fixture-placeholder-not-a-token'
 NOW = time.time()
@@ -79,7 +79,7 @@ class OwnerReaderTests(Case):
         self.addCleanup(temp.cleanup)
         self.home = pathlib.Path(temp.name)
         self.addCleanup(patch.stopall)
-        patch('ce_browser_agents.CLAUDE_HOME', self.home).start()
+        patch('om_browser_agents.CLAUDE_HOME', self.home).start()
         self.credential(expires=(NOW + 3600) * 1000)
 
     def credential(self, *, expires, mode=0o600, text=None):
@@ -158,7 +158,7 @@ class OwnerReaderTests(Case):
         build.return_value.open.assert_called_once_with(request, timeout=10)
 
     def test_output_scan_trip_prints_a_coded_failure_instead(self):
-        with patch('ce_redact.credential_literals', return_value=['an API token']):
+        with patch('om_redact.credential_literals', return_value=['an API token']):
             reading = self.run_owner(lambda request: Response(body()))
         self.assertEqual((reading['state'], reading['code'], reading['windows']), ('unknown', 'malformed', {}))
 
@@ -180,7 +180,7 @@ class RootReaderTests(Case):
         reading = usage.read(runner=runner)
         argv, timeout = runner.call_args.args
         self.assertEqual(argv[:3], ['/usr/bin/python3', '-I', '-c'])
-        self.assertIn('ce_claude_usage.owner_main()', argv[3])
+        self.assertIn('om_claude_usage.owner_main()', argv[3])
         self.assertEqual((reading['state'], timeout), ('observed', 20.0))
         self.assertEqual(reading['windows']['seven_day']['used_percentage'], 40.0)
 
@@ -252,7 +252,7 @@ class VerdictTableTests(Case):
             for used in (10.0, 99.5):
                 value = reading(**{name: used})
                 value['windows'][name]['resets_at'] = NOW + 1
-                with self.subTest(window=name, used=used), patch('ce_roles_thin.time.time', return_value=NOW):
+                with self.subTest(window=name, used=used), patch('om_roles_thin.time.time', return_value=NOW):
                     received = usage.validate((json.dumps(value) + '\n').encode())
                     self.assertEqual(received['state'], 'observed')
                     for at in (NOW + 1, NOW + 2):

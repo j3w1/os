@@ -1,7 +1,7 @@
 # Host traps
 
 Facts about this host's tools that cost hours when rediscovered. They are habits, not policy: the rules are in
-/etc/ce-dev/AGENTS.md and the role Standing Orders. Read the group for the tool you are about to use.
+/etc/om/AGENTS.md and the role Standing Orders. Read the group for the tool you are about to use.
 
 ## Shell (the agent shell is zsh)
 
@@ -70,11 +70,11 @@ from their sources after resolving conflicts. Pull request text can close an iss
 ## Hermes, services and browsers
 
 - Never run or import Hermes from your own shell without `HOME` and `HERMES_HOME` pointing at scratch; its cgroup cleanup kills every process in the caller's group.
-- Never run a Hermes chat beside the gateway; `host hermes chat` pauses Telegram until it ends; stop a leftover `ce-hermes-chat-*` unit by name.
+- Never run a Hermes chat beside the gateway; `host hermes chat` pauses Telegram until it ends; stop a leftover `om-hermes-chat-*` unit by name.
 - Hermes ignores an MCP server's instructions; put rules for it in tool descriptions, result fields or the loaded skill. Hermes keeps each conversation's system prompt until `/new`.
 - Telegram protected prompts expire after 10 minutes.
 - `sudo omctl host browser restart apply` restarts only Chromium; a broken controller needs its own service restart. Units with a private `/tmp` lose the X socket bind after about ten days while the doctor still says PASS.
 - The viewer answers 403 to OS's own hosts by design; after a controller restart old viewer tabs get 403 until reloaded. On Android, Tailscale split tunnelling must include the browser.
 - `browser_snapshot` prints password values (accepted, not an incident). An in-flight desktop type can land in a later window.
-- systemd: `Conflicts=` orders nothing without `After=`; a refused `ExecStartPre` loops every 5 seconds (use `ExecCondition=`); never set `RuntimeDirectory=ce-browser` in a second unit; `sudo -n` refuses inside a NoNewPrivileges unit.
+- systemd: `Conflicts=` orders nothing without `After=`; a refused `ExecStartPre` loops every 5 seconds (use `ExecCondition=`); never set `RuntimeDirectory=om-browser` in a second unit; `sudo -n` refuses inside a NoNewPrivileges unit.
 - GitHub never frees Git LFS objects on a history rewrite; never force-move the Hermes state repository back without resetting its local preserve copy.

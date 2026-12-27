@@ -11,33 +11,33 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support
-import ce_context as context
-import ce_browser_instances as I
-import ce_orca as orca
-import ce_manage
-import ce_policy as policy
-import ce_pm_api as pm
-import ce_secrets_broker as broker
-import ce_browser_ctl.peers as peers
+import om_context as context
+import om_browser_instances as I
+import om_orca as orca
+import om_manage
+import om_policy as policy
+import om_pm_api as pm
+import om_secrets_broker as broker
+import om_browser_ctl.peers as peers
 
 # Reviewed 4.6.5 units with #194's independently reviewed MAIN process-view additions:
 # PrivatePIDs for browser/display/session and the browser profile-check condition.
 # All other boundaries retain their original pins; compare MAIN renders exactly.
 UNCHANGED_UNITS = {
     # #681 MAIN state-gated download-mount-check and mandatory bind (mount unit dependency moves to committed drop-ins, msg_cfc65b06041e).
-    'kit/templates/ce-browser.service': '6e1fee352dddba922b75537887fbc71ea780e4bb403f560b0e303c203c2ac5f3',
+    'kit/templates/om-browser.service': '6e1fee352dddba922b75537887fbc71ea780e4bb403f560b0e303c203c2ac5f3',
     # #787: Files Evidence adds one read-only reports bind to each controller's render.
-    'kit/templates/ce-browser-controller.service': '54d7c149aad8025bce3caa72a5088c0dfaf24b2757c21d1a14c7423452395871',
-    'kit/templates/ce-browser-display.service': 'd9bd2c1a636d0213c67971f5099018b8a94f4a0bf914fc83905fab6e5580bcf1',
-    'kit/templates/ce-browser-session.service': '260b1276c8baf73accac329ac3a447e774e21dcdc19297cf5e71f45e7cba4d6a',
-    'kit/templates/ce-secrets-broker@.service': '7363220d2ab803bcedc56fe53afb188e428a910bafd57ed98483c97ed53d2593',
+    'kit/templates/om-browser-controller.service': '54d7c149aad8025bce3caa72a5088c0dfaf24b2757c21d1a14c7423452395871',
+    'kit/templates/om-browser-display.service': 'd9bd2c1a636d0213c67971f5099018b8a94f4a0bf914fc83905fab6e5580bcf1',
+    'kit/templates/om-browser-session.service': '260b1276c8baf73accac329ac3a447e774e21dcdc19297cf5e71f45e7cba4d6a',
+    'kit/templates/om-secrets-broker@.service': '7363220d2ab803bcedc56fe53afb188e428a910bafd57ed98483c97ed53d2593',
     # Reviewed round 5: ExecStopPost gets an isolated environment and the sealed home.
-    'kit/templates/ce-hermes.service': '1e4419d386e2979b2c694862ca42cfc02807c86fc0b63c2b0688125756091cd9',
-    'kit/templates/ce-hermes-broker@.service': '0d3666566adfb5a90d3a554bfcae2cf76ad3c02ec473b9610b4b94164d2b9da8',
-    'kit/templates/ce-hermes-env.service': '360800d32c0de6c48497c41fdd59f143f9f3acf676fe68975dd4eb00c0b6ea56',
-    'kit/templates/ce-gov-admission@.service': '06337b715933675c136d93bc5fa13959516d459dd806e118e0ab10fee19fa249',
-    'kit/templates/ce-gov-credential@.service': 'c9e3d554ca09f3df13e247b79830a42d62d4dc16dc0f7bec59d3f4ffd6e85c74',
-    'kit/templates/ce-telegram-relay.service': 'a97063658361b22ebfc54df96689fa05a3e9b383b771f3b086d983cbef5475bd',
+    'kit/templates/om-hermes.service': '1e4419d386e2979b2c694862ca42cfc02807c86fc0b63c2b0688125756091cd9',
+    'kit/templates/om-hermes-broker@.service': '0d3666566adfb5a90d3a554bfcae2cf76ad3c02ec473b9610b4b94164d2b9da8',
+    'kit/templates/om-hermes-env.service': '360800d32c0de6c48497c41fdd59f143f9f3acf676fe68975dd4eb00c0b6ea56',
+    'kit/templates/om-gov-admission@.service': '06337b715933675c136d93bc5fa13959516d459dd806e118e0ab10fee19fa249',
+    'kit/templates/om-gov-credential@.service': 'c9e3d554ca09f3df13e247b79830a42d62d4dc16dc0f7bec59d3f4ffd6e85c74',
+    'kit/templates/om-telegram-relay.service': 'a97063658361b22ebfc54df96689fa05a3e9b383b771f3b086d983cbef5475bd',
 }
 
 
@@ -46,12 +46,12 @@ class RetainedBoundaryTests(unittest.TestCase):
         for path,digest in UNCHANGED_UNITS.items():
             with self.subTest(path=path):
                 text = (support.ROOT/path).read_text()
-                if path.startswith('kit/templates/ce-browser'):
+                if path.startswith('kit/templates/om-browser'):
                     text = I.render(text, I.MAIN)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),digest)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
-        cgroup='0::/ce.slice/ce-workloads.slice/orca-serve.service'
+        cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
         for nnp,mode in ((0,context.ORCA_OWNER),(1,context.ORCA_CONFINED)):
             with self.subTest(nnp=nnp):
                 self.assertEqual(context.classify(cgroup,nnp,1000),mode)
@@ -67,7 +67,7 @@ class RetainedBoundaryTests(unittest.TestCase):
                 self.assertEqual(peers.principal_of({'uids':[1000]*4,'no_new_privileges':nnp,
                                                    'cgroup':cgroup},{'j3w1':1000}), 'orca_agent')
         for fake in ('0::/user.slice/orca-serve.service',
-                     '0::/ce.slice/ce-workloads.slice/other.service/orca-serve.service'):
+                     '0::/om.slice/om-workloads.slice/other.service/orca-serve.service'):
             self.assertNotEqual(context.classify(fake,0,1000),context.ORCA_OWNER)
 
 
@@ -77,9 +77,9 @@ class ExecutionDiagnosticsTests(unittest.TestCase):
             root=pathlib.Path(tmp);proc=root/'123';(proc/'ns').mkdir(parents=True)
             (proc/'cwd').symlink_to(root);(proc/'ns/mnt').symlink_to('fixture-namespace')
             (proc/'mountinfo').write_text('')
-            for nnp,cgroup in ((0,'/ce.slice/ce-workloads.slice/orca-serve.service'),
-                               (1,'/ce.slice/ce-workloads.slice/orca-serve.service'),
-                               (0,'/user.slice/session-1.scope'),(1,'/ce.slice/ce-agent-fixture.service')):
+            for nnp,cgroup in ((0,'/om.slice/om-workloads.slice/orca-serve.service'),
+                               (1,'/om.slice/om-workloads.slice/orca-serve.service'),
+                               (0,'/user.slice/session-1.scope'),(1,'/om.slice/om-agent-fixture.service')):
                 with self.subTest(nnp=nnp,cgroup=cgroup):
                     (proc/'status').write_text('Name: fixture\nUid: 1000 1000 1000 1000\nNoNewPrivs: '+str(nnp)+'\n')
                     (proc/'cgroup').write_text('0::'+cgroup)
@@ -101,7 +101,7 @@ class ExecutionDiagnosticsTests(unittest.TestCase):
             'pending_activation':{'staged_at':'2026-10-17T00:00:00','generation':'new'}}
         matching={'state':'CURRENT','disk':'new','expected':'new','active':True,
                   'running':{'generation':'new','active':True,'invocation_id':'inv1'}}
-        with patch.object(orca,'policy_state',return_value=matching),patch('ce_orca_update.verify_policy_files'):
+        with patch.object(orca,'policy_state',return_value=matching),patch('om_orca_update.verify_policy_files'):
             notice=orca.pending_notice(st)
         self.assertIn('STALE ACTIVATION MARKER',notice);self.assertIn('no restart is needed',notice)
         self.assertIn('reconcile apply',notice)
@@ -134,26 +134,26 @@ class ExecutionDiagnosticsTests(unittest.TestCase):
         self.assertIn('next start',orca.pending_notice(st))
 
     def test_doctor_separates_loaded_policy_pending_runtime_and_failed_activation(self):
-        import ce_doctor
+        import om_doctor
         base={'inspected':True,'errors':[],'detail':'','scope':orca.SCOPE}
-        rows=ce_doctor.orca_execution_rows(base)
+        rows=om_doctor.orca_execution_rows(base)
         self.assertEqual(rows[0][:2],('PASS','orca-owner-runtime'))
         self.assertIn('trusted-owner',rows[0][2])
         pending=dict(base,limitations=['ACTIVATION PENDING: old runtime has NNP=1.'])
-        self.assertEqual(ce_doctor.orca_execution_rows(pending)[1][:2],('WARN','orca-running-owner'))
+        self.assertEqual(om_doctor.orca_execution_rows(pending)[1][:2],('WARN','orca-running-owner'))
         failed=dict(base,errors=['Running Orca process is still confined.'])
-        self.assertEqual(ce_doctor.orca_execution_rows(failed)[0][0],'FAIL')
+        self.assertEqual(om_doctor.orca_execution_rows(failed)[0][0],'FAIL')
         unknown=dict(base,inspected=False,detail='cannot inspect')
-        self.assertEqual(ce_doctor.orca_execution_rows(unknown)[0][0],'NOT_TESTED')
+        self.assertEqual(om_doctor.orca_execution_rows(unknown)[0][0],'NOT_TESTED')
 
     def test_preflight_reports_the_actual_trusted_or_pending_orca_context(self):
-        import ce_preflight
+        import om_preflight
         for mode,note in ((context.ORCA_OWNER,'Owner sudo; real HOME'),
                           (context.ORCA_CONFINED,'Privilege escalation disabled by NNP')):
             with patch.object(context,'inspect',return_value={'mode':mode,'local_privilege_note':note}), \
-                 patch.object(ce_preflight,'capture',return_value=(1,'')), \
-                 patch.object(ce_preflight.shutil,'disk_usage',return_value=Mock(total=0)):
-                rows=ce_preflight.checks('dev',offline=True)
+                 patch.object(om_preflight,'capture',return_value=(1,'')), \
+                 patch.object(om_preflight.shutil,'disk_usage',return_value=Mock(total=0)):
+                rows=om_preflight.checks('dev',offline=True)
             row=next(row for row in rows if row['check']=='execution-context')
             self.assertEqual(row,{'status':'PASS','check':'execution-context','detail':mode+'; '+note})
 
@@ -168,7 +168,7 @@ class TrustMigrationTests(unittest.TestCase):
         app=root/'opt/current/AppRun';app.parent.mkdir(parents=True);app.write_text('fixture')
         self.cfg={'repos':['demo'],'writable_profiles':['.cache']}
         fixed=pathlib.Path('/home/j3w1')
-        frozen=(support.ROOT/'tests/fixtures/orca-4.6.5/10-ce-security.conf').read_text()
+        frozen=(support.ROOT/'tests/fixtures/orca-4.6.5/10-om-security.conf').read_text()
         self.assertEqual(hashlib.sha256(frozen.encode()).hexdigest(),
                          'db4f59b0d0dd16edab4363a16a7e91032219c6f9263734ccc975487dd39393d7')
         self.old={policy.INVARIANT_FILE:frozen,
@@ -181,11 +181,11 @@ class TrustMigrationTests(unittest.TestCase):
         self.unrelated=self.drop/'90-owner.conf';self.unrelated.write_text('[Service]\nLimitNOFILE=1048576\n')
         self.commands=[]
         stack=contextlib.ExitStack();self.addCleanup(stack.close)
-        stack.enter_context(patch('ce_orca_window._service',return_value={'ActiveState':'inactive','MainPID':'0','ControlGroup':''}))
-        stack.enter_context(patch('ce_orca_window._write_once'))
+        stack.enter_context(patch('om_orca_window._service',return_value={'ActiveState':'inactive','MainPID':'0','ControlGroup':''}))
+        stack.enter_context(patch('om_orca_window._write_once'))
         self.ledger=root/'install-files.json'
-        stack.enter_context(patch.object(ce_manage,'STATE',self.ledger))
-        stack.enter_context(patch.object(ce_manage,'ROLLBACK',self.backup))
+        stack.enter_context(patch.object(om_manage,'STATE',self.ledger))
+        stack.enter_context(patch.object(om_manage,'ROLLBACK',self.backup))
         for name,value in (('HOME',self.home),('DROP',self.drop),('UNIT',self.unit),('ROLLBACK',self.backup),
                            ('PENDING',self.pending),('ORCA_ROOT',root/'opt')):
             stack.enter_context(patch.object(orca,name,value))
@@ -204,7 +204,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.output=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     def test_stock_unit_is_adopted_and_next_release_changes_without_replace(self):
-        with patch.object(ce_manage,'confirm',side_effect=AssertionError('CE output asked for REPLACE')):
+        with patch.object(om_manage,'confirm',side_effect=AssertionError('CE output asked for REPLACE')):
             orca.stage()
             old=self.unit.read_text()
             self.assertEqual(json.loads(self.ledger.read_text())[str(self.unit)],hashlib.sha256(old.encode()).hexdigest())
@@ -214,7 +214,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.assertEqual(json.loads(self.ledger.read_text())[str(self.unit)],hashlib.sha256(new.encode()).hexdigest())
 
     def test_forward_and_prior_start_do_not_mutate_project_policy(self):
-        import ce_orca_update as update
+        import om_orca_update as update
         native_atomic = orca._native_atomic
         native_unlink = pathlib.Path.unlink
         for expected in ('v1.4.248', 'v1.4.230'):
@@ -242,7 +242,7 @@ class TrustMigrationTests(unittest.TestCase):
                         patch.object(orca, 'capture', return_value=(3, 'inactive')), \
                         patch.object(orca, 'run', side_effect=command), \
                         patch.object(orca, '_native_atomic', side_effect=write), \
-                        patch.object(ce_manage, 'atomic', side_effect=write), \
+                        patch.object(om_manage, 'atomic', side_effect=write), \
                         patch.object(pathlib.Path, 'unlink', autospec=True, side_effect=unlink):
                     update.start_and_validate(journal, expected)
                 self.assertEqual(effects, [], 'post-stop forward/prior start must only verify project policy')
@@ -250,7 +250,7 @@ class TrustMigrationTests(unittest.TestCase):
     def test_real_unit_hand_edit_requires_replace_and_keeps_policy_and_ledger(self):
         orca.stage();before=self.ledger.read_bytes()
         self.unit.write_text('owner unit edit\n')
-        with patch.object(ce_manage,'confirm',side_effect=ValueError('needs REPLACE')) as confirm, \
+        with patch.object(om_manage,'confirm',side_effect=ValueError('needs REPLACE')) as confirm, \
              contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(ValueError,'needs REPLACE'):orca.stage()
         self.assertEqual(confirm.call_args.args[1],'REPLACE')
@@ -282,13 +282,13 @@ class TrustMigrationTests(unittest.TestCase):
         self.assertEqual(self._integrity(),([],False))
 
     def _integrity(self):
-        """The real ce_kit.integrity over this fixture's ledger and an empty, owned installed tree."""
+        """The real om_kit.integrity over this fixture's ledger and an empty, owned installed tree."""
         import os
-        import ce_kit
+        import om_kit
         installed=pathlib.Path(self.temp.name)/'installed';installed.mkdir(exist_ok=True)
-        (installed/ce_kit.MANIFEST_FILE).write_text('{}')
-        with patch.object(ce_kit,'INSTALL_FILES',self.ledger),patch.object(ce_kit,'INSTALLED_OWNER',os.getuid()):
-            return ce_kit.integrity(root=installed)
+        (installed/om_kit.MANIFEST_FILE).write_text('{}')
+        with patch.object(om_kit,'INSTALL_FILES',self.ledger),patch.object(om_kit,'INSTALLED_OWNER',os.getuid()):
+            return om_kit.integrity(root=installed)
 
     def test_retired_project_record_leaves_with_its_file_and_integrity_stays_clean(self):
         other=self.home/'generated.conf';other.write_text('unrelated generated\n')
@@ -299,7 +299,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.assertIn(project,json.loads(self.ledger.read_text()))
         self.cfg['repos']=['demo','new-repo']
         with patch.object(orca,'confirm',side_effect=AssertionError('CE output asked for REPLACE')), \
-             patch.object(ce_manage,'confirm',side_effect=AssertionError('CE output asked for REPLACE')):
+             patch.object(om_manage,'confirm',side_effect=AssertionError('CE output asked for REPLACE')):
             orca.stage()
             ledger=json.loads(self.ledger.read_text())
             self.assertFalse([n for n in policy.RETIRED_ORCA_DROPINS if str(self.drop/n) in ledger])
@@ -341,7 +341,7 @@ class TrustMigrationTests(unittest.TestCase):
             self.assertEqual(next(self.backup.glob('orca-*/'+name)).read_text(),text)
         self.assertEqual(self.unrelated.read_text(),'[Service]\nLimitNOFILE=1048576\n')
         self.assertEqual(tool.read_text(),'owner command');self.assertEqual(login.read_text(),'fixture login')
-        self.assertFalse((self.home/'.local/state/ce-dev/orca-bin').exists())
+        self.assertFalse((self.home/'.local/state/om/orca-bin').exists())
         self.assertTrue(self.pending.is_file())
         self.assertFalse(any(a[:2] in (['systemctl','restart'],['systemctl','start'],['systemctl','stop']) for a in self.commands))
         self.status.assert_called_with(check_running=False)
@@ -371,7 +371,7 @@ class TrustMigrationTests(unittest.TestCase):
 
     def test_missing_legacy_pts_state_is_a_noop_for_the_fixed_orca_unit(self):
         import os
-        import ce_owner_pts as pts
+        import om_owner_pts as pts
         absent=self.home/'no-legacy-pts'
         with patch.object(pts,'BASE',absent),patch.object(pts,'TRUSTED_UID',os.getuid()), \
              patch.object(pts,'unmount',side_effect=AssertionError('nothing to unmount')):
@@ -396,7 +396,7 @@ class TrustMigrationTests(unittest.TestCase):
         cleanup=next(i for i,cmd in enumerate(self.commands) if 'cleanup' in cmd)
         self.assertGreater(cleanup,restart)
         self.assertEqual(self.commands[cleanup],['/usr/bin/nsenter','--mount=/proc/1/ns/mnt','--',
-                         '/usr/bin/python3','-I','/usr/local/lib/ce-dev/bin/ce-owner-pts',
+                         '/usr/bin/python3','-I','/usr/local/lib/om/bin/om-owner-pts',
                          'cleanup','orca-serve.service'])
 
     def test_failed_legacy_pts_cleanup_warns_after_verified_activation(self):
@@ -410,7 +410,7 @@ class TrustMigrationTests(unittest.TestCase):
                     self.assertEqual(orca.activate_now(),{'runtimeId':'verified'})
                 self.assertFalse(self.pending.exists());record.assert_called_once_with('restart')
         self.assertIn('Orca activation verified; legacy PTY cleanup failed',self.output.getvalue())
-        self.assertIn('Inspect: sudo ls -la /run/ce-owner-pts/orca-serve.service',self.output.getvalue())
+        self.assertIn('Inspect: sudo ls -la /run/om-owner-pts/orca-serve.service',self.output.getvalue())
 
     def test_failed_trusted_activation_keeps_pending_generation(self):
         self.pending.write_text('{"generation":"new"}')
@@ -422,7 +422,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.assertFalse(any('cleanup' in cmd for cmd in self.commands))
 
     def test_stale_pending_marker_proof_and_reconcile_paths(self):
-        import ce_core, ce_orca_update as update, ce_orca_window, syslog
+        import om_core, om_orca_update as update, om_orca_window, syslog
         gen='c14bb8916127d723'; inv='inv1'
         marker={'schema_version':1,'staged_at':'2026-11-28T08:59:11','generation':gen}
         good_st={'inspected':True,'errors':[],'service':{'ActiveState':'active','InvocationID':inv},
@@ -464,7 +464,7 @@ class TrustMigrationTests(unittest.TestCase):
              patch.object(orca,'capture',return_value=(0,props)), \
              patch.object(orca,'orca_runtime_violations',return_value=[]), \
              patch.object(update,'server_pid',side_effect=ValueError('no Orca child')), \
-             patch('ce_context.inspect',return_value={'pid':4242,'euid':os.getuid(),'no_new_privileges':0}):
+             patch('om_context.inspect',return_value={'pid':4242,'euid':os.getuid(),'no_new_privileges':0}):
             real_fallback=orca.status()
         self.assertEqual(real_fallback['service']['InvocationID'],inv)
         self.assertEqual(real_fallback['namespace_init'],'unknown')
@@ -493,7 +493,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.pending.write_text(json.dumps(marker))
         self.status.return_value=good_st
         with patch.object(orca,'policy_state',return_value=good_pol) as pol_mock, \
-             patch.object(ce_core,'config',return_value=self.cfg), \
+             patch.object(om_core,'config',return_value=self.cfg), \
              patch.object(update,'HOME',self.home), \
              patch.object(update,'capture',return_value=(0,'')) as dropin_cap, \
              patch.object(pathlib.Path,'lstat',autospec=True,
@@ -551,7 +551,7 @@ class TrustMigrationTests(unittest.TestCase):
                 ('nnp-1',json.dumps({'generation':gen}),dict(good_st,context={'no_new_privileges':1}),good_pol,ValueError),
                 ('ctx-err',json.dumps({'generation':gen}),dict(good_st,context={'error':'EACCES'}),good_pol,ValueError),
                 ('not-tested',json.dumps({'generation':gen}),good_st,dict(good_pol,state='NOT_TESTED'),ValueError),
-                ('malformed','{"generation":',good_st,good_pol,ce_orca_window.Unknown),
+                ('malformed','{"generation":',good_st,good_pol,om_orca_window.Unknown),
             ]:
                 with self.subTest(refuse=label):
                     self.pending.write_text(raw);self.status.return_value=st;pol_mock.return_value=pol;log.reset_mock()
@@ -560,7 +560,7 @@ class TrustMigrationTests(unittest.TestCase):
                     self.assertTrue(self.pending.exists());wp.assert_not_called();log.assert_not_called()
 
     def test_stale_record_needs_start_time_proof_to_offer_live_retirement(self):
-        import ce_orca_update as update
+        import om_orca_update as update
         marker={'generation':'staged'}
         inv='live-invocation'
         gen_file=pathlib.Path(self.temp.name)/'orca-generation.json'
@@ -600,11 +600,11 @@ class AdministrationContextTests(unittest.TestCase):
     def test_public_self_disruption_refuses_before_confirmation_and_side_effects(self):
         for argv in (['stop','apply'],['restart','apply'],['activate','apply'],
                      ['pair','mobile','apply'],['pair-complete','apply']):
-            for cg,nnp in (('/ce.slice/ce-workloads.slice/orca-serve.service',0),
-                           ('/ce.slice/ce-workloads.slice/orca-serve.service',1),
-                           ('/ce.slice/ce-workloads.slice/ce-agent-fixture.service',1)):
+            for cg,nnp in (('/om.slice/om-workloads.slice/orca-serve.service',0),
+                           ('/om.slice/om-workloads.slice/orca-serve.service',1),
+                           ('/om.slice/om-workloads.slice/om-agent-fixture.service',1)):
                 with self.subTest(argv=argv,cgroup=cg,nnp=nnp), \
-                     patch.object(orca,'require_host'),patch('ce_orca_update.require_host'), \
+                     patch.object(orca,'require_host'),patch('om_orca_update.require_host'), \
                      patch.object(context,'inspect',return_value={'no_new_privileges':nnp,'cgroup':cg}), \
                      patch.object(orca,'pending',return_value={'generation':'new'}), \
                      patch.object(orca,'confirm') as confirm,patch.object(orca,'run') as run, \
@@ -622,16 +622,16 @@ class AdministrationContextTests(unittest.TestCase):
             runner(['systemctl', action, 'orca-serve.service'])
             return {'changed': True, 'window': None}
         for action in ('stop','restart','activate'):
-            with self.subTest(action=action),patch.object(orca,'require_host'),patch('ce_orca_update.require_host'), \
+            with self.subTest(action=action),patch.object(orca,'require_host'),patch('om_orca_update.require_host'), \
                  patch.object(context,'inspect',return_value={'no_new_privileges':0,'cgroup':'/user.slice/session-1.scope'}), \
-                 patch('ce_orca_update.os.uname',return_value=Mock(machine='x86_64')), \
+                 patch('om_orca_update.os.uname',return_value=Mock(machine='x86_64')), \
                  patch.object(orca,'pending',return_value={'generation':'new'}), \
                  patch.object(orca,'management',return_value=contextlib.nullcontext()),patch.object(orca,'lifecycle_guard'), \
                  patch.object(orca,'capture',return_value=(0,'active')),patch.object(orca,'confirm') as confirm, \
                  patch.object(orca,'run') as run,patch.object(orca,'activate_now',side_effect=activate) as activated, \
-                 patch('ce_orca_window.unit',side_effect=unit), \
-                 patch('ce_orca_window.owner_drained',return_value={'kind':'owner_drained'}) as owner, \
-                 patch('ce_orca_window.step',return_value=None) as window, \
+                 patch('om_orca_window.unit',side_effect=unit), \
+                 patch('om_orca_window.owner_drained',return_value={'kind':'owner_drained'}) as owner, \
+                 patch('om_orca_window.step',return_value=None) as window, \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(orca.main([action,'apply']),0)
                 self.assertEqual(confirm.call_args.args[1],'DRAINED')
@@ -665,10 +665,10 @@ class RollbackGuideTests(unittest.TestCase):
             positions=[text.index(command) for command in commands]
             self.assertEqual(positions,sorted(positions))
             self.assertNotIn('host update apply --commit',text)
-            for precondition in ('outside Orca','/run/ce-owner-pts/orca-serve.service','~/.local/bin','/usr','HOME',
+            for precondition in ('outside Orca','/run/om-owner-pts/orca-serve.service','~/.local/bin','/usr','HOME',
                                  'as yourself','clean','unused','installs nothing'):
                 self.assertIn(precondition,text)
-        self.assertIn('ce-owner-pts cleanup orca-serve.service',text if path.endswith('ORCA.md') else
+        self.assertIn('om-owner-pts cleanup orca-serve.service',text if path.endswith('ORCA.md') else
                       (support.ROOT/'docs/agents/ORCA.md').read_text())
 
 

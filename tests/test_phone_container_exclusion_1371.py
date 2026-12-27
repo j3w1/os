@@ -1,4 +1,4 @@
-"""#1371: Running Android phone container processes under ce-dev-phone.service do not block role/update/restart /proc scans. Mocked: synthetic /proc."""
+"""#1371: Running Android phone container processes under om-phone.service do not block role/update/restart /proc scans. Mocked: synthetic /proc."""
 import os
 import pathlib
 import re
@@ -11,12 +11,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin_fam_pod as fam_pod  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_core as c  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_admin_fam_pod as fam_pod  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_core as c  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 
-PHONE_CGROUP = '0::/system.slice/ce-dev-phone.service/libpod-payload-abc123/uid_1000/pid_42\n'
+PHONE_CGROUP = '0::/system.slice/om-phone.service/libpod-payload-abc123/uid_1000/pid_42\n'
 HOST_NS = 'pid:[4026531836]'
 PHONE_NS = 'pid:[4026539999]'
 SESSION_UUID = '11111111-2222-4333-8444-555555555555'
@@ -114,20 +114,20 @@ class PhoneContainerProofTests(unittest.TestCase):
         bad_cgroups = (
             '0::/user.slice/user-1000.slice/session-1.scope\n',
             '0::/system.slice/other.service/libpod-payload-1\n',
-            '0::/ce.slice/ce-other.slice/ce-other-session.service/libpod-payload-1\n',
-            '0::/system.slice/ce-dev-phone.service\n',
-            '0::/system.slice/ce-dev-phone.service/\n',
-            '0::/system.slice/ce-dev-phone.service.evil/libpod-payload-1\n',
-            '0::/system.slice/ce-dev-phone.service-2/libpod-payload-1\n',
-            '0::/user.slice/user-1000.slice/ce-dev-phone.service/libpod-payload-1\n',
-            '0::/system.slice/ce-dev-phone.service/../other.service/child\n',
-            '0::/system.slice/ce-dev-phone.service/./child\n',
-            '0::/system.slice/ce-dev-phone.service//child\n',
-            '0::/system.slice/ce-dev-phone.service/bad name\n',
-            '1:name=systemd:/system.slice/ce-dev-phone.service/child\n',
-            '0::/system.slice/ce-dev-phone.service/child\n1::/other\n',
-            b'0::/system.slice/ce-dev-phone.service/child\0extra\n',
-            '0::/system.slice/ce-dev-phone.service/' + ('a' * 1100) + '\n',
+            '0::/om.slice/om-other.slice/om-other-session.service/libpod-payload-1\n',
+            '0::/system.slice/om-phone.service\n',
+            '0::/system.slice/om-phone.service/\n',
+            '0::/system.slice/om-phone.service.evil/libpod-payload-1\n',
+            '0::/system.slice/om-phone.service-2/libpod-payload-1\n',
+            '0::/user.slice/user-1000.slice/om-phone.service/libpod-payload-1\n',
+            '0::/system.slice/om-phone.service/../other.service/child\n',
+            '0::/system.slice/om-phone.service/./child\n',
+            '0::/system.slice/om-phone.service//child\n',
+            '0::/system.slice/om-phone.service/bad name\n',
+            '1:name=systemd:/system.slice/om-phone.service/child\n',
+            '0::/system.slice/om-phone.service/child\n1::/other\n',
+            b'0::/system.slice/om-phone.service/child\0extra\n',
+            '0::/system.slice/om-phone.service/' + ('a' * 1100) + '\n',
         )
         for idx, cg in enumerate(bad_cgroups, start=600):
             with self.subTest(cgroup=cg):
@@ -293,7 +293,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
         # Unreadable process outside unit, lookalike cgroup, or host PID namespace STILL REFUSES.
         for label, pid, cg, nspid in (
             ('outside unit', 910, '0::/user.slice/user-1000.slice/session-1.scope\n', '910\t1'),
-            ('lookalike cgroup', 911, '0::/system.slice/ce-dev-phone.service.evil/child\n', '911\t1'),
+            ('lookalike cgroup', 911, '0::/system.slice/om-phone.service.evil/child\n', '911\t1'),
             ('same pid ns', 912, PHONE_CGROUP, '912'),
         ):
             with self.subTest(case=label):
@@ -339,7 +339,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
         # Lookalike unreadable foreground process STILL refuses _prove_idle_shell_process.
         bad = _write_fake_proc(
             self.proc, 4021, pgrp=4021, session=4021, tty=34816, tpgid=4021,
-            cgroup='0::/system.slice/ce-dev-phone.service.evil/child\n', nspid='4021\t3', ns_pid=PHONE_NS,
+            cgroup='0::/system.slice/om-phone.service.evil/child\n', nspid='4021\t3', ns_pid=PHONE_NS,
         )
         with patch.object(roles, 'orca_service_group_before', return_value=(4000, '/user.slice/user-1000.slice/orca.service')), \
                 patch.object(os, 'readlink', side_effect=self._deny_for((phone / 'cwd', phone / 'ns/pid', bad / 'cwd', bad / 'ns/pid'))), \
@@ -371,7 +371,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
         # Lookalike unreadable foreground process STILL refuses _reopened_provider.
         bad2 = _write_fake_proc(
             self.proc, 4022, pgrp=4022, session=4022, tty=34816, tpgid=4022,
-            cgroup='0::/system.slice/ce-dev-phone.service.evil/child\n', nspid='4022\t3', ns_pid=PHONE_NS,
+            cgroup='0::/system.slice/om-phone.service.evil/child\n', nspid='4022\t3', ns_pid=PHONE_NS,
         )
         with patch.object(roles, 'orca_service_group_before', return_value=(4000, '/user.slice/user-1000.slice/orca.service')), \
                 patch.object(roles, 'agent_executable', return_value=str(codex_bin)), \
@@ -391,7 +391,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
 
         # Lookalike unreadable cmdline still fails closed (alive=True, absent=False).
         bad = _write_fake_proc(
-            self.proc, 5001, cgroup='0::/system.slice/ce-dev-phone.service.evil/child\n',
+            self.proc, 5001, cgroup='0::/system.slice/om-phone.service.evil/child\n',
             nspid='5001\t8', ns_pid=PHONE_NS,
         )
         (bad / 'cmdline').chmod(0o000)
@@ -445,12 +445,12 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
                 patch.object(roles, 'status_path', return_value=self.root / 'missing_status.json'), \
                 patch.object(roles, 'read_status_file', side_effect=FileNotFoundError), \
                 patch.object(roles, 'agent_executable', return_value=str(claude_bin)), \
-                patch('ce_orca_proc.session_file'), \
+                patch('om_orca_proc.session_file'), \
                 patch.object(os, 'readlink', side_effect=self._deny_for((phone_r / 'exe', phone_r / 'ns/pid'))):
             self.assertEqual(coord._analyst_resume_session(prior, fp, route), (SESSION_UUID, proj))
 
         bad_r = _write_fake_proc(
-            proc_res, 5201, cgroup='0::/system.slice/ce-dev-phone.service.evil/child\n',
+            proc_res, 5201, cgroup='0::/system.slice/om-phone.service.evil/child\n',
             nspid='5201\t9', ns_pid=PHONE_NS,
         )
         with patch.object(coord, 'PROC', proc_res), \
@@ -458,7 +458,7 @@ class AllReadersPhoneExclusionTests(unittest.TestCase):
                 patch.object(roles, 'status_path', return_value=self.root / 'missing_status.json'), \
                 patch.object(roles, 'read_status_file', side_effect=FileNotFoundError), \
                 patch.object(roles, 'agent_executable', return_value=str(claude_bin)), \
-                patch('ce_orca_proc.session_file'), \
+                patch('om_orca_proc.session_file'), \
                 patch.object(os, 'readlink', side_effect=self._deny_for((phone_r / 'exe', phone_r / 'ns/pid', bad_r / 'exe', bad_r / 'ns/pid'))), \
                 self.assertRaises(coord.Refused) as err:
             coord._analyst_resume_session(prior, fp, route)

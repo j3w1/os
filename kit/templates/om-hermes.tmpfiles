@@ -1,0 +1,6 @@
+# OM Hermes directories. Managed by omctl. Hermes' own files are written as om-hermes,
+# never by root; the preservation checkout is root-only and outside every agent write set.
+d /home/om-hermes 0700 om-hermes om-hermes -
+d /home/om-hermes-preserve 0700 root root -
+d /var/lib/om/hermes 0700 root root -
+d /var/cache/om-hermes-build 0700 om-hermes om-hermes -

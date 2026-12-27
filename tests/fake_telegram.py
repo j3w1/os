@@ -121,7 +121,7 @@ class Call:
 
 
 class FakeTelegram:
-    def __init__(self, token, *, username='ce_test_bot', clock=None):
+    def __init__(self, token, *, username='om_test_bot', clock=None):
         self.token = token
         self.bot_id = int(token.split(':')[0])
         self.username = username

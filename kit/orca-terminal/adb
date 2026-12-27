@@ -1,3 +1,3 @@
 #!/bin/sh
-printf '%s\n' 'adb: use OS Phone (browser_phone) for Android work.' >&2
+printf '%s\n' 'adb: use Phone (browser_phone) for Android work.' >&2
 exit 1

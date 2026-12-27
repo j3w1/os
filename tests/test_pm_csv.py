@@ -1,8 +1,8 @@
-"""The Password Manager's CSV import engine (ce_pm_csv): RFC 4180 parsing of Edge and Chrome exports, row and
+"""The Password Manager's CSV import engine (om_pm_csv): RFC 4180 parsing of Edge and Chrome exports, row and
 whole-file refusals, grouping into accounts, existing accounts, limits, counts and re-import.
 
 Pure functions, so nothing is mocked but the store: a plan is applied to a plain dict the way the store applies it
-(creates added, entries appended, notes through ce_pm_csv.appended). Every value is synthetic.
+(creates added, entries appended, notes through om_pm_csv.appended). Every value is synthetic.
 """
 import support  # noqa: F401  (first: guards pwd and the network)
 import copy
@@ -13,15 +13,15 @@ import json
 import unittest
 from unittest.mock import patch
 
-import ce_pm_api as api
-import ce_pm_csv as c
+import om_pm_api as api
+import om_pm_csv as c
 
 NOW = '2026-10-16T05:00:00Z'
 #: A value no output but the plan's own entries and notes may hold.
 SENTINEL = 'P@ss-1-sentinel-Zq7'
 #: R3's special-character passwords, synthetic.
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', 'hash#plus+gt>', 'quote"inside', 'colon:paren)', 'comma,inside',
-           'back\\slash', ' leading space', 'trailing space ', '  both  ', '${HOME}', 'ce-enc:b64:QQ==',
+           'back\\slash', ' leading space', 'trailing space ', '  both  ', '${HOME}', 'om-enc:b64:QQ==',
            'Ünïcödé façade', '😀 emoji 🎉', 'שלום עולם', 'مرحبا', 'line\nbreak', 'crlf\r\ninside', 'tab\tinside']
 EDGE = ('name,url,username,password,note\r\n'
         'example.test,https://example.test/login,user1,"P@ss-1 #+>"":)",\r\n'

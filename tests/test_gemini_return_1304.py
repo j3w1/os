@@ -14,14 +14,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin  # noqa: E402
-import ce_admin_store as cl_store  # noqa: E402
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_hermes_broker as broker  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
-import ce_quota_handoff as qh  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_admin  # noqa: E402
+import om_admin_store as cl_store  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_hermes_broker as broker  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
+import om_quota_handoff as qh  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_admin_pod as kernels  # noqa: E402
 import test_coordinator_recovery_1166 as desks  # noqa: E402
 
@@ -106,7 +106,7 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
 
         def check_authority():
             if launched:
-                raise ce_admin.Refusal('administration_stopped', 'Stopped.')
+                raise om_admin.Refusal('administration_stopped', 'Stopped.')
 
         with patch.object(desk, 'start', launch_then_stop):
             item = self.recover_current(effect_check=check_authority)
@@ -118,7 +118,7 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertEqual((item['status'], item['code']), ('held', 'administration_stopped'))
         self.assertEqual(desk.runs[desks.RUN]['coordinator_handle'], desks.OLD)
         self.assertEqual(desk.uses(), [])
-        self.assertEqual(desk.sent(), ['ce-coordinator-launch start'])
+        self.assertEqual(desk.sent(), ['om-coordinator-launch start'])
 
     def test_sleeping_coordinator_uses_the_next_eligible_route_in_the_same_run(self):
         for paused, route in (((), desks.CODEX), (('codex',), roles.COORDINATOR_DEFAULT_ROUTES[2])):
@@ -300,8 +300,8 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertTrue(item['waiting'])
 
     def test_a_held_job_stays_away_also_when_its_tab_is_there(self):
-        self.asleep(waits=(('parked', 'later'),)).issues[1166]['labels'] = [{'name': 'on-hold:j3w1'}]
-        self.assertUntouched(self.back(), 'on-hold:j3w1')
+        self.asleep(waits=(('parked', 'later'),)).issues[1166]['labels'] = [{'name': 'on-hold:owner'}]
+        self.assertUntouched(self.back(), 'on-hold:owner')
 
 
 class GeminiStreamTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""OM Browser's launcher (ce_browser_launch), mocked: fake Chromium, Xvnc, openbox, dbus-daemon and
+"""OM Browser's launcher (om_browser_launch), mocked: fake Chromium, Xvnc, openbox, dbus-daemon and
 gnome-keyring programs in a temporary folder, the real bridge and supervisors around them.
 
 What must hold: a refused start never creates or replaces a profile and exits with its own code; the
@@ -30,12 +30,12 @@ import support  # noqa: F401  (kit/lib on the path)
 import idle_clock
 from support import ROOT
 from celive import requires_live
-import ce_browser_launch as L
-import ce_ws
+import om_browser_launch as L
+import om_ws
 
 #: The managed policy every release stages for OM Browser.
 RENDERED_POLICY = L.instances.browser_policy(
-    (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text(), L.instances.MAIN)
+    (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text(), L.instances.MAIN)
 TEMPLATE_POLICY = json.loads(RENDERED_POLICY)
 
 FAKE_CHROMIUM = r'''#!PYTHON -I
@@ -140,7 +140,7 @@ for arg in sys.argv[1:]:
         if arg.startswith(flag):
             fd = int(arg.split('=', 1)[1]) if '=' in arg else int(sys.argv[sys.argv.index(arg) + 1])
             text = {'DISPLAY': open(os.path.join(here, 'display')).read().strip() if os.path.exists(
-                os.path.join(here, 'display')) else '47', 'ADDRESS': 'unix:path=/run/ce-browser/bus,guid=x'}[line]
+                os.path.join(here, 'display')) else '47', 'ADDRESS': 'unix:path=/run/om-browser/bus,guid=x'}[line]
             os.write(fd, (text + '\n').encode())
             os.close(fd)
 if os.path.exists(os.path.join(here, 'die-' + name)):
@@ -174,9 +174,9 @@ class Layout:
                           BUS_SOCKET=run / 'bus', XDG_RUNTIME=run / 'runtime', HOME=self.root / 'home',
                           DATA=self.root / 'data', PROFILE=self.root / 'data/profiles/j3w1',
                           SESSION=self.root / 'data/session', STATE=self.root / 'state',
-                          DOWNLOADS=self.root / 'Downloads/ce-browser', SETTINGS=self.root / 'etc/browser.json',
+                          DOWNLOADS=self.root / 'Downloads/om-browser', SETTINGS=self.root / 'etc/browser.json',
                           NATIVE_HOSTS=self.root / 'etc/native-messaging-hosts',
-                          CHROMIUM_POLICY=self.root / 'etc/chromium/policies/managed/ce-browser.json',
+                          CHROMIUM_POLICY=self.root / 'etc/chromium/policies/managed/om-browser.json',
                           CHROMIUM=self.bin / 'chromium', XVNC=self.bin / 'Xvnc', OPENBOX=self.bin / 'openbox',
                           DBUS_DAEMON=self.bin / 'dbus-daemon', KEYRING_DAEMON=self.bin / 'gnome-keyring-daemon',
                           BUSCTL=self.bin / 'busctl', CLOSE_GRACE=2, TERM_GRACE=1, START_TIMEOUT=5,
@@ -273,7 +273,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(L.DEFAULT_SETTINGS['extension'], 'the autofill extension is absent until it ships')
 
     def test_a_configured_extension_and_native_host_are_read(self):
-        self.write({'schema': 1, 'extension': '/usr/local/lib/ce-dev/browser/extension', 'native_host': 'ce.autofill'})
+        self.write({'schema': 1, 'extension': '/usr/local/lib/om/browser/extension', 'native_host': 'ce.autofill'})
         self.assertEqual(self.read()['native_host'], 'ce.autofill')
 
     def test_unsafe_or_malformed_settings_refuse(self):
@@ -341,14 +341,14 @@ class PreflightTests(unittest.TestCase):
             lay.paths['PROFILE'].symlink_to(elsewhere)
             self.refusal(lay, L.EXIT_PROFILE_MISSING)
 
-    def test_a_profile_without_the_ce_marker_is_refused(self):
+    def test_a_profile_without_the_om_marker_is_refused(self):
         for marker in (None, {'schema': 1, 'kind': 'something-else', 'profile': 'j3w1'}):
             with self.subTest(marker), Layout() as lay:
                 lay.chromium()
                 p = lay.profile(marker=False)
                 if marker:
                     (p / L.MARKER).write_text(json.dumps(marker))
-                self.refusal(lay, L.EXIT_NOT_CE_PROFILE)
+                self.refusal(lay, L.EXIT_NOT_OM_PROFILE)
 
     def test_a_profile_held_by_a_live_chromium_or_another_host_is_refused(self):
         with Layout() as lay:
@@ -497,7 +497,7 @@ class PreflightTests(unittest.TestCase):
             wrong['user-level hosts 0'] = dict(TEMPLATE_POLICY, NativeMessagingUserLevelHosts=0)
             wrong['blocklist a string'] = dict(TEMPLATE_POLICY, URLBlocklist='file://*')
             wrong['allowlist too broad'] = dict(TEMPLATE_POLICY, URLAllowlist=['file://*'])
-            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=['file:///home/j3w1/Downloads/other/.ce-uploads/'])
+            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=['file:///home/j3w1/Downloads/other/.om-uploads/'])
             for pattern in blocked:
                 wrong['without ' + pattern] = dict(TEMPLATE_POLICY, URLBlocklist=[b for b in blocked if b != pattern])
             with patch.object(L, '_root_owned', return_value=True):
@@ -540,18 +540,18 @@ class PreflightTests(unittest.TestCase):
             self.assertIs(type(TEMPLATE_POLICY[key]), type(value), key)
             self.assertEqual(TEMPLATE_POLICY[key], value, key)
         self.assertEqual([b for b in L.REQUIRED_BLOCKED if b not in TEMPLATE_POLICY['URLBlocklist']], [])
-        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], ['file:///home/j3w1/Downloads/ce-browser/.ce-uploads/session-'])
+        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
 
     def test_the_certificate_window_beside_the_policy_is_one_key_for_at_most_one_host(self):
         """PES #149 R12 c: Chromium reads every file of its managed-policy folder. Beside OM Browser's policy the folder
-        holds at most the secrets broker's certificate window (ce_pm_api.CERT_WINDOW_FILE, bound with the folder):
+        holds at most the secrets broker's certificate window (om_pm_api.CERT_WINDOW_FILE, bound with the folder):
         root's alone, exactly SSLErrorOverrideAllowedForOrigins, at most one host. An open window passes (the browser may
         start while the controller applies an exception); anything else in the folder stops the start."""
-        import ce_pm_api
-        import ce_password_manager as pm
-        self.assertEqual(L.CERT_WINDOW_NAME, pathlib.Path(ce_pm_api.CERT_WINDOW_FILE).name)
-        self.assertEqual(L.CERT_WINDOW_KEY, ce_pm_api.CERT_WINDOW_KEY)
-        self.assertEqual(L.CERT_WINDOW_S, ce_pm_api.CERT_WINDOW_S)
+        import om_pm_api
+        import om_password_manager as pm
+        self.assertEqual(L.CERT_WINDOW_NAME, pathlib.Path(om_pm_api.CERT_WINDOW_FILE).name)
+        self.assertEqual(L.CERT_WINDOW_KEY, om_pm_api.CERT_WINDOW_KEY)
+        self.assertEqual(L.CERT_WINDOW_S, om_pm_api.CERT_WINDOW_S)
         with Layout() as lay:
             lay.chromium()
             lay.profile()
@@ -595,7 +595,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_a_future_certificate_window_is_stale_after_a_clock_step_back(self):
         """Re-check B3: the launcher also fails closed if wall time moves behind the window's mtime."""
-        import ce_password_manager as pm
+        import om_password_manager as pm
         with Layout() as lay:
             lay.chromium()
             lay.profile()
@@ -619,7 +619,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_chromium_waits_until_an_open_certificate_window_is_closed(self):
         """#1341: a Chromium started with the window open can keep the exception long after the close."""
-        import ce_password_manager as pm
+        import om_password_manager as pm
 
         async def wait(window, *, closes=None, stops=None):
             stop = asyncio.Event()
@@ -646,7 +646,7 @@ class PreflightTests(unittest.TestCase):
                     self.assertRaises(L.Refusal) as refused:
                 asyncio.run(wait(window))
             self.assertIn('still open', str(refused.exception))
-            self.assertIn('systemctl start ce-browser-cert-window.service', str(refused.exception))
+            self.assertIn('systemctl start om-browser-cert-window.service', str(refused.exception))
 
     def test_an_open_certificate_window_stops_the_start_before_chromium(self):
         async def never(stop):
@@ -674,7 +674,7 @@ class PreflightTests(unittest.TestCase):
                 target = lay.profile() / 'NativeMessagingHosts'      # Chromium's name for its user-level hosts
                 if kind == 'folder':
                     target.mkdir()
-                    (target / 'com.example.ce_browser.json').write_text(json.dumps({'path': str(lay.root / 'x')}))
+                    (target / 'com.example.om_browser.json').write_text(json.dumps({'path': str(lay.root / 'x')}))
                 elif kind == 'file':
                     target.write_text('')
                 elif kind == 'hidden':
@@ -946,7 +946,7 @@ class CommandTests(unittest.TestCase):
     def test_chromium_runs_the_binary_on_the_pipe_with_the_reviewed_switches(self):
         argv = L.chromium_argv(dict(L.DEFAULT_SETTINGS))
         self.assertEqual(argv[0], '/usr/lib/chromium/chromium')
-        for switch in ('--user-data-dir=/home/j3w1/.local/share/ce-browser/profiles/j3w1', '--profile-directory=Default',
+        for switch in ('--user-data-dir=/home/j3w1/.local/share/om-browser/profiles/j3w1', '--profile-directory=Default',
                        '--password-store=gnome-libsecret', '--remote-debugging-pipe', '--no-first-run',
                        '--no-default-browser-check', '--start-maximized'):
             self.assertIn(switch, argv)
@@ -959,8 +959,8 @@ class CommandTests(unittest.TestCase):
                       '--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--allow-insecure-localhost',
                       '--ignore-ssl-errors', '--test-type'):
             self.assertNotIn(never, joined, 'PES #149 R12 c: no global certificate override in the launch command')
-        with_ext = L.chromium_argv(dict(L.DEFAULT_SETTINGS, extension='/usr/local/lib/ce-dev/browser/extension'))
-        self.assertIn('--load-extension=/usr/local/lib/ce-dev/browser/extension', with_ext)
+        with_ext = L.chromium_argv(dict(L.DEFAULT_SETTINGS, extension='/usr/local/lib/om/browser/extension'))
+        self.assertIn('--load-extension=/usr/local/lib/om/browser/extension', with_ext)
 
     def test_the_environment_is_built_from_nothing(self):
         hostile = {'LD_PRELOAD': '/tmp/x.so', 'CHROMIUM_FLAGS': '--no-sandbox', 'CHROME_DEVEL_SANDBOX': '/tmp/s',
@@ -971,18 +971,18 @@ class CommandTests(unittest.TestCase):
             self.assertNotIn(key, env)
         self.assertEqual(env['LANG'], 'C.UTF-8')
         self.assertEqual(env['DISPLAY'], ':47', 'never the Orca sandbox display')
-        self.assertEqual(env['XAUTHORITY'], '/run/ce-browser/xauth')
-        self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/ce-browser/bus')
+        self.assertEqual(env['XAUTHORITY'], '/run/om-browser/xauth')
+        self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/om-browser/bus')
         for key, folder in (('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'), ('XDG_CACHE_HOME', 'cache')):
-            self.assertEqual(env[key], '/home/j3w1/.local/share/ce-browser/session/' + folder)
-        self.assertEqual(env['XDG_RUNTIME_DIR'], '/run/ce-browser/runtime')
+            self.assertEqual(env[key], '/home/j3w1/.local/share/om-browser/session/' + folder)
+        self.assertEqual(env['XDG_RUNTIME_DIR'], '/run/om-browser/runtime')
 
     def test_xvnc_listens_on_unix_sockets_only_and_needs_the_cookie(self):
         argv = L.xvnc_argv(3)
         pairs = list(zip(argv, argv[1:]))
         for pair in (('-nolisten', 'tcp'), ('-nolisten', 'local'), ('-rfbport', '-1'),
-                     ('-rfbunixpath', '/run/ce-browser/vnc.sock'), ('-rfbunixmode', '0660'),
-                     ('-auth', '/run/ce-browser/xauth'), ('-displayfd', '3'), ('-SecurityTypes', 'None')):
+                     ('-rfbunixpath', '/run/om-browser/vnc.sock'), ('-rfbunixmode', '0660'),
+                     ('-auth', '/run/om-browser/xauth'), ('-displayfd', '3'), ('-SecurityTypes', 'None')):
             self.assertIn(pair, pairs)
         # -SendPrimary=0: the viewer writes the desktop's clipboard to the device's, and a selection is not a copy.
         for flag in ('-AcceptSetDesktopSize', '-AcceptCutText', '-SendCutText', '-SendPrimary=0', '-AlwaysShared'):
@@ -990,7 +990,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(argv[1], ':47')
         self.assertNotIn('-localhost', argv)
 
-    def test_the_bus_has_ce_configuration_and_the_keyring_no_password_in_argv(self):
+    def test_the_bus_has_om_configuration_and_the_keyring_no_password_in_argv(self):
         self.assertIn('--config-file=' + str(L.paths().XDG_RUNTIME / 'bus.conf'), L.dbus_argv())
         self.assertIn('--print-address=3', L.dbus_argv())
         argv = L.keyring_argv()
@@ -1077,9 +1077,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(patch.object(L, 'log', self.logs.append))
         # Keep the real close handshake and buffer-abort paths, at test scale. The clients in
         # the stop/crash tests deliberately do not read their close frames until the role exits.
-        self.stack.enter_context(patch.object(ce_ws.AsyncConnection, 'close',
-            functools.partialmethod(ce_ws.AsyncConnection.close, timeout=0.05)))
-        self.stack.enter_context(patch.object(ce_ws, 'SHUT_TIMEOUT', 0.05))
+        self.stack.enter_context(patch.object(om_ws.AsyncConnection, 'close',
+            functools.partialmethod(om_ws.AsyncConnection.close, timeout=0.05)))
+        self.stack.enter_context(patch.object(om_ws, 'SHUT_TIMEOUT', 0.05))
         bridge_init = L.Bridge.__init__
 
         def remember_bridge(bridge):
@@ -1110,8 +1110,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def client(self, retries=200):
         for _ in range(retries):
             try:
-                return await ce_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
-            except ce_ws.HandshakeError as error:
+                return await om_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
+            except om_ws.HandshakeError as error:
                 if error.status != 409:
                     raise
                 await asyncio.sleep(0.02)
@@ -1148,9 +1148,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_client_at_a_time_and_the_next_after_it_leaves(self):
         await self.start()
-        a = await ce_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
-        with self.assertRaises(ce_ws.HandshakeError) as e:
-            await ce_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
+        a = await om_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
+        with self.assertRaises(om_ws.HandshakeError) as e:
+            await om_ws.connect_unix_async(L.CDP_SOCKET, '/devtools/browser')
         self.assertEqual(e.exception.status, 409)
         (reply, _) = await self.call(a, 1, 'Browser.getVersion')
         self.assertEqual(reply['result']['product'], 'Chrome/154.0.8037.97')
@@ -1250,11 +1250,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         c = await self.client()
         await c.send(b'\x00binary')
         self.assertIsNone(await asyncio.wait_for(c.recv(), 5))
-        self.assertEqual(c.close_code, ce_ws.UNSUPPORTED_DATA)
+        self.assertEqual(c.close_code, om_ws.UNSUPPORTED_DATA)
         d = await self.client()
         await d.send('{"id":1,"method":"X","params":{"a":"\x00"}}')
         self.assertIsNone(await asyncio.wait_for(d.recv(), 5))
-        self.assertEqual(d.close_code, ce_ws.INVALID_DATA)
+        self.assertEqual(d.close_code, om_ws.INVALID_DATA)
         self.assertFalse(self.task.done())
 
     async def test_a_deliberate_stop_closes_chromium_over_the_pipe_and_exits_0(self):
@@ -1263,7 +1263,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.stop.set()
         self.assertEqual(await asyncio.wait_for(self.task, 10), 0)
         self.assertIsNone(await asyncio.wait_for(c.recv(), 5))
-        self.assertEqual(c.close_code, ce_ws.GOING_AWAY)
+        self.assertEqual(c.close_code, om_ws.GOING_AWAY)
         self.assertIn('CLOSED', self.lay.log.read_text().splitlines())
         self.assertIn('Browser.close', [m['method'] for m in self.lay.bridge_commands()])
         self.assertFalse(L.CDP_SOCKET.exists())
@@ -1322,7 +1322,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(self.task, 10), L.EXIT_FAILED)
         self.assertNotIn(L.EXIT_FAILED, L.REFUSALS, 'a crash is never a refusal: Restart=on-failure applies')
         self.assertIsNone(await asyncio.wait_for(c.recv(), 5))
-        self.assertEqual(c.close_code, ce_ws.INTERNAL)
+        self.assertEqual(c.close_code, om_ws.INTERNAL)
         self.assertTrue(any('exited on its own (exit status 3)' in line for line in self.logs))
 
     async def test_a_chromium_that_never_answers_is_a_failed_start(self):
@@ -1349,9 +1349,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_refusal_starts_no_chromium(self):
         (L.PROFILE / L.MARKER).unlink()
         self.task = asyncio.ensure_future(L.run_browser(self.stop))
-        self.assertEqual(await asyncio.wait_for(self.task, 10), L.EXIT_NOT_CE_PROFILE)
+        self.assertEqual(await asyncio.wait_for(self.task, 10), L.EXIT_NOT_OM_PROFILE)
         self.assertFalse(self.lay.log.exists() and 'START' in self.lay.log.read_text())
-        self.assertTrue(any('REFUSED' in line and 'not-ce-profile' in line for line in self.logs))
+        self.assertTrue(any('REFUSED' in line and 'not-om-profile' in line for line in self.logs))
 
 
     async def test_an_upgrade_is_copied_before_chromium_starts_and_a_failed_copy_starts_nothing(self):
@@ -1494,7 +1494,7 @@ class SignalTests(unittest.TestCase):
     DRIVER = r'''
 import json, os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-import ce_browser_launch as L
+import om_browser_launch as L
 for name, value in json.loads(sys.argv[2]).items():
     setattr(L, name, pathlib.Path(value) if isinstance(value, str) else value)
 L.keystore_state = lambda *a, **k: ('unlocked', 'test')
@@ -1641,7 +1641,7 @@ class RestartProfileCheckTests(unittest.TestCase):
     """#408: synthetic kernel files only; no privileged helper, namespace or service is run."""
 
     def setUp(self):
-        import ce_browser_instances as I
+        import om_browser_instances as I
         self.instances = (I.MAIN,)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -1669,7 +1669,7 @@ class RestartProfileCheckTests(unittest.TestCase):
                                              type('Account', (), {'pw_uid': 1000, 'pw_gid': 1000})()))
 
     def kernel(self, instance, membership=None, members='431\n'):
-        group = '/ce.slice/' + instance.slice + '/' + instance.unit()
+        group = '/om.slice/' + instance.slice + '/' + instance.unit()
         (self.proc / '431').mkdir(exist_ok=True)
         (self.proc / '431/cgroup').write_text('0::' + (group if membership is None else membership) + '\n')
         unit = self.cgroup / group.lstrip('/')
@@ -1755,11 +1755,11 @@ class RestartProfileCheckTests(unittest.TestCase):
             self.assertEqual(L._owner_profile_entry(self.instances[0].name, pre_stop=True), L.EXIT_SETTINGS)
 
     def test_fixed_execcondition_argv_is_unchanged_and_only_restart_selects_pre_stop(self):
-        import ce_browser_instances as I
+        import om_browser_instances as I
         for instance in self.instances:
             with self.subTest(instance=instance.name), I.selected(instance):
                 code = ('import sys; sys.path.insert(0, ' + repr(str(pathlib.Path(L.__file__).resolve().parent)) + '); '
-                        'import ce_browser_launch as L; sys.exit(L._owner_profile_entry('
+                        'import om_browser_launch as L; sys.exit(L._owner_profile_entry('
                         + repr(instance.name) + '))')
                 expected = ['/usr/bin/setpriv', '--reuid=j3w1', '--regid=j3w1', '--clear-groups', '--inh-caps=-all',
                             '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '--',
@@ -1778,14 +1778,14 @@ class RestartProfileCheckTests(unittest.TestCase):
 
 class StageDBrowserLaunchFenceTests(unittest.TestCase):
     def _hold(self):
-        import ce_stage_d as stage_d
-        return stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        import om_hold as stage_d
+        return stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
 
     def test_main_proceeds_when_held(self):
         hold = self._hold()
         hold.write_text('{"hold":true}\n')
 
-        # Ordinary MAIN browser is unaffected when Stage D hold is active.
+        # Ordinary MAIN browser is unaffected when Maintenance hold is active.
         with patch.object(L, 'close_inherited'), \
                 patch.object(L, '_manager_profile_check', return_value=0) as main_prof:
             self.assertEqual(L.main(['profile-check']), 0)
@@ -1802,15 +1802,15 @@ class DownloadCapMountProofTests(unittest.TestCase):
                  vfs_blocks=480000, vfs_frsize=4096, vfs_bavail=400000,
                  mount_present=True, distinct_dev=True, mp_mode=0o700, img_mode=0o600,
                  dir_mode=0o700, nlink=1):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         limit = cap.LIMIT_BYTES
         image_size = limit if image_size is None else image_size
         loop_sectors = limit // 512 if loop_sectors is None else loop_sectors
         home = root / 'home'
         user_home = home / 'j3w1'
         downloads = user_home / 'Downloads'
-        mp = downloads / 'ce-browser'
-        img_dir = home / '.ce-browser-downloads'
+        mp = downloads / 'om-browser'
+        img_dir = home / '.om-browser-downloads'
         img = img_dir / 'downloads.img'
         proc = root / 'proc'
         sys_dev = root / 'sys/dev/block'
@@ -1862,7 +1862,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
         return mp, img, proc, sys_dev, fake_lstat, (lambda _p: vfs)
 
     def test_exact_preallocated_mount_passes_read_only_proof(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -1879,14 +1879,14 @@ class DownloadCapMountProofTests(unittest.TestCase):
             self.assertEqual(set(res['options']), {'rw', 'nodev', 'nosuid', 'noexec'})
             # Mount unit renders exact paths and hardened options (including explicit nodiscard).
             unit_text = cap.mount_unit_text()
-            self.assertIn('What=/home/.ce-browser-downloads/downloads.img\n', unit_text)
-            self.assertIn('Where=/home/j3w1/Downloads/ce-browser\n', unit_text)
+            self.assertIn('What=/home/.om-browser-downloads/downloads.img\n', unit_text)
+            self.assertIn('Where=/home/j3w1/Downloads/om-browser\n', unit_text)
             self.assertIn('Options=loop,rw,nodev,nosuid,noexec,nodiscard\n', unit_text)
-            self.assertIn('AssertDirectoryNotEmpty=!/home/j3w1/Downloads/ce-browser\n', unit_text)
+            self.assertIn('AssertDirectoryNotEmpty=!/home/j3w1/Downloads/om-browser\n', unit_text)
             # Managed udev rule scopes discard disablement strictly to exact backing paths at offset 0.
             rule_text = cap.udev_rule_text()
-            self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/downloads.img"', rule_text)
-            self.assertIn('ATTR{loop/backing_file}=="/home/.ce-browser-downloads/.downloads.img.stage"', rule_text)
+            self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/downloads.img"', rule_text)
+            self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/.downloads.img.stage"', rule_text)
             self.assertIn('ATTR{loop/offset}=="0"', rule_text)
             self.assertIn('ENV{DEVTYPE}=="disk"', rule_text)
             self.assertIn('ATTR{queue/discard_max_bytes}="0"', rule_text)
@@ -1902,7 +1902,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
             self.assertEqual(res2.get('loop_discard_max_bytes'), 0)
 
     def test_missing_wrong_oversized_and_unsafe_mounts_refuse_without_fallback(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         cases = [
             ('missing-mount', dict(mount_present=False), 'missing'),
@@ -1917,7 +1917,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
             ('bind-subdir', dict(mount_root='/subdir'), 'wrong-mount'),
             ('non-loop-source', dict(source='/dev/sda2'), 'wrong-mount'),
             ('wrong-backing', dict(backing_file='/home/j3w1/evil.img'), 'wrong-mount'),
-            ('deleted-backing', dict(backing_file='/home/.ce-browser-downloads/downloads.img (deleted)'), 'wrong-mount'),
+            ('deleted-backing', dict(backing_file='/home/.om-browser-downloads/downloads.img (deleted)'), 'wrong-mount'),
             ('nonzero-offset', dict(offset='4096'), 'wrong-mount'),
             ('oversized-loop', dict(loop_sectors=(cap.LIMIT_BYTES // 512) + 8), 'oversized'),
             ('oversized-image', dict(image_size=cap.LIMIT_BYTES + 1), 'oversized'),
@@ -1942,7 +1942,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
                 self.assertEqual(res['state'], expected_state, f'{name}: {res}')
 
     def test_symlink_mountpoint_or_backing_refuses(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -1986,12 +1986,12 @@ class DownloadCapMountProofTests(unittest.TestCase):
             lay.chromium()
             lay.profile()
             uid = os.getuid()
-            sp = lay.root / 'etc/ce-dev/browser-download-cap.json'
+            sp = lay.root / 'etc/om/browser-download-cap.json'
             dps = (
-                lay.root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                lay.root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                lay.root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                lay.root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
-            img = lay.root / 'home/.ce-browser-downloads/downloads.img'
+            img = lay.root / 'home/.om-browser-downloads/downloads.img'
             real_in_unit = L.download_cap.check_in_unit_mount
 
             def isolated_in_unit(**kw):
@@ -2029,7 +2029,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
             # 2. Committed state with missing mount: preflight fails closed (exit 10, no fallback).
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(json.dumps({
-                'schema': 1, 'kind': 'ce-browser-download-cap', 'state': 'active',
+                'schema': 1, 'kind': 'om-browser-download-cap', 'state': 'active',
                 'limit_bytes': L.download_cap.LIMIT_BYTES,
                 'mountpoint': str(lay.paths['DOWNLOADS']), 'image_path': str(img),
                 'mount_unit': L.download_cap.MOUNT_UNIT, 'activated_at_unix': 1000.0,
@@ -2066,17 +2066,17 @@ class DownloadCapMigrationTests(unittest.TestCase):
     def _env(self, root: pathlib.Path, *, limit_bytes=64 * 1024, min_headroom=4096, space_margin=4096,
              vfs_avail=48 * 1024, active_units=('inactive', 'inactive'), start_rc=0, enable_rc=0,
              reload_rc=0):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         home = root / 'home'
         user_home = home / 'j3w1'
         downloads = user_home / 'Downloads'
-        mp = downloads / 'ce-browser'
-        img_dir = home / '.ce-browser-downloads'
+        mp = downloads / 'om-browser'
+        img_dir = home / '.om-browser-downloads'
         img = img_dir / 'downloads.img'
-        state_path = root / 'etc/ce-dev/browser-download-cap.json'
+        state_path = root / 'etc/om/browser-download-cap.json'
         dropin_paths = (
-            root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-            root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+            root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+            root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
         )
         proc = root / 'proc'
         (proc / 'self').mkdir(parents=True)
@@ -2182,7 +2182,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
         return mp, img, state, common
 
     def test_fresh_empty_setup_prepares_image_without_starting_units(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         with tempfile.TemporaryDirectory() as d:
             mp, img, state, common = self._env(pathlib.Path(d))
             res = cap.ensure_migrated(activate=False, **common)
@@ -2193,12 +2193,12 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertFalse([c for c in state['calls'] if isinstance(c, list) and 'start' in c])
 
     def test_nonempty_migration_verifies_bytes_permissions_and_preserves_originals(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         with tempfile.TemporaryDirectory() as d:
             mp, img, state, common = self._env(pathlib.Path(d))
             (mp / 'report.pdf').write_bytes(b'owner-download-bytes')
             (mp / 'report.pdf').chmod(0o640)
-            uploads = mp / '.ce-uploads/session-abc'
+            uploads = mp / '.om-uploads/session-abc'
             uploads.mkdir(parents=True)
             (uploads / 'staged.txt').write_bytes(b'staged-upload-content')
             (uploads / 'staged.txt').chmod(0o600)
@@ -2210,7 +2210,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             # Live mounted files match byte-for-byte and mode-for-mode.
             self.assertEqual((mp / 'report.pdf').read_bytes(), b'owner-download-bytes')
             self.assertEqual(stat.S_IMODE((mp / 'report.pdf').stat().st_mode), 0o640)
-            self.assertEqual((mp / '.ce-uploads/session-abc/staged.txt').read_bytes(), b'staged-upload-content')
+            self.assertEqual((mp / '.om-uploads/session-abc/staged.txt').read_bytes(), b'staged-upload-content')
             # Originals preserved rather than deleted.
             preserved = pathlib.Path(res['preserved_originals'])
             self.assertTrue(preserved.is_dir())
@@ -2220,7 +2220,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual(again['state'], 'current')
 
     def test_switch_failure_rolls_back_originals_intact_and_retry_succeeds(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         with tempfile.TemporaryDirectory() as d:
             mp, img, state, common = self._env(pathlib.Path(d), start_rc=1)
             (mp / 'keep.bin').write_bytes(b'precious-owner-file-12345')
@@ -2244,7 +2244,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual((mp / 'keep.bin').read_bytes(), b'precious-owner-file-12345')
 
     def test_refusals_protect_originals_on_active_browser_oversized_space_symlink_and_interruption(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         # 1. Live browser or live controller defers safely without touching files.
         for active in (('active', 'inactive'), ('inactive', 'active')):
             with self.subTest(active=active), tempfile.TemporaryDirectory() as d:
@@ -2313,7 +2313,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual((mp / 'would-be-hidden.txt').read_bytes(), b'do-not-overlay')
 
     def test_default_mkfs_argv_uses_nodiscard_and_post_format_sparse_refuses(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
 
         # 1. Real default_mkfs, default_mount_stage and default_fsck enforce eager init + explicit nodiscard.
@@ -2412,7 +2412,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual((mp / 'keep.txt').read_bytes(), b'must-stay')
 
     def test_absent_downloads_fresh_plan_is_read_only_and_rejects_unsafe_parents(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
 
         with tempfile.TemporaryDirectory() as d:
@@ -2433,7 +2433,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertFalse(downloads.exists(), 'read-only plan must never create ~/Downloads')
             self.assertFalse(img.parent.exists(), 'read-only plan must never create backing dir')
 
-            # Apply on the same absent-Downloads layout creates Downloads and ce-browser safely.
+            # Apply on the same absent-Downloads layout creates Downloads and om-browser safely.
             res = cap.ensure_migrated(activate=False, **common)
             self.assertEqual(res['state'], 'prepared', res)
             self.assertTrue(downloads.is_dir() and not downloads.is_symlink())
@@ -2485,7 +2485,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
         self.assertEqual(_plan_with(_writable_dl)['reason'], 'unsafe-path')
 
     def test_late_write_before_rename_is_caught_after_rename_and_rolled_back_intact(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             mp, img, state, common = self._env(root)
@@ -2511,7 +2511,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual((mp / 'late.txt').read_bytes(), b'late-write-must-not-be-hidden')
 
     def test_interrupted_stage_link_recovers_safely_while_unrelated_hardlinks_refuse(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         # 1. Crash between os.link(stage_img, img) and os.unlink(stage_img): nlink=2 on same unmounted inode.
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -2555,7 +2555,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
                 self.assertEqual((mp / 'keep.txt').read_bytes(), b'owner-data')
 
     def test_committed_activation_state_missing_mount_and_corrupt_states_fail_closed(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -2684,7 +2684,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual(chk_pre['state'], 'interrupted-migration')
 
     def test_commit_failure_rolls_back_state_and_dropins_and_partial_commit_retry_completes(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         # 1. daemon-reload failure during commit rolls back mount, originals, drop-ins, and state cleanly.
         with tempfile.TemporaryDirectory() as d:
@@ -2741,19 +2741,19 @@ class DownloadCapMigrationTests(unittest.TestCase):
             self.assertEqual(cap.ensure_migrated(activate=True, **common)['state'], 'current')
 
     def test_pre_migration_active_process_never_counts_as_capped_readiness(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             mp, img, proc, sys_dev, fake_lstat, fake_vfs = DownloadCapMountProofTests()._fixture(root)
-            sp = root / 'etc/ce-dev/browser-download-cap.json'
+            sp = root / 'etc/om/browser-download-cap.json'
             dps = (
-                root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(json.dumps({
-                'schema': 1, 'kind': 'ce-browser-download-cap', 'state': 'active',
+                'schema': 1, 'kind': 'om-browser-download-cap', 'state': 'active',
                 'limit_bytes': cap.LIMIT_BYTES, 'mountpoint': str(mp), 'image_path': str(img),
                 'mount_unit': cap.MOUNT_UNIT, 'activated_at_unix': 2000.0,
             }) + '\n')
@@ -2767,12 +2767,12 @@ class DownloadCapMigrationTests(unittest.TestCase):
                 with self.subTest(privileged=privileged), patch.object(cap.os, 'lstat', side_effect=fake_lstat):
                     # Pre-migration browser or controller process -> ok is False!
                     for units in (
-                        {'ce-browser.service': {'active': 'active', 'started_at_unix': 1500.0},
-                         'ce-browser-controller.service': {'active': 'inactive', 'started_at_unix': None}},
-                        {'ce-browser.service': {'active': 'active', 'started_at_unix': 2500.0},
-                         'ce-browser-controller.service': {'active': 'active', 'started_at_unix': 1999.0}},
-                        {'ce-browser.service': {'active': 'active', 'started_at_unix': None},
-                         'ce-browser-controller.service': {'active': 'inactive', 'started_at_unix': None}},
+                        {'om-browser.service': {'active': 'active', 'started_at_unix': 1500.0},
+                         'om-browser-controller.service': {'active': 'inactive', 'started_at_unix': None}},
+                        {'om-browser.service': {'active': 'active', 'started_at_unix': 2500.0},
+                         'om-browser-controller.service': {'active': 'active', 'started_at_unix': 1999.0}},
+                        {'om-browser.service': {'active': 'active', 'started_at_unix': None},
+                         'om-browser-controller.service': {'active': 'inactive', 'started_at_unix': None}},
                     ):
                         res = cap.status_summary(
                             mountpoint=mp, image_path=img, state_path=sp, dropin_paths=dps,
@@ -2784,8 +2784,8 @@ class DownloadCapMigrationTests(unittest.TestCase):
 
                     # Post-migration active main browser + current/inactive controller -> ok is True!
                     post_units = {
-                        'ce-browser.service': {'active': 'active', 'started_at_unix': 2005.0},
-                        'ce-browser-controller.service': {'active': 'active', 'started_at_unix': 2006.0},
+                        'om-browser.service': {'active': 'active', 'started_at_unix': 2005.0},
+                        'om-browser-controller.service': {'active': 'active', 'started_at_unix': 2006.0},
                     }
                     ok_res = cap.status_summary(
                         mountpoint=mp, image_path=img, state_path=sp, dropin_paths=dps,
@@ -2796,7 +2796,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
                     self.assertEqual(ok_res['state'], 'ok' if privileged else 'not-inspectable')
 
     def test_scoped_loop_discard_guard_enforces_identity_and_preserves_unrelated_devices(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid, gid = os.getuid(), os.getgid()
 
         with tempfile.TemporaryDirectory() as d:
@@ -2882,12 +2882,12 @@ class DownloadCapMigrationTests(unittest.TestCase):
 
     def test_ensure_full_allocation_repairs_holes_allocate_only_without_altering_bytes(self):
         import hashlib
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid = os.getuid()
         size = 256 * 1024
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            img_dir = root / 'home/.ce-browser-downloads'
+            img_dir = root / 'home/.om-browser-downloads'
             root.chmod(0o755)
             (root / 'home').mkdir(mode=0o755)
             img_dir.mkdir(mode=0o700)
@@ -2971,7 +2971,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
 
     def test_post_proof_sparsification_repairs_or_rolls_back_on_final_mount_and_pre_commit(self):
         import hashlib
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
 
         def punch_keep_payload(path: pathlib.Path, size: int) -> str:
             """Simulate mkfs/loop WRITE_ZEROES punching holes while preserving existing blocks."""

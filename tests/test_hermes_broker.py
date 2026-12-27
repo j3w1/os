@@ -17,9 +17,9 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_hermes_paths as hp
-import ce_hermes_broker as b
-import ce_polkit
+import om_hermes_paths as hp
+import om_hermes_broker as b
+import om_polkit
 
 SETTINGS = hp.validate_settings({})
 REPOS = ['example.com', 'demo-intake', 'os']
@@ -33,8 +33,8 @@ def load(name):
     return module
 
 
-mcp = load('ce-hermes-mcp')
-probe = load('ce-hermes-probe')
+mcp = load('om-hermes-mcp')
+probe = load('om-hermes-probe')
 
 
 class CallerTests(unittest.TestCase):
@@ -46,30 +46,30 @@ class CallerTests(unittest.TestCase):
         return pathlib.Path(t.name)
 
     def test_only_the_gateway_and_owner_chats_in_the_hermes_slice_are_callers(self):
-        self.assertEqual(b.unit_of(42, self.proc('/ce.slice/ce-hermes.slice/ce-hermes.service')), 'ce-hermes.service')
-        self.assertEqual(b.unit_of(42, self.proc('/ce.slice/ce-hermes.slice/ce-hermes-chat-0123456789ab.service')),
-                         'ce-hermes-chat-0123456789ab.service')
-        for cg in ('/ce.slice/ce-workloads.slice/orca-serve.service',
-                   '/user.slice/user-965.slice/user@965.service/app.slice/ce-hermes.service',
-                   '/ce.slice/ce-hermes.slice/ce-hermes.service/child'):
+        self.assertEqual(b.unit_of(42, self.proc('/om.slice/om-hermes.slice/om-hermes.service')), 'om-hermes.service')
+        self.assertEqual(b.unit_of(42, self.proc('/om.slice/om-hermes.slice/om-hermes-chat-0123456789ab.service')),
+                         'om-hermes-chat-0123456789ab.service')
+        for cg in ('/om.slice/om-workloads.slice/orca-serve.service',
+                   '/user.slice/user-965.slice/user@965.service/app.slice/om-hermes.service',
+                   '/om.slice/om-hermes.slice/om-hermes.service/child'):
             with self.subTest(cg):
                 with self.assertRaises(b.Refusal):
                     b.unit_of(42, self.proc(cg))
 
-    def show(self, user='ce-hermes', state='active', env=''):
+    def show(self, user='om-hermes', state='active', env=''):
         return lambda args: subprocess.CompletedProcess(args, 0, 'User=' + user + '\nActiveState=' + state
-                                                        + '\nEnvironment=HOME=/home/ce-hermes ' + env + '\n', '')
+                                                        + '\nEnvironment=HOME=/home/om-hermes ' + env + '\n', '')
 
     def test_the_scope_comes_from_pid1_never_from_the_caller(self):
-        with patch.object(b, 'unit_of', return_value='ce-hermes-chat-0123456789ab.service'):
-            who = b.caller(42, 965, 965, self.show(env='CE_HERMES_SCOPE=example.com/fix'))
+        with patch.object(b, 'unit_of', return_value='om-hermes-chat-0123456789ab.service'):
+            who = b.caller(42, 965, 965, self.show(env='OM_HERMES_SCOPE=example.com/fix'))
             self.assertEqual((who['kind'], who['scope']), ('chat', ('example.com', 'fix')))
             self.assertIsNone(b.caller(42, 965, 965, self.show())['scope'])
             with self.assertRaises(b.Refusal):
                 b.caller(42, 965, 965, self.show(user='j3w1'))
             with self.assertRaises(b.Refusal):
                 b.caller(42, 965, 965, self.show(state='inactive'))
-        with self.assertRaisesRegex(b.Refusal, 'Only the ce-hermes account'):
+        with self.assertRaisesRegex(b.Refusal, 'Only the om-hermes account'):
             b.caller(42, 1000, 965)
 
 
@@ -96,7 +96,7 @@ class AuthorizeTests(unittest.TestCase):
                 self.check(who, 'handoff.start', {'id': 'h1'})
             self.assertEqual(e.exception.code, 'unknown_action')
         with self.assertRaises(b.Refusal) as e:
-            b.dispatch({'action': 'handoff.start', 'id': 'h1'}, dict(self.gateway, unit='ce-hermes.service'))
+            b.dispatch({'action': 'handoff.start', 'id': 'h1'}, dict(self.gateway, unit='om-hermes.service'))
         self.assertEqual(e.exception.code, 'unknown_action')
 
     def test_unknown_actions_projects_and_tasks_are_refused(self):
@@ -151,13 +151,13 @@ def unit(child, out=b'', err=b''):
     """An observation unit that ran: the command's output, and the trailer's exit as PID1 reported
     it to systemd-run: 100 plus the command's status, or 103 with the status named on stderr."""
     if child > 2:
-        return lambda argv, props, env=None, **kw: (103, out, err + b'ce-observe: exited ' + str(child).encode())
+        return lambda argv, props, env=None, **kw: (103, out, err + b'om-observe: exited ' + str(child).encode())
     return lambda argv, props, env=None, **kw: (100 + child, out, err)
 
 
 class ObserveContractTests(unittest.TestCase):
     def test_batch_unit_timing_correlates_exact_unit_without_logging_environment_or_payload(self):
-        import ce_admin_store as st_mod
+        import om_admin_store as st_mod
         secret = b'private-fixture-not-for-the-journal'
         calls = []
         def run(args, **kwargs):
@@ -172,7 +172,7 @@ class ObserveContractTests(unittest.TestCase):
                 timeout=37, bounded_read=True)
         self.assertEqual(result, (0, secret, b''))
         self.assertNotIn(secret.decode(), log.getvalue())
-        [event] = [json.loads(line.removeprefix('ce-admission: ')) for line in log.getvalue().splitlines()]
+        [event] = [json.loads(line.removeprefix('om-admission: ')) for line in log.getvalue().splitlines()]
         self.assertEqual(event['event'], 'unit_wrapper')
         self.assertEqual(event['pod_timeout_s'], 18)
         self.assertEqual(event['unit'], next(a.removeprefix('--unit=') for a in calls[0] if a.startswith('--unit=')))
@@ -180,7 +180,7 @@ class ObserveContractTests(unittest.TestCase):
         self.assertIn('--property=RuntimeMaxSec=18.000000', calls[0])
         self.assertIn('--property=NoNewPrivileges=yes', calls[0])
 
-    def guarded_args(self, argv, *, deadline=None, phase='0.08', unit='ce-hermes-observe-fixture'):
+    def guarded_args(self, argv, *, deadline=None, phase='0.08', unit='om-hermes-observe-fixture'):
         deadline = deadline if deadline is not None else time.monotonic_ns() + 500_000_000
         return ['/usr/bin/python3', '-I', '-c', b.READ_COMMAND, str(deadline), phase, unit, *argv]
 
@@ -194,7 +194,7 @@ class ObserveContractTests(unittest.TestCase):
                                capture_output=True, timeout=2)
         self.assertEqual(child.returncode, 124)
         self.assertEqual(child.stdout, b'')
-        self.assertNotIn(b'ce-read-complete', child.stderr)
+        self.assertNotIn(b'om-read-complete', child.stderr)
 
     def test_guard_executes_normal_read_and_preserves_literal_arguments_and_native_refusal(self):
         # What a read prints and how it ends, not its budget: the default 0.08 s phase let a loaded runner's
@@ -204,10 +204,10 @@ class ObserveContractTests(unittest.TestCase):
                                   capture_output=True, timeout=30)
         child = guarded(['/usr/bin/printf', '%s', '$(id); literal'])
         self.assertEqual((child.returncode, child.stdout), (0, b'$(id); literal'))
-        self.assertIn(b'ce-read-complete:ce-hermes-observe-fixture:0', child.stderr)
+        self.assertIn(b'om-read-complete:om-hermes-observe-fixture:0', child.stderr)
         child = guarded(['/bin/sh', '-c', 'exit 1'])
         self.assertEqual(child.returncode, 0)  # unit success is distinct from the native refusal status
-        self.assertIn(b'ce-read-complete:ce-hermes-observe-fixture:1', child.stderr)
+        self.assertIn(b'om-read-complete:om-hermes-observe-fixture:1', child.stderr)
 
     def test_the_phase_bounds_a_read_whose_deadline_is_later(self):
         # The guard spends min(deadline, phase) (R132-01): a 0.05 s phase stops a 30 s read under a 10 s deadline.
@@ -217,7 +217,7 @@ class ObserveContractTests(unittest.TestCase):
                                capture_output=True, timeout=30)
         self.assertLess(time.monotonic() - started, 8)
         self.assertEqual(child.returncode, 0)
-        self.assertIn(b'ce-read-complete:ce-hermes-observe-fixture:expired', child.stderr)
+        self.assertIn(b'om-read-complete:om-hermes-observe-fixture:expired', child.stderr)
 
     def test_absolute_remaining_budget_kills_a_read_that_printed_json_then_ignored_term(self):
         # The budget covers both interpreters' start-up even on a loaded runner, so the read prints its JSON
@@ -228,8 +228,8 @@ class ObserveContractTests(unittest.TestCase):
                                 deadline=time.monotonic_ns() + 2_000_000_000), capture_output=True, timeout=15)
         self.assertLess(time.monotonic() - started, 8)
         self.assertEqual(child.stdout, b'{}\n')
-        self.assertNotIn(b'ce-read-complete:ce-hermes-observe-fixture:0', child.stderr)
-        self.assertNotIn(b'ce-read-complete:ce-hermes-observe-fixture:1', child.stderr)
+        self.assertNotIn(b'om-read-complete:om-hermes-observe-fixture:0', child.stderr)
+        self.assertNotIn(b'om-read-complete:om-hermes-observe-fixture:1', child.stderr)
 
     def test_unit_admission_guard_and_phase_bounds_preserve_confinement(self):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 1, b'', b'cannot admit')) as sp:
@@ -328,10 +328,10 @@ class ObserveContractTests(unittest.TestCase):
                              for arg in min_args))
 
     def test_late_task_completion_after_timeout_is_never_trusted_and_callers_reconcile(self):
-        import ce_admin_exec as ex
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_orca_maintenance as om
+        import om_admin_exec as ex
+        import om_admin_store as st
+        import om_core as c
+        import om_orca_maintenance as om
 
         # 1. Broker layer: delayed timer processing lets a task finish rc=0 past deadline; never trusted.
         deadline = 105_000_000_000
@@ -409,10 +409,10 @@ class ObserveContractTests(unittest.TestCase):
                     self.assertIsNone(raised.exception.data)
 
     def test_task_timeout_stops_unit_before_readback_and_preserves_receipt_on_cleanup_unknown(self):
-        import ce_admin_exec as ex
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_orca_maintenance as om
+        import om_admin_exec as ex
+        import om_admin_store as st
+        import om_core as c
+        import om_orca_maintenance as om
 
         # 1. owner_unit stops the timed-out task unit synchronously, or raises TaskCleanupUnknown.
         deadline = 105_000_000_000
@@ -430,7 +430,7 @@ class ObserveContractTests(unittest.TestCase):
                 b.owner_unit(['/usr/bin/true'], [], timeout=8, kind='task', task_deadline_ns=deadline)
         self.assertEqual(len(seen_stops), 1)
         self.assertEqual(seen_stops[0][:4], ['/usr/bin/systemctl', 'stop', '--', seen_stops[0][3]])
-        self.assertTrue(seen_stops[0][3].startswith('ce-hermes-task-') and seen_stops[0][3].endswith('.service'))
+        self.assertTrue(seen_stops[0][3].startswith('om-hermes-task-') and seen_stops[0][3].endswith('.service'))
 
         def timeout_and_stop_fails(argv, **_kw):
             if argv[0] == 'systemd-run':
@@ -495,7 +495,7 @@ class ObserveContractTests(unittest.TestCase):
                     self.assertTrue(receipt.exists())
                     saved = json.loads(receipt.read_text())
                     self.assertEqual(saved['state'], 'task_cleanup_unknown')
-                    self.assertTrue(saved['unit'].startswith('ce-hermes-task-'))
+                    self.assertTrue(saved['unit'].startswith('om-hermes-task-'))
                     self.assertFalse(raised.exception.definite)
                     self.assertEqual(raised.exception.data,
                                      {'pod_hold_uncertain': True, 'task_cleanup_unknown': True})
@@ -560,9 +560,9 @@ class ObserveContractTests(unittest.TestCase):
                         ])
 
     def test_stop_bounded_task_recovers_missing_unit_only_past_deadline_or_new_boot(self):
-        import ce_core as c
+        import om_core as c
 
-        unit = 'ce-hermes-task-0123456789ab'
+        unit = 'om-hermes-task-0123456789ab'
         deadline = 105_000_000_000
         load_state = ['not-found']
 
@@ -599,7 +599,7 @@ class ObserveContractTests(unittest.TestCase):
                 ('0',0,True,1), ('0\nspoof',0,False,1), ('0'*1000,0,False,1)]:
             def run(args, **kwargs):
                 unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
-                if wrong:unit = 'ce-hermes-observe-' + 'f'*12
+                if wrong:unit = 'om-hermes-observe-' + 'f'*12
                 marker = ('\nce-read-complete:'+unit+':'+status+'\n').encode() if status is not None else b''
                 return subprocess.CompletedProcess(args,unit_rc,b'{"verified":true}',marker)
             with self.subTest(status=status,unit_rc=unit_rc,wrong=wrong), patch('subprocess.run',side_effect=run):
@@ -609,7 +609,7 @@ class ObserveContractTests(unittest.TestCase):
 
     def test_a_bounded_read_timeout_and_unknown_stop_never_supply_facts(self):
         with patch('subprocess.run',side_effect=subprocess.TimeoutExpired('synthetic',1)), \
-             patch.object(b,'stop_bounded_read',side_effect=b.ReadCleanupUnknown('ce-hermes-observe-'+'a'*12)), \
+             patch.object(b,'stop_bounded_read',side_effect=b.ReadCleanupUnknown('om-hermes-observe-'+'a'*12)), \
              self.assertRaises(b.ReadCleanupUnknown):
             b.owner_unit(['true'],b.observe_props(),timeout=1.3,bounded_read=True)
 
@@ -647,7 +647,7 @@ class ObserveContractTests(unittest.TestCase):
                 self.assertIn(b'bounded observation', err)
 
     def test_standing_role_read_reports_timed_out_or_killed_observer_as_observe_timeout_with_elapsed(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         record = {'role': 'lead', 'project': 'os'}
         with (patch.object(roles, 'settled_standing_role', return_value=True),
@@ -725,7 +725,7 @@ class ObserveContractTests(unittest.TestCase):
             for banner_after in (False, True):
                 def normal_with_systemd_summary(args, **kwargs):
                     self.assertNotIn('--quiet', args)
-                    self.assertFalse(any(a.startswith('--property=ExecStopPost=') and 'ce-read-result' in a for a in args))
+                    self.assertFalse(any(a.startswith('--property=ExecStopPost=') and 'om-read-result' in a for a in args))
                     unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
                     banner = f'Running as unit: {unit}.service; invocation ID: 0123456789abcdef0123456789abcdef\n'
                     if banner_after:
@@ -809,14 +809,14 @@ class ObserveContractTests(unittest.TestCase):
         def run(args, **kwargs):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
             return subprocess.CompletedProcess(args, 0, envelope, ('\nce-read-complete:' + unit + ':3\n').encode())
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         with patch('subprocess.run', side_effect=run):
             reply = pod.Native('pod').orca('terminal', 'list', '--worktree', 'path:/w', bounded_read=True)
         self.assertEqual(reply['code'], 'selector_not_found')
         self.assertFalse(reply['outage'])
 
     def test_missing_launcher_status_127_is_preserved_through_guard_and_runner(self):
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         actual_run = subprocess.run
         with tempfile.TemporaryDirectory() as folder, patch.object(b, 'HOME', pathlib.Path(folder)):
             def unit(args, **kw):
@@ -850,7 +850,7 @@ class ObserveContractTests(unittest.TestCase):
                     patch('subprocess.run', side_effect=[subprocess.TimeoutExpired('read', 9), result]), \
                     patch.object(b.time, 'monotonic', side_effect=[0, 0, 9]), self.assertRaises(b.ReadCleanupUnknown) as error:
                 b.owner_unit(['true'], b.observe_props(), timeout=10, bounded_read=True)
-            self.assertTrue(error.exception.unit.startswith('ce-hermes-observe-'))
+            self.assertTrue(error.exception.unit.startswith('om-hermes-observe-'))
         with patch('subprocess.run') as sp, self.assertRaises(b.ReadCleanupUnknown):
             b.stop_bounded_read('orca-serve', 1)
         sp.assert_not_called()
@@ -860,7 +860,7 @@ class ObserveContractTests(unittest.TestCase):
                 self.assertRaises(subprocess.TimeoutExpired) as error:
             b.owner_unit(['true'], b.observe_props(), {'TOKEN': 'do not expose'}, timeout=1, bounded_read=True)
         sp.assert_not_called()
-        self.assertTrue(error.exception.cmd.startswith('ce-hermes-observe-'))
+        self.assertTrue(error.exception.cmd.startswith('om-hermes-observe-'))
         self.assertNotIn('TOKEN', str(error.exception))
         with patch('subprocess.run', side_effect=[subprocess.TimeoutExpired('secret argv', 1), subprocess.CompletedProcess([], 0, b'', b'')]), \
                 self.assertRaises(subprocess.TimeoutExpired) as error:
@@ -875,7 +875,7 @@ class ObserveContractTests(unittest.TestCase):
 
     def test_explicit_launcher_missing_is_distinct_from_native_absence(self):
         # Real local shell, disposable HOME; no systemd service or native Pod is started.
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         with tempfile.TemporaryDirectory() as folder, patch.object(b, 'HOME', pathlib.Path(folder)):
             def runner(argv, props, env=None, **kw):
                 self.assertEqual(env['PATH'], b.ROOT_PATH)
@@ -967,17 +967,17 @@ class ObserveContractTests(unittest.TestCase):
         # Review 4: statuses above 2 wrapped modulo 256 (156 -> 0, 157 -> 1) and read as systemd-run's.
         cases = [(['sh', '-c', 'echo out; echo err >&2; exit 2'], 102, b'out\n', b''),
                  (['sh', '-c', 'cat; exit 1'], 101, b'', b''),            # the command's stdin is /dev/null
-                 (['true'], 100, b'', b''), (['ce-observe-no-such-command'], 103, b'', b'exited 127'),
+                 (['true'], 100, b'', b''), (['om-observe-no-such-command'], 103, b'', b'exited 127'),
                  (['sh', '-c', 'exit 156'], 103, b'', b'exited 156'), (['sh', '-c', 'exit 255'], 103, b'', b'exited 255'),
                  (['sh', '-c', 'kill -TERM $$'], 103, b'', b'exited 143')]
         for argv, want, out, err in cases:
             with self.subTest(argv):
-                p = subprocess.run(['/bin/sh', '-c', b.TRAILER, 'ce-observe', *argv], capture_output=True,
+                p = subprocess.run(['/bin/sh', '-c', b.TRAILER, 'om-observe', *argv], capture_output=True,
                                    input=b'from the broker\n', env={'PATH': b.ROOT_PATH}, timeout=30)
                 self.assertEqual((p.returncode, p.stdout), (want, out))
                 self.assertIn(err, p.stderr)
         # A word from the request is an argument, never shell text.
-        p = subprocess.run(['/bin/sh', '-c', b.TRAILER, 'ce-observe', 'echo', '$(id); x'], capture_output=True,
+        p = subprocess.run(['/bin/sh', '-c', b.TRAILER, 'om-observe', 'echo', '$(id); x'], capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=30)
         self.assertEqual((p.returncode, p.stdout), (100, b'$(id); x\n'))
 
@@ -991,10 +991,10 @@ class ObserveContractTests(unittest.TestCase):
                     if answer is not None:
                         stub.write_text('#!/bin/sh\necho "$PPID $*" > ' + str(seen) + '\nexit ' + str(answer) + '\n')
                         stub.chmod(0o755)
-                    guard = b.BUS_GUARD.replace('/usr/bin/python3 -I ' + str(b.INSTALLED / 'bin/ce-hermes-probe')
+                    guard = b.BUS_GUARD.replace('/usr/bin/python3 -I ' + str(b.INSTALLED / 'bin/om-hermes-probe')
                                                + ' observe-guard', str(stub))
                     self.assertNotEqual(guard, b.BUS_GUARD)
-                    p = subprocess.run(['/bin/sh', '-c', guard + b.TRAILER + '; echo "shell $$" >&2', 'ce-observe',
+                    p = subprocess.run(['/bin/sh', '-c', guard + b.TRAILER + '; echo "shell $$" >&2', 'om-observe',
                                         'echo', 'ran'], capture_output=True, env={'PATH': b.ROOT_PATH},
                                        stdin=subprocess.DEVNULL, timeout=30)
                     self.assertEqual(p.stdout, b'ran\n' if runs else b'')
@@ -1100,7 +1100,7 @@ class ObserveContractTests(unittest.TestCase):
 
     def test_only_root_owned_observations_see_the_bus_and_none_gains_sudo(self):
         # Review M1: the owner's PATH starts with a directory sandboxed workers can write.
-        from ce_policy import invariant_props
+        from om_policy import invariant_props
         base = invariant_props(b.HOME)
         self.assertEqual(b.observe_props(), base)
         bus = b.observe_props(bus=True)
@@ -1121,7 +1121,7 @@ class ObserveContractTests(unittest.TestCase):
         self.assertTrue(all(props in (base, bus) for _, props, _, _ in seen.values()))
         for key, (argv, props, env, kw) in seen.items():
             with self.subTest(key):
-                self.assertEqual(argv[:4], ['/bin/sh', '-c', (b.BUS_GUARD if props == bus else '') + b.TRAILER, 'ce-observe'])
+                self.assertEqual(argv[:4], ['/bin/sh', '-c', (b.BUS_GUARD if props == bus else '') + b.TRAILER, 'om-observe'])
                 self.assertIn(argv[4], ('omctl', '/bin/sh', 'orca-ide'))
                 self.assertFalse({'sudo', 'runuser', 'su', 'pkexec', 'systemctl'} & set(argv))
                 self.assertEqual(kw.get('kind', 'observe'), 'observe')
@@ -1147,7 +1147,7 @@ class ObserveContractTests(unittest.TestCase):
 
     def test_owner_units_run_as_the_owner_under_the_given_confinement(self):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as sp:
-            b.owner_unit(['/bin/sh', '-c', b.TRAILER, 'ce-observe', 'omctl', 'projects', 'list', '--json'],
+            b.owner_unit(['/bin/sh', '-c', b.TRAILER, 'om-observe', 'omctl', 'projects', 'list', '--json'],
                          b.observe_props(), {'HOME': '/home/j3w1'}, timeout=90)
         args = sp.call_args[0][0]
         # Review 4: the exit-code contract relies on exec: PID1's setup failures end as 1, not 2xx.
@@ -1158,7 +1158,7 @@ class ObserveContractTests(unittest.TestCase):
         self.assertIn('--expand-environment=no', args[:args.index('--')])
         self.assertIn('--uid=j3w1', args)
         self.assertIn('--property=NoNewPrivileges=yes', args)
-        self.assertTrue(next(a for a in args if a.startswith('--unit=')).startswith('--unit=ce-hermes-observe-'))
+        self.assertTrue(next(a for a in args if a.startswith('--unit=')).startswith('--unit=om-hermes-observe-'))
         self.assertFalse([a for a in args[:args.index('--')] if 'sudo' in a or a.startswith('--uid=0')])
 
     def test_bounded_observation_limits_unit_and_client_without_grace(self):
@@ -1186,7 +1186,7 @@ class ObserveContractTests(unittest.TestCase):
             sp.assert_not_called()
 
     def test_pod_native_inventory_uses_the_strict_broker_path(self):
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         response = json.dumps({'ok': True, 'result': {'terminals': []}}).encode()
         def complete(args, **kwargs):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
@@ -1209,7 +1209,7 @@ class ObserveContractTests(unittest.TestCase):
     def test_the_owner_terminal_steps_name_the_transient_unit_itself(self):
         """systemd expands %n only in unit files. Left in a transient unit's properties, the
         terminal helper received a literal %n, refused it, and every broker owner unit failed."""
-        import ce_owner_pts
+        import om_owner_pts
         for kind, props in (('observe', b.observe_props()), ('observe', b.observe_props(bus=True)),
                             ('task', b.observe_props())):
             with self.subTest(kind=kind), \
@@ -1218,15 +1218,15 @@ class ObserveContractTests(unittest.TestCase):
             args = sp.call_args[0][0][:sp.call_args[0][0].index('--')]
             unit = next(a for a in args if a.startswith('--unit='))[len('--unit='):]
             self.assertFalse([a for a in args if '%n' in a], 'no unit-file specifier in a transient unit')
-            self.assertIn('--property=' + ce_owner_pts.properties(unit)[0], args)
-            ce_owner_pts.unit_name(unit + '.service')          # the helper accepts the name it is given
+            self.assertIn('--property=' + om_owner_pts.properties(unit)[0], args)
+            om_owner_pts.unit_name(unit + '.service')          # the helper accepts the name it is given
 
 
 class RoleProviderReadTests(unittest.TestCase):
     """Only the fixed Claude inventory read gets host PIDs; no real unit starts."""
 
     def test_only_fixed_provider_inventory_gets_host_pids_and_strict_remaining_budget(self):
-        from ce_toolchain import LAUNCHERS
+        from om_toolchain import LAUNCHERS
         base = b.observe_props()
         reply = (0, b'[]', b'')
         with patch.object(b, 'owner_unit', return_value=reply) as run:
@@ -1257,8 +1257,8 @@ class RoleProviderReadTests(unittest.TestCase):
             b.role_provider_read(process=process, worktree=worktree, orca_pid=100, timeout=0.75)
         argv, props, env = run.call_args.args
         self.assertEqual(argv[:3], ['/usr/bin/python3', '-I', '-c'])
-        self.assertIn("sys.path.insert(0, '/usr/local/lib/ce-dev/lib')", argv[3])
-        self.assertIn('ce_roles.provider_kernel_check(*json.load(sys.stdin))', argv[3])
+        self.assertIn("sys.path.insert(0, '/usr/local/lib/om/lib')", argv[3])
+        self.assertIn('om_roles.provider_kernel_check(*json.load(sys.stdin))', argv[3])
         self.assertEqual(json.loads(run.call_args.kwargs['stdin']), [process, worktree, 100])
         self.assertEqual(props, ['PrivatePIDs=no' if p == 'PrivatePIDs=yes' else p for p in b.observe_props()])
         self.assertEqual(run.call_args.kwargs, {'stdin': json.dumps([process, worktree, 100]).encode(),
@@ -1277,7 +1277,7 @@ class RoleProviderReadTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_generic_pod_reader_still_hides_host_processes(self):
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         seen = []
         def run(argv, props, env, **kwargs):
             seen.append((argv, props, kwargs))
@@ -1305,16 +1305,16 @@ class RoleProviderReadTests(unittest.TestCase):
         with patch.object(b, 'owner_unit', side_effect=subprocess.TimeoutExpired('read', 1)), \
                 self.assertRaises(subprocess.TimeoutExpired):
             b.role_provider_read(timeout=1)
-        with patch.object(b, 'owner_unit', side_effect=b.ReadCleanupUnknown('ce-hermes-observe-' + 'a' * 12)), \
+        with patch.object(b, 'owner_unit', side_effect=b.ReadCleanupUnknown('om-hermes-observe-' + 'a' * 12)), \
                 self.assertRaises(b.ReadCleanupUnknown):
             b.role_provider_read(timeout=1)
 
 
 class HandleTests(unittest.TestCase):
     def test_every_failure_is_an_answer(self):
-        chat = {'kind': 'chat', 'unit': 'ce-hermes-chat-0123456789ab.service', 'scope': ('example.com', 'fix')}
+        chat = {'kind': 'chat', 'unit': 'om-hermes-chat-0123456789ab.service', 'scope': ('example.com', 'fix')}
         with patch.object(b, 'caller', return_value=chat), patch.object(b, 'administrator_active', return_value=False), \
-             patch('ce_core.config', return_value={'repos': REPOS}), \
+             patch('om_core.config', return_value={'repos': REPOS}), \
              patch.object(hp, 'read_settings', return_value=SETTINGS):
             self.assertEqual(b.handle(b'not json', 1, 965, 965)['ok'], False)
             self.assertEqual(b.handle(b'{"action": "shell.exec"}', 1, 965, 965)['error'], 'unknown_action')
@@ -1325,7 +1325,7 @@ class HandleTests(unittest.TestCase):
 class SetupTests(unittest.TestCase):
     """Once `host admin setup` recorded setup, every legacy tool is a v3 administrator request."""
 
-    gateway = {'kind': 'gateway', 'unit': 'ce-hermes.service', 'scope': None}
+    gateway = {'kind': 'gateway', 'unit': 'om-hermes.service', 'scope': None}
 
     def test_the_administrator_counts_as_set_up_only_when_its_store_records_setup(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1366,7 +1366,7 @@ class SetupTests(unittest.TestCase):
     def test_before_setup_legacy_probes_still_refuse(self):
         with patch.object(b, 'administrator_active', return_value=False), \
              patch.object(b, 'governed', side_effect=AssertionError('governed before setup')), \
-             patch('ce_core.config', return_value={'repos': REPOS}), \
+             patch('om_core.config', return_value={'repos': REPOS}), \
              patch.object(hp, 'read_settings', return_value=SETTINGS), \
              patch.object(b, 'observe', return_value={'status': 'ok'}) as observe:
             with self.assertRaises(b.Refusal) as error:
@@ -1375,7 +1375,7 @@ class SetupTests(unittest.TestCase):
         observe.assert_not_called()
 
     def test_the_capability_list_reports_setup_and_each_rows_notice(self):
-        import ce_admin_capabilities as caps
+        import om_admin_capabilities as caps
 
         class Admin:
             def state(self):
@@ -1398,12 +1398,12 @@ class GovernedLegacyTests(AdminCase):
     def setUp(self):
         super().setUp()
         self.set_up()
-        self.who = {'kind': 'gateway', 'unit': 'ce-hermes.service', 'scope': None}
+        self.who = {'kind': 'gateway', 'unit': 'om-hermes.service', 'scope': None}
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch('ce_admin.Admin', return_value=self.admin))
+        stack.enter_context(patch('om_admin.Admin', return_value=self.admin))
         stack.enter_context(patch.object(b, 'administrator_active', return_value=True))
-        stack.enter_context(patch('ce_core.config', return_value={'repos': REGISTERED}))
+        stack.enter_context(patch('om_core.config', return_value={'repos': REGISTERED}))
         stack.enter_context(patch.object(hp, 'read_settings', return_value=hp.validate_settings({})))
 
     def test_a_read_needs_no_client_ref(self):
@@ -1433,13 +1433,13 @@ class ProbeTests(unittest.TestCase):
     def test_unit_management_must_be_refused_where_the_bus_is_visible(self):
         # Review m2: polkit, not NoNewPrivileges, decides; a wheel rule without a password would be root.
         for rc, denied in ((0, False), (1, True), (2, True), (4, False)):
-            with self.subTest(rc), patch.object(ce_polkit, 'system_bus_name', return_value=contextlib.nullcontext(':1.42')), \
-                 patch.object(ce_polkit.subprocess, 'run', return_value=subprocess.CompletedProcess([], rc)) as run:
+            with self.subTest(rc), patch.object(om_polkit, 'system_bus_name', return_value=contextlib.nullcontext(':1.42')), \
+                 patch.object(om_polkit.subprocess, 'run', return_value=subprocess.CompletedProcess([], rc)) as run:
                 self.assertIs(probe.observe()['manage_units_denied'], denied)
             self.assertEqual(run.call_args[0][0][:3], ['/usr/bin/pkcheck', '--action-id', 'org.freedesktop.systemd1.manage-units'])
             self.assertEqual(run.call_args[0][0][3:], ['--system-bus-name', ':1.42'])
-        with patch.object(ce_polkit, 'system_bus_name', return_value=contextlib.nullcontext(':1.42')), \
-             patch.object(ce_polkit.subprocess, 'run', side_effect=FileNotFoundError('pkcheck')):
+        with patch.object(om_polkit, 'system_bus_name', return_value=contextlib.nullcontext(':1.42')), \
+             patch.object(om_polkit.subprocess, 'run', side_effect=FileNotFoundError('pkcheck')):
             self.assertIs(probe.observe()['manage_units_denied'], False)
 
     def test_the_observation_guard_and_probe_require_the_same_denial(self):
@@ -1447,7 +1447,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn(' observe-guard ', b.BUS_GUARD)
         for denied in (True, False):
             with self.subTest(denied), patch.object(probe, 'unit_management_denied', return_value=denied), \
-                 patch.object(probe.sys, 'argv', ['ce-hermes-probe', 'observe-guard']):
+                 patch.object(probe.sys, 'argv', ['om-hermes-probe', 'observe-guard']):
                 self.assertEqual(probe.main(), 0 if denied else 1)
 
 
@@ -1460,7 +1460,7 @@ class McpTests(unittest.TestCase):
                 self.assertNotIn('admin_run', tools[name])
 
     def test_initialize_and_the_tool_list_are_exactly_the_fixed_concierge_tools(self):
-        import ce_admin_capabilities as caps
+        import om_admin_capabilities as caps
         init = mcp.answer({'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}})
         self.assertEqual(init['serverInfo']['name'], 'CE')
         tools = mcp.answer({'id': 2, 'method': 'tools/list'})['tools']
@@ -1481,7 +1481,7 @@ class McpTests(unittest.TestCase):
             self.assertIn('source', tools[name]['inputSchema']['required'])
             self.assertIn('client_ref', tools[name]['inputSchema']['required'])
 
-    @patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator')
+    @patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator')
     def test_a_call_forwards_one_fixed_request_and_a_refusal_is_an_error_result(self):
         with patch.object(mcp, 'send', return_value={'ok': False, 'error': 'scope', 'message': 'no'}) as send:
             result = mcp.answer({'id': 3, 'method': 'tools/call', 'params': {'name': 'work_overview', 'arguments': {}}})
@@ -1513,7 +1513,7 @@ class McpTests(unittest.TestCase):
 
 class FamilyFrontResumeTests(unittest.TestCase):
     def test_only_fresh_front_replies_and_open_changes_reach_the_family(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         observation = families.front('work.overview')
         change = families.front('dev.roles.start')
         self.assertIsNotNone(observation)
@@ -1680,7 +1680,7 @@ class CanonicalOriginTests(unittest.TestCase):
                  (self.ORIGIN + '# ' + ' ' * n + '"', 'j3w1/demo-new'),
                  ('[core]\n note = ' + 'a ' * (n // 2) + 'b\n' + self.ORIGIN, 'j3w1/demo-new'),
                  ('[remote "origin"]\n\turl =' + ' ' * n + url + '\n', 'j3w1/demo-new')]
-        code = ('import json,sys,time\nsys.path.insert(0,sys.argv[1])\nimport ce_hermes_broker as b\nout=[]\n'
+        code = ('import json,sys,time\nsys.path.insert(0,sys.argv[1])\nimport om_hermes_broker as b\nout=[]\n'
                 'for text in json.load(sys.stdin):\n'
                 '    started=time.monotonic();found=b._origin_from_config(text);out.append([found,time.monotonic()-started])\n'
                 'print(json.dumps(out))\n')

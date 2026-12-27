@@ -11,11 +11,11 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_admin
-import ce_core as c
-import ce_owner_request_cli as cli
-import ce_owner_requests as q
-import ce_peer
+import om_admin
+import om_core as c
+import om_owner_request_cli as cli
+import om_owner_requests as q
+import om_peer
 import test_owner_requests as fixtures
 from test_owner_requests import Peer, WHO, ATTRIBUTION
 
@@ -156,7 +156,7 @@ class TaskTests(unittest.TestCase):
 
     def review_cap(self, status, *flags, reason=None,
                    plain_summary='One retry failure remains.\nNeeds a targeted fix before shipping.'):
-        from ce_dev import cli as public
+        from omctl import cli as public
         from subprocess import CompletedProcess
 
         with patch.object(public, 'detect_role', return_value='dev'), \
@@ -259,13 +259,13 @@ class TaskTests(unittest.TestCase):
             'source': 'j3w1/os#732 demo live image send: browser hand and restore',
             'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 0, 'auto_round_left': 0},
             'open_required_findings': [
-                'a3.1 kit/lib/ce_sample_demo.py:1459-1461,6345,7514 (broken live image send): '
+                'a3.1 kit/lib/om_sample_demo.py:1459-1461,6345,7514 (broken live image send): '
                 'BrowserdemoSendHand.submit_image calls self._project(action=...)',
-                'a3.2 kit/lib/ce_sample_demo.py:2100: Agent logs lost on retry',
-                'a3.3 kit/lib/ce_sample_demo.py:3200: Restore drops pending order state',
-                'a3.4 kit/lib/ce_sample_demo.py:4100: Missing timeout guard',
-                'a3.5 kit/lib/ce_sample_demo.py:5100: Duplicate upload button state',
-                'a3.6 kit/lib/ce_sample_demo.py:6100: Minor label mismatch',
+                'a3.2 kit/lib/om_sample_demo.py:2100: Agent logs lost on retry',
+                'a3.3 kit/lib/om_sample_demo.py:3200: Restore drops pending order state',
+                'a3.4 kit/lib/om_sample_demo.py:4100: Missing timeout guard',
+                'a3.5 kit/lib/om_sample_demo.py:5100: Duplicate upload button state',
+                'a3.6 kit/lib/om_sample_demo.py:6100: Minor label mismatch',
             ],
         }
         plain = (
@@ -341,7 +341,7 @@ class TaskTests(unittest.TestCase):
                                     known_limit=limit, second_cap=False, no_split=no_split)
 
     def test_scope_card_carries_typed_binding_for_its_recommended_option(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
         from subprocess import CompletedProcess
 
         status = {'objective': 'issue-82', 'state': 'open'}
@@ -386,8 +386,8 @@ class TaskTests(unittest.TestCase):
 
     def test_review_cap_warns_when_pod_card_does_not_bind_and_binds_across_worktrees(self):
         from subprocess import CompletedProcess
-        from ce_admin_store import Store
-        from ce_dev import cli as public
+        from om_admin_store import Store
+        from omctl import cli as public
 
         # Cause (b) shape (theme#270 oq-592956860f8d970ba3f05ca1): rescope_left / auto_round_left > 0
         # leaves pending_decisions empty, so pod_card stays unbound; warn on stderr and in JSON without refusing.
@@ -533,7 +533,7 @@ class TaskTests(unittest.TestCase):
 
     def test_review_cap_draft_warns_only_when_afk_has_no_progress_step(self):
         from subprocess import CompletedProcess
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         status = {
             'objective': 'issue-270-c1c',
@@ -573,7 +573,7 @@ class TaskTests(unittest.TestCase):
         self.assertIn(warning, err)
 
     def test_ordinary_ask_types_its_options_for_afk(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         draft = '<b>Choose a target</b>\n\n<b>TL;DR</b> Which target should we use?'
 
@@ -617,7 +617,7 @@ class TaskTests(unittest.TestCase):
 
     def test_review_cap_rescope_only_warns_without_offering_an_automatic_round(self):
         from subprocess import CompletedProcess
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         status = {
             'objective': 'issue-270-c1c',
@@ -676,7 +676,7 @@ class TaskTests(unittest.TestCase):
 
     def test_owner_text_style_warns_on_file_paths_line_ranges_and_mid_word_cuts(self):
         """#953: send-time style check warns on kit/ paths, line ranges, and mid-word truncation."""
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def ask(question, ref='style-953'):
             with patch.object(public, 'detect_role', return_value='dev'), \
@@ -687,12 +687,12 @@ class TaskTests(unittest.TestCase):
                                    '--recommend', '1', '--', ref, question])
             return code, err.getvalue()
 
-        code, err = ask('Review failed in kit/lib/ce_sample_demo.py; how should we proceed?')
+        code, err = ask('Review failed in kit/lib/om_sample_demo.py; how should we proceed?')
         self.assertEqual(code, 0)
         self.assertIn('Telegram style:', err)
         self.assertIn('file path or line range', err)
 
-        code, err = ask('Failure at ce_sample_demo.py:1459-1461; should we split?')
+        code, err = ask('Failure at om_sample_demo.py:1459-1461; should we split?')
         self.assertEqual(code, 0)
         self.assertIn('file path or line range', err)
 
@@ -708,9 +708,9 @@ class TaskTests(unittest.TestCase):
         status = {
             'objective': 'issue-732', 'state': 'open', 'source': 'j3w1/os#732 demo live image send',
             'review_rounds': {'failed': 2, 'cap': 2},
-            'open_required_findings': ['a3.1 kit/lib/ce_sample_demo.py:1459: Broken'],
+            'open_required_findings': ['a3.1 kit/lib/om_sample_demo.py:1459: Broken'],
         }
-        self.review_cap(status, plain_summary='Broken in kit/lib/ce_sample_demo.py:1459-1461.\nNeeds another round.')
+        self.review_cap(status, plain_summary='Broken in kit/lib/om_sample_demo.py:1459-1461.\nNeeds another round.')
         self.assertIn('Telegram style:', self._last_review_cap_stderr)
         self.assertIn('file path or line range', self._last_review_cap_stderr)
 
@@ -725,7 +725,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(first['request']['source']['observed']['incarnationId'], 'native-incarnation-1')
 
     def test_ask_html_is_explicit_and_bound_to_the_same_reference_and_revision(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -816,7 +816,7 @@ class TaskTests(unittest.TestCase):
                          'Keep <code>List&lt;String&gt;</code>?')
 
     def test_cli_sends_converted_markdown_as_html_and_retries_idempotently(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -861,7 +861,7 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(len(self.requests.rows()), 3)
 
     def test_tasks_ask_html_keeps_entity_spelling_literal(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         calls = []
 
@@ -913,7 +913,7 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(row['question'], 'Use **bold** with &quot;x&quot; literally?')
 
     def test_tasks_ask_refuses_when_line_one_exceeds_heading_width(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -964,7 +964,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.requests.rows(), [original])
 
     def test_all_bold_question_still_passes_the_length_check_and_returns_a_receipt(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
         sent = []
 
         def admission(path, request, timeout):
@@ -990,7 +990,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
     def test_converted_sign_in_prompt_keeps_the_protected_refusal_through_real_admission(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -1041,7 +1041,7 @@ class TaskTests(unittest.TestCase):
                 self.assertIsNone(convert(words))
 
     def test_markdown_retry_matches_a_literal_row_stored_before_conversion(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
         sent = []
 
         def admission(path, request, timeout):
@@ -1072,7 +1072,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.requests.rows(), [self.requests.get(old['id'])])
 
     def test_decision_option_cards_convert_markdown_too(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -1094,7 +1094,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(row['option_labels'], ['Recommended', 'Slower'])
 
     def test_ask_treats_help_flags_after_separator_as_literal_references(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         with patch.object(cli, 'exchange', return_value={'ok': True}) as exchange, \
                 patch.object(public, 'detect_role', return_value='dev'), contextlib.redirect_stdout(io.StringIO()):
@@ -1105,7 +1105,7 @@ class TaskTests(unittest.TestCase):
                     self.assertEqual(exchange.call_args.args[1]['reference'], flag)
 
     def test_incomplete_ask_with_literal_help_flag_reports_missing_arguments(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         with patch.object(cli, 'exchange') as exchange, patch.object(public, 'detect_role', return_value='dev'):
             for flag in ('--help', '-h'):
@@ -1128,7 +1128,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.requests.rows(), [])
 
     def test_reply_keeps_literal_argument_flags_while_allowing_explicit_html(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         with patch.object(cli, 'exchange', return_value={'ok': True, 'state': 'queued'}) as exchange, \
                 patch.object(public, 'detect_role', return_value='dev'), contextlib.redirect_stdout(io.StringIO()):
@@ -1146,7 +1146,7 @@ class TaskTests(unittest.TestCase):
                     self.assertEqual('html' in req, mode)
 
     def test_markdown_reply_retry_falls_back_to_a_literal_claim_stored_before_conversion(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
         conflict = {'ok': False, 'error': 'owner_request', 'message': q.REPLY_CONFLICT}
         replies = [conflict, {'ok': True, 'state': 'sent', 'message_id': 7}]
         with patch.object(cli, 'exchange', side_effect=replies) as exchange, \
@@ -1196,9 +1196,9 @@ class TaskTests(unittest.TestCase):
                 with self.subTest(op=op, path=path):
                     self.native.sender['worktreePath'] = str(path)
                     request = {'v': 1, 'op': op, 'sender': dict(ATTRIBUTION)}
-                    with self.assertRaises(ce_admin.Refusal) as caught:
-                        ce_admin.Admin.internal(self.admin, request, WHO, Peer())
-                    self.assertEqual(ce_admin.internal_refusal(caught.exception, request),
+                    with self.assertRaises(om_admin.Refusal) as caught:
+                        om_admin.Admin.internal(self.admin, request, WHO, Peer())
+                    self.assertEqual(om_admin.internal_refusal(caught.exception, request),
                                      {'ok': False, 'error': 'owner_request', 'message': message})
             self.assertEqual(self.requests.rows(), [])
             relay.assert_not_called()
@@ -1321,19 +1321,19 @@ class TaskTests(unittest.TestCase):
         def ended():
             peer.checked += 1
             if peer.checked >= 2:
-                raise ce_peer.Refusal('caller', 'synthetic connector exited')
+                raise om_peer.Refusal('caller', 'synthetic connector exited')
         peer.check = ended
-        with self.assertRaises(ce_peer.Refusal):
+        with self.assertRaises(om_peer.Refusal):
             self.service.internal({'v': 1, 'op': 'owner.ask', 'reference': 'one', 'question': 'Which?',
                                    'sender': ATTRIBUTION}, WHO, peer)
         self.assertEqual(self.requests.rows(), [])
 
     def test_caller_classification_uses_exact_kernel_uid_and_deployed_nested_orca_cgroup(self):
         facts = {'uids': [1234] * 4, 'no_new_privileges': 1,
-                 'cgroup': '/ce.slice/ce-workloads.slice/orca-serve.service'}
-        with patch.object(ce_peer, 'proc_facts', return_value=facts):
+                 'cgroup': '/om.slice/om-workloads.slice/orca-serve.service'}
+        with patch.object(om_peer, 'proc_facts', return_value=facts):
             self.assertEqual(q.caller_facts(1, 1234, owner_uid=1234)['who']['kind'], 'orca-question')
-            with self.assertRaises(ce_peer.Refusal):
+            with self.assertRaises(om_peer.Refusal):
                 q.caller_facts(1, 4321, owner_uid=1234)
             facts['cgroup'] += '-fake'
             self.assertEqual(q.caller_facts(1, 1234, owner_uid=1234)['who']['kind'], 'owner-question-view')
@@ -1429,9 +1429,9 @@ class TaskTests(unittest.TestCase):
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(5)
-                pinned = ce_peer.Peer(conn, lambda pid, uid: {'uid': uid, 'pid': pid})
+                pinned = om_peer.Peer(conn, lambda pid, uid: {'uid': uid, 'pid': pid})
                 try:
-                    raw, fds = ce_admin.receive_internal(conn, pinned, 4096)
+                    raw, fds = om_admin.receive_internal(conn, pinned, 4096)
                     observed.append((pinned.uid, json.loads(raw), fds))
                     conn.sendall(b'{"ok":true,"requests":[]}\n')
                 finally:
@@ -1439,7 +1439,7 @@ class TaskTests(unittest.TestCase):
         thread = threading.Thread(target=server)
         thread.start()
         try:
-            from ce_telegram_relay import exchange
+            from om_telegram_relay import exchange
             self.assertTrue(exchange(path, {'v': 1, 'op': 'owner.needs_you'}, timeout=5)['ok'])
             thread.join(5)
         finally:
@@ -1448,41 +1448,41 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(observed, [(os.getuid(), {'v': 1, 'op': 'owner.needs_you'}, [])])
 
     def test_units_reuse_admission_without_changing_old_access_and_install_the_new_socket(self):
-        import ce_install as install
-        import ce_admin_activate as activate
+        import om_install as install
+        import om_admin_activate as activate
         templates = support.ROOT / 'kit/templates'
-        old = (templates / 'ce-gov-admission.socket').read_text()
-        new = (templates / 'ce-owner-requests.socket').read_text()
-        service = (templates / 'ce-gov-admission@.service').read_text()
-        self.assertIn('SocketGroup=ce-admin\n', old)
+        old = (templates / 'om-gov-admission.socket').read_text()
+        new = (templates / 'om-owner-requests.socket').read_text()
+        service = (templates / 'om-gov-admission@.service').read_text()
+        self.assertIn('SocketGroup=om-admin\n', old)
         self.assertIn('SocketGroup=j3w1\n', new)
         self.assertIn('PassCredentials=yes', new)
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', service)
         self.assertIn('PrivateNetwork=yes', service)
         # An accepting socket starts <socket>@N.service; Service= is not allowed there (4.6.9 clean install).
         self.assertNotIn('Service=', new)
-        own = (templates / 'ce-owner-requests@.service').read_text()
+        own = (templates / 'om-owner-requests@.service').read_text()
 
         def section(text, name):
             return text.split('[' + name + ']\n', 1)[1].split('\n[', 1)[0]
         self.assertEqual(section(own, 'Service'), section(service, 'Service').replace(
-            '# One admission request; authority comes from the pinned peer (ce_peer).\n',
+            '# One admission request; authority comes from the pinned peer (om_peer).\n',
             '# One request on owner-requests.sock: the same admission program, which dispatches by socket path;\n'
-            '# authority comes from the pinned peer (ce_owner_requests.caller_facts).\n'),
+            '# authority comes from the pinned peer (om_owner_requests.caller_facts).\n'),
             'the owner-request instance runs the admission program in exactly the admission sandbox')
-        self.assertIn('ce-owner-requests.socket', activate.SOCKETS)
+        self.assertIn('om-owner-requests.socket', activate.SOCKETS)
         documents = install.admin_documents(templates)
-        self.assertIn('/etc/systemd/system/ce-owner-requests.socket', documents)
-        self.assertEqual(documents['/etc/systemd/system/ce-owner-requests@.service'], own)
-        self.assertIn('admin/owner-requests 0700 root root -', (templates / 'ce-admin.tmpfiles').read_text())
+        self.assertIn('/etc/systemd/system/om-owner-requests.socket', documents)
+        self.assertEqual(documents['/etc/systemd/system/om-owner-requests@.service'], own)
+        self.assertIn('admin/owner-requests 0700 root root -', (templates / 'om-admin.tmpfiles').read_text())
 
     def test_every_accepting_admin_socket_has_its_own_installed_instance_template(self):
         # The 4.6.9 candidate pointed Service= at another template: systemd ignores that for Accept=yes and
         # looks for <socket>@.service, so the socket never started. Every admin socket keeps that pairing.
-        import ce_install as install
+        import om_install as install
         templates = support.ROOT / 'kit/templates'
         sockets = [name for name in install.ADMIN_UNITS if name.endswith('.socket')]
-        self.assertIn('ce-owner-requests.socket', sockets)
+        self.assertIn('om-owner-requests.socket', sockets)
         for name in sockets:
             with self.subTest(socket=name):
                 text = (templates / name).read_text()
@@ -1543,7 +1543,7 @@ class TaskTests(unittest.TestCase):
         exchange.assert_not_called()
 
     def test_ordinary_ask_refuses_missing_recommend_and_preserves_fold_start_exact_shape(self):
-        from ce_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
+        from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
 
         for flags in (
             ['--option', 'Local', '--option', 'Staging'],
@@ -1776,7 +1776,7 @@ class TaskTests(unittest.TestCase):
                     self.assertIn('Use browser_login', json.loads(out.getvalue())['message'])
 
     def test_cli_and_service_append_options_end_to_end_including_html_markdown_retry_and_decision_card(self):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         def admission(path, request, timeout):
             try:
@@ -1995,9 +1995,9 @@ class TaskTests(unittest.TestCase):
         def fail_second():
             peer.checked += 1
             if peer.checked >= 3:
-                raise ce_peer.Refusal('caller', 'connector exited before write')
+                raise om_peer.Refusal('caller', 'connector exited before write')
         peer.check = fail_second
-        with self.assertRaises(ce_peer.Refusal):
+        with self.assertRaises(om_peer.Refusal):
             self.service.internal({
                 'v': 1, 'op': 'owner.ask', 'reference': 'fixture-selection', 'question': 'Which fixture?',
                 'options': ['Canary', 'Production'], 'recommend': 0, 'revision': '1',
@@ -2012,7 +2012,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.requests.get(row['id'])['options'], ['Local', 'Staging'])
 
     def test_cli_append_options_validation_and_never_echoes_protected_input(self):
-        from ce_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
+        from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
 
         secret_token = 'ghp_' + 'S' * 40
         secret_url = 'https://example.invalid/?token=fixture123'
@@ -2212,7 +2212,7 @@ class TaskTests(unittest.TestCase):
 
         # Multiline shell command, ordinary paths, escaped search regexes, shell variable refs and
         # encoded non-pairing strings accepted by existing credential_literals remain accepted via CLI.
-        from ce_redact import credential_literals
+        from om_redact import credential_literals
 
         for sample in (
             'Run with password%3DHunter2%21x',
@@ -2237,7 +2237,7 @@ class PriorAnswerLookupTests(unittest.TestCase):
     setUp = fixtures.RequestCase.setUp
 
     def _run_cli(self, argv):
-        from ce_dev import cli as public
+        from omctl import cli as public
 
         reference, question, *flags = argv
         draft = '<b>Follow-up question</b>\n\n<b>TL;DR</b> ' + question
@@ -2473,7 +2473,7 @@ class PriorAnswerLookupTests(unittest.TestCase):
             {'update_id': 780, 'kind': 'message', 'message_id': 96, 'date': fixtures.NOW - 60,
              'forwarded': False, 'via_bot': True, 'owner_words': 'Bot S009 answer'},
             {'update_id': 781, 'kind': 'message', 'message_id': 97, 'date': fixtures.NOW - 60,
-             'forwarded': False, 'via_bot': False, 'owner_words': '/ce_work S009'},
+             'forwarded': False, 'via_bot': False, 'owner_words': '/os_work S009'},
         ]
 
         # Same REFERENCE (new revision) is a strong match -> blocks with exit 4 (and deduplicates update_id).

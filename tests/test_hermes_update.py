@@ -16,10 +16,10 @@ from unittest.mock import patch, MagicMock
 
 import support  # noqa: F401
 from support import ROOT
-import ce_hermes_paths as hp
-import ce_hermes_update as upd
-import ce_toolchain as tc
-import ce_machine_update as mu
+import om_hermes_paths as hp
+import om_hermes_update as upd
+import om_toolchain as tc
+import om_machine_update as mu
 
 PIN = {'repo': hp.UPSTREAM, 'tag': 'v0.23.6', 'commit': 'a6d60eda2aa6d0bf59189a79647ca8e35600a141',
        'version': '0.23.6', 'python': '3.14.8'}
@@ -34,7 +34,7 @@ PENDING_MESSAGE_FILES = upd.pending_message_files
 
 
 class Machine:
-    """A temporary /opt/ce-hermes and journal, and a recorded systemd."""
+    """A temporary /opt/om-hermes and journal, and a recorded systemd."""
 
     def __init__(self, active=True):
         self.t = tempfile.TemporaryDirectory()
@@ -87,7 +87,7 @@ class Machine:
         e(patch.object(upd, 'run', side_effect=self.run))
         e(patch.object(upd, 'running', side_effect=self.running))
         # The recorded systemd never skips a start by condition; never ask this machine's (CI has no
-        # ce-hermes unit, whose ConditionResult then reads "no").
+        # om-hermes unit, whose ConditionResult then reads "no").
         e(patch.object(upd, 'skipped', return_value=False))
         e(patch.object(upd, 'chats', return_value=[]))
         # The role rows are this machine's; prune tests name the releases a live role row runs.
@@ -100,7 +100,7 @@ class Machine:
         e(patch.object(upd, 'boot_id', return_value='boot-1'))
         e(patch.object(upd.time, 'sleep'))
         e(patch('os.chown'))
-        e(patch('ce_hermes.prepare_start'))
+        e(patch('om_hermes.prepare_start'))
         e(contextlib.redirect_stdout(io.StringIO()))
         return self
 
@@ -119,15 +119,15 @@ def healthy(release, previous_invocation=None, seconds=90):
 
 GATEWAY = {'ActiveState': 'active', 'SubState': 'running', 'Job': '', 'UnitFileState': 'enabled',
            'LoadState': 'loaded', 'MainPID': '400'}
-CHAT = 'ce-hermes-chat-0123456789ab.service'
+CHAT = 'om-hermes-chat-0123456789ab.service'
 
 
 def chat_unit(name=CHAT, **over):
-    """What PID1 shows for a chat the launcher (ce_hermes.chat) started while the gateway ran."""
-    props = {'ActiveState': 'active', 'SubState': 'running', 'Job': '', 'User': 'ce-hermes', 'Slice': 'ce-hermes.slice',
-             'ControlGroup': '/ce.slice/ce-hermes.slice/' + name, 'Conflicts': 'shutdown.target ce-hermes.service',
-             'OnSuccess': 'ce-hermes.service', 'MainPID': '500',
-             'ExecStart': '{ path=/opt/ce-hermes/current/venv/bin/hermes ; argv[]=/opt/ce-hermes/current/venv/bin/hermes chat }'}
+    """What PID1 shows for a chat the launcher (om_hermes.chat) started while the gateway ran."""
+    props = {'ActiveState': 'active', 'SubState': 'running', 'Job': '', 'User': 'om-hermes', 'Slice': 'om-hermes.slice',
+             'ControlGroup': '/om.slice/om-hermes.slice/' + name, 'Conflicts': 'shutdown.target om-hermes.service',
+             'OnSuccess': 'om-hermes.service', 'MainPID': '500',
+             'ExecStart': '{ path=/opt/om-hermes/current/venv/bin/hermes ; argv[]=/opt/om-hermes/current/venv/bin/hermes chat }'}
     props.update(over)
     return props
 
@@ -183,8 +183,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((life['mode'], life['level']), ('interactive', 'WARN'))
 
     def test_forged_or_stale_chat_units_never_hide_an_outage(self):
-        forged = {'wrong user': chat_unit(User='j3w1'), 'other slice': chat_unit(Slice='ce-workloads.slice'),
-                  'other cgroup': chat_unit(ControlGroup='/ce.slice/ce-workloads.slice/' + CHAT),
+        forged = {'wrong user': chat_unit(User='j3w1'), 'other slice': chat_unit(Slice='om-workloads.slice'),
+                  'other cgroup': chat_unit(ControlGroup='/om.slice/om-workloads.slice/' + CHAT),
                   'no conflict': chat_unit(Conflicts='shutdown.target'),
                   'other program': chat_unit(ExecStart='{ path=/usr/bin/sleep ; argv[]=/usr/bin/sleep 600 }'),
                   'no process': chat_unit(MainPID='0')}
@@ -193,7 +193,7 @@ class LifecycleTests(unittest.TestCase):
                 life = Life({'ActiveState': 'failed'}, {CHAT: props}).read()
                 self.assertEqual((life['mode'], life['level']), ('outage', 'FAIL'))
                 self.assertIn('not an OS chat', life['detail'])
-        for name, props in (('ce-hermes-chat-notahexname.service', chat_unit('ce-hermes-chat-notahexname.service')),
+        for name, props in (('om-hermes-chat-notahexname.service', chat_unit('om-hermes-chat-notahexname.service')),
                             (CHAT, chat_unit(ActiveState='inactive', SubState='dead', MainPID='0'))):
             with self.subTest(name):
                 life = Life({'ActiveState': 'inactive'}, {name: props}).read()
@@ -201,20 +201,20 @@ class LifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             proc = pathlib.Path(d)
             (proc / '500').mkdir()
-            (proc / '500/cgroup').write_text('0::/ce.slice/ce-hermes.slice/' + CHAT + '\n')
+            (proc / '500/cgroup').write_text('0::/om.slice/om-hermes.slice/' + CHAT + '\n')
             with patch.object(upd, 'account', return_value=(961, 961)):
                 (proc / '500/status').write_text('Name:\tsleep\nUid:\t1000\t1000\t1000\t1000\n')
                 self.assertIs(upd._process_is_hermes('500', CHAT, proc), False, 'another account')
                 (proc / '500/status').write_text('Name:\tpython\nUid:\t961\t961\t961\t961\n')
                 self.assertIs(upd._process_is_hermes('500', CHAT, proc), True)
-                self.assertIs(upd._process_is_hermes('500', 'ce-hermes-chat-ba9876543210.service', proc), False,
+                self.assertIs(upd._process_is_hermes('500', 'om-hermes-chat-ba9876543210.service', proc), False,
                               'a reused pid in another unit')
                 self.assertIsNone(upd._process_is_hermes('501', CHAT, proc), 'unreadable: PID1 facts decide')
         with patch.object(upd, '_process_is_hermes', return_value=False):
-            self.assertEqual(upd.verified_chat(CHAT, chat_unit()), 'main process is not ce-hermes in this unit')
+            self.assertEqual(upd.verified_chat(CHAT, chat_unit()), 'main process is not om-hermes in this unit')
 
     def test_two_owners_are_a_conflict(self):
-        other = 'ce-hermes-chat-ba9876543210.service'
+        other = 'om-hermes-chat-ba9876543210.service'
         life = Life({'ActiveState': 'inactive'}, {CHAT: chat_unit(), other: chat_unit(other)}).read()
         self.assertEqual((life['mode'], life['level']), ('conflict', 'FAIL'))
         life = Life({}, {CHAT: chat_unit()}).read()
@@ -316,19 +316,19 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((life['mode'], life['level']), ('outage-or-held', 'WARN'))
 
     def test_an_active_chat_hides_no_other_failure(self):
-        import ce_hermes
+        import om_hermes
         life = Life({'ActiveState': 'inactive'}, {CHAT: chat_unit()}).read()
         model = {'program': {'lifecycle': life, 'pending': False, 'installed': 'x', 'running': None},
                  'boundary': {'status': 'FAIL', 'detail': 'probe failed'}, 'managed': {'status': 'DRIFT', 'detail': ['m']},
                  'listeners': {'status': 'PASS'}, 'telegram': {'status': 'OFF', 'detail': 'off'}, 'cron': {'jobs': 0}}
-        with patch.object(upd, 'account', return_value=(961, 961)), patch.object(ce_hermes, 'status_model', return_value=model), \
-             patch.object(ce_hermes, 'capture', return_value=(0, 'MemoryCurrent=1')):
-            rows = {r['check']: r['level'] for r in ce_hermes.doctor_rows()}
+        with patch.object(upd, 'account', return_value=(961, 961)), patch.object(om_hermes, 'status_model', return_value=model), \
+             patch.object(om_hermes, 'capture', return_value=(0, 'MemoryCurrent=1')):
+            rows = {r['check']: r['level'] for r in om_hermes.doctor_rows()}
         self.assertEqual(rows['hermes-service'], 'PASS')
         self.assertEqual((rows['hermes-boundary'], rows['hermes-managed-config']), ('FAIL', 'FAIL'))
         self.assertIn('hermes-listeners', rows, 'listeners are still checked during a chat')
-        self.assertEqual(ce_hermes.status_exit(model), 1)
-        self.assertIn('interactive', ce_hermes.render_status(dict(model, pin_display='x', auth={'detail': 'x'})))
+        self.assertEqual(om_hermes.status_exit(model), 1)
+        self.assertIn('interactive', om_hermes.render_status(dict(model, pin_display='x', auth={'detail': 'x'})))
 
 
 class ReleaseIdentityTests(unittest.TestCase):
@@ -456,10 +456,10 @@ class PristineCutoverTests(unittest.TestCase):
             hp.HERMES_HOME.mkdir(parents=True)
             runtime = {'busy': False, 'pristine_code': True, 'pid': os.getpid(), 'start_time': 123,
                        'activity_age_s': 0, 'code_sha': PIN['commit']}
-            with patch('ce_admin.hermes_runtime', return_value=runtime):
+            with patch('om_admin.hermes_runtime', return_value=runtime):
                 self.assertEqual(PRISTINE_RUNNING(r)['spool_files'], 0)
                 for bad in ({'busy': None, 'pristine_code': True}, {'busy': False, 'pristine_code': False}, {}):
-                    with self.subTest(runtime=bad), patch('ce_admin.hermes_runtime', return_value=bad), \
+                    with self.subTest(runtime=bad), patch('om_admin.hermes_runtime', return_value=bad), \
                          self.assertRaisesRegex(ValueError, 'code identity'):
                         PRISTINE_RUNNING(r)
                 spool = hp.HERMES_HOME / 'pending_messages'; spool.mkdir()
@@ -485,7 +485,7 @@ class PristineCutoverTests(unittest.TestCase):
 class GatewayRecordMachine(Machine):
     """Machine whose gateway starts write gateway_state.json the way each runtime does.
 
-    Patched B6 stamps CE's ce_delivery key. Pristine B8 (upstream d923a5eb gateway/status.py,
+    Patched B6 stamps CE's om_delivery key. Pristine B8 (upstream d923a5eb gateway/status.py,
     _merge_over_on_disk) lays its own fields over whatever is on disk, so unknown keys survive.
     The B8 process is this test process, so the record's PID and start time are real /proc facts."""
 
@@ -516,7 +516,7 @@ class GatewayRecordMachine(Machine):
                 existing = None
             record = {**existing, **record} if isinstance(existing, dict) else record
         else:
-            record['ce_delivery'] = {'v': 1, 'pid': record['pid'], 'start_time': record['start_time']}
+            record['om_delivery'] = {'v': 1, 'pid': record['pid'], 'start_time': record['start_time']}
         path.write_text(json.dumps(record, separators=(',', ':'), ensure_ascii=False))
         self.writes.append(('B8' if pristine else 'B6', sorted(record)))
 
@@ -537,23 +537,23 @@ class GatewayRecordMachine(Machine):
 class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
     """#227 second release: the managed B6-to-B8 activation on a B6-written gateway record.
 
-    Real activate(), wait_healthy(), pristine_running() and ce_admin.hermes_runtime(); recorded
+    Real activate(), wait_healthy(), pristine_running() and om_admin.hermes_runtime(); recorded
     systemd, custody and a monotonic clock that advances 1 s per reading. No host unit is touched."""
 
     def activation(self, m, as_hermes=None):
-        import ce_admin
-        import ce_hermes_state
+        import om_admin
+        import om_hermes_state
         old, new = m.release(PIN, build=hp.BUILD - 1), m.release(PIN)
         hp.CURRENT.symlink_to(old); hp.STAGED.symlink_to(new); m.release_running = old
         hp.HERMES_HOME.mkdir(parents=True)
-        m.write_record(old)                       # B6 is running: its record carries ce_delivery
-        self.assertIn('ce_delivery', json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text()))
+        m.write_record(old)                       # B6 is running: its record carries om_delivery
+        self.assertIn('om_delivery', json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text()))
         props = lambda: (0, 'LoadState=loaded\nActiveState=active\nMainPID=' + str(os.getpid())
                          + '\nInvocationID=' + 'a' * 32 + '\n', '')
         status = PristineCutoverTests.status()
         def routed(argv, **kw):
             if 'retire-delivery' in argv:
-                return 0, json.dumps(ce_hermes_state.retire_delivery(hp.HERMES_HOME)), ''
+                return 0, json.dumps(om_hermes_state.retire_delivery(hp.HERMES_HOME)), ''
             return 0, '', ''
         clock = iter(range(10**6))
         stack = contextlib.ExitStack()
@@ -563,7 +563,7 @@ class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
         stack.enter_context(patch.object(upd, 'pristine_running', PRISTINE_RUNNING))
         stack.enter_context(patch.object(upd, 'as_hermes', side_effect=as_hermes or routed))
         stack.enter_context(patch.object(upd.time, 'monotonic', side_effect=lambda: float(next(clock))))
-        stack.enter_context(patch.object(ce_admin, '_systemd', side_effect=lambda *a, **k: props()))
+        stack.enter_context(patch.object(om_admin, '_systemd', side_effect=lambda *a, **k: props()))
         saves = []
         real_save = upd.save
         stack.enter_context(patch.object(upd, 'save', side_effect=lambda j, phase, **f: (
@@ -578,7 +578,7 @@ class InheritedDeliveryKeyCutoverTests(unittest.TestCase):
             self.assertEqual(result['pristine'], 'PASS')
             self.assertEqual(pathlib.Path(os.readlink(hp.CURRENT)), new)
             record = json.loads((hp.HERMES_HOME / 'gateway_state.json').read_text())
-            self.assertNotIn('ce_delivery', record, 'only CE ever wrote this key; B8 never writes it back')
+            self.assertNotIn('om_delivery', record, 'only CE ever wrote this key; B8 never writes it back')
             self.assertEqual((record['pid'], record['code_sha']), (os.getpid(), PIN['commit']))
             self.assertTrue(old.exists(), 'the patched runtime stays as rollback')
 
@@ -609,7 +609,7 @@ class JoinedPristineProofTests(unittest.TestCase):
         hp.HERMES_HOME.mkdir(parents=True)
         m.write_record(new)
         props = 'LoadState=loaded\nActiveState=active\nMainPID=' + str(os.getpid()) + '\nInvocationID=synthetic\n'
-        with patch('ce_admin._systemd', return_value=(0, props, '')), \
+        with patch('om_admin._systemd', return_value=(0, props, '')), \
              patch.object(hp, 'read_admin_state', return_value=None), \
              patch.object(upd, 'pristine_running', PRISTINE_RUNNING):
             yield new, hp.HERMES_HOME / 'gateway_state.json'
@@ -620,11 +620,11 @@ class JoinedPristineProofTests(unittest.TestCase):
             vector = result['pristine_predicates']
             self.assertEqual(vector['reason'], 'pass')
             self.assertEqual(vector['record'], 'current')
-            for key in ('unit_active', 'release_match', 'pid_match', 'start_match', 'ce_delivery_absent',
+            for key in ('unit_active', 'release_match', 'pid_match', 'start_match', 'om_delivery_absent',
                         'code_sha_present', 'code_sha_match', 'busy_known'):
                 self.assertIs(vector[key], True, key)
-            self.assertFalse(vector['ce_delivery_present'])
-            self.assertNotIn('ce_delivery_binds_record', vector)
+            self.assertFalse(vector['om_delivery_present'])
+            self.assertNotIn('om_delivery_binds_record', vector)
             text = json.dumps(vector)
             for value in (str(new), PIN['commit'], str(os.getpid()), 'synthetic'):
                 self.assertNotIn(value, text)
@@ -660,22 +660,22 @@ class JoinedPristineProofTests(unittest.TestCase):
                 'start_time': GatewayRecordMachine.ticks(os.getpid())}, True),
                 ({'v': 1, 'pid': os.getpid() + 1, 'start_time': 0}, False)):
             with self.subTest(extension=extension), GatewayRecordMachine() as m, self.native(m) as (new, path):
-                path.write_text(json.dumps(dict(json.loads(path.read_text()), ce_delivery=extension)))
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), om_delivery=extension)))
                 spool = hp.HERMES_HOME / 'pending_messages'; spool.mkdir()
                 (spool / 'synthetic.json').write_text('never opened')
                 with self.assertRaises(upd.PristineProofError) as caught:
                     PRISTINE_RUNNING(new)
                 vector = caught.exception.predicates
-                self.assertEqual(vector['reason'], 'ce_extension_present')
-                self.assertEqual((vector['ce_delivery_present'], vector['ce_delivery_absent'],
-                                  vector['ce_delivery_binds_record'], vector['spool_files']), (True, False, binds, 1))
+                self.assertEqual(vector['reason'], 'om_extension_present')
+                self.assertEqual((vector['om_delivery_present'], vector['om_delivery_absent'],
+                                  vector['om_delivery_binds_record'], vector['spool_files']), (True, False, binds, 1))
 
     def test_retiring_the_old_extension_cannot_prove_a_native_write_from_the_new_pid(self):
         with GatewayRecordMachine() as m, self.native(m) as (new, path):
             old = m.release(PIN, build=hp.BUILD - 1)
             m.write_record(old)
             doc = json.loads(path.read_text())
-            del doc['ce_delivery']
+            del doc['om_delivery']
             path.write_text(json.dumps(doc, separators=(',', ':')))
             with self.assertRaises(upd.PristineProofError) as caught:
                 PRISTINE_RUNNING(new)
@@ -718,7 +718,7 @@ class JoinedPristineProofTests(unittest.TestCase):
 
     def test_failure_vector_uses_one_deciding_read_without_a_diagnostic_reread(self):
         with GatewayRecordMachine() as m, self.native(m) as (new, path):
-            with patch('ce_admin.hermes_runtime', side_effect=[{'busy': None, 'reason': 'start_mismatch'},
+            with patch('om_admin.hermes_runtime', side_effect=[{'busy': None, 'reason': 'start_mismatch'},
                     {'busy': False, 'pristine_code': True, 'code_sha': PIN['commit']}]) as reader:
                 with self.assertRaises(upd.PristineProofError) as caught:
                     PRISTINE_RUNNING(new)
@@ -730,16 +730,16 @@ class PristineActivationWiringTests(unittest.TestCase):
     """The state helper is mocked here; its independent implementation is integrated by the coordinator."""
 
     def activation(self, m):
-        import ce_hermes_state
+        import om_hermes_state
         old, new, stack, saves = InheritedDeliveryKeyCutoverTests().activation(m)
         def retire(home):
             path = home / 'gateway_state.json'
             doc = json.loads(path.read_text())
-            del doc['ce_delivery']
+            del doc['om_delivery']
             path.write_text(json.dumps(doc, separators=(',', ':')))
             meta = {'size': path.stat().st_size, 'mode': '0o600', 'nlink': 1, 'keys': len(doc)}
-            return {'action': 'retired', 'removed': ['ce_delivery'], 'before': meta, 'after': meta}
-        helper = stack.enter_context(patch.object(ce_hermes_state, 'retire_delivery', side_effect=retire, create=True))
+            return {'action': 'retired', 'removed': ['om_delivery'], 'before': meta, 'after': meta}
+        helper = stack.enter_context(patch.object(om_hermes_state, 'retire_delivery', side_effect=retire, create=True))
         return old, new, stack, saves, helper
 
     def test_retirement_is_fenced_stopped_network_private_and_journaled_before_start(self):
@@ -759,7 +759,7 @@ class PristineActivationWiringTests(unittest.TestCase):
             helper.assert_called_once_with(hp.HERMES_HOME)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0].args[0], ['/usr/bin/python3', '-I',
-                str(hp.INSTALLED / 'bin/ce-assist-state'), 'retire-delivery'])
+                str(hp.INSTALLED / 'bin/om-assist-state'), 'retire-delivery'])
             self.assertEqual(calls[0].kwargs, {'timeout': 60, 'extra': ['PrivateNetwork=yes']})
             phases = [phase for phase, fields in saves]
             self.assertLess(phases.index('delivery-retired'), phases.index('starting'))
@@ -882,7 +882,7 @@ class PristineActivationWiringTests(unittest.TestCase):
 
 class BuildTests(unittest.TestCase):
     def test_upstream_tui_build_uses_its_lock_and_loads_offline_without_build_dependencies(self):
-        source = (ROOT / 'kit/bin/ce-hermes-build').read_text()
+        source = (ROOT / 'kit/bin/om-hermes-build').read_text()
         self.assertEqual(hp.BUILD, 9)
         self.assertIn('npm ci --ignore-scripts --no-audit --no-fund', source)
         self.assertIn('unshare -Urn npm run build --prefix ui-tui', source)
@@ -1028,18 +1028,18 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(release.stat().st_mode & 0o777, 0o755)
             self.assertEqual(upd.pristine(release)['pin'], PIN)
 
-    def test_the_build_runs_as_ce_hermes_in_its_own_sandbox_and_is_validated(self):
+    def test_the_build_runs_as_om_hermes_in_its_own_sandbox_and_is_validated(self):
         with Machine() as m, patch.object(upd, '_seal') as seal, patch.object(upd, 'tui_readable'), \
                 patch.object(upd, 'validate') as validate:
             release = upd.build(PIN)
             build = next(c for c in m.calls if c[0] == 'systemd-run')
-            self.assertNotIn('ce_patch', upd.pristine(release))
-        self.assertIn('--uid=ce-hermes', build)
+            self.assertNotIn('om_patch', upd.pristine(release))
+        self.assertIn('--uid=om-hermes', build)
         self.assertIn('--property=ProtectHome=tmpfs', build)
         self.assertIn('--property=NoNewPrivileges=yes', build)
         self.assertTrue(any(a.startswith('--property=ReadWritePaths=' + str(release)) for a in build))
         self.assertEqual(build[-6:], [str(release), PIN['repo'], PIN['commit'], PIN['python'], PIN['version'], PIN['tag']])
-        self.assertTrue(build[-7].endswith('bin/ce-hermes-build'))
+        self.assertTrue(build[-7].endswith('bin/om-hermes-build'))
         seal.assert_called_once(); validate.assert_called_once()
         self.assertEqual(release.name, hp.release_name(PIN))
 
@@ -1048,16 +1048,16 @@ class BuildTests(unittest.TestCase):
             r = m.release(PIN)
             self.assertEqual(upd.pristine(r)['build'], hp.BUILD)
             doc = upd.marker(r)
-            (r / hp.MARKER).write_text(json.dumps(dict(doc, ce_patch=None)))
+            (r / hp.MARKER).write_text(json.dumps(dict(doc, om_patch=None)))
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
             (r / hp.MARKER).write_text(json.dumps(doc))
             (r / 'src').mkdir()
-            (r / 'src/.ce-patches.json').write_text('{}')
+            (r / 'src/.om-patches.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
-            (r / 'src/.ce-patches.json').unlink()
-            (r / 'src/.ce-patches.json').symlink_to(r / 'absent')
+            (r / 'src/.om-patches.json').unlink()
+            (r / 'src/.om-patches.json').symlink_to(r / 'absent')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
             old = m.release(PIN, build=hp.BUILD - 1)
@@ -1068,7 +1068,7 @@ class BuildTests(unittest.TestCase):
     def test_a_patch_marker_at_the_release_root_is_also_refused(self):
         with Machine() as m:
             r = m.release(PIN)
-            (r / '.ce-patches.json').write_text('{}')
+            (r / '.om-patches.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
 
@@ -1086,10 +1086,10 @@ class BuildTests(unittest.TestCase):
             git('add', 'fixture', '.gitignore'); git('commit', '-qm', 'fixture')
             commit = git('rev-parse', 'HEAD')
             hook = template / 'hooks/post-checkout'
-            env = dict(os.environ, GIT_TEMPLATE_DIR=str(template), CE_HERMES_BUILD_CACHE=str(root / 'cache'))
+            env = dict(os.environ, GIT_TEMPLATE_DIR=str(template), OM_HERMES_BUILD_CACHE=str(root / 'cache'))
             # Exercise the actual checkout/clean-check portion. Even a broken check must not
             # download an interpreter or dependencies from a mocked development test.
-            checkout = (ROOT / 'kit/bin/ce-hermes-build').read_text().split('\nuv python install', 1)[0] + '\n'
+            checkout = (ROOT / 'kit/bin/om-hermes-build').read_text().split('\nuv python install', 1)[0] + '\n'
             for name, target in (('clean', None), ('tracked', 'fixture'), ('untracked', 'injected.py'),
                                  ('ignored', 'ignored.py')):
                 with self.subTest(name=name):
@@ -1128,7 +1128,7 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'cannot create the Telegram adapter: .*not importable'):
                     upd.validate(r, PIN)
             argv, kw = probe.call_args.args[0], probe.call_args.kwargs
-            self.assertEqual(argv[1:], ['-I', str(hp.INSTALLED / 'bin/ce-assist-state'), 'telegram-ready'])
+            self.assertEqual(argv[1:], ['-I', str(hp.INSTALLED / 'bin/om-assist-state'), 'telegram-ready'])
             self.assertEqual(kw['env']['HERMES_HOME'], '/tmp/probe/.hermes', 'a scratch home, never the real one')
             self.assertIn('PrivateNetwork=yes', kw['props'])
 
@@ -1180,27 +1180,27 @@ class StageTests(unittest.TestCase):
         return kit
 
     def test_kit_release_leaves_0222_running_on_node_24_and_stages_0236_on_node_26(self):
-        import ce_kit, ce_release
+        import om_kit, om_release
         self.get.return_value = V0236_PACKAGE
         self.runtimes.return_value = {'node': '24.22.3', 'pnpm': '12.24.0'}
-        with Machine() as m, patch.object(ce_kit, 'INSTALLED', self.fixture_kit(m.base)), \
+        with Machine() as m, patch.object(om_kit, 'INSTALLED', self.fixture_kit(m.base)), \
                 patch.object(hp, 'MANAGED', m.base / 'absent'):
             old, new = m.release(PREVIOUS), m.release(PIN)
             hp.CURRENT.symlink_to(old)
             m.release_running = old
             with patch.object(upd, 'build', return_value=new) as build:
-                refused = ce_release.stage_hermes([])
+                refused = om_release.stage_hermes([])
                 self.assertEqual((refused['state'], refused['pending']), ('blocked', False))
                 self.assertEqual(refused['detail'], 'Upstream v0.23.6 requires node >=26; the build runs node 24.22.3')
                 self.get.assert_called_once_with(upd.UPSTREAM_RAW + PIN['commit'] + '/package.json')
                 build.assert_not_called()
                 self.assertFalse(hp.STAGED.exists())
 
-                with_source_change = ce_release.stage_hermes(['lib/ce_hermes_update.py'])
+                with_source_change = om_release.stage_hermes(['lib/om_hermes_update.py'])
                 self.assertEqual(with_source_change, refused)
 
                 self.runtimes.return_value = {'node': '26.13.1', 'pnpm': '12.24.0'}
-                staged = ce_release.stage_hermes([])
+                staged = om_release.stage_hermes([])
                 self.assertEqual((staged['state'], staged['pending']), ('staged', True))
                 build.assert_called_once_with(PIN)
                 self.assertEqual(hp.STAGED.resolve(), new)
@@ -1222,32 +1222,32 @@ class StageTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in hp.RELEASES.iterdir()), [names[0], *names[2:]])
 
     def test_release_preview_and_staging_agree_on_the_reviewed_runtime_migration(self):
-        import ce_release
-        with Machine() as m, patch.object(ce_release, 'KIT', self.fixture_kit(m.base)), \
+        import om_release
+        with Machine() as m, patch.object(om_release, 'KIT', self.fixture_kit(m.base)), \
                 patch.object(upd, 'build') as build:
             old = m.release(LEGACY, build=5)
             hp.CURRENT.symlink_to(old)
             m.release_running = old
-            source = ce_release.Change(ce_release.SOURCE, 'lib/ce_hermes_update.py', 'rewrite')
-            changes = ce_release.hermes_changes([source])
+            source = om_release.Change(om_release.SOURCE, 'lib/om_hermes_update.py', 'rewrite')
+            changes = om_release.hermes_changes([source])
             self.assertEqual([change.action for change in changes], ['stage'])
             self.assertIn('built side by side', changes[0].detail)
-            plan = ce_release.ReleasePlan('dev', '5.0.133', '5.0.134', None, [source, *changes], [], False, {})
-            rendered = ce_release.render_plan(plan)
+            plan = om_release.ReleasePlan('dev', '5.0.133', '5.0.134', None, [source, *changes], [], False, {})
+            rendered = om_release.render_plan(plan)
             self.assertIn('if the system Node and pnpm meet the upstream build engines', rendered)
-            self.assertNotIn(ce_release.HERMES_RESTART, rendered)
+            self.assertNotIn(om_release.HERMES_RESTART, rendered)
             self.get.assert_not_called()
             self.runtimes.assert_not_called()
             new = m.release(PIN)
             hp.STAGED.symlink_to(new)
-            changes = ce_release.hermes_changes([])
+            changes = om_release.hermes_changes([])
             self.assertEqual([change.action for change in changes], ['keep'])
             self.assertIn('already staged', changes[0].detail)
             with patch.object(hp, 'pin_of', return_value=LEGACY):
                 hp.CURRENT.unlink()
                 hp.CURRENT.symlink_to(new)
                 m.release_running = new
-                changes = ce_release.hermes_changes([])
+                changes = om_release.hermes_changes([])
                 self.assertEqual([change.action for change in changes], ['keep'])
                 self.assertIn('is newer. No version is staged.', changes[0].detail)
             build.assert_not_called()
@@ -1373,12 +1373,12 @@ class ActivationTests(unittest.TestCase):
     def test_configure_receipt_records_the_settings_rendered_by_its_own_restart(self):
         import fcntl
         import yaml
-        import ce_admin_fam_dev as dev
-        import ce_hermes
-        import ce_manage
-        from ce_admin_exec import StepError
+        import om_admin_fam_dev as dev
+        import om_hermes
+        import om_manage
+        from om_admin_exec import StepError
 
-        prepare = ce_hermes.prepare_start
+        prepare = om_hermes.prepare_start
         relay = {'base_url': 'http://127.0.0.1:6790/bot', 'base_file_url': 'http://127.0.0.1:6790/file/bot'}
         cases = ((None, True, False), ({'schema': 1, 'env_protection': True, 'relay': relay}, False, False),
                  (None, False, True))
@@ -1398,7 +1398,7 @@ class ActivationTests(unittest.TestCase):
                     with open(hp.LOCK, 'a') as holder:
                         fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     with patch.dict(os.environ, env or {}), contextlib.redirect_stdout(io.StringIO()) as out:
-                        rc = ce_hermes.main(argv[5:])
+                        rc = om_hermes.main(argv[5:])
                     return subprocess.CompletedProcess(argv, rc, out.getvalue().encode(), b'')
 
                 def probe():
@@ -1417,15 +1417,15 @@ class ActivationTests(unittest.TestCase):
                                        ('MANAGED', managed / 'config.yaml'), ('MANAGED_ENV', managed / '.env')):
                         enter(patch.object(hp, name, path))
                     enter(patch.object(hp, 'read_admin_state', return_value=admin))
-                    enter(patch.object(ce_manage, 'STATE', m.base / 'managed-state.json'))
+                    enter(patch.object(om_manage, 'STATE', m.base / 'managed-state.json'))
                     enter(patch('pwd.getpwnam', return_value=SimpleNamespace(pw_gid=os.getgid())))
-                    enter(patch.object(ce_hermes, 'registered', return_value=[]))
-                    enter(patch.object(ce_hermes, 'require_host'))
-                    enter(patch.object(ce_hermes, 'prepare_start', side_effect=render))
-                    enter(patch.object(ce_hermes, 'prepare_protection'))
-                    enter(patch.object(ce_hermes, 'seed', return_value={}))
-                    enter(patch.object(ce_hermes, 'renew_boundary', side_effect=probe))
-                    enter(patch('ce_core.config', return_value={'repos': []}))
+                    enter(patch.object(om_hermes, 'registered', return_value=[]))
+                    enter(patch.object(om_hermes, 'require_host'))
+                    enter(patch.object(om_hermes, 'prepare_start', side_effect=render))
+                    enter(patch.object(om_hermes, 'prepare_protection'))
+                    enter(patch.object(om_hermes, 'seed', return_value={}))
+                    enter(patch.object(om_hermes, 'renew_boundary', side_effect=probe))
+                    enter(patch('om_core.config', return_value={'repos': []}))
                     enter(patch.object(upd, 'summary', return_value={}))
                     enter(patch.object(upd, 'wait_healthy', side_effect=healthy))
                     enter(patch.object(dev, '_run', side_effect=launch))
@@ -1450,9 +1450,9 @@ class ActivationTests(unittest.TestCase):
                     self.assertEqual(document['telegram'].get('base_url'), relay['base_url'] if admin else None)
 
     def test_configure_restart_refuses_a_release_staged_after_the_settings_write(self):
-        import ce_admin_fam_dev as dev
-        import ce_hermes
-        from ce_admin_exec import StepError
+        import om_admin_fam_dev as dev
+        import om_hermes
+        from om_admin_exec import StepError
 
         with Machine() as m:
             old, new = self.setup(m)
@@ -1466,12 +1466,12 @@ class ActivationTests(unittest.TestCase):
                     hp.STAGED.symlink_to(new)
                 with patch.dict(os.environ, env or {}):
                     try:
-                        return subprocess.CompletedProcess(argv, ce_hermes.main(argv[5:]), b'', b'')
+                        return subprocess.CompletedProcess(argv, om_hermes.main(argv[5:]), b'', b'')
                     except ValueError as error:
                         return subprocess.CompletedProcess(argv, 2, str(error).encode(), b'')
 
-            with patch.object(hp, 'SETTINGS', settings), patch('ce_core.config', return_value={'repos': []}), \
-                    patch.object(ce_hermes, 'require_host'), patch.object(ce_hermes, 'renew_boundary', return_value={'passed': True}), \
+            with patch.object(hp, 'SETTINGS', settings), patch('om_core.config', return_value={'repos': []}), \
+                    patch.object(om_hermes, 'require_host'), patch.object(om_hermes, 'renew_boundary', return_value={'passed': True}), \
                     patch.object(upd, 'summary', return_value={}), patch.object(upd, 'wait_healthy', side_effect=healthy), \
                     patch.object(upd, 'compatible'), \
                     patch.object(upd, 'snapshot'), patch.object(dev, '_run', side_effect=run), \
@@ -1487,9 +1487,9 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(m.calls, [])
 
     def test_configure_restart_refuses_settings_replaced_before_the_child_lock(self):
-        import ce_admin_fam_dev as dev
-        import ce_hermes
-        from ce_admin_exec import StepError
+        import om_admin_fam_dev as dev
+        import om_hermes
+        from om_admin_exec import StepError
 
         with Machine() as m:
             release = m.release(PIN)
@@ -1504,12 +1504,12 @@ class ActivationTests(unittest.TestCase):
                     upd.atomic(settings, settings.read_text(), 0o600)
                 with patch.dict(os.environ, env or {}):
                     with self.assertRaisesRegex(ValueError, 'Hermes settings changed before restart'):
-                        ce_hermes.main(argv[5:])
+                        om_hermes.main(argv[5:])
                 return subprocess.CompletedProcess(argv, 2, b'Hermes settings changed before restart', b'')
 
-            with patch.object(hp, 'SETTINGS', settings), patch('ce_core.config', return_value={'repos': []}), \
-                    patch.object(ce_hermes, 'require_host'), patch.object(upd, 'summary', return_value={}), \
-                    patch.object(ce_hermes, 'renew_boundary') as probe, patch.object(dev, '_run', side_effect=run), \
+            with patch.object(hp, 'SETTINGS', settings), patch('om_core.config', return_value={'repos': []}), \
+                    patch.object(om_hermes, 'require_host'), patch.object(upd, 'summary', return_value={}), \
+                    patch.object(om_hermes, 'renew_boundary') as probe, patch.object(dev, '_run', side_effect=run), \
                     patch.object(dev, '_show', return_value={}), self.assertRaises(StepError) as error:
                 dev.hermes_configure(step)
             self.assertFalse(error.exception.definite)
@@ -1599,11 +1599,11 @@ class ActivationTests(unittest.TestCase):
             self.assertFalse(hp.STAGED.is_symlink())
             self.assertEqual(upd.read_journal()['phase'], 'accepted')
             self.assertEqual([c for c in m.calls if c[0] == 'systemctl'],
-                             [['systemctl', 'stop', 'ce-hermes.service'], ['systemctl', 'start', 'ce-hermes.service']])
+                             [['systemctl', 'stop', 'om-hermes.service'], ['systemctl', 'start', 'om-hermes.service']])
             self.assertEqual(m.orca_touched(), [])
 
     def test_chats_are_refreshed_while_the_gateway_is_stopped_and_a_failure_never_blocks(self):
-        import ce_hermes
+        import om_hermes
         with Machine() as m:
             old, new = self.setup(m)
             order = []
@@ -1614,13 +1614,13 @@ class ActivationTests(unittest.TestCase):
                 return real_run(argv, **kw)
             with patch.object(upd, 'run', side_effect=run), patch.object(upd, 'wait_healthy', side_effect=healthy), \
                     patch.object(upd, 'compatible'), patch.object(upd, 'snapshot'), \
-                    patch.object(ce_hermes, 'refresh_sessions', side_effect=lambda r, a: order.append('refresh ' + str(r))):
+                    patch.object(om_hermes, 'refresh_sessions', side_effect=lambda r, a: order.append('refresh ' + str(r))):
                 upd.activate()
             self.assertEqual(order, ['systemctl stop', 'refresh ' + str(new), 'systemctl start'])
         with Machine() as m:
             self.setup(m)
             with patch.object(upd, 'wait_healthy', side_effect=healthy), patch.object(upd, 'compatible'), \
-                    patch.object(upd, 'snapshot'), patch.object(ce_hermes, 'refresh_sessions', side_effect=OSError('x')):
+                    patch.object(upd, 'snapshot'), patch.object(om_hermes, 'refresh_sessions', side_effect=OSError('x')):
                 self.assertEqual(upd.activate()['action'], 'activated')
 
     def test_a_new_runtime_that_cannot_read_the_state_is_never_activated(self):
@@ -1664,7 +1664,7 @@ class ActivationTests(unittest.TestCase):
             self.assertIn('Interrupted Hermes activation', upd.journal_blocks())
 
     def test_an_open_chat_refuses_activation(self):
-        with Machine() as m, patch.object(upd, 'chats', return_value=['ce-hermes-chat-0123456789ab.service']):
+        with Machine() as m, patch.object(upd, 'chats', return_value=['om-hermes-chat-0123456789ab.service']):
             self.setup(m)
             with self.assertRaisesRegex(ValueError, 'chat is open'):
                 upd.activate()
@@ -1704,7 +1704,7 @@ class ActivationEdgeTests(unittest.TestCase):
             with patch.object(upd, 'running', side_effect=lambda: next(states, None) or real()), \
                  patch.object(upd, 'wait_healthy', side_effect=healthy):
                 upd.activate()
-            self.assertIn(['systemctl', 'stop', 'ce-hermes.service'], m.calls)
+            self.assertIn(['systemctl', 'stop', 'om-hermes.service'], m.calls)
 
     def test_a_timed_out_unit_is_stopped_not_left_running(self):
         import subprocess
@@ -1979,7 +1979,7 @@ class ToolchainTests(unittest.TestCase):
 
 class PinReleaseTests(unittest.TestCase):
     def test_a_hermes_pin_release_recites_its_documents_and_keeps_orca_citations(self):
-        import ce_pins
+        import om_pins
         base_files = {'kit/templates/toolchain.json': json.dumps({'hermes': PIN, 'orca': 'v1.4.212'}),
                       'VERSION': '2.23.0\n', 'CHANGELOG.md': '# Changelog\n\n## 2.23.0 — x\n',
                       'docs/reference/SOURCES.md': 'Hermes ' + PIN['tag'] + ' and Orca v1.4.212\n',
@@ -1988,8 +1988,8 @@ class PinReleaseTests(unittest.TestCase):
         git = lambda root, *args, **kw: (0, base_files.get(args[1].split(':', 1)[1], ''), '')
         land = [{'path': ['hermes'], 'reviewed': PIN, 'candidate': NEWER},
                 {'path': ['orca'], 'reviewed': 'v1.4.212', 'candidate': 'v1.4.213'}]
-        with patch.object(ce_pins, 'must', side_effect=show), patch.object(ce_pins, 'git', side_effect=git):
-            files, cited = ce_pins.release_files('/r', 'base', {'id': 'x', 'created_at': None}, land)
+        with patch.object(om_pins, 'must', side_effect=show), patch.object(om_pins, 'git', side_effect=git):
+            files, cited = om_pins.release_files('/r', 'base', {'id': 'x', 'created_at': None}, land)
         self.assertEqual(files['docs/reference/SOURCES.md'], 'Hermes ' + PIN['tag'] + ' and Orca v1.4.213\n',
                          'only the Hermes guide cites the Hermes tag')
         self.assertEqual(files['docs/agents/HERMES.md'], 'pinned ' + NEWER['tag'] + ' (Hermes Agent v' + NEWER['version'] + ')\n')
@@ -1999,12 +1999,12 @@ class PinReleaseTests(unittest.TestCase):
 
 class InvariantTests(unittest.TestCase):
     def test_nothing_in_the_hermes_lifecycle_names_orca(self):
-        for name in ('ce_hermes_update.py', 'ce_hermes_state.py', 'ce_hermes_preserve.py'):
+        for name in ('om_hermes_update.py', 'om_hermes_state.py', 'om_hermes_preserve.py'):
             text = (ROOT / 'kit/lib' / name).read_text()
             code = '\n'.join(l for l in text.splitlines() if not l.strip().startswith(('#', '"', "'")))
             with self.subTest(name):
                 self.assertNotIn('orca-serve', code)
-                self.assertNotIn('ce_orca', code)
+                self.assertNotIn('om_orca', code)
 
 
 class PristineNativeSequenceTests(unittest.TestCase):
@@ -2014,7 +2014,7 @@ class PristineNativeSequenceTests(unittest.TestCase):
         import hermes_pristine_fixture as packet
         f = object.__new__(packet.NativeFixture)
         f.state = root
-        f.relay = (type('LegacyRelay', (), {'__module__': 'ce_legacy_relay_fixture'})()
+        f.relay = (type('LegacyRelay', (), {'__module__': 'om_legacy_relay_fixture'})()
                    if legacy else SimpleNamespace())
         f.gate = object.__new__(packet.LossGate)
         f.gate.lock = threading.Lock()
@@ -2488,7 +2488,7 @@ class PristineNativeSequenceTests(unittest.TestCase):
             f.confirmation_profile()
 
     def test_confirmation_and_direct_sql_observations_use_only_the_readonly_profile(self):
-        import ce_admin
+        import om_admin
         import hermes_pristine_fixture as packet
         f = object.__new__(packet.NativeFixture)
         f.reads = 0
@@ -2498,7 +2498,7 @@ class PristineNativeSequenceTests(unittest.TestCase):
         f.relay = SimpleNamespace(status=lambda: {'identity': 'ok'})
         messages = [{'message_id': 100, 'date': 1}]
         store = {'state': 'ok', 'counts': {'100': 2}}
-        with patch.object(ce_admin, 'hermes_confirm', return_value=store) as reader:
+        with patch.object(om_admin, 'hermes_confirm', return_value=store) as reader:
             self.assertIs(f.confirm(messages)['store'], store)
         reader.assert_called_once_with(messages, owner=str(packet.OWNER), home=readonly, uid=os.getuid())
         connection = MagicMock()
@@ -2743,7 +2743,7 @@ class PristineNativeSequenceTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     packet.killed(f)
 
-    def test_ce_confirmation_gate_preserves_real_reads_and_withholds_a_racing_response(self):
+    def test_om_confirmation_gate_preserves_real_reads_and_withholds_a_racing_response(self):
         import hermes_pristine_fixture as packet
         f = object.__new__(packet.NativeFixture)
         f.proc, f.pulse = None, MagicMock()
@@ -2772,7 +2772,7 @@ class PristineNativeSequenceTests(unittest.TestCase):
         f.confirm.return_value = {'ok': True, 'store': {'state': 'unknown'}}
         self.assertEqual(f.relay_confirm(messages)['store']['state'], 'unknown')
 
-    def test_persisted_ingress_observation_reads_the_ce_record_instead_of_memory(self):
+    def test_persisted_ingress_observation_reads_the_om_record_instead_of_memory(self):
         import hermes_pristine_fixture as packet
         f = object.__new__(packet.NativeFixture)
         update = {'update_id': 50}
@@ -2852,7 +2852,7 @@ class ProcessReleaseTests(unittest.TestCase):
 
 
 class GuideTargetTests(unittest.TestCase):
-    def test_a_guided_unit_first_makes_the_mount_point_as_ce_hermes(self):
+    def test_a_guided_unit_first_makes_the_mount_point_as_om_hermes(self):
         # Installation check (4.1.0): a guide-mounted unit before the first seed left ~/.hermes owned by root.
         calls = []
 
@@ -2864,7 +2864,7 @@ class GuideTargetTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         made = calls[0]
         self.assertIn('/usr/bin/mkdir', made)
-        self.assertIn('--uid=ce-hermes', made)
+        self.assertIn('--uid=om-hermes', made)
         self.assertFalse([a for a in made if 'BindReadOnlyPaths=-' + str(hp.GUIDE_SOURCE) in a], 'without the mount')
         calls.clear()
         with patch.object(upd, 'run', side_effect=run):
@@ -2956,33 +2956,33 @@ class ManagementExclusionTests(unittest.TestCase):
 
 class ReleaseManagedChangeTests(unittest.TestCase):
     def test_stage_records_only_the_managed_writers_actual_no_change(self):
-        import ce_hermes
-        import ce_kit
-        import ce_release
+        import om_hermes
+        import om_kit
+        import om_release
         for changed in (False, True, None, OSError('unreadable')):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
                 managed = pathlib.Path(directory) / 'managed.yaml'
                 managed.write_text('unchanged\n')
-                with patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'), \
+                with patch.object(om_kit, 'INSTALLED', ROOT / 'kit'), \
                         patch.object(upd, 'stage', return_value={'state': 'current', 'pending': False}), \
                         patch.object(upd, 'account', return_value=object()), patch.object(hp, 'MANAGED', managed), \
                         patch.object(hp, 'read_admin_state', return_value=None), \
-                        patch.object(ce_hermes, 'ensure_settings', return_value={}), \
-                        patch.object(ce_hermes, 'write_managed', **(
+                        patch.object(om_hermes, 'ensure_settings', return_value={}), \
+                        patch.object(om_hermes, 'write_managed', **(
                             {'side_effect': changed} if isinstance(changed, Exception) else {'return_value': changed})) as write:
-                    result = ce_release.stage_hermes([])
+                    result = om_release.stage_hermes([])
                 write.assert_called_once_with({}, None)
                 self.assertIs(result['managed_changed'], None if isinstance(changed, Exception) else changed)
                 self.assertEqual('managed_error' in result, isinstance(changed, Exception))
 
     def test_skipped_managed_write_cannot_inherit_a_no_change_report(self):
-        import ce_hermes
-        import ce_kit
-        import ce_release
-        with patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'), \
+        import om_hermes
+        import om_kit
+        import om_release
+        with patch.object(om_kit, 'INSTALLED', ROOT / 'kit'), \
                 patch.object(upd, 'stage', return_value={'state': 'current', 'pending': False, 'managed_changed': False}), \
-                patch.object(upd, 'account', return_value=None), patch.object(ce_hermes, 'write_managed') as write:
-            result = ce_release.stage_hermes([])
+                patch.object(upd, 'account', return_value=None), patch.object(om_hermes, 'write_managed') as write:
+            result = om_release.stage_hermes([])
         self.assertIsNone(result['managed_changed'])
         write.assert_not_called()
 

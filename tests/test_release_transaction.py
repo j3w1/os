@@ -9,21 +9,21 @@ from unittest.mock import patch, MagicMock
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
-import ce_release as rel
-import ce_install as inst
-import ce_orca
-import ce_orca_update
-import ce_machine_update
-import ce_kit
-import ce_hermes_update
-import ce_admin_setup
-import ce_project_contract as contract
-import ce_retention
-from ce_dev import model
-import ce_core
-import ce_browser_instances as instances
-import ce_browser
-import ce_browser_download_cap
+import om_release as rel
+import om_install as inst
+import om_orca
+import om_orca_update
+import om_machine_update
+import om_kit
+import om_hermes_update
+import om_admin_setup
+import om_project_contract as contract
+import om_retention
+from omctl import model
+import om_core
+import om_browser_instances as instances
+import om_browser
+import om_browser_download_cap
 
 
 RESOLVED = {'packages': [], 'tools': {'npm': {}, 'oh_my_zsh': 'a' * 40, 'orca': 'v1.0.0'}, 'blocked': {}}
@@ -35,12 +35,12 @@ def a_plan(changes=(), findings=(), orca_active=True, policy=None, maintenance=N
                            policy or {'state': 'CURRENT'}, [], maintenance, scope=frozenset(scope))
 
 
-SOURCE_CHANGE = rel.Change(rel.SOURCE, 'lib/ce_kit.py', 'rewrite')
-RELAY_CHANGE = rel.Change(rel.SOURCE, 'lib/ce_telegram_relay.py', 'rewrite')
+SOURCE_CHANGE = rel.Change(rel.SOURCE, 'lib/om_kit.py', 'rewrite')
+RELAY_CHANGE = rel.Change(rel.SOURCE, 'lib/om_telegram_relay.py', 'rewrite')
 #: How systemctl answers about the Telegram relay, by verb: the unit is not running by default.
 RELAY_STOPPED = {'is-active': (3, 'inactive')}
 RELAY_RUNNING = {'is-active': (0, 'active'), 'try-restart': (0, '')}
-POLICY_CHANGE = rel.Change(rel.RUNTIME_POLICY, 'lib/ce_policy.py', 'rewrite', '', ('workspace_policy_generation',))
+POLICY_CHANGE = rel.Change(rel.RUNTIME_POLICY, 'lib/om_policy.py', 'rewrite', '', ('workspace_policy_generation',))
 
 
 
@@ -72,7 +72,7 @@ class Harness:
         self.relay_started_us = time.monotonic_ns() // 1000
         self.relay_loaded_unit = None
         self.on_relay_restart = self.replace_relay
-        self.om_comms_code = tuple(pathlib.Path(self.t.name) / n for n in ('ce-monitor', 'ce_work/live_feed.py'))
+        self.om_comms_code = tuple(pathlib.Path(self.t.name) / n for n in ('om-monitor', 'om_work/live_feed.py'))
         self.argv = []
         self.mocks = {}
 
@@ -113,15 +113,15 @@ class Harness:
             self.start_relay(launcher_code=launcher_code)
 
     def start_relay(self, *, launcher_code=None):
-        launcher = self.relay_kit / 'bin/ce-telegram-relay'
+        launcher = self.relay_kit / 'bin/om-telegram-relay'
         argv = [str(launcher)]
-        if b'ce-telegram-relay %y\n' in self.relay_loaded_unit:
+        if b'om-telegram-relay %y\n' in self.relay_loaded_unit:
             argv.append(str(self.relay_unit))
         # Run the actual installed launcher through its startup evidence path.
         # The daemon entrypoint is stubbed before it can open credentials or sockets.
         with patch.object(sys, 'argv', argv), \
                 patch.object(sys, 'path', list(sys.path)), \
-                patch.dict(sys.modules, {'ce_telegram_relay': types.SimpleNamespace(main=lambda: 0)}), \
+                patch.dict(sys.modules, {'om_telegram_relay': types.SimpleNamespace(main=lambda: 0)}), \
                 patch.dict(os.environ, {'INVOCATION_ID': self.relay_invocation}), \
                 patch.object(os, 'getpid', return_value=self.relay_pid):
             try:
@@ -138,14 +138,14 @@ class Harness:
         e = self.stack.enter_context
         e(patch.object(rel, 'require_host')); e(patch.object(inst, 'owner_and_mount'))
         e(patch.object(rel, 'transaction_lock', lambda role: contextlib.nullcontext()))
-        self.lifecycle_guard = e(patch.object(ce_orca_update, 'lifecycle_guard'))
-        self.orca_incomplete = e(patch.object(ce_orca_update, 'incomplete', return_value=False))
+        self.lifecycle_guard = e(patch.object(om_orca_update, 'lifecycle_guard'))
+        self.orca_incomplete = e(patch.object(om_orca_update, 'incomplete', return_value=False))
         e(patch.object(rel, 'retired_preflight'))      # reads root-owned files: RetiredKeyPreflightTests
         e(patch.object(rel, 'RECORD', self.record))
-        self.mocks['prune_rollbacks'] = e(patch.object(ce_retention, 'prune_rollbacks', return_value={
+        self.mocks['prune_rollbacks'] = e(patch.object(om_retention, 'prune_rollbacks', return_value={
             'removed': [], 'bytes_removed': 0, 'blocked': []}))
         e(patch.object(rel, 'CONFIG', pathlib.Path(self.t.name)/'config.json'))
-        e(patch.object(ce_core, 'CONFIG', rel.CONFIG))
+        e(patch.object(om_core, 'CONFIG', rel.CONFIG))
         if self.relay is not RELAY_STOPPED:
             for name in rel.relay_inputs.KIT_INPUTS:
                 path = self.relay_kit / name
@@ -162,34 +162,34 @@ class Harness:
         else:
             e(patch.object(rel.relay_inputs, 'digest', side_effect=FileNotFoundError('no fixture relay inputs')))
         e(patch.object(rel, 'OM_COMMS_CODE', self.om_comms_code))
-        e(patch.object(ce_machine_update, 'LOCK', self.record.parent / 'machine-lock.json'))
+        e(patch.object(om_machine_update, 'LOCK', self.record.parent / 'machine-lock.json'))
         self.release_plan = rel.plan
         self.sync_release_identity = inst.sync_release_identity
         e(patch.object(rel, 'plan', return_value=self.plan))
         for mod, name in ((inst, 'sync_source'), (inst, 'sync_release_identity'), (rel, 'reconcile_config'),
-                          (ce_orca, 'stage'), (ce_orca, 'reconcile'), (ce_orca, 'activate_now'),
-                          (ce_machine_update, 'apply'), (ce_machine_update, 'plan'), (ce_orca_update, 'apply')):
-            if self.real_machine and mod is ce_machine_update and name == 'apply':
+                          (om_orca, 'stage'), (om_orca, 'reconcile'), (om_orca, 'activate_now'),
+                          (om_machine_update, 'apply'), (om_machine_update, 'plan'), (om_orca_update, 'apply')):
+            if self.real_machine and mod is om_machine_update and name == 'apply':
                 continue
-            self.mocks[name if mod not in (ce_machine_update, ce_orca_update) else mod.__name__ + '.' + name] = e(patch.object(mod, name))
+            self.mocks[name if mod not in (om_machine_update, om_orca_update) else mod.__name__ + '.' + name] = e(patch.object(mod, name))
         self.mocks['stage'].return_value = 'gen1'
         self.mocks['sync_release_identity'].return_value = False
         self.mocks['reconcile_config'].return_value = []
         if self.real_hermes:
             # The real hermes-stage phase, down to the Hermes module's own subprocess calls.
-            e(patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'))
-            self.mocks['hermes.stage'] = e(patch.object(ce_hermes_update, 'stage', return_value={
+            e(patch.object(om_kit, 'INSTALLED', ROOT / 'kit'))
+            self.mocks['hermes.stage'] = e(patch.object(om_hermes_update, 'stage', return_value={
                 'state': 'staged', 'pending': True, 'detail': 'built beside the running release'}))
-            self.mocks['hermes.activate'] = e(patch.object(ce_hermes_update, 'activate'))
-            e(patch.object(ce_hermes_update, 'account', return_value=None))
-            e(patch.object(ce_hermes_update, 'running', return_value={'state': 'active'}))
-            e(patch.object(ce_hermes_update, 'run', self.recorder('hermes.run')))
-            e(patch.object(ce_hermes_update, 'capture', self.recorder('hermes.capture')))
+            self.mocks['hermes.activate'] = e(patch.object(om_hermes_update, 'activate'))
+            e(patch.object(om_hermes_update, 'account', return_value=None))
+            e(patch.object(om_hermes_update, 'running', return_value={'state': 'active'}))
+            e(patch.object(om_hermes_update, 'run', self.recorder('hermes.run')))
+            e(patch.object(om_hermes_update, 'capture', self.recorder('hermes.capture')))
         else:
             self.mocks['stage_hermes'] = e(patch.object(rel, 'stage_hermes', return_value={
                 'state': 'current', 'pending': False, 'detail': 'mocked'}))
         # The administrator's 4.0.0 migration reads and rewrites root's records: never this machine's here.
-        self.mocks['admin_migrate'] = e(patch.object(ce_admin_setup, 'migrate', return_value=[]))
+        self.mocks['admin_migrate'] = e(patch.object(om_admin_setup, 'migrate', return_value=[]))
         # The Password Manager's step reads the catalog and the broker's store as root: never this machine's here.
         self.mocks['pm_migrate'] = e(patch.object(rel, 'migrate_password_manager', return_value=None))
         self.mocks['guard_migrate'] = e(patch.object(rel, 'migrate_cert_window_guard', return_value=None))
@@ -199,21 +199,21 @@ class Harness:
         # Reads Orca's release identity (and runs orca-ide) as root: never this machine's here.
         self.mocks['reconcile_orca_lock'] = e(patch.object(rel, 'reconcile_orca_lock', return_value=None))
         self.mocks['reconcile_pod_lock'] = e(patch.object(rel, 'reconcile_pod_lock', return_value=None))
-        e(patch('ce_telegram_relay.exchange', return_value={
+        e(patch('om_telegram_relay.exchange', return_value={
             'ok': True, 'inventory_complete': True, 'seats': []}))
-        self.mocks['engine'] = e(patch.object(ce_machine_update, 'install_browser_engine',
+        self.mocks['engine'] = e(patch.object(om_machine_update, 'install_browser_engine',
                                               **({'side_effect': self.engine} if isinstance(self.engine, BaseException)
                                                  else {'return_value': self.engine})))
         self.mocks['browser_controllers'] = e(patch.object(rel, 'browser_controller_restarts', return_value={}))
         e(patch.object(rel, '_service_facts', return_value={}))
-        e(patch.object(ce_browser_download_cap, 'check_startup_mount', return_value={'ok': True}))
-        e(patch.object(ce_orca, 'disk_generation', return_value='gen1'))
-        e(patch.object(ce_orca, 'pending', return_value=self.pending))
-        e(patch.object(ce_kit, 'integrity', return_value=self.integrity))
+        e(patch.object(om_browser_download_cap, 'check_startup_mount', return_value={'ok': True}))
+        e(patch.object(om_orca, 'disk_generation', return_value='gen1'))
+        e(patch.object(om_orca, 'pending', return_value=self.pending))
+        e(patch.object(om_kit, 'integrity', return_value=self.integrity))
         self.mocks['pod_capacity_drift'] = e(patch.object(rel, 'installed_pod_capacity_drift', return_value=''))
-        e(patch.object(ce_machine_update, 'release_pending', return_value=False))
+        e(patch.object(om_machine_update, 'release_pending', return_value=False))
         e(patch.object(inst, 'run', self.recorder('install.run'))); e(patch.object(rel, 'capture', self.recorder('release.capture')))
-        e(patch.object(ce_orca, 'run', self.recorder('orca.run')))
+        e(patch.object(om_orca, 'run', self.recorder('orca.run')))
         self.out = e(contextlib.redirect_stdout(io.StringIO()))
         return self
 
@@ -230,32 +230,32 @@ class Harness:
 
 class OrcaLockReconcileTests(unittest.TestCase):
     def test_the_release_holds_the_lock_to_the_orca_that_runs_and_never_touches_orca(self):
-        import ce_machine_update
+        import om_machine_update
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / 'lock.json'
             lock.write_text(json.dumps({'schema_version': 1, 'versions': {'orca': 'v1.4.219'}}))
             out = io.StringIO()
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_orca_update, 'incomplete', return_value=False), \
-                    patch.object(ce_orca_update, 'installed', return_value={'version': 'v1.4.221'}), \
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_orca_update, 'incomplete', return_value=False), \
+                    patch.object(om_orca_update, 'installed', return_value={'version': 'v1.4.221'}), \
                     contextlib.redirect_stdout(out):
                 self.assertEqual(rel.reconcile_orca_lock(), 'v1.4.221')
                 self.assertIsNone(rel.reconcile_orca_lock(), 'already right: nothing written')
             self.assertEqual(json.loads(lock.read_text())['versions']['orca'], 'v1.4.221')
             self.assertIn('it said v1.4.219', out.getvalue())
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_orca_update, 'incomplete', return_value=True), \
-                    patch.object(ce_orca_update, 'installed', side_effect=AssertionError('read Orca mid-update')):
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_orca_update, 'incomplete', return_value=True), \
+                    patch.object(om_orca_update, 'installed', side_effect=AssertionError('read Orca mid-update')):
                 self.assertIsNone(rel.reconcile_orca_lock())
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_orca_update, 'incomplete', return_value=False), \
-                    patch.object(ce_orca_update, 'installed', side_effect=ValueError('layout')):
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_orca_update, 'incomplete', return_value=False), \
+                    patch.object(om_orca_update, 'installed', side_effect=ValueError('layout')):
                 self.assertIsNone(rel.reconcile_orca_lock(), 'a problem is skipped, never a failed release')
 
 
 class PodLockReconcileTests(unittest.TestCase):
     def test_only_the_verified_reviewed_pod_entry_is_refreshed_and_retry_is_unchanged(self):
-        import ce_toolchain
+        import om_toolchain
         pin = {'version': '0.8.2', 'bundle_digest': 'a' * 64}
         original = {'schema_version': 1, 'updated_at': 'then', 'scope': 'all',
                     'versions': {'pod': '0.6.6', 'orca': 'v1.4.223', 'claude': '2.1.295'},
@@ -263,20 +263,20 @@ class PodLockReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / 'lock.json'
             lock.write_text(json.dumps(original))
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_toolchain, 'pins', return_value={'pod': pin}) as pins, \
-                    patch.object(ce_toolchain, 'pod_material', return_value=pin), \
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_toolchain, 'pins', return_value={'pod': pin}) as pins, \
+                    patch.object(om_toolchain, 'pod_material', return_value=pin), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(rel.reconcile_pod_lock(), '0.8.2')
                 after = lock.read_bytes()
                 self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertEqual(lock.read_bytes(), after)
-            pins.assert_called_with(ce_kit.INSTALLED)
+            pins.assert_called_with(om_kit.INSTALLED)
             self.assertEqual(json.loads(after), dict(original, versions=dict(original['versions'], pod='0.8.2')))
             self.assertIn('bundle bytes verified', out.getvalue())
 
     def test_changed_or_unreadable_bundle_never_refreshes_the_snapshot(self):
-        import ce_toolchain
+        import om_toolchain
         pin = {'version': '0.8.2', 'bundle_digest': 'a' * 64}
         for material in (dict(pin, version='0.8.1'), dict(pin, bundle_digest='b' * 64),
                          FileNotFoundError('missing bundle')):
@@ -285,9 +285,9 @@ class PodLockReconcileTests(unittest.TestCase):
                 lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.6'}}))
                 before = lock.read_bytes()
                 answer = {'side_effect': material} if isinstance(material, BaseException) else {'return_value': material}
-                with patch.object(ce_machine_update, 'LOCK', lock), \
-                        patch.object(ce_toolchain, 'pins', return_value={'pod': pin}), \
-                        patch.object(ce_toolchain, 'pod_material', **answer), \
+                with patch.object(om_machine_update, 'LOCK', lock), \
+                        patch.object(om_toolchain, 'pins', return_value={'pod': pin}), \
+                        patch.object(om_toolchain, 'pod_material', **answer), \
                         contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertEqual(lock.read_bytes(), before)
@@ -295,11 +295,11 @@ class PodLockReconcileTests(unittest.TestCase):
                 self.assertNotIn('bundle bytes verified', out.getvalue())
 
     def test_absent_snapshot_or_unmanaged_pod_never_creates_acceptance(self):
-        import ce_toolchain
+        import om_toolchain
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / 'lock.json'
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_toolchain, 'pod_material') as inspect:
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_toolchain, 'pod_material') as inspect:
                 self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertFalse(lock.exists())
                 lock.write_text(json.dumps({'schema_version': 1, 'versions': {'orca': 'v1.4.223'}}))
@@ -307,9 +307,9 @@ class PodLockReconcileTests(unittest.TestCase):
                 inspect.assert_not_called()
             lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.6'}}))
             before = lock.read_bytes()
-            with patch.object(ce_machine_update, 'LOCK', lock), \
-                    patch.object(ce_toolchain, 'pins', return_value={}), \
-                    patch.object(ce_toolchain, 'pod_material') as inspect:
+            with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_toolchain, 'pins', return_value={}), \
+                    patch.object(om_toolchain, 'pod_material') as inspect:
                 self.assertIsNone(rel.reconcile_pod_lock())
                 inspect.assert_not_called()
             self.assertEqual(lock.read_bytes(), before)
@@ -320,12 +320,12 @@ class CoreInvariantTests(unittest.TestCase):
     architectural invariant the release lifecycle exists for."""
 
     def test_dev_release_reports_each_claude_seat_and_warns_on_refusal(self):
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
 
         seats = [{'seat': 'Director', 'passed': True},
                  {'seat': 'os lead', 'passed': False, 'reason': 'process_argv_unreadable'}]
         with Harness(a_plan([SOURCE_CHANGE])) as h, patch.object(rel, '_installer_output_pipe', return_value=None), \
-                patch('ce_telegram_relay.exchange', return_value={
+                patch('om_telegram_relay.exchange', return_value={
                 'ok': True, 'inventory_complete': True, 'seats': seats}) as exchange:
             self.assertEqual(rel.apply('dev'), 0)
             tx = h.tx()
@@ -338,7 +338,7 @@ class CoreInvariantTests(unittest.TestCase):
         self.assertIn('omctl tasks operation capabilities', h.text())
 
     def test_unavailable_seat_check_warns(self):
-        with Harness(a_plan([SOURCE_CHANGE])) as h, patch('ce_telegram_relay.exchange', side_effect=TimeoutError):
+        with Harness(a_plan([SOURCE_CHANGE])) as h, patch('om_telegram_relay.exchange', side_effect=TimeoutError):
             self.assertEqual(rel.apply('dev'), 0)
             self.assertFalse(h.tx()['seat_admission']['inventory_complete'])
         self.assertIn('SEAT ADMISSION INCOMPLETE', h.text())
@@ -357,8 +357,8 @@ class CoreInvariantTests(unittest.TestCase):
                         raise failure
                     return result
 
-                with (patch('ce_roles_thin.process_stat', return_value={'start_ticks': pin['start_ticks']}),
-                      patch.object(ce_core, 'boot_id', return_value=pin['boot_id']),
+                with (patch('om_roles_thin.process_stat', return_value={'start_ticks': pin['start_ticks']}),
+                      patch.object(om_core, 'boot_id', return_value=pin['boot_id']),
                       patch.object(rel, 'check_seat_admission', side_effect=check_live_pin)):
                     if failure is None:
                         self.assertEqual(rel.apply('dev'), 0)
@@ -369,24 +369,24 @@ class CoreInvariantTests(unittest.TestCase):
                 self.assertIsNone(h.tx()['seat_admission_peer'])
 
     def test_seat_check_refuses_unrecognized_reason(self):
-        with patch('ce_telegram_relay.exchange', return_value={
+        with patch('om_telegram_relay.exchange', return_value={
                 'ok': True, 'inventory_complete': True, 'seats': [
                     {'seat': 'demo-app lead', 'passed': False, 'reason': 'unexpected response text'},
                 ]}):
             self.assertEqual(rel.check_seat_admission(), {'inventory_complete': False, 'seats': []})
 
     def test_seat_check_sends_only_the_pinned_output_pipe(self):
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
 
         response = {'ok': True, 'inventory_complete': True, 'seats': []}
         with (patch.object(rel, '_installer_output_pipe', return_value=[1, 140]),
-              patch('ce_telegram_relay.exchange', return_value=response) as exchange):
+              patch('om_telegram_relay.exchange', return_value=response) as exchange):
             self.assertEqual(rel.check_seat_admission(), {'inventory_complete': True, 'seats': []})
         exchange.assert_called_once_with(SOCKET, {'v': 1, 'op': 'roles.admission-check', 'output_pipe': [1, 140]},
                                          timeout=60)
 
     def test_admission_pipe_proof_requires_the_requested_endpoint_direction(self):
-        from ce_owner_requests import output_pipe_identity
+        from om_owner_requests import output_pipe_identity
 
         reader, writer = os.pipe()
         self.addCleanup(os.close, reader)
@@ -410,7 +410,7 @@ class CoreInvariantTests(unittest.TestCase):
             code = rel.apply('dev')
         self.assertEqual(code, 0)
         h.mocks['reconcile_pod_lock'].assert_called_once_with()
-        for name in ('ce_machine_update.apply', 'ce_machine_update.plan', 'ce_orca_update.apply'):
+        for name in ('om_machine_update.apply', 'om_machine_update.plan', 'om_orca_update.apply'):
             self.assertFalse(h.mocks[name].called, name + ' must not be reached')
         self.assertFalse(h.mocks['activate_now'].called)
         forbidden = ('pacman', 'npm', 'bash', 'curl', 'uv')
@@ -432,14 +432,14 @@ class CoreInvariantTests(unittest.TestCase):
     def test_missing_runs_after_a_complete_release_and_only_when_asked(self):
         order = []
         with Harness(a_plan([SOURCE_CHANGE])) as h, \
-             patch.object(ce_machine_update, 'apply_missing',
+             patch.object(om_machine_update, 'apply_missing',
                           side_effect=lambda kit, role: order.append((h.tx()['status'], role)) or 1) as apply_missing:
             self.assertEqual(rel.apply('dev'), 0)
             self.assertFalse(apply_missing.called, 'a plain release installs nothing missing')
             code = rel.apply('dev', missing=True)
         self.assertEqual(order, [('complete', 'dev')], 'after the release, so its pins and installers are the installed ones')
         self.assertEqual(code, 1, 'a blocked component fails the run')
-        self.assertFalse(h.mocks['ce_machine_update.apply'].called, '--missing is never the full maintenance')
+        self.assertFalse(h.mocks['om_machine_update.apply'].called, '--missing is never the full maintenance')
 
     def test_a_failed_hermes_stage_leaves_the_release_complete_and_says_so(self):
         with Harness(a_plan([SOURCE_CHANGE]), real_hermes=True) as h:
@@ -453,7 +453,7 @@ class CoreInvariantTests(unittest.TestCase):
         self.assertEqual([p['status'] for p in h.tx()['phases'] if p['name'] == 'hermes-stage'], ['warning'])
 
     def test_blocked_hermes_stage_reports_the_node_refusal_even_when_its_source_changed(self):
-        source = rel.Change(rel.SOURCE, 'lib/ce_hermes_update.py', 'rewrite')
+        source = rel.Change(rel.SOURCE, 'lib/om_hermes_update.py', 'rewrite')
         refusal = 'Upstream v0.23.6 requires node >=26; the build runs node 24.22.3'
         with Harness(a_plan([source]), real_hermes=True) as h:
             h.mocks['hermes.stage'].return_value = {'state': 'blocked', 'pending': False, 'detail': refusal}
@@ -467,7 +467,7 @@ class CoreInvariantTests(unittest.TestCase):
         self.assertNotIn(rel.HERMES_RESTART, h.text())
 
     def test_current_hermes_still_reports_a_restart_for_changed_source(self):
-        source = rel.Change(rel.SOURCE, 'lib/ce_hermes_update.py', 'rewrite')
+        source = rel.Change(rel.SOURCE, 'lib/om_hermes_update.py', 'rewrite')
         with Harness(a_plan([source]), real_hermes=True) as h:
             h.mocks['hermes.stage'].return_value = {'state': 'current', 'pending': False}
             code = rel.apply('dev')
@@ -480,7 +480,7 @@ class CoreInvariantTests(unittest.TestCase):
 
     def test_non_hermes_and_policy_doc_changes_do_not_trigger_hermes_activation_pending(self):
         changes = [
-            rel.Change(rel.SOURCE, 'lib/ce_monitor.py', 'rewrite'),
+            rel.Change(rel.SOURCE, 'lib/om_monitor.py', 'rewrite'),
             rel.Change(rel.SOURCE, 'docs/run/ADMIN.md', 'rewrite'),
             rel.Change(rel.SOURCE, 'docs/agents/ROLES.md', 'rewrite'),
             rel.Change(rel.SOURCE, 'docs/agents/HERMES.md', 'rewrite'),
@@ -495,66 +495,66 @@ class CoreInvariantTests(unittest.TestCase):
         self.assertFalse(h.tx()['hermes']['pending'])
         self.assertNotIn('HERMES ACTIVATION PENDING', h.text())
         self.assertNotIn(rel.HERMES_RESTART, h.text())
-        self.assertNotIn('ce-hermes.service', rel._service_inputs('dev', [c.subject for c in changes]))
+        self.assertNotIn('om-hermes.service', rel._service_inputs('dev', [c.subject for c in changes]))
 
     def test_only_the_hermes_build_spells_the_python_and_node_installs(self):
         sources = [p for base in ('kit/lib', 'kit/bin') for p in (ROOT / base).rglob('*')
                    if p.is_file() and '__pycache__' not in p.parts]
         spelled = sorted(str(p.relative_to(ROOT)) for p in sources
                          if 'uv sync' in p.read_text() or 'npm ci' in p.read_text())
-        self.assertEqual(spelled, ['kit/bin/ce-hermes-build'])
+        self.assertEqual(spelled, ['kit/bin/om-hermes-build'])
         # The source inventory (#260, FR-5) derives runtime paths from the tree: data, never a caller.
-        self.assertIn('kit/bin/ce-hermes-build', __import__('ce_inventory').INSTALLED_RUNTIME_PATHS)
+        self.assertIn('kit/bin/om-hermes-build', __import__('om_inventory').INSTALLED_RUNTIME_PATHS)
         callers = sorted(p.name for p in (ROOT / 'kit/lib').glob('*.py')
-                         if 'bin/ce-hermes-build' in p.read_text())
-        self.assertEqual(callers, ['ce_hermes_update.py', 'ce_install.py'])
-        installer = (ROOT / 'kit/lib/ce_install.py').read_text()
-        self.assertEqual(installer.count('bin/ce-hermes-build'), 1)
-        self.assertIn('bin/ce-hermes-build', __import__('ce_install').HERMES_AFFECTING)
+                         if 'bin/om-hermes-build' in p.read_text())
+        self.assertEqual(callers, ['om_hermes_update.py', 'om_install.py'])
+        installer = (ROOT / 'kit/lib/om_install.py').read_text()
+        self.assertEqual(installer.count('bin/om-hermes-build'), 1)
+        self.assertIn('bin/om-hermes-build', __import__('om_install').HERMES_AFFECTING)
 
     def test_no_module_but_the_maintenance_composer_spells_the_package_transaction(self):
         hits = [p for p in (ROOT / 'kit/lib').rglob('*.py') if "['pacman'" in p.read_text()]
-        # ce_install holds the foundation
+        # om_install holds the foundation
         # bootstrap transaction and the read-only pacman -T probe the plan may use.
         # Isolated metadata refresh is print-only; the actual transaction stays in the composer.
-        self.assertEqual(sorted(p.name for p in hits), ['ce_install.py', 'ce_machine_update.py', 'ce_maintenance_inputs.py'])
+        self.assertEqual(sorted(p.name for p in hits), ['om_install.py', 'om_machine_update.py', 'om_maintenance_inputs.py'])
         import re
-        spelled = re.findall(r"\['pacman'[^\]]*\]", (ROOT / 'kit/lib/ce_maintenance_inputs.py').read_text())
+        spelled = re.findall(r"\['pacman'[^\]]*\]", (ROOT / 'kit/lib/om_maintenance_inputs.py').read_text())
         self.assertEqual(set(spelled), {"['pacman', '-Syup', '--needed', '--noconfirm', '--noprogressbar', '--dbpath', str(db),\n"
                                        "                   '--logfile', '/dev/null', '--print-format', '%n\\t%v\\t%h', *packages]"})
-        for rel in ('ce_release.py', 'ce_kit.py'):
+        for rel in ('om_release.py', 'om_kit.py'):
             self.assertNotIn("['pacman'", (ROOT / 'kit/lib' / rel).read_text(), rel + ' never invokes pacman')
 
     def test_maintenance_runs_after_an_accepted_release_record(self):
-        for scope in ({ce_machine_update.SYSTEM}, {ce_machine_update.ORCA}, ce_machine_update.ALL):
+        for scope in ({om_machine_update.SYSTEM}, {om_machine_update.ORCA}, om_machine_update.ALL):
             order = []
             with self.subTest(sorted(scope)), \
                     Harness(a_plan([SOURCE_CHANGE], maintenance=RESOLVED, scope=scope)) as h:
                 h.mocks['sync_source'].side_effect = lambda role, **kw: order.append('promote')
-                h.mocks['ce_machine_update.apply'].side_effect = \
+                h.mocks['om_machine_update.apply'].side_effect = \
                     lambda kit, role, resolved, selected: order.append(('maintain', h.tx()['status'], selected))
                 rel.apply('dev', scope=frozenset(scope))
                 self.assertEqual(order, ['promote', ('maintain', 'complete', frozenset(scope))],
                                  'the scope reaches the machine update unchanged')
                 self.assertEqual(h.tx()['maintenance'], 'accepted')
-                self.assertEqual(h.tx()['maintenance_scope'], ce_machine_update.scope_name(scope))
-                self.assertFalse(h.mocks['ce_machine_update.plan'].called,
+                self.assertEqual(h.tx()['maintenance_scope'], om_machine_update.scope_name(scope))
+                self.assertFalse(h.mocks['om_machine_update.plan'].called,
                                  'the plan already resolved the maintenance targets')
                 self.assertNotIn('No changes made.', h.text(), 'apply prints the plan without its read-only footer')
 
     def test_an_unresolved_part_is_looked_up_again_strictly_for_that_scope(self):
         blocked = dict(RESOLVED, blocked={'orca': 'Orca latest update blocked: x'})
-        with Harness(a_plan([SOURCE_CHANGE], maintenance=blocked, scope={ce_machine_update.ORCA})) as h:
-            h.mocks['ce_machine_update.plan'].return_value = RESOLVED
-            rel.apply('dev', scope=frozenset({ce_machine_update.ORCA}))
-        self.assertEqual(h.mocks['ce_machine_update.plan'].call_args.kwargs,
-                         {'strict': True, 'scope': frozenset({ce_machine_update.ORCA})})
+        with Harness(a_plan([SOURCE_CHANGE], maintenance=blocked, scope={om_machine_update.ORCA})) as h:
+            h.mocks['om_machine_update.plan'].return_value = RESOLVED
+            rel.apply('dev', scope=frozenset({om_machine_update.ORCA}))
+        self.assertEqual(h.mocks['om_machine_update.plan'].call_args.kwargs,
+                         {'strict': True, 'scope': frozenset({om_machine_update.ORCA})})
 
     def test_maintenance_failure_is_recorded_after_a_kept_release(self):
-        with Harness(a_plan([SOURCE_CHANGE], maintenance=RESOLVED, scope=ce_machine_update.ALL)) as h:
-            h.mocks['ce_machine_update.apply'].side_effect = ValueError('pacman refused')
+        with Harness(a_plan([SOURCE_CHANGE], maintenance=RESOLVED, scope=om_machine_update.ALL)) as h:
+            h.mocks['om_machine_update.apply'].side_effect = ValueError('pacman refused')
             with self.assertRaises(ValueError):
-                rel.apply('dev', scope=ce_machine_update.ALL)
+                rel.apply('dev', scope=om_machine_update.ALL)
             tx = h.tx()
         self.assertEqual(tx['maintenance'], 'failed'); self.assertEqual(tx['phase'], 'maintenance')
         self.assertTrue(h.mocks['sync_source'].called, 'the release itself stayed installed')
@@ -563,10 +563,10 @@ class CoreInvariantTests(unittest.TestCase):
         for flag in ('--system', '--orca', '--all'):
             with self.subTest(flag), patch.object(inst, 'verified_source', return_value=False), \
                  patch.object(inst, 'pull_checkout', return_value=False), \
-                 patch.object(rel, 'apply') as apply_, patch.object(ce_machine_update, 'apply') as maint, \
+                 patch.object(rel, 'apply') as apply_, patch.object(om_machine_update, 'apply') as maint, \
                  contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(ValueError):
-                    ce_kit.update_main(['apply', flag, '--no-pull'], here=ROOT / 'kit')
+                    om_kit.update_main(['apply', flag, '--no-pull'], here=ROOT / 'kit')
             apply_.assert_not_called(); maint.assert_not_called()
 
     def test_source_unchanged_skips_promotion(self):
@@ -582,7 +582,7 @@ class CoreInvariantTests(unittest.TestCase):
             h.mocks['sync_release_identity'].return_value = True
             self.assertEqual(rel.apply('dev'), 0)
         h.mocks['sync_source'].assert_not_called()
-        for name in ('stage', 'activate_now', 'ce_machine_update.apply', 'ce_orca_update.apply'):
+        for name in ('stage', 'activate_now', 'om_machine_update.apply', 'om_orca_update.apply'):
             h.mocks[name].assert_not_called()
         self.assertEqual(h.tx()['phases'][1]['status'], 'done')
         self.assertIn('unchanged installed source retained', h.tx()['phases'][1]['detail'])
@@ -640,7 +640,7 @@ class PolicyStagingTests(unittest.TestCase):
                 def reconcile(role):
                     events.append('reconcile');rel.CONFIG.write_text(json.dumps(changed))
                 h.mocks['reconcile_config'].side_effect=reconcile
-                with patch.object(ce_orca,'remember_legacy_project_policy',side_effect=lambda cfg:events.append(('adopt',cfg))):
+                with patch.object(om_orca,'remember_legacy_project_policy',side_effect=lambda cfg:events.append(('adopt',cfg))):
                     rel.apply('dev')
                 self.assertEqual(events,[('adopt',previous),'reconcile'])
                 if active:h.mocks['stage'].assert_called_once_with()
@@ -654,7 +654,7 @@ class PolicyStagingTests(unittest.TestCase):
     def test_unchanged_policy_is_left_alone(self):
         with Harness(a_plan([SOURCE_CHANGE])) as h:
             rel.CONFIG.write_text('{"repos":["demo"],"writable_profiles":[]}')
-            with patch.object(ce_orca,'remember_legacy_project_policy') as adopt:
+            with patch.object(om_orca,'remember_legacy_project_policy') as adopt:
                 rel.apply('dev')
             adopt.assert_not_called()
         self.assertFalse(h.mocks['stage'].called); self.assertFalse(h.mocks['reconcile'].called)
@@ -666,7 +666,7 @@ class UnknownActivationStateTests(unittest.TestCase):
     """#322/#323 S1: an unreadable or malformed pending-activation marker after a fully applied update is
     reported as unknown, with rc 1 (warning/partial) and its readback; never a failed transaction and never
     'nothing pending'. A known pending marker and an absent one keep today's behaviour."""
-    REAL_PENDING = staticmethod(ce_orca.pending)
+    REAL_PENDING = staticmethod(om_orca.pending)
 
     def run_with_marker(self, content=None, error=None):
         import test_orca_maintenance as maintenance
@@ -675,7 +675,7 @@ class UnknownActivationStateTests(unittest.TestCase):
             if content is not None:
                 marker.write_text(content)
             with Harness(a_plan([POLICY_CHANGE], orca_active=True)) as h, \
-                    patch.object(ce_orca, 'PENDING', marker), patch.object(ce_orca, 'pending', self.REAL_PENDING), \
+                    patch.object(om_orca, 'PENDING', marker), patch.object(om_orca, 'pending', self.REAL_PENDING), \
                     (maintenance.fail_path(marker, error) if error else contextlib.nullcontext()):
                 code = rel.apply('dev')
             return code, h
@@ -725,7 +725,7 @@ class WorkspaceIntegrationTests(unittest.TestCase):
         self.assertEqual(h.tx()['workspace_preflight']['blocking'], [])
 
     def test_policy_change_is_refused_before_promotion_when_authority_is_mutable(self):
-        bad = contract.finding('mutable-authority', 'FAIL', '/etc/ce-dev/AGENTS.md', '/etc/ce-dev/AGENTS.md')
+        bad = contract.finding('mutable-authority', 'FAIL', '/etc/om/AGENTS.md', '/etc/om/AGENTS.md')
         with Harness(a_plan([SOURCE_CHANGE, POLICY_CHANGE], findings=[bad])) as h:
             with self.assertRaises(model.Refused):
                 rel.apply('dev')
@@ -784,16 +784,16 @@ class PasswordManagerMigrateTests(unittest.TestCase):
         for catalog in ({}, {'schema_version': 3}, {'schema_version': 4}, {'schema_version': 5}):
             result, calls = self.migrate(catalog, self.Store())
             self.assertIsNone(result)
-            self.assertNotIn(['systemctl', 'start', 'ce-pm-adopt.service'], calls)
+            self.assertNotIn(['systemctl', 'start', 'om-pm-adopt.service'], calls)
         result, calls = self.migrate(self.BOUND, self.Store(initialized=True, states={'prod': 'complete'}))
         self.assertIsNone(result, 'an existing store is never adopted into by the release')
-        self.assertNotIn(['systemctl', 'start', 'ce-pm-adopt.service'], calls)
+        self.assertNotIn(['systemctl', 'start', 'om-pm-adopt.service'], calls)
 
     def test_bound_without_a_store_adopts_and_reports_counts(self):
         result, calls = self.migrate(self.BOUND, self.Store(), adopt={'prod': 'complete', 'dev': 'complete'})
         self.assertEqual(result, ('done', 'password manager adopted: prod complete (2 adopted, 0 not adopted), '
                                           'dev complete (2 adopted, 0 not adopted)'))
-        self.assertIn(['systemctl', 'start', 'ce-pm-adopt.service'], calls)
+        self.assertIn(['systemctl', 'start', 'om-pm-adopt.service'], calls)
         result, _ = self.migrate(self.BOUND, self.Store(), adopt={'prod': 'incomplete', 'dev': 'complete'})
         self.assertEqual(result[0], 'warning')
         self.assertIn('prod incomplete (1 adopted, 1 not adopted)', result[1])
@@ -809,16 +809,16 @@ class PasswordManagerMigrateTests(unittest.TestCase):
                 result, calls = self.migrate(bound, self.Store(), adopt={'prod': 'complete', 'dev': 'complete'})
                 self.assertEqual(result[0], 'done')
                 self.assertIn('password manager adopted:', result[1])
-                self.assertEqual(calls.count(['systemctl', 'start', 'ce-pm-adopt.service']), 1)
+                self.assertEqual(calls.count(['systemctl', 'start', 'om-pm-adopt.service']), 1)
                 store = self.Store(initialized=True)
                 result, calls = self.migrate(bound, store)
                 self.assertIsNone(result)
-                self.assertNotIn(['systemctl', 'start', 'ce-pm-adopt.service'], calls)
+                self.assertNotIn(['systemctl', 'start', 'om-pm-adopt.service'], calls)
                 store = self.Store()
                 result, calls = self.migrate({'schema_version': schema, 'password_manager': None}, store)
                 self.assertIsNone(result)
                 self.assertFalse(store.started)
-                self.assertNotIn(['systemctl', 'start', 'ce-pm-adopt.service'], calls)
+                self.assertNotIn(['systemctl', 'start', 'om-pm-adopt.service'], calls)
 
     def test_an_existing_store_gets_its_waiting_notes_synced_never_adopted(self):
         for left in (0, 1):
@@ -835,7 +835,7 @@ class PasswordManagerMigrateTests(unittest.TestCase):
                 def run(argv, timeout=20):
                     if argv[-1] == 'sync-notes':
                         passes.append(argv)
-                    self.assertNotIn('ce-pm-adopt.service', argv)
+                    self.assertNotIn('om-pm-adopt.service', argv)
                     return 0, ''
                 state, text = rel.migrate_password_manager(catalog=self.BOUND, store=store, run=run)
                 self.assertEqual((len(passes), state), (1, 'warning' if left else 'done'))
@@ -843,11 +843,11 @@ class PasswordManagerMigrateTests(unittest.TestCase):
 
     def test_the_relay_socket_follows_the_broker_socket(self):
         result, calls = self.migrate({}, self.Store(), enabled=(0, 1))
-        self.assertIn(['systemctl', 'enable', '--now', 'ce-secrets-relay.socket'], calls)
+        self.assertIn(['systemctl', 'enable', '--now', 'om-secrets-relay.socket'], calls)
         self.assertEqual(result, ('done', 'password manager: relay confirmation socket enabled'))
         for enabled in ((1, 1), (0, 0)):
             result, calls = self.migrate({}, self.Store(), enabled=enabled)
-            self.assertNotIn(['systemctl', 'enable', '--now', 'ce-secrets-relay.socket'], calls)
+            self.assertNotIn(['systemctl', 'enable', '--now', 'om-secrets-relay.socket'], calls)
 
     def test_a_failure_is_a_warning_without_values(self):
         class Broken(self.Store):
@@ -895,18 +895,18 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
     state blocks restart."""
 
     def test_ordinary_dev_apply_never_migrates_or_touches_downloads(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         self.assertFalse(hasattr(rel, 'migrate_browser_download_cap'),
                          'ordinary release must not carry automatic download-cap migration')
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            downloads = root / 'Downloads/ce-browser'
+            downloads = root / 'Downloads/om-browser'
             downloads.mkdir(parents=True)
             (downloads / 'keep.txt').write_bytes(b'owner-file')
-            state_path = root / 'etc/ce-dev/browser-download-cap.json'
+            state_path = root / 'etc/om/browser-download-cap.json'
             dropins = (
-                root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
             for role in ('dev',):
                 plan_obj = rel.ReleasePlan(
@@ -931,23 +931,23 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
     def test_download_cap_module_restarts_main_browser_and_controller_only(self):
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)), \
                 patch.object(rel, 'browser_download_cap_blocks_restart', return_value=False):
-            main_r = rel.browser_restart(['lib/ce_browser_download_cap.py'], instances.MAIN)
-        self.assertEqual(main_r['units'], ['ce-browser.service', 'ce-browser-controller.service'])
+            main_r = rel.browser_restart(['lib/om_browser_download_cap.py'], instances.MAIN)
+        self.assertEqual(main_r['units'], ['om-browser.service', 'om-browser-controller.service'])
         self.assertFalse(main_r.get('download_cap_blocked'))
 
     def test_unmigrated_host_upgrade_does_not_block_routine_main_restart(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         uid = os.getuid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            mp = root / 'home/j3w1/Downloads/ce-browser'
+            mp = root / 'home/j3w1/Downloads/om-browser'
             mp.mkdir(parents=True)
             (mp / 'existing.pdf').write_bytes(b'uncapped-download')
-            img = root / 'home/.ce-browser-downloads/downloads.img'
-            sp = root / 'etc/ce-dev/browser-download-cap.json'
+            img = root / 'home/.om-browser-downloads/downloads.img'
+            sp = root / 'etc/om/browser-download-cap.json'
             dps = (
-                root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
             real_summary = cap.status_summary
             with patch.object(
@@ -958,25 +958,25 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
                 ),
             ):
                 self.assertFalse(rel.browser_download_cap_blocks_restart())
-                cap_change = rel.Change(rel.SOURCE, 'lib/ce_browser_download_cap.py', 'rewrite')
+                cap_change = rel.Change(rel.SOURCE, 'lib/om_browser_download_cap.py', 'rewrite')
                 with Harness(a_plan([cap_change])) as h, \
                         patch.object(rel, 'browser_running',
-                                     return_value=['ce-browser.service', 'ce-browser-controller.service']):
+                                     return_value=['om-browser.service', 'om-browser-controller.service']):
                     h.mocks['download_cap_blocks_restart'].side_effect = (
                         lambda: bool(cap.status_summary().get('activated')) and not bool(cap.status_summary().get('ok'))
                     )
                     self.assertEqual(rel.apply('dev'), 0)
                     out = h.text()
-            self.assertIn('  sudo systemctl try-restart ce-browser.service ce-browser-controller.service', out)
+            self.assertIn('  sudo systemctl try-restart om-browser.service om-browser-controller.service', out)
             self.assertNotIn('do not run a routine', out)
             self.assertEqual((mp / 'existing.pdf').read_bytes(), b'uncapped-download')
 
     def test_pending_restart_guidance_warns_only_when_committed_or_unsafe_cap_blocks_restart(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)), \
                 patch.object(rel, 'browser_download_cap_blocks_restart', return_value=True):
-            main_r = rel.browser_restart(['lib/ce_browser_download_cap.py'], instances.MAIN)
-            tls_r = rel.browser_restart(['lib/ce_browser_tls.py'], instances.MAIN)
+            main_r = rel.browser_restart(['lib/om_browser_download_cap.py'], instances.MAIN)
+            tls_r = rel.browser_restart(['lib/om_browser_tls.py'], instances.MAIN)
         self.assertTrue(main_r['download_cap_blocked'])
         self.assertIn('committed 2 GB download staging mount is not verified', main_r['detail'])
         self.assertIn(cap.QUIET_PLAN_COMMAND, main_r['detail'])
@@ -984,9 +984,9 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
         self.assertFalse(tls_r.get('download_cap_blocked'), 'TLS unit does not depend on the download mount')
 
         # Apply report directs to quiet-point plan/apply recovery rather than bare try-restart when blocked.
-        cap_change = rel.Change(rel.SOURCE, 'lib/ce_browser_download_cap.py', 'rewrite')
+        cap_change = rel.Change(rel.SOURCE, 'lib/om_browser_download_cap.py', 'rewrite')
         with Harness(a_plan([cap_change])) as h, \
-                patch.object(rel, 'browser_running', return_value=['ce-browser.service', 'ce-browser-controller.service']):
+                patch.object(rel, 'browser_running', return_value=['om-browser.service', 'om-browser-controller.service']):
             h.mocks['download_cap_blocks_restart'].return_value = True
             self.assertEqual(rel.apply('dev'), 0)
             out = h.text()
@@ -995,14 +995,14 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
         self.assertIn(cap.QUIET_PLAN_COMMAND, out)
         self.assertIn(cap.QUIET_MIGRATE_COMMAND, out)
         self.assertIn(cap.QUIET_START_COMMAND, out)
-        self.assertNotIn('  sudo systemctl try-restart ce-browser.service ce-browser-controller.service', out)
+        self.assertNotIn('  sudo systemctl try-restart om-browser.service om-browser-controller.service', out)
 
         # Controller restart status also warns only on MAIN when committed/unsafe cap blocks restart.
         with tempfile.TemporaryDirectory() as d, patch.object(inst, 'DEST', pathlib.Path(d)), \
                 patch.object(rel, 'browser_download_cap_blocks_restart', return_value=True):
             root = pathlib.Path(d)
             base = time.time() + 1000
-            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+            for name in ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js'):
                 p = root / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('synthetic')
@@ -1017,7 +1017,7 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
         self.assertIn(cap.QUIET_MIGRATE_COMMAND, lines)
 
     def test_replace_live_effects_discloses_udev_reload_for_download_cap_udev_rule(self):
-        import ce_browser_download_cap as cap
+        import om_browser_download_cap as cap
         effects, required = rel._live_effects_for_entries(
             [{'path': str(cap.UDEV_RULE_PATH), 'kind': 'replace'}],
             'dev',
@@ -1028,7 +1028,7 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
 
 
 class AdminMigrateTests(unittest.TestCase):
-    """The release brings the administrator's state into this release's shape (ce_admin_setup.migrate):
+    """The release brings the administrator's state into this release's shape (om_admin_setup.migrate):
     on dev only, after the source and config are in place, and a failure there is a warning the next
     setup or release finishes, never a failed release."""
 
@@ -1138,7 +1138,7 @@ class RelayRestartTests(unittest.TestCase):
         return next(p for p in tx['phases'] if p['name'] == 'relay-restart')
 
     def retry_installed_release(self, h, command):
-        from ce_dev import cli
+        from omctl import cli
 
         identity = {'version': h.plan.to_version, 'source_commit': 'a' * 40}
         words = command.split()
@@ -1147,7 +1147,7 @@ class RelayRestartTests(unittest.TestCase):
         def hand_over(entry, argv):
             self.assertEqual(entry, ROOT / 'kit/bin/omctl')
             self.assertEqual(argv[:2], ['host', 'update'])
-            raise SystemExit(ce_kit.update_main(argv[2:], here=entry.parents[1]))
+            raise SystemExit(om_kit.update_main(argv[2:], here=entry.parents[1]))
 
         with contextlib.ExitStack() as stack:
             for mod, name, value in (
@@ -1156,11 +1156,11 @@ class RelayRestartTests(unittest.TestCase):
                 (inst, 'changed_paths', {'new': [], 'changed': [], 'removed': []}),
                 (inst, 'dev_config_document', {}), (inst, 'dropins_drifted', False),
                 (inst, 'release_document', identity), (inst, 'unreviewed_changes', []),
-                (inst, 'verified_source', True), (ce_orca, 'policy_state', {'state': 'CURRENT'}),
-                (contract, 'inspect', []), (ce_machine_update, 'browser_engine_state', {}),
-                (ce_machine_update, 'missing_components', {'packages': []}),
-                (ce_kit, 'source_root', ROOT), (ce_kit, 'handover_root', ROOT),
-                (ce_kit, 'installed_release', dict(identity, state='ok')),
+                (inst, 'verified_source', True), (om_orca, 'policy_state', {'state': 'CURRENT'}),
+                (contract, 'inspect', []), (om_machine_update, 'browser_engine_state', {}),
+                (om_machine_update, 'missing_components', {'packages': []}),
+                (om_kit, 'source_root', ROOT), (om_kit, 'handover_root', ROOT),
+                (om_kit, 'installed_release', dict(identity, state='ok')),
                 (cli, 'detect_role', 'dev'),
             ):
                 stack.enter_context(patch.object(mod, name, return_value=value))
@@ -1169,7 +1169,7 @@ class RelayRestartTests(unittest.TestCase):
             stack.enter_context(patch.object(inst, 'pull_checkout', side_effect=AssertionError('retry pulled')))
             stack.enter_context(patch.object(cli, 'replace_process', side_effect=hand_over))
             with self.assertRaises(SystemExit) as result:
-                ce_kit.update_main(words[4:], here=ce_kit.INSTALLED)
+                om_kit.update_main(words[4:], here=om_kit.INSTALLED)
         self.assertEqual(result.exception.code, 0)
         promotion = next(p for p in h.tx()['phases'] if p['name'] == 'promote-source')
         self.assertEqual(promotion['status'], 'skipped')
@@ -1181,7 +1181,7 @@ class RelayRestartTests(unittest.TestCase):
                          rel.relay_inputs.digest(h.relay_kit, h.relay_unit))
 
     def test_changed_relay_inputs_restart_once_after_install_and_verification(self):
-        for subject in ('lib/ce_telegram_relay.py', 'lib/ce_decisions.py', 'templates/' + rel.RELAY_UNIT):
+        for subject in ('lib/om_telegram_relay.py', 'lib/om_decisions.py', 'templates/' + rel.RELAY_UNIT):
             with self.subTest(subject=subject):
                 order = []
                 change = rel.Change(rel.SOURCE, subject, 'rewrite')
@@ -1211,7 +1211,7 @@ class RelayRestartTests(unittest.TestCase):
                             self.assertEqual(kwargs['timeout'], rel.RELAY_RESTART_TIMEOUT)
                         return capture(argv, **kwargs)
 
-                    with patch.object(ce_kit, 'integrity', side_effect=lambda: order.append('integrity') or ([], False)), \
+                    with patch.object(om_kit, 'integrity', side_effect=lambda: order.append('integrity') or ([], False)), \
                             patch.object(rel, 'capture', observe):
                         self.assertEqual(rel.apply('dev'), 0)
                     tx = h.tx()
@@ -1227,7 +1227,7 @@ class RelayRestartTests(unittest.TestCase):
             templates = h.relay_kit / 'templates'
             shutil.copytree(ROOT / 'kit/templates', templates)
             unit_source = templates / rel.RELAY_UNIT
-            original = h.relay_unit.read_bytes().replace(b'ce-telegram-relay\n', b'ce-telegram-relay %y\n')
+            original = h.relay_unit.read_bytes().replace(b'om-telegram-relay\n', b'om-telegram-relay %y\n')
             h.relay_unit.write_bytes(original)
             h.relay_loaded_unit = original
             unit_source.write_text(unit_source.read_text().replace('MemoryMax=512M', 'MemoryMax=768M'))
@@ -1235,7 +1235,7 @@ class RelayRestartTests(unittest.TestCase):
             def write(dest, text, *args, **kwargs):
                 if dest != '/etc/systemd/system/' + rel.RELAY_UNIT:
                     return False
-                ce_core.atomic(h.relay_unit, text, 0o644)
+                om_core.atomic(h.relay_unit, text, 0o644)
                 self.assertEqual(h.relay_loaded_unit, original)
                 self.assertIn('NeedDaemonReload=yes', h.relay_status())
                 h.replace_relay()
@@ -1263,13 +1263,13 @@ class RelayRestartTests(unittest.TestCase):
             self.assertIn('crossed an installed-input transition', h.tx()['relay']['detail'])
 
     def test_old_launcher_can_hash_the_new_kit_during_promotion_even_on_resume(self):
-        launcher_name = 'bin/ce-telegram-relay'
+        launcher_name = 'bin/om-telegram-relay'
         for interrupted in (False, True):
             with self.subTest(interrupted=interrupted), Harness(a_plan([RELAY_CHANGE]), relay=RELAY_RUNNING) as h, \
                     contextlib.ExitStack() as stack:
                 candidate = h.record.parent / 'candidate' / 'kit'
                 shutil.copytree(h.relay_kit, candidate)
-                (candidate / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+                (candidate / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
                 launcher = h.relay_kit / launcher_name
                 old_code = compile(launcher.read_bytes(), str(launcher), 'exec')
                 (candidate / launcher_name).write_bytes(launcher.read_bytes() + b'\n# promoted launcher\n')
@@ -1280,7 +1280,7 @@ class RelayRestartTests(unittest.TestCase):
 
                 def rename(path, target):
                     result = original_rename(path, target)
-                    if target == h.relay_kit and path.name.startswith('.ce-dev-stage-'):
+                    if target == h.relay_kit and path.name.startswith('.om-stage-'):
                         h.start_relay(launcher_code=old_code)
                         startup = rel.relay_inputs.read_startup(h.relay_runtime, os.getuid(), h.relay_invocation,
                                                                str(h.relay_pid))
@@ -1424,7 +1424,7 @@ class RelayRestartTests(unittest.TestCase):
                     self.assert_current_receipt(h)
 
     def test_interrupted_restart_reuses_the_cutoff_only_on_the_same_boot(self):
-        change = rel.Change(rel.SOURCE, 'bin/ce-telegram-relay', 'rewrite')
+        change = rel.Change(rel.SOURCE, 'bin/om-telegram-relay', 'rewrite')
         for rebooted in (False, True):
             with self.subTest(rebooted=rebooted), Harness(a_plan([change]), relay=RELAY_RUNNING) as h:
                 h.start_relay()
@@ -1486,7 +1486,7 @@ class RelayRestartTests(unittest.TestCase):
                     self.assertIn('crossed an installed-input transition', tx['relay']['detail'])
 
     def test_interrupt_after_relay_cutoff_before_invocation_inspection(self):
-        change = rel.Change(rel.SOURCE, 'bin/ce-telegram-relay', 'rewrite')
+        change = rel.Change(rel.SOURCE, 'bin/om-telegram-relay', 'rewrite')
         for rebooted in (False, True):
             with self.subTest(rebooted=rebooted), Harness(a_plan([change]), relay=RELAY_RUNNING) as h:
                 h.start_relay()
@@ -1615,7 +1615,7 @@ class RelayRestartTests(unittest.TestCase):
         with Harness(a_plan([RELAY_CHANGE], installed='3.2.1')) as h:
             rel.apply('dev')
             tx = h.tx()
-        self.assertEqual(h.relay_calls(), [['systemctl', 'is-active', 'ce-telegram-relay.service']])
+        self.assertEqual(h.relay_calls(), [['systemctl', 'is-active', 'om-telegram-relay.service']])
         self.assertEqual((tx['relay']['state'], self.phase(tx)['status']), ('not-running', 'skipped'))
         self.assertIn('Telegram relay       not running', h.text())
 
@@ -1633,9 +1633,9 @@ class RelayRestartTests(unittest.TestCase):
             return (1, 'unexpected')
 
         for path in (
-            'lib/ce_work/live_feed.py', 'lib/ce_work/__init__.py',
-            'lib/ce_work/link_latency.py', 'lib/ce_browser_ui/system_view.py',
-            'lib/ce_peer.py',
+            'lib/om_work/live_feed.py', 'lib/om_work/__init__.py',
+            'lib/om_work/link_latency.py', 'lib/om_browser_ui/system_view.py',
+            'lib/om_peer.py',
         ):
             with self.subTest(path=path), patch.object(rel, 'capture', side_effect=fake_capture):
                 calls.clear()
@@ -1643,25 +1643,25 @@ class RelayRestartTests(unittest.TestCase):
                 res = rel.restart_om_comms([path])
                 self.assertEqual(res['state'], 'restarted')
                 self.assertIn(path, res['detail'])
-                self.assertIn(['systemctl', 'try-restart', 'ce-om-comms.service'], calls)
+                self.assertIn(['systemctl', 'try-restart', 'om-comms.service'], calls)
 
         calls.clear()
         with patch.object(rel, 'capture', side_effect=lambda args, **kw: calls.append(list(args)) or (3, 'inactive')):
-            res_stopped = rel.restart_om_comms(['lib/ce_work/live_feed.py'])
+            res_stopped = rel.restart_om_comms(['lib/om_work/live_feed.py'])
         self.assertEqual(res_stopped['state'], 'not-running')
-        self.assertEqual(calls, [['systemctl', 'is-active', 'ce-om-comms.service']])
+        self.assertEqual(calls, [['systemctl', 'is-active', 'om-comms.service']])
 
     def test_a_failed_restart_is_a_warning_naming_the_owners_command(self):
         with Harness(a_plan([RELAY_CHANGE], installed='3.2.1'),
-                     relay=dict(RELAY_RUNNING, **{'try-restart': (1, 'Job for ce-telegram-relay.service failed.')})) as h:
+                     relay=dict(RELAY_RUNNING, **{'try-restart': (1, 'Job for om-telegram-relay.service failed.')})) as h:
             self.assertEqual(rel.apply('dev'), 0)
             tx = h.tx()
         self.assertEqual(tx['status'], 'complete')
         self.assertEqual((self.phase(tx)['status'], tx['relay']['state']), ('warning', 'failed'))
-        self.assertIn('sudo systemctl restart ce-telegram-relay.service', self.phase(tx)['detail'])
-        self.assertIn('Job for ce-telegram-relay.service failed.', self.phase(tx)['detail'])
+        self.assertIn('sudo systemctl restart om-telegram-relay.service', self.phase(tx)['detail'])
+        self.assertIn('Job for om-telegram-relay.service failed.', self.phase(tx)['detail'])
         self.assertIn('TELEGRAM RELAY RESTART PENDING', h.text())
-        self.assertIn('  sudo systemctl restart ce-telegram-relay.service', h.text())
+        self.assertIn('  sudo systemctl restart om-telegram-relay.service', h.text())
         self.assertNotIn('RELEASE UPDATE FAILED', h.text())
         self.assertEqual([p['name'] for p in tx['phases']][-1], 'record')
 
@@ -1672,7 +1672,7 @@ class RelayRestartTests(unittest.TestCase):
                 self.assertEqual(rel.apply('dev'), 0)
                 tx = h.tx()
                 self.assertEqual((tx['status'], self.phase(tx)['status']), ('complete', 'warning'))
-                self.assertIn('sudo systemctl restart ce-telegram-relay.service', tx['relay']['detail'])
+                self.assertIn('sudo systemctl restart om-telegram-relay.service', tx['relay']['detail'])
 
     def test_the_relay_tracks_its_launcher_and_kit_imports(self):
         import ast
@@ -1684,25 +1684,25 @@ class RelayRestartTests(unittest.TestCase):
             names |= {node.module for node in nodes if isinstance(node, ast.ImportFrom) and node.module}
             return {name for name in names if (ROOT / 'kit/lib' / (name + '.py')).is_file()}
 
-        launcher = ROOT / 'kit/bin/ce-telegram-relay'
-        relay = ROOT / 'kit/lib/ce_telegram_relay.py'
+        launcher = ROOT / 'kit/bin/om-telegram-relay'
+        relay = ROOT / 'kit/lib/om_telegram_relay.py'
         # These are the additional lazy shared imports reached by relay-side calls
         # to card_view and valid_alias_selection. Admission-only operations in
         # the same modules do not run inside the relay.
-        modules = kit_imports(launcher) | kit_imports(relay) | {'ce_decisions', 'ce_roles_thin'}
+        modules = kit_imports(launcher) | kit_imports(relay) | {'om_decisions', 'om_roles_thin'}
         closure = set()
         while modules:
             closure.update(modules)
             modules = set().union(*(kit_imports(ROOT / 'kit/lib' / (name + '.py'), top_level=True)
                                     for name in modules)) - closure
         self.assertEqual(set(rel.relay_inputs.KIT_INPUTS),
-                         {'bin/ce-telegram-relay'} | {'lib/' + name + '.py' for name in closure})
+                         {'bin/om-telegram-relay'} | {'lib/' + name + '.py' for name in closure})
 
-    def test_changing_only_ce_afk_restarts_the_relay(self):
-        change = rel.Change(rel.SOURCE, 'lib/ce_afk.py', 'rewrite')
+    def test_changing_only_om_afk_restarts_the_relay(self):
+        change = rel.Change(rel.SOURCE, 'lib/om_afk.py', 'rewrite')
         with Harness(a_plan([change]), relay=RELAY_RUNNING) as h:
             h.start_relay()
-            afk = h.relay_kit / 'lib/ce_afk.py'
+            afk = h.relay_kit / 'lib/om_afk.py'
             h.mocks['sync_source'].side_effect = lambda role, **kw: afk.write_bytes(
                 (afk.read_bytes() if afk.exists() else b'') + b'\n# afk text change\n')
             self.assertEqual(rel.apply('dev'), 0)
@@ -1766,10 +1766,10 @@ class BrowserEnginePhaseTests(unittest.TestCase):
         self.assertNotIn('Browser engine', rel.render_plan(p))
 
 
-BROWSER_CHANGE = rel.Change(rel.SOURCE, 'lib/ce_browser_launch.py', 'rewrite')
-CONTROLLER_CHANGE = rel.Change(rel.SOURCE, 'lib/ce_browser_ctl/server.py', 'rewrite')
-LAUNCHER_UNITS = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser.service',
-                  'ce-browser-controller.service']
+BROWSER_CHANGE = rel.Change(rel.SOURCE, 'lib/om_browser_launch.py', 'rewrite')
+CONTROLLER_CHANGE = rel.Change(rel.SOURCE, 'lib/om_browser_ctl/server.py', 'rewrite')
+LAUNCHER_UNITS = ['om-browser-display.service', 'om-browser-session.service', 'om-browser.service',
+                  'om-browser-controller.service']
 
 
 class BrowserRestartTests(unittest.TestCase):
@@ -1789,7 +1789,7 @@ class BrowserRestartTests(unittest.TestCase):
     def test_controller_starting_between_stage_writes_and_promotion_stays_pending(self):
         with tempfile.TemporaryDirectory() as d:
             staged = pathlib.Path(d) / 'stage'
-            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+            for name in ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js'):
                 path = staged / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('new code still staged')
@@ -1806,18 +1806,18 @@ class BrowserRestartTests(unittest.TestCase):
             self.assertEqual(report['state'], 'pending', 'the controller loaded the old tree before promotion')
 
     def test_real_source_promotion_and_noop_install_keep_the_old_controllers_pending(self):
-        import ce_browser
+        import om_browser
         real_reports = rel.browser_controller_restarts
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
             root = pathlib.Path(d)
             candidate, installed = root / 'candidate/kit', root / 'installed'
-            names = ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js')
+            names = ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js')
             for name in names:
                 path = candidate / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('# synthetic controller input\n' if name.endswith('.py') else 'synthetic controller input')
                 os.utime(path, (10, 10))
-            (candidate / 'lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+            (candidate / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
             units = {i.unit('-controller'): {'active': 'active', 'started_at_unix': time.time() - 100}
                      for i in instances.INSTANCES.values()}
             for name, value in (('KIT', candidate), ('DEST', installed), ('ROLLBACK', root / 'rollback'), ('ALIASES', ())):
@@ -1825,7 +1825,7 @@ class BrowserRestartTests(unittest.TestCase):
             stack.enter_context(patch.object(inst, 'confirm'))
             stack.enter_context(patch.object(inst, 'policy_sources', return_value={}))
             stack.enter_context(patch.object(inst, 'release_document', return_value={'version': '2.16.0'}))
-            stack.enter_context(patch.object(ce_browser, 'unit_facts', return_value=units))
+            stack.enter_context(patch.object(om_browser, 'unit_facts', return_value=units))
             for changes in ([CONTROLLER_CHANGE], []):
                 with Harness(a_plan(changes)) as h:
                     h.mocks['sync_source'].side_effect = lambda *a, **kw: inst._sync_source('dev')
@@ -1836,7 +1836,7 @@ class BrowserRestartTests(unittest.TestCase):
                 for name in names:
                     self.assertGreater((installed / name).stat().st_mtime, 10, 'source promotion writes fresh inputs')
             before = {name: ((installed / name).stat().st_ino, (installed / name).stat().st_mtime_ns) for name in names}
-            with patch.object(ce_kit, 'integrity', return_value=([], False)), \
+            with patch.object(om_kit, 'integrity', return_value=([], False)), \
                     patch.object(inst, 'changed_paths', return_value={}):
                 inst._sync_source('dev', identity_only=True)
             self.assertEqual({name: ((installed / name).stat().st_ino, (installed / name).stat().st_mtime_ns)
@@ -1844,8 +1844,8 @@ class BrowserRestartTests(unittest.TestCase):
             self.assertEqual({r['state'] for r in real_reports().values()}, {'pending'})
 
     def test_unreadable_systemd_facts_report_controller_state_unknown(self):
-        import ce_browser
-        with patch.object(ce_browser, 'unit_facts', side_effect=OSError('synthetic systemd failure')):
+        import om_browser
+        with patch.object(om_browser, 'unit_facts', side_effect=OSError('synthetic systemd failure')):
             reports = rel.browser_controller_restarts()
         self.assertEqual(set(reports), set(instances.INSTANCES))
         self.assertEqual({r['state'] for r in reports.values()}, {'unknown'})
@@ -1901,11 +1901,11 @@ class BrowserRestartTests(unittest.TestCase):
 
     def test_controller_restart_pending_survives_an_unrelated_install_and_clears_after_restart(self):
         """#434: the controller can still predate installed engine/controller inputs on a no-op install."""
-        import ce_browser
+        import om_browser
         with tempfile.TemporaryDirectory() as d:
             base = time.time() + 1000
             installed = pathlib.Path(d)
-            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py',
+            for name in ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py',
                          'browser/engine/engine.js'):
                 path = installed / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1913,7 +1913,7 @@ class BrowserRestartTests(unittest.TestCase):
                 os.utime(path, (base + 200, base + 200))
             units = {i.unit('-controller'): {'active': 'active', 'started_at_unix': base + 100}
                      for i in instances.INSTANCES.values()}
-            with patch.object(inst, 'DEST', installed), patch.object(ce_browser, 'unit_facts', return_value=units):
+            with patch.object(inst, 'DEST', installed), patch.object(om_browser, 'unit_facts', return_value=units):
                 reports = rel.browser_controller_restarts()
                 for i in instances.INSTANCES.values():
                     self.assertEqual(reports[i.name]['state'], 'pending')
@@ -1948,7 +1948,7 @@ class BrowserRestartTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             installed = pathlib.Path(d)
-            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+            for name in ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js'):
                 path = installed / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('synthetic installed input')
@@ -1956,10 +1956,10 @@ class BrowserRestartTests(unittest.TestCase):
                   patch.object(rel, 'BROWSER_LOADED', mapping),
                   patch.object(rel, 'iso_now', return_value=datetime.fromtimestamp(base + 20)),
                   patch.object(rel, '_service_facts', return_value={unit: old}),
-                  patch.object(ce_browser, 'controller_status', return_value={
+                  patch.object(om_browser, 'controller_status', return_value={
                       'source': 'socket', 'controller': {'pid': 101}, 'control': {'mode': 'manual'},
                   }),
-                  patch.object(ce_browser, 'unit_facts', return_value={unit: old}) as facts):
+                  patch.object(om_browser, 'unit_facts', return_value={unit: old}) as facts):
                 h.mocks['reconcile_config'].side_effect = reconcile_policy
                 h.mocks['browser_controllers'].side_effect = reports
                 self.assertEqual(reports()[main.name]['state'], 'current')
@@ -1977,8 +1977,8 @@ class BrowserRestartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(inst, 'DEST', pathlib.Path(d)):
             root = pathlib.Path(d)
             base = time.time() + 1000
-            names = ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js',
-                     'lib/ce_browser_ctl/policy.py', 'browser/ui/client.js', 'lib/ce_password_manager.py')
+            names = ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js',
+                     'lib/om_browser_ctl/policy.py', 'browser/ui/client.js', 'lib/om_password_manager.py')
             for name in names:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1992,8 +1992,8 @@ class BrowserRestartTests(unittest.TestCase):
                     self.assertEqual(report['state'], 'pending')
                     self.assertEqual(report['latest_input'], name)
                     os.utime(root / name, (base + 10, base + 10))
-            for name in ('lib/ce_browser_ctl/__pycache__/server.cpython-314.pyc',
-                         'browser/extension/fill.js', 'lib/ce_kit.py'):
+            for name in ('lib/om_browser_ctl/__pycache__/server.cpython-314.pyc',
+                         'browser/extension/fill.js', 'lib/om_kit.py'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('unrelated')
@@ -2015,15 +2015,15 @@ class BrowserRestartTests(unittest.TestCase):
             self.assertEqual(report['state'], 'unknown', 'missing installed inputs never mean current')
 
     def test_a_release_changing_the_browsers_code_says_it_runs_the_previous_code(self):
-        running = ['ce-browser.service', 'ce-browser-controller.socket', 'ce-browser-controller.service']
+        running = ['om-browser.service', 'om-browser-controller.socket', 'om-browser-controller.service']
         with Harness(a_plan([BROWSER_CHANGE])) as h, patch.object(rel, 'browser_running', return_value=running):
             self.assertEqual(rel.apply('dev'), 0)
             tx = h.tx()
         command = 'sudo systemctl try-restart ' + ' '.join(LAUNCHER_UNITS)
         self.assertEqual((tx['browser']['state'], tx['browser']['loaded'], tx['browser']['units'],
                           tx['browser']['running'], tx['browser']['command']),
-                         ('pending', ['lib/ce_browser_launch.py'], LAUNCHER_UNITS,
-                          ['ce-browser.service', 'ce-browser-controller.service'], command))
+                         ('pending', ['lib/om_browser_launch.py'], LAUNCHER_UNITS,
+                          ['om-browser.service', 'om-browser-controller.service'], command))
         text = h.text()
         self.assertIn('⚠ OM Browser           runs the previous code until it restarts', text)
         self.assertIn('OM Browser RUNS THE PREVIOUS CODE', text)
@@ -2034,26 +2034,26 @@ class BrowserRestartTests(unittest.TestCase):
     def test_the_command_restarts_exactly_the_units_that_loaded_the_change(self):
         """A controller change never closes the owner's pages; a socket change restarts its socket, which the
         services' restart alone would not re-create."""
-        cases = {('lib/ce_browser_ctl/server.py',): ['ce-browser-controller.service'],
-                 ('lib/ce_core.py',): ['ce-browser-controller.service', 'ce-browser-tls.service'],
-                 ('lib/ce_settings.py',): [*LAUNCHER_UNITS, 'ce-browser-tls.service'],
-                 ('browser/engine/lib/pages.js', 'lib/ce_browser_ui/rfb.py'): ['ce-browser-controller.service'],
-                 ('templates/ce-browser-ui.socket',): ['ce-browser-ui.socket', 'ce-browser-controller.service'],
-                 ('templates/ce-browser-ui-tls.socket',): ['ce-browser-ui-tls.socket', 'ce-browser-controller.service'],
-                 ('templates/ce-browser-tls.socket',): ['ce-browser-tls.socket', 'ce-browser-tls.service'],
-                 ('templates/ce-browser-tls.service',): ['ce-browser-tls.service'],
-                 ('lib/ce_browser_tls.py', 'bin/ce-browser-tls'): ['ce-browser-tls.service'],
-                 ('lib/ce_browser_certs.py',): ['ce-browser-tls.service'],
-                 ('lib/ce_browser_ui/settings.py',): ['ce-browser-controller.service', 'ce-browser-tls.service'],
-                 ('lib/ce_browser_ui/__init__.py',): ['ce-browser-controller.service', 'ce-browser-tls.service'],
-                 ('templates/ce-browser-tls-renew.service',): ['ce-browser-tls-renew.service'],
-                 ('templates/ce-browser-tls-renew.timer',): ['ce-browser-tls-renew.timer'],
-                 ('templates/ce-browser-controller.socket',): ['ce-browser-controller.socket',
-                                                              'ce-browser-controller.service'],
-                 ('browser/extension/fill.js', 'bin/ce-browser-native'): ['ce-browser.service'],
-                 ('templates/ce-browser-openbox.xml',): ['ce-browser-display.service'],
-                 ('templates/ce-browser-bus.conf',): ['ce-browser-session.service'],
-                 ('lib/ce_ws.py',): LAUNCHER_UNITS, ('bin/ce-browser-launch',): LAUNCHER_UNITS[:3]}
+        cases = {('lib/om_browser_ctl/server.py',): ['om-browser-controller.service'],
+                 ('lib/om_core.py',): ['om-browser-controller.service', 'om-browser-tls.service'],
+                 ('lib/om_settings.py',): [*LAUNCHER_UNITS, 'om-browser-tls.service'],
+                 ('browser/engine/lib/pages.js', 'lib/om_browser_ui/rfb.py'): ['om-browser-controller.service'],
+                 ('templates/om-browser-ui.socket',): ['om-browser-ui.socket', 'om-browser-controller.service'],
+                 ('templates/om-browser-ui-tls.socket',): ['om-browser-ui-tls.socket', 'om-browser-controller.service'],
+                 ('templates/om-browser-tls.socket',): ['om-browser-tls.socket', 'om-browser-tls.service'],
+                 ('templates/om-browser-tls.service',): ['om-browser-tls.service'],
+                 ('lib/om_browser_tls.py', 'bin/om-browser-tls'): ['om-browser-tls.service'],
+                 ('lib/om_browser_certs.py',): ['om-browser-tls.service'],
+                 ('lib/om_browser_ui/settings.py',): ['om-browser-controller.service', 'om-browser-tls.service'],
+                 ('lib/om_browser_ui/__init__.py',): ['om-browser-controller.service', 'om-browser-tls.service'],
+                 ('templates/om-browser-tls-renew.service',): ['om-browser-tls-renew.service'],
+                 ('templates/om-browser-tls-renew.timer',): ['om-browser-tls-renew.timer'],
+                 ('templates/om-browser-controller.socket',): ['om-browser-controller.socket',
+                                                              'om-browser-controller.service'],
+                 ('browser/extension/fill.js', 'bin/om-browser-native'): ['om-browser.service'],
+                 ('templates/om-browser-openbox.xml',): ['om-browser-display.service'],
+                 ('templates/om-browser-bus.conf',): ['om-browser-session.service'],
+                 ('lib/om_ws.py',): LAUNCHER_UNITS, ('bin/om-browser-launch',): LAUNCHER_UNITS[:3]}
         for paths, units in cases.items():
             with self.subTest(paths), patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
                 b = rel.browser_restart(list(paths))
@@ -2061,16 +2061,16 @@ class BrowserRestartTests(unittest.TestCase):
 
     def test_a_stopped_unit_or_an_unrelated_change_needs_nothing(self):
         with Harness(a_plan([CONTROLLER_CHANGE])) as h, \
-                patch.object(rel, 'browser_running', return_value=['ce-browser-controller.socket', 'ce-browser-ui.socket']):
+                patch.object(rel, 'browser_running', return_value=['om-browser-controller.socket', 'om-browser-ui.socket']):
             rel.apply('dev')
             tx = h.tx()
         self.assertEqual(tx['browser']['state'], 'not-running', 'listening sockets start the new controller')
         self.assertIn('— OM Browser           not running; it loads the installed code when it starts', h.text())
         self.assertNotIn('CE BROWSER RUNS THE PREVIOUS CODE', h.text())
         self.assertNotIn('OM Browser RUNS THE PREVIOUS CODE', h.text())
-        for change in (SOURCE_CHANGE, rel.Change(rel.SOURCE, 'bin/ce-browser-mcp', 'rewrite'),
-                       rel.Change(rel.SOURCE, 'templates/chromium-policy-ce-browser.json', 'rewrite'),
-                       rel.Change(rel.SOURCE, 'templates/ce-browser.slice', 'rewrite')):
+        for change in (SOURCE_CHANGE, rel.Change(rel.SOURCE, 'bin/om-browser-mcp', 'rewrite'),
+                       rel.Change(rel.SOURCE, 'templates/chromium-policy-om-browser.json', 'rewrite'),
+                       rel.Change(rel.SOURCE, 'templates/om-browser.slice', 'rewrite')):
             with self.subTest(change.subject), Harness(a_plan([change])) as h, \
                     patch.object(rel, 'browser_running', side_effect=AssertionError('asked systemd')):
                 rel.apply('dev')
@@ -2083,7 +2083,7 @@ class BrowserRestartTests(unittest.TestCase):
         """A failed run may have promoted the source already; the resumed run then sees no change to it."""
         p = a_plan([SOURCE_CHANGE])
         p.resume_of = 'earlier'
-        with Harness(p) as h, patch.object(rel, 'browser_running', return_value=['ce-browser-controller.service']):
+        with Harness(p) as h, patch.object(rel, 'browser_running', return_value=['om-browser-controller.service']):
             h.record.write_text(json.dumps({'id': 'earlier', 'role': 'dev', 'started_at': 't', 'status': 'failed',
                                             'to_version': '2.16.0', 'changes': {rel.SOURCE: [CONTROLLER_CHANGE.subject]}}))
             rel.apply('dev')
@@ -2091,9 +2091,9 @@ class BrowserRestartTests(unittest.TestCase):
         self.assertEqual((tx['browser']['state'], tx['browser']['loaded']), ('pending', [CONTROLLER_CHANGE.subject]))
 
     def test_what_systemd_says_about_the_units(self):
-        running = ['ce-browser-display.service', 'ce-browser.service', 'ce-browser-controller.socket',
-                   'ce-browser-ui.socket', 'ce-browser-ui-tls.socket', 'ce-browser-controller.service',
-                   'ce-browser-tls.socket', 'ce-browser-tls.service', 'ce-browser-tls-renew.timer']
+        running = ['om-browser-display.service', 'om-browser.service', 'om-browser-controller.socket',
+                   'om-browser-ui.socket', 'om-browser-ui-tls.socket', 'om-browser-controller.service',
+                   'om-browser-tls.socket', 'om-browser-tls.service', 'om-browser-tls-renew.timer']
         answers = {''.join('active\n' if unit in running else 'inactive\n' for unit in rel.BROWSER_UNITS): running,
                    'inactive\n' * len(rel.BROWSER_UNITS): [], '': None, 'active\n': None}
         for out, expected in answers.items():
@@ -2104,27 +2104,27 @@ class BrowserRestartTests(unittest.TestCase):
             self.assertEqual(rel.browser_restart(['browser/extension/fill.js'])['state'], 'unknown')
 
     def test_the_terminator_is_reported_without_restarting_or_starting_viewers(self):
-        change = rel.Change(rel.SOURCE, 'lib/ce_browser_tls.py', 'rewrite')
-        with Harness(a_plan([change])) as h, patch.object(rel, 'browser_running', return_value=['ce-browser-tls.service']):
+        change = rel.Change(rel.SOURCE, 'lib/om_browser_tls.py', 'rewrite')
+        with Harness(a_plan([change])) as h, patch.object(rel, 'browser_running', return_value=['om-browser-tls.service']):
             self.assertEqual(rel.apply('dev'), 0)
             tx = h.tx()
-        self.assertEqual(tx['browser']['units'], ['ce-browser-tls.service'])
+        self.assertEqual(tx['browser']['units'], ['om-browser-tls.service'])
         self.assertEqual(tx['browser']['state'], 'pending')
-        self.assertEqual(tx['browser']['command'], 'sudo systemctl try-restart ce-browser-tls.service')
+        self.assertEqual(tx['browser']['command'], 'sudo systemctl try-restart om-browser-tls.service')
         self.assertFalse([argv for _, argv in h.argv if any(unit in argv for unit in rel.BROWSER_UNITS)])
         with patch.object(rel, 'browser_running', return_value=[]):
             self.assertEqual(rel.browser_restart([change.subject])['state'], 'not-running')
 
     def test_every_path_a_running_unit_loaded_counts(self):
-        for path in ('lib/ce_browser_launch.py', 'lib/ce_browser.py', 'lib/ce_browser_ctl/server.py',
-                     'lib/ce_browser_ui/rfb.py', 'lib/ce_ws.py', 'bin/ce-browser-launch', 'bin/ce-browser-controller',
-                     'bin/ce-browser-native', 'browser/engine/lib/pages.js', 'browser/extension/manifest.json',
-                     'browser/guide.md', 'templates/ce-browser.service', 'templates/ce-browser-controller.socket'):
+        for path in ('lib/om_browser_launch.py', 'lib/om_browser.py', 'lib/om_browser_ctl/server.py',
+                     'lib/om_browser_ui/rfb.py', 'lib/om_ws.py', 'bin/om-browser-launch', 'bin/om-browser-controller',
+                     'bin/om-browser-native', 'browser/engine/lib/pages.js', 'browser/extension/manifest.json',
+                     'browser/guide.md', 'templates/om-browser.service', 'templates/om-browser-controller.socket'):
             self.assertEqual(rel.browser_affected([path]), [path], path)
-        self.assertEqual(rel.browser_affected(['lib/ce_kit.py', 'templates/ce-hermes.service', 'docs/site/BROWSER.md',
-                                               'bin/ce-browser-mcp', 'templates/chromium-native-messaging-host.json']), [])
+        self.assertEqual(rel.browser_affected(['lib/om_kit.py', 'templates/om-hermes.service', 'docs/browser/BROWSER.md',
+                                               'bin/om-browser-mcp', 'templates/chromium-native-messaging-host.json']), [])
         for instance in instances.INSTANCES.values():
-            for path in ('lib/ce_work/__init__.py', 'lib/ce_work/live_feed.py', 'lib/ce_work/projection.py'):
+            for path in ('lib/om_work/__init__.py', 'lib/om_work/live_feed.py', 'lib/om_work/projection.py'):
                 with self.subTest(instance=instance.name, path=path):
                     self.assertEqual(rel.browser_loaded([path], instance), {path: (instance.unit('-controller'),)})
 
@@ -2132,11 +2132,11 @@ class BrowserRestartTests(unittest.TestCase):
         import ast
         lib = ROOT / 'kit/lib'
         kit_modules = {p.stem for p in lib.glob('*.py')} | {p.name for p in lib.iterdir() if p.is_dir()}
-        files = [*lib.glob('ce_browser_ctl/*.py'), *lib.glob('ce_browser_ui/*.py'), lib / 'ce_browser_launch.py',
-                 lib / 'ce_browser_native.py', lib / 'ce_ws.py', *(ROOT / 'kit/bin').glob('ce-browser-*')]
+        files = [*lib.glob('om_browser_ctl/*.py'), *lib.glob('om_browser_ui/*.py'), lib / 'om_browser_launch.py',
+                 lib / 'om_browser_native.py', lib / 'om_ws.py', *(ROOT / 'kit/bin').glob('om-browser-*')]
         imported = set()
         for path in files:
-            if path.name == 'ce-browser-mcp':
+            if path.name == 'om-browser-mcp':
                 continue                      # the agents' adapter, not an OM Browser unit
             for n in ast.walk(ast.parse(path.read_text())):
                 if isinstance(n, ast.Import):
@@ -2153,7 +2153,7 @@ class BrowserRestartTests(unittest.TestCase):
         # A clean interpreter sees the actual import graph, unaffected by this suite's controller imports.
         code = '''import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-import ce_browser_tls
+import om_browser_tls
 root = pathlib.Path(sys.argv[1]).resolve()
 print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(root))
                   for name, module in sys.modules.items() if getattr(module, '__file__', None)
@@ -2162,22 +2162,22 @@ print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(
         result = subprocess.run([sys.executable, '-I', '-c', code, str(ROOT / 'kit/lib')],
                                 check=True, capture_output=True, text=True, env={})
         loaded = json.loads(result.stdout)
-        for name in ('ce_browser_ui.server', 'ce_browser_ui.web', 'ce_browser_ui.rfb', 'ce_ws'):
+        for name in ('om_browser_ui.server', 'om_browser_ui.web', 'om_browser_ui.rfb', 'om_ws'):
             self.assertNotIn(name, loaded, 'the root TLS process must not load the UI server')
-        self.assertIn('ce_browser_ui.settings', loaded)
+        self.assertIn('om_browser_ui.settings', loaded)
         paths = {'lib/' + path for path in loaded.values()}
-        expected = {'lib/ce_browser_tls.py', 'lib/ce_browser_certs.py', 'lib/ce_core.py',
-                    'lib/ce_settings.py', 'lib/ce_browser_instances.py',
-                    'lib/ce_browser_ui/__init__.py', 'lib/ce_browser_ui/settings.py'}
+        expected = {'lib/om_browser_tls.py', 'lib/om_browser_certs.py', 'lib/om_core.py',
+                    'lib/om_settings.py', 'lib/om_browser_instances.py',
+                    'lib/om_browser_ui/__init__.py', 'lib/om_browser_ui/settings.py'}
         self.assertEqual(paths, expected, 'review a changed import graph against the restart map')
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
             for path in paths:
-                self.assertIn('ce-browser-tls.service', rel.browser_restart([path])['units'], path)
-            for path in ('lib/ce_browser_ui/server.py', 'lib/ce_browser_ui/web.py', 'lib/ce_browser_ui/rfb.py', 'lib/ce_ws.py'):
-                self.assertNotIn('ce-browser-tls.service', rel.browser_restart([path])['units'], path)
+                self.assertIn('om-browser-tls.service', rel.browser_restart([path])['units'], path)
+            for path in ('lib/om_browser_ui/server.py', 'lib/om_browser_ui/web.py', 'lib/om_browser_ui/rfb.py', 'lib/om_ws.py'):
+                self.assertNotIn('om-browser-tls.service', rel.browser_restart([path])['units'], path)
 
     def test_every_module_the_controller_imports_restarts_the_controller(self):
-        """DELTAB-5: the controller imports ce_browser_native (the reserved CE id) beside its own modules, so a change
+        """DELTAB-5: the controller imports om_browser_native (the reserved CE id) beside its own modules, so a change
         to any kit module it imports names the controller, whatever else loaded that module; the same for the native
         host Chromium starts in the browser unit."""
         import ast
@@ -2193,33 +2193,33 @@ print(json.dumps({name: str(pathlib.Path(module.__file__).resolve().relative_to(
                     elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
                         found.add(n.module.split('.')[0])
             return sorted(found & kit_modules)
-        processes = {'ce-browser-controller.service': [*lib.glob('ce_browser_ctl/*.py'), *lib.glob('ce_browser_ui/*.py'),
-                                                       ROOT / 'kit/bin/ce-browser-controller'],
-                     'ce-browser.service': [lib / 'ce_browser_native.py', ROOT / 'kit/bin/ce-browser-native',
-                                            lib / 'ce_browser_launch.py', ROOT / 'kit/bin/ce-browser-launch']}
+        processes = {'om-browser-controller.service': [*lib.glob('om_browser_ctl/*.py'), *lib.glob('om_browser_ui/*.py'),
+                                                       ROOT / 'kit/bin/om-browser-controller'],
+                     'om-browser.service': [lib / 'om_browser_native.py', ROOT / 'kit/bin/om-browser-native',
+                                            lib / 'om_browser_launch.py', ROOT / 'kit/bin/om-browser-launch']}
         for unit, files in processes.items():
             modules = imported(files)
-            if unit == 'ce-browser-controller.service':
-                self.assertIn('ce_browser_native', modules)
+            if unit == 'om-browser-controller.service':
+                self.assertIn('om_browser_native', modules)
             else:
-                self.assertIn('ce_settings', modules)
-                self.assertNotIn('ce_core', modules)
+                self.assertIn('om_settings', modules)
+                self.assertNotIn('om_core', modules)
             for module in modules:
                 path = 'lib/' + module + ('.py' if (lib / (module + '.py')).is_file() else '/x.py')
                 with self.subTest(unit=unit, module=module):
                     with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
                         self.assertIn(unit, rel.browser_restart([path])['units'])
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
-            b = rel.browser_restart(['lib/ce_browser_native.py'])
-        self.assertEqual(b['command'], 'sudo systemctl try-restart ce-browser.service ce-browser-controller.service')
+            b = rel.browser_restart(['lib/om_browser_native.py'])
+        self.assertEqual(b['command'], 'sudo systemctl try-restart om-browser.service om-browser-controller.service')
 
     def test_the_plan_names_the_restart_and_changes_nothing(self):
-        with patch.object(rel, 'browser_running', return_value=['ce-browser.service']):
+        with patch.object(rel, 'browser_running', return_value=['om-browser.service']):
             p = a_plan([BROWSER_CHANGE])
             p.browser = rel.browser_restart([BROWSER_CHANGE.subject])
         text = rel.render_plan(p)
         self.assertIn('OM Browser            runs the previous code after apply until it restarts (it loaded '
-                      'lib/ce_browser_launch.py); nothing restarts it', text)
+                      'lib/om_browser_launch.py); nothing restarts it', text)
         self.assertIn('when ready: sudo systemctl try-restart ' + ' '.join(LAUNCHER_UNITS), text)
         self.assertEqual(p.as_dict()['browser']['state'], 'pending')
         p.browser = None
@@ -2236,20 +2236,20 @@ class SourceRecoveryTests(unittest.TestCase):
         self.bindir.mkdir()
         self.enterContext(patch.multiple(inst, KIT=self.candidate, DEST=self.installed, BINDIR=self.bindir,
                                          ROLLBACK=self.base / 'rollback'))
-        self.enterContext(patch.multiple(ce_kit, INSTALLED=self.installed, INSTALLED_OWNER=os.getuid(),
+        self.enterContext(patch.multiple(om_kit, INSTALLED=self.installed, INSTALLED_OWNER=os.getuid(),
                                          INSTALL_FILES=self.base / 'ledger.json'))
         self.enterContext(patch.object(rel, 'KIT', self.candidate))
         self.enterContext(patch.object(rel, 'require_host'))
         self.enterContext(patch.object(inst, 'confirm'))
-        self.enterContext(patch.object(ce_orca_update, 'management', contextlib.nullcontext))
-        self.enterContext(patch.object(ce_orca_update, 'lifecycle_guard'))
+        self.enterContext(patch.object(om_orca_update, 'management', contextlib.nullcontext))
+        self.enterContext(patch.object(om_orca_update, 'lifecycle_guard'))
         self.enterContext(patch.object(rel, 'transaction_lock', lambda role: contextlib.nullcontext()))
-        self.enterContext(patch.object(ce_kit, 'protected_identity', return_value={
+        self.enterContext(patch.object(om_kit, 'protected_identity', return_value={
             'commit': 'a' * 40, 'source_tree': 'b' * 40}))
         self.verify = self.enterContext(patch.object(inst, 'verified_source', return_value=True))
         self.completions = self.enterContext(patch.object(inst, 'write_completions'))
         self.enterContext(patch.object(rel, 'browser_controller_restarts', return_value={}))
-        for path in ('kit/lib/ce_install.py', 'kit/bin/omctl', 'VERSION',
+        for path in ('kit/lib/om_install.py', 'kit/bin/omctl', 'VERSION',
                      *('docs/' + name for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS)):
             source = self.candidate.parent / path
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -2259,14 +2259,14 @@ class SourceRecoveryTests(unittest.TestCase):
         for damaged in (False, True):
             with self.subTest(damaged=damaged), contextlib.redirect_stdout(io.StringIO()):
                 if damaged:
-                    (self.installed / 'lib/ce_install.py').unlink()
+                    (self.installed / 'lib/om_install.py').unlink()
                     (self.bindir / 'omctl').unlink()
                 self.assertEqual(rel.recovery('dev'), 0)
-                self.assertEqual(ce_kit.integrity(), ([], False))
+                self.assertEqual(om_kit.integrity(), ([], False))
                 self.assertEqual((self.bindir / 'omctl').resolve(), self.installed / 'bin/omctl')
 
     def test_current_recovery_refuses_old_kit_even_with_no_installed_source_or_receipt(self):
-        (self.candidate / 'lib/ce_install.py').write_text('# pre-retirement fixture\n')
+        (self.candidate / 'lib/om_install.py').write_text('# pre-retirement fixture\n')
         with self.assertRaisesRegex(ValueError, 'requires a Docker-free development kit'):
             rel.recovery('dev')
         self.verify.assert_not_called()
@@ -2275,21 +2275,21 @@ class SourceRecoveryTests(unittest.TestCase):
         self.assertFalse((self.bindir / 'omctl').exists())
 
     def test_owner_json_plan_reads_the_candidate_without_installing(self):
-        from ce_dev import cli
+        from omctl import cli
 
         with contextlib.ExitStack() as stack:
             for module, name, result in (
                 (cli, 'detect_role', 'dev'), (os, 'geteuid', 1000),
                 (rel, 'source_changes', []), (rel, 'config_changes', []), (rel, 'capture', (3, 'inactive')),
-                (inst, 'dev_config_document', {}), (inst, 'dropins_drifted', False), (ce_orca, 'policy_state', {}),
-                (contract, 'inspect', []), (ce_machine_update, 'missing_components', {'packages': []}),
-                (ce_machine_update, 'browser_engine_state', {}), (ce_machine_update, 'release_pending', False),
+                (inst, 'dev_config_document', {}), (inst, 'dropins_drifted', False), (om_orca, 'policy_state', {}),
+                (contract, 'inspect', []), (om_machine_update, 'missing_components', {'packages': []}),
+                (om_machine_update, 'browser_engine_state', {}), (om_machine_update, 'release_pending', False),
                 (rel.Transaction, 'load', None), (rel, 'hermes_changes', []), (rel, 'browser_restarts', {}),
                 (rel, 'checkout_version', '5.0.0'), (rel, 'source_sha', 'a' * 40),
             ):
                 stack.enter_context(patch.object(module, name, return_value=result))
             output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            self.assertEqual(ce_kit.update_main(['plan', '--json'], here=self.candidate), 0)
+            self.assertEqual(om_kit.update_main(['plan', '--json'], here=self.candidate), 0)
             self.assertEqual(json.loads(output.getvalue())['data']['role'], 'dev')
         self.verify.assert_not_called()
         self.assertFalse(self.installed.exists())
@@ -2297,8 +2297,8 @@ class SourceRecoveryTests(unittest.TestCase):
 
 class ChangedServiceReleaseTests(unittest.TestCase):
     def test_manual_browser_activation_survives_reapply_until_process_is_current(self):
-        unit = 'ce-browser-tls.service'
-        change = rel.Change(rel.SOURCE, 'lib/ce_browser_tls.py', 'rewrite')
+        unit = 'om-browser-tls.service'
+        change = rel.Change(rel.SOURCE, 'lib/om_browser_tls.py', 'rewrite')
         old = {'active': 'active', 'started_at_unix': 10, 'main_pid': 101}
         new = {'active': 'active', 'started_at_unix': time.time() + 100, 'main_pid': 102}
         receipt = None
@@ -2316,8 +2316,8 @@ class ChangedServiceReleaseTests(unittest.TestCase):
             self.assertEqual('sudo systemctl try-restart ' + unit in h.text(), pending)
 
     def test_browser_services_with_separate_activation_are_named(self):
-        unit = 'ce-browser-tls.service'
-        change = rel.Change(rel.SOURCE, 'lib/ce_browser_tls.py', 'rewrite')
+        unit = 'om-browser-tls.service'
+        change = rel.Change(rel.SOURCE, 'lib/om_browser_tls.py', 'rewrite')
         with Harness(a_plan([change])) as h, patch.object(rel, '_service_facts', return_value={
             unit: {'active': 'active', 'started_at_unix': 10, 'main_pid': 101},
         }):
@@ -2328,14 +2328,14 @@ class ChangedServiceReleaseTests(unittest.TestCase):
 
     def test_apply_restarts_changed_quiet_controller_and_lists_older_services(self):
         main = instances.MAIN.unit('-controller')
-        older = 'ce-browser-tls.service'
+        older = 'om-browser-tls.service'
         guard = {'source': 'socket', 'controller': {'pid': 101},
                  'control': {'mode': 'agents', 'lease': None, 'credential_flow': None, 'requests': []},
                  'auth_waits': [], 'downloads': {'in_progress': 0}}
         before = {unit: {'active': 'active', 'started_at_unix': 10, 'main_pid': 101}
                   for unit in (main, older)}
         after = {**before, main: {'active': 'active', 'started_at_unix': time.time() + 100, 'main_pid': 102}}
-        change = rel.Change(rel.SOURCE, 'lib/ce_browser_download_cap.py', 'rewrite')
+        change = rel.Change(rel.SOURCE, 'lib/om_browser_download_cap.py', 'rewrite')
         restarted = False
 
         def facts(names):
@@ -2352,8 +2352,8 @@ class ChangedServiceReleaseTests(unittest.TestCase):
                 patch.object(rel, '_service_facts', side_effect=read_services), \
                 patch.object(inst, 'managed_units', return_value={main, older}), \
                 patch.object(rel.lane, '_loaded_unit_names', return_value=set()), \
-                patch.object(ce_browser, 'unit_facts', side_effect=facts), \
-                patch.object(ce_browser, 'controller_status', return_value=guard):
+                patch.object(om_browser, 'unit_facts', side_effect=facts), \
+                patch.object(om_browser, 'controller_status', return_value=guard):
             self.assertEqual(rel.apply('dev'), 0)
         self.assertTrue(restarted)
         self.assertEqual(h.tx()['services'][main]['state'], 'restarted')
@@ -2382,9 +2382,9 @@ class ChangedServiceReleaseTests(unittest.TestCase):
                 plan = a_plan([change] if receipt is None else [])
                 live_status = {**status, **fields}
                 with Harness(plan) as h, \
-                        patch.object(ce_browser, 'controller_status', return_value=live_status), \
+                        patch.object(om_browser, 'controller_status', return_value=live_status), \
                         patch.object(rel, '_service_facts', return_value={unit: old}), \
-                        patch.object(ce_browser, 'unit_facts', return_value={unit: new}), \
+                        patch.object(om_browser, 'unit_facts', return_value={unit: new}), \
                         patch.object(rel, 'capture', return_value=(0, '')) as capture:
                     if receipt:
                         h.record.write_text(json.dumps(receipt))
@@ -2401,12 +2401,12 @@ class ChangedServiceReleaseTests(unittest.TestCase):
 
     def test_resume_preserves_verified_restart_after_later_transaction_failure(self):
         unit = instances.MAIN.unit('-controller')
-        change = rel.Change(rel.SOURCE, 'lib/ce_browser_download_cap.py', 'rewrite')
+        change = rel.Change(rel.SOURCE, 'lib/om_browser_download_cap.py', 'rewrite')
         old = {'active': 'active', 'started_at_unix': 10, 'main_pid': 101}
         new = {'active': 'active', 'started_at_unix': time.time(), 'main_pid': 102}
         with Harness(a_plan([change])) as h, patch.object(rel, '_service_facts', return_value={unit: old}), \
                 patch.object(rel, '_controller_deferral', return_value=None), \
-                patch.object(ce_browser, 'unit_facts', return_value={unit: new}), \
+                patch.object(om_browser, 'unit_facts', return_value={unit: new}), \
                 patch.object(rel, 'activation_pending', side_effect=ValueError('late release failure')):
             with self.assertRaisesRegex(ValueError, 'late release failure'):
                 rel.apply('dev')
@@ -2441,8 +2441,8 @@ class BrowserUnitMappingTests(unittest.TestCase):
 
     @patch.object(rel, 'browser_download_cap_blocks_restart', new=lambda: False)
     def test_b_cli_paths_do_not_add_a_controller_restart(self):
-        paths = ['lib/ce_browser_agents.py', 'lib/ce_release.py']
-        controller = 'lib/ce_browser_ctl/server.py'
+        paths = ['lib/om_browser_agents.py', 'lib/om_release.py']
+        controller = 'lib/om_browser_ctl/server.py'
         controllers = {'main': instances.MAIN.unit('-controller')}
         with patch.object(rel, 'browser_running', return_value=list(controllers.values())) as running:
             self.assertEqual(rel.browser_restarts(paths), {})
@@ -2457,29 +2457,29 @@ class BrowserUnitMappingTests(unittest.TestCase):
                 self.assertEqual(report[name]['command'], command)
 
     def test_cli_dependencies_do_not_restart_the_controller(self):
-        paths = ['lib/ce_coordinator_launch.py', 'lib/ce_orca_restart.py']
+        paths = ['lib/om_coordinator_launch.py', 'lib/om_orca_restart.py']
         self.assertEqual(rel.browser_loaded(paths, instances.MAIN), {})
-        self.assertEqual(rel.browser_loaded(['lib/ce_roles_thin.py'], instances.MAIN),
-                         {'lib/ce_roles_thin.py': ('ce-browser-controller.service',)})
+        self.assertEqual(rel.browser_loaded(['lib/om_roles_thin.py'], instances.MAIN),
+                         {'lib/om_roles_thin.py': ('om-browser-controller.service',)})
 
     def test_main_unit_order_is_unchanged(self):
         self.assertEqual(rel.browser_units(instances.MAIN), (
-            'ce-browser-display.service', 'ce-browser-session.service', 'ce-browser.service',
-            'ce-browser-controller.socket', 'ce-browser-ui.socket', 'ce-browser-ui-tls.socket',
-            'ce-browser-controller.service', 'ce-browser-tls.socket', 'ce-browser-tls.service',
-            'ce-browser-tls-renew.service', 'ce-browser-tls-renew.timer'))
+            'om-browser-display.service', 'om-browser-session.service', 'om-browser.service',
+            'om-browser-controller.socket', 'om-browser-ui.socket', 'om-browser-ui-tls.socket',
+            'om-browser-controller.service', 'om-browser-tls.socket', 'om-browser-tls.service',
+            'om-browser-tls-renew.service', 'om-browser-tls-renew.timer'))
 
     def test_shared_templates_map_to_the_selected_instances_units(self):
         i = instances.MAIN
-        cases = {'ce-browser-display.service': (i.unit('-display'),),
-                 'ce-browser-openbox.xml': (i.unit('-display'),),
-                 'ce-browser-session.service': (i.unit('-session'),),
-                 'ce-browser-bus.conf': (i.unit('-session'),),
-                 'ce-browser.service': (i.unit(),),
-                 'ce-browser-controller.service': (i.unit('-controller'),),
-                 'ce-browser-controller.socket': ('ce-browser-controller.socket', i.unit('-controller')),
-                 'ce-browser-ui.socket': ('ce-browser-ui.socket', i.unit('-controller')),
-                 'ce-browser-ui-tls.socket': ('ce-browser-ui-tls.socket', i.unit('-controller'))}
+        cases = {'om-browser-display.service': (i.unit('-display'),),
+                 'om-browser-openbox.xml': (i.unit('-display'),),
+                 'om-browser-session.service': (i.unit('-session'),),
+                 'om-browser-bus.conf': (i.unit('-session'),),
+                 'om-browser.service': (i.unit(),),
+                 'om-browser-controller.service': (i.unit('-controller'),),
+                 'om-browser-controller.socket': ('om-browser-controller.socket', i.unit('-controller')),
+                 'om-browser-ui.socket': ('om-browser-ui.socket', i.unit('-controller')),
+                 'om-browser-ui-tls.socket': ('om-browser-ui-tls.socket', i.unit('-controller'))}
         for name, expected in cases.items():
             path = 'templates/' + name
             with self.subTest(template=name):
@@ -2487,16 +2487,16 @@ class BrowserUnitMappingTests(unittest.TestCase):
                 self.assertEqual(loaded, {path: expected})
 
     def test_stage_d_guard_excluded_from_main(self):
-        path = 'lib/ce_stage_d.py'
+        path = 'lib/om_hold.py'
         self.assertEqual(rel.browser_loaded([path], instances.MAIN), {})
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
             self.assertIsNone(rel.browser_restart([path], instances.MAIN))
 
     @patch.object(rel, 'browser_download_cap_blocks_restart', new=lambda: False)
     def test_phone_cards_restart_the_main_controller(self):
-        path = 'lib/ce_phone_cards.py'
-        self.assertEqual(rel.browser_loaded([path], instances.MAIN), {path: ('ce-browser-controller.service',)})
-        controllers = {'main': 'ce-browser-controller.service'}
+        path = 'lib/om_phone_cards.py'
+        self.assertEqual(rel.browser_loaded([path], instances.MAIN), {path: ('om-browser-controller.service',)})
+        controllers = {'main': 'om-browser-controller.service'}
         with patch.object(rel, 'browser_running', return_value=list(controllers.values())):
             report = rel.browser_restarts([path])
         self.assertEqual(set(report), set(controllers))
@@ -2508,29 +2508,29 @@ class BrowserUnitMappingTests(unittest.TestCase):
                 self.assertEqual(report[name]['command'], command)
 
     def test_launch_code_maps_to_the_main_display(self):
-        paths = ['lib/ce_browser_launch.py', 'lib/ce_browser_instances.py', 'lib/ce_ws.py', 'bin/ce-browser-launch']
+        paths = ['lib/om_browser_launch.py', 'lib/om_browser_instances.py', 'lib/om_ws.py', 'bin/om-browser-launch']
         for path in paths:
             with self.subTest(path=path):
                 main = rel.browser_loaded([path])[path]
-                self.assertIn('ce-browser-display.service', main)
+                self.assertIn('om-browser-display.service', main)
 
     def test_registry_changes_cover_the_browser_and_tls(self):
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
-            reports = rel.browser_restarts(['lib/ce_browser_instances.py'])
-        self.assertEqual(reports['main']['units'], [*LAUNCHER_UNITS, 'ce-browser-tls.service'])
+            reports = rel.browser_restarts(['lib/om_browser_instances.py'])
+        self.assertEqual(reports['main']['units'], [*LAUNCHER_UNITS, 'om-browser-tls.service'])
 
     def test_apply_records_the_main_controller_in_both_browser_fields(self):
         with Harness(a_plan([CONTROLLER_CHANGE])) as h, patch.object(
                 rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
             self.assertEqual(rel.apply('dev'), 0)
             tx = h.tx()
-        self.assertEqual(tx['browser']['units'], ['ce-browser-controller.service'])
+        self.assertEqual(tx['browser']['units'], ['om-browser-controller.service'])
         self.assertEqual(tx['browsers']['main'], tx['browser'])
         self.assertNotIn('phone confirmation', h.text())
 
     def test_plan_reports_browser_consumers(self):
         with patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
-            reports = rel.browser_restarts(['lib/ce_browser_ctl/server.py'])
+            reports = rel.browser_restarts(['lib/om_browser_ctl/server.py'])
         p = a_plan()
         p.browsers = reports
         p.browser = reports['main']
@@ -2548,7 +2548,7 @@ class BrowserUnitMappingTests(unittest.TestCase):
         new = {'active': 'active', 'started_at_unix': time.time() + 100, 'main_pid': 102}
         with (Harness(p) as h, patch.object(rel, '_service_facts', return_value={unit: old}),
               patch.object(rel, '_controller_deferral', return_value=None),
-              patch.object(ce_browser, 'unit_facts', return_value={unit: new}),
+              patch.object(om_browser, 'unit_facts', return_value={unit: new}),
               patch.object(rel, 'browser_running', return_value=[unit])):
             h.record.write_text(json.dumps({'id': 'earlier', 'role': 'dev', 'started_at': 't', 'status': 'failed',
                 'changes': {rel.SOURCE: [path]}}))
@@ -2570,14 +2570,14 @@ class BrowserUnitMappingTests(unittest.TestCase):
         i = instances.MAIN
         p = a_plan([SOURCE_CHANGE])
         p.resume_of = 'earlier'
-        path = 'templates/ce-browser-controller.service'
+        path = 'templates/om-browser-controller.service'
         unit = i.unit('-controller')
         old = {'active': 'active', 'started_at_unix': 10, 'main_pid': 101}
         new = {'active': 'active', 'started_at_unix': time.time() + 100, 'main_pid': 102}
         with (Harness(p) as h, patch.object(rel, 'browser_running', return_value=list(rel.browser_units(i))),
               patch.object(rel, '_service_facts', return_value={unit: old}),
               patch.object(rel, '_controller_deferral', return_value=None),
-              patch.object(ce_browser, 'unit_facts', return_value={unit: new})):
+              patch.object(om_browser, 'unit_facts', return_value={unit: new})):
             h.record.write_text(json.dumps({'id': 'earlier', 'role': 'dev', 'started_at': 't', 'status': 'failed',
                 'to_version': '2.16.0', 'changes': {rel.SOURCE: [path]}}))
             self.assertEqual(rel.apply('dev'), 0)
@@ -2594,7 +2594,7 @@ class TransactionRecordTests(unittest.TestCase):
         commit = 'b' * 40
         with (
             Harness(a_plan([SOURCE_CHANGE])) as h,
-            patch('ce_kit.protected_identity', return_value={'commit': commit}),
+            patch('om_kit.protected_identity', return_value={'commit': commit}),
             patch.object(rel, 'atomic', wraps=rel.atomic) as writes,
         ):
             self.assertEqual(rel.apply('dev'), 0)
@@ -2619,8 +2619,8 @@ class TransactionRecordTests(unittest.TestCase):
 
     def test_shared_marker_keeps_bounded_dev_history_and_retriggers_cleanup_without_duplicate_history(self):
         plan = a_plan([SOURCE_CHANGE])
-        with (Harness(plan) as h, patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()),
-              patch.object(ce_kit, 'protected_identity') as protected,
+        with (Harness(plan) as h, patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
+              patch.object(om_kit, 'protected_identity') as protected,
               patch.object(rel, 'SWEEP_HISTORY_LIMIT', 2), patch.object(rel, 'atomic', wraps=rel.atomic) as writes):
             marker = h.record.with_name(rel.SWEEP_READY_NAME)
             for index in range(3):
@@ -2639,8 +2639,8 @@ class TransactionRecordTests(unittest.TestCase):
     def test_shared_marker_write_retries_keep_first_completion_and_exact_identity(self):
         commit = 'b' * 40
         plan = a_plan([SOURCE_CHANGE])
-        with (Harness(plan) as h, patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()),
-              patch.object(ce_kit, 'protected_identity', return_value={'commit': commit})):
+        with (Harness(plan) as h, patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
+              patch.object(om_kit, 'protected_identity', return_value={'commit': commit})):
             marker = h.record.with_name(rel.SWEEP_READY_NAME)
             atomic = rel.atomic
 
@@ -2670,7 +2670,7 @@ class TransactionRecordTests(unittest.TestCase):
             with (
                 self.subTest(role=role, source=source, failed=failed),
                 Harness(a_plan([SOURCE_CHANGE]), integrity=(['Copy changed'], False) if failed else ([], False)) as h,
-                patch('ce_kit.protected_identity', return_value=source),
+                patch('om_kit.protected_identity', return_value=source),
             ):
                 if failed:
                     with self.assertRaisesRegex(ValueError, 'failed integrity'):
@@ -2743,9 +2743,9 @@ class TransactionRecordTests(unittest.TestCase):
         self.assertIn('sudo omctl host update apply', h.text())
 
     def test_interactive_confirmation_stop_before_promote_source_records_stopped_before_changes(self):
-        import ce_manage
+        import om_manage
         with Harness(a_plan([SOURCE_CHANGE])) as h:
-            h.mocks['sync_source'].side_effect = ce_manage.ConfirmationRequired(
+            h.mocks['sync_source'].side_effect = om_manage.ConfirmationRequired(
                 'Replace installed kit SOURCE with this reviewed release?; interactive confirmation required.',
                 phrase='INSTALL',
             )
@@ -2782,12 +2782,12 @@ class TransactionRecordTests(unittest.TestCase):
         self.assertFalse(rel.stopped_before_changes(after_replace))
 
     def test_eof_at_install_prompt_stops_before_changes_while_replace_eof_stays_failed(self):
-        import ce_manage
-        # Exercise real ce_manage.confirm() with EOFError on INSTALL prompt.
+        import om_manage
+        # Exercise real om_manage.confirm() with EOFError on INSTALL prompt.
         with (Harness(a_plan([SOURCE_CHANGE])) as h,
-              patch.object(ce_manage.sys.stdin, 'isatty', return_value=True),
+              patch.object(om_manage.sys.stdin, 'isatty', return_value=True),
               patch('builtins.input', side_effect=EOFError)):
-            h.mocks['sync_source'].side_effect = lambda *_a, **_kw: ce_manage.confirm(
+            h.mocks['sync_source'].side_effect = lambda *_a, **_kw: om_manage.confirm(
                 'Replace installed kit SOURCE with this reviewed release?', 'INSTALL')
             with self.assertRaises(ValueError):
                 rel.apply('dev')
@@ -2797,11 +2797,11 @@ class TransactionRecordTests(unittest.TestCase):
         self.assertIn('STOPPED BEFORE CHANGES', h.text())
         self.assertNotIn('sudo omctl host update apply', h.text())
 
-        # Exercise real ce_manage.confirm() with EOFError on REPLACE prompt (after source promotion).
+        # Exercise real om_manage.confirm() with EOFError on REPLACE prompt (after source promotion).
         with (Harness(a_plan([SOURCE_CHANGE])) as h,
-              patch.object(ce_manage.sys.stdin, 'isatty', return_value=True),
+              patch.object(om_manage.sys.stdin, 'isatty', return_value=True),
               patch('builtins.input', side_effect=EOFError)):
-            h.mocks['sync_source'].side_effect = lambda *_a, **_kw: ce_manage.confirm(
+            h.mocks['sync_source'].side_effect = lambda *_a, **_kw: om_manage.confirm(
                 'Replace non-symlink command /usr/local/bin/omctl with a managed alias?', 'REPLACE')
             with self.assertRaises(ValueError):
                 rel.apply('dev')
@@ -2870,44 +2870,44 @@ class PlanTests(unittest.TestCase):
              patch.object(rel, 'config_changes', return_value=[]), \
              patch.object(rel, 'capture', return_value=(0 if orca_active else 3, 'active')), \
              patch.object(inst, 'dev_config_document', return_value={'repos': []}), \
-             patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
+             patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
              patch.object(inst, 'dropins_drifted', return_value=drifted), \
              patch.object(contract, 'inspect', return_value=[]), \
-             patch.object(ce_machine_update, 'missing_components',
+             patch.object(om_machine_update, 'missing_components',
                           **({'side_effect': found} if isinstance(found, Exception)
                              else {'return_value': found or self.FOUND})) as missing, \
              patch.object(inst, 'missing_packages', side_effect=AssertionError('read the machine')), \
-             patch.object(ce_machine_update, 'plan', return_value={'packages': ['a'], 'tools': {'orca': 'v1'},
+             patch.object(om_machine_update, 'plan', return_value={'packages': ['a'], 'tools': {'orca': 'v1'},
                                                                    'blocked': {}}) as mplan, \
-             patch.object(ce_machine_update, 'release_pending', return_value=False), \
-             patch.object(ce_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1'}), \
-             patch('ce_toolchain.compare', return_value=[]), \
+             patch.object(om_machine_update, 'release_pending', return_value=False), \
+             patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1'}), \
+             patch('om_toolchain.compare', return_value=[]), \
              patch.object(rel, 'source_sha', return_value='abc'), \
              patch.object(rel, 'checkout_version', return_value='2.16.0'), \
              patch.object(rel, 'hermes_changes', return_value=[]), \
-             patch.object(ce_machine_update, 'browser_engine_state', return_value=self.ENGINE), \
+             patch.object(om_machine_update, 'browser_engine_state', return_value=self.ENGINE), \
              patch.object(rel.Transaction, 'load', return_value=previous):
             p = rel.plan('dev', scope=frozenset(scope))
         return p, missing, mplan
 
     @patch.object(rel, 'browser_download_cap_blocks_restart', new=lambda: False)
-    def test_the_plan_names_what_a_running_ce_browser_keeps_running(self):
+    def test_the_plan_names_what_a_running_om_browser_keeps_running(self):
         """DELTAB-11: plan('dev') computes the OM Browser row from the release's own changes and from those of the
         failed run it resumes, so `host update plan` cannot lose "runs the previous code" (R14)."""
-        running = ['ce-browser.service', 'ce-browser-controller.service']
+        running = ['om-browser.service', 'om-browser-controller.service']
         with patch.object(rel, 'browser_running', return_value=running):
             p = self.planning(changes=[SOURCE_CHANGE, BROWSER_CHANGE])[0]
         self.assertEqual((p.browser['state'], p.browser['loaded'], p.browser['units'], p.browser['running']),
-                         ('pending', ['lib/ce_browser_launch.py'], LAUNCHER_UNITS, running))
+                         ('pending', ['lib/om_browser_launch.py'], LAUNCHER_UNITS, running))
         self.assertEqual(p.as_dict()['browser']['command'], 'sudo systemctl try-restart ' + ' '.join(LAUNCHER_UNITS))
         self.assertIn('OM Browser            runs the previous code after apply until it restarts (it loaded '
-                      'lib/ce_browser_launch.py); nothing restarts it', rel.render_plan(p))
+                      'lib/om_browser_launch.py); nothing restarts it', rel.render_plan(p))
         failed = rel.Transaction('earlier', 'dev', 't', status='failed', to_version='2.16.0')
         failed.changes = {rel.SOURCE: [CONTROLLER_CHANGE.subject]}
         with patch.object(rel, 'browser_running', return_value=running):
             p = self.planning(previous=failed)[0]
         self.assertEqual((p.resume_of, p.browser['loaded'], p.browser['units']),
-                         ('earlier', [CONTROLLER_CHANGE.subject], ['ce-browser-controller.service']))
+                         ('earlier', [CONTROLLER_CHANGE.subject], ['om-browser-controller.service']))
         with patch.object(rel, 'browser_running', side_effect=AssertionError('asked systemd')):
             p = self.planning()[0]
         self.assertIsNone(p.browser)
@@ -2944,15 +2944,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p.missing_packages, [])
 
     def test_maintenance_plan_discovers_without_failing_on_the_network(self):
-        p, missing, mplan = self.planning(scope=ce_machine_update.ALL)
-        self.assertEqual(mplan.call_args.kwargs, {'strict': False, 'scope': ce_machine_update.ALL})
+        p, missing, mplan = self.planning(scope=om_machine_update.ALL)
+        self.assertEqual(mplan.call_args.kwargs, {'strict': False, 'scope': om_machine_update.ALL})
         self.assertTrue(p.by_class(rel.MAINTENANCE)); self.assertIn('MACHINE MAINTENANCE', rel.render_plan(p))
         self.assertEqual(p.as_dict()['mode'], 'maintenance')
         self.assertEqual(p.as_dict()['maintenance']['scope'], 'all')
 
     def test_a_system_plan_keeps_orca_running_and_says_so(self):
-        p, _, mplan = self.planning(scope={ce_machine_update.SYSTEM})
-        self.assertEqual(mplan.call_args.kwargs['scope'], {ce_machine_update.SYSTEM})
+        p, _, mplan = self.planning(scope={om_machine_update.SYSTEM})
+        self.assertEqual(mplan.call_args.kwargs['scope'], {om_machine_update.SYSTEM})
         d = p.as_dict()
         self.assertEqual(d['maintenance']['scope'], 'system')
         self.assertFalse(d['orca']['restart_during_apply'])
@@ -2962,12 +2962,12 @@ class PlanTests(unittest.TestCase):
         self.assertIn('Restart during apply  NO', text)
 
     def test_the_orca_part_restarts_only_a_running_orca(self):
-        for scope in ({ce_machine_update.ORCA}, ce_machine_update.ALL):
+        for scope in ({om_machine_update.ORCA}, om_machine_update.ALL):
             with self.subTest(sorted(scope)):
                 p, *_ = self.planning(scope=scope)
                 d = p.as_dict()
                 self.assertTrue(d['orca']['restart_during_apply'])
-                self.assertEqual(d['maintenance']['scope'], ce_machine_update.scope_name(scope))
+                self.assertEqual(d['maintenance']['scope'], om_machine_update.scope_name(scope))
                 text = rel.render_plan(p)
                 self.assertIn('Orca drain required: YES (DRAINED)', text)
                 self.assertNotIn('Orca keeps running', text)
@@ -2975,9 +2975,9 @@ class PlanTests(unittest.TestCase):
                 self.assertFalse(p.as_dict()['orca']['restart_during_apply'])
 
     def test_a_blocked_part_is_shown_as_blocked_beside_the_rest(self):
-        with patch.object(ce_machine_update, 'plan', return_value={
+        with patch.object(om_machine_update, 'plan', return_value={
                 'packages': ['a'], 'tools': {'npm': {'pnpm': '1.0.0'}}, 'blocked': {'orca': 'Orca latest update blocked: x'}}):
-            p = a_plan(maintenance=ce_machine_update.plan(), scope=ce_machine_update.ALL)
+            p = a_plan(maintenance=om_machine_update.plan(), scope=om_machine_update.ALL)
         text = rel.render_plan(p)
         self.assertIn('BLOCKED: Orca latest update blocked', text)
         self.assertIn('pnpm', text)
@@ -2999,16 +2999,16 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(d['changes'], [{'class': 'SOURCE', 'count': 1}])
 
     def test_orca_affecting_source_is_runtime_policy_needing_generation(self):
-        with patch.object(inst, 'changed_paths', return_value={'new': [], 'changed': ['lib/ce_policy.py', 'lib/ce_kit.py'], 'removed': []}):
+        with patch.object(inst, 'changed_paths', return_value={'new': [], 'changed': ['lib/om_policy.py', 'lib/om_kit.py'], 'removed': []}):
             changes = rel.source_changes()
-        self.assertEqual([(c.cls, c.subject) for c in changes], [(rel.RUNTIME_POLICY, 'lib/ce_policy.py'), (rel.SOURCE, 'lib/ce_kit.py')])
+        self.assertEqual([(c.cls, c.subject) for c in changes], [(rel.RUNTIME_POLICY, 'lib/om_policy.py'), (rel.SOURCE, 'lib/om_kit.py')])
 
 
 
 
 class InstalledVersionTests(unittest.TestCase):
     def test_promotion_carries_the_release_number_and_planning_ignores_it(self):
-        src = (ROOT / 'kit/lib/ce_install.py').read_text()
+        src = (ROOT / 'kit/lib/om_install.py').read_text()
         self.assertIn("atomic(stage/'VERSION'", src)
         with tempfile.TemporaryDirectory() as d:
             kit = pathlib.Path(d) / 'kit'; (kit / 'lib').mkdir(parents=True); (kit / 'lib/x.py').write_text('x')
@@ -3025,28 +3025,28 @@ class StatusModelTests(unittest.TestCase):
 
     def setUp(self):
         # Whether this machine has Hermes is a fact about it, never an input to a mocked test.
-        self.enterContext(patch('ce_orca_update.public_state', return_value=None))
+        self.enterContext(patch('om_orca_update.public_state', return_value=None))
         self.read_hermes_summary = rel.hermes_summary
         patcher = patch.object(rel, 'hermes_summary', return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
         # So is its staged Orca activation (#349): nothing staged, in a marker of the test's own.
         folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
-        self.enterContext(patch.object(ce_orca, 'PENDING', pathlib.Path(folder.name) / 'orca-pending.json'))
+        self.enterContext(patch.object(om_orca, 'PENDING', pathlib.Path(folder.name) / 'orca-pending.json'))
 
     def model(self, role='dev', **over):
-        import ce_inventory
-        import ce_toolchain
-        import ce_project_contract as contract
+        import om_inventory
+        import om_toolchain
+        import om_project_contract as contract
         argv, compared = [], []
         base = dict(integrity=([], False), changed={'new': [], 'changed': [], 'removed': []},
                     policy={'state': 'CURRENT', 'disk': 'g', 'running': {'generation': 'g', 'basis': 'record'}, 'pending_marker': None},
                     lock={'status': 'CURRENT', 'drift': []}, pending=False, last=None, tx=None,
                     # The installed tree and the checkout are facts about a machine, supplied
-                    # here rather than read: /usr/local/lib/ce-dev is absent on a runner.
+                    # here rather than read: /usr/local/lib/om is absent on a runner.
                     installed={'state': 'ok', 'version': '2.16.0', 'source_commit': 'a' * 40,
                                'source_tree': 'b' * 40, 'manifest_digest': None,
-                               'schema_version': 1, 'path': '/usr/local/lib/ce-dev/release.json',
+                               'schema_version': 1, 'path': '/usr/local/lib/om/release.json',
                                'detail': None},
                     source={'state': 'ok', 'path': str(ROOT), 'version': '2.16.0', 'clean': True,
                             'head': 'a' * 40, 'tree': 'b' * 40, 'manifest_digest': None},
@@ -3056,24 +3056,24 @@ class StatusModelTests(unittest.TestCase):
             compared.append(kw)
             if 'compare' in over:
                 return over['compare'](root, **kw)
-            versions = {tool: '24' if tool == 'node' else 'v1' for tool in ce_inventory.TOOLS}
+            versions = {tool: '24' if tool == 'node' else 'v1' for tool in om_inventory.TOOLS}
             return [dict(tool=tool, reviewed=version, installed=version, verdict='current')
                     for tool, version in versions.items()]
 
-        with patch.object(ce_kit, 'integrity', return_value=base['integrity']), \
-             patch.object(ce_kit, 'installed_release', return_value=base['installed']), \
-             patch.object(ce_kit, 'source_state', return_value=base['source'], side_effect=over.get('source_reader')), \
-             patch.object(ce_kit, 'relation', return_value=base['relation'], side_effect=over.get('relation_reader')), \
-             patch.object(ce_kit, 'INSTALLED', over.get('installed_root', pathlib.Path('/nonexistent'))), \
+        with patch.object(om_kit, 'integrity', return_value=base['integrity']), \
+             patch.object(om_kit, 'installed_release', return_value=base['installed']), \
+             patch.object(om_kit, 'source_state', return_value=base['source'], side_effect=over.get('source_reader')), \
+             patch.object(om_kit, 'relation', return_value=base['relation'], side_effect=over.get('relation_reader')), \
+             patch.object(om_kit, 'INSTALLED', over.get('installed_root', pathlib.Path('/nonexistent'))), \
              patch.object(inst, 'changed_paths', return_value=base['changed']), \
-             patch.object(ce_orca, 'policy_state', return_value=base['policy']), \
+             patch.object(om_orca, 'policy_state', return_value=base['policy']), \
              patch.object(contract, 'inspect', return_value=[], side_effect=over.get('inspect')), \
-             patch.object(ce_toolchain, '_metadata',
-                          side_effect=over.get('metadata') or ce_toolchain.missing), \
-             patch.object(ce_toolchain, 'compare', side_effect=compare), \
-             patch.object(ce_machine_update, 'lock_status', return_value=base['lock']), \
-             patch.object(ce_machine_update, 'candidate_state', return_value=PENDING_CANDIDATE if base['pending'] else None), \
-             patch.object(ce_machine_update, 'STATE', pathlib.Path('/nonexistent')), \
+             patch.object(om_toolchain, '_metadata',
+                          side_effect=over.get('metadata') or om_toolchain.missing), \
+             patch.object(om_toolchain, 'compare', side_effect=compare), \
+             patch.object(om_machine_update, 'lock_status', return_value=base['lock']), \
+             patch.object(om_machine_update, 'candidate_state', return_value=PENDING_CANDIDATE if base['pending'] else None), \
+             patch.object(om_machine_update, 'STATE', pathlib.Path('/nonexistent')), \
              patch.object(rel.Transaction, 'load', return_value=base['tx']), \
              patch.object(rel, 'source_sha', return_value='abc'), \
              patch.object(rel, 'capture', side_effect=lambda a, **k: argv.append(list(a)) or (0, '')):
@@ -3097,9 +3097,9 @@ class StatusModelTests(unittest.TestCase):
             id='4' * 32, role='dev', started_at='2027-01-14T00:00:00+00:00',
             status='complete', from_version='2.15.1', to_version='2.16.0', phase='record',
             rollback_retention={
-                'removed': ['/var/lib/ce-dev/rollback/kit-1799999998000000000'],
+                'removed': ['/var/lib/om/rollback/kit-1799999998000000000'],
                 'bytes_removed': 4096,
-                'blocked': [{'path': '/var/lib/ce-dev/rollback/kit-1799999999000000000',
+                'blocked': [{'path': '/var/lib/om/rollback/kit-1799999999000000000',
                              'reason': 'Mounted; retained.'}],
             },
         )
@@ -3134,7 +3134,7 @@ class StatusModelTests(unittest.TestCase):
     def test_status_renders_maintenance_time_locally_without_changing_json_model(self):
         m, _ = self.model()
         m['maintenance']['last'] = {'phase': 'accepted', 'updated_at': '2026-09-27T09:27:29+00:00'}
-        from ce_core import local_time
+        from om_core import local_time
         self.assertEqual(m['maintenance']['last']['updated_at'], '2026-09-27T09:27:29+00:00')
         self.assertIn('accepted ' + local_time(m['maintenance']['last']['updated_at']), rel.render_status(m))
         self.assertNotIn('2026-09-27T09:27:29', rel.render_status(m))
@@ -3164,9 +3164,9 @@ class StatusModelTests(unittest.TestCase):
         self.assertEqual(self.model(relation='behind')[0]['release']['source_state'], 'CURRENT')
         with patch.object(inst, 'changed_paths', side_effect=OSError('unreadable')), \
              patch.object(contract, 'inspect', return_value=[]), \
-             patch.object(ce_machine_update, 'package_versions', return_value={}), \
-             patch('ce_toolchain.capture', return_value=(127, 'fixture unavailable')), \
-             patch.object(ce_orca, '_service_facts', return_value=None):
+             patch.object(om_machine_update, 'package_versions', return_value={}), \
+             patch('om_toolchain.capture', return_value=(127, 'fixture unavailable')), \
+             patch.object(om_orca, '_service_facts', return_value=None):
             self.assertEqual(rel.status_model(ROOT / 'kit', role='dev')['release']['source_state'], 'UNKNOWN')
 
     def test_pins_are_read_from_the_installed_release_when_it_has_them(self):
@@ -3175,28 +3175,28 @@ class StatusModelTests(unittest.TestCase):
         The kit directory still supplies the file comparison and the pending-review check;
         only the pin table moves, because that is the one asked about the machine.
         """
-        import ce_toolchain
+        import om_toolchain
         with tempfile.TemporaryDirectory() as folder:
             installed = pathlib.Path(folder) / 'installed'
             (installed / 'templates').mkdir(parents=True)
             (installed / 'templates/toolchain.json').write_text(
                 (ROOT / 'kit/templates/toolchain.json').read_text())
             seen = []
-            with patch.object(ce_kit, 'INSTALLED', installed), \
-                 patch.object(ce_toolchain, 'compare',
+            with patch.object(om_kit, 'INSTALLED', installed), \
+                 patch.object(om_toolchain, 'compare',
                               side_effect=lambda root, **kw: seen.append(root) or []), \
-                 patch.object(ce_kit, 'integrity', return_value=([], False)), \
-                 patch.object(ce_kit, 'installed_release', return_value={
+                 patch.object(om_kit, 'integrity', return_value=([], False)), \
+                 patch.object(om_kit, 'installed_release', return_value={
                      'state': 'ok', 'version': '2.16.2', 'source_commit': None,
                      'source_tree': None, 'manifest_digest': None, 'schema_version': 1,
                      'path': str(installed / 'release.json'), 'detail': None}), \
-                 patch.object(ce_kit, 'source_state', return_value={'state': 'missing'}), \
+                 patch.object(om_kit, 'source_state', return_value={'state': 'missing'}), \
                  patch.object(inst, 'changed_paths', return_value={'new': [], 'changed': [], 'removed': []}), \
-                 patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT', 'running': {}}), \
+                 patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT', 'running': {}}), \
                  patch.object(contract, 'inspect', return_value=[]), \
-                 patch.object(ce_machine_update, 'lock_status', return_value={'status': 'CURRENT', 'drift': []}), \
-                 patch.object(ce_machine_update, 'candidate_state', return_value=None), \
-                 patch.object(ce_machine_update, 'STATE', pathlib.Path('/nonexistent')), \
+                 patch.object(om_machine_update, 'lock_status', return_value={'status': 'CURRENT', 'drift': []}), \
+                 patch.object(om_machine_update, 'candidate_state', return_value=None), \
+                 patch.object(om_machine_update, 'STATE', pathlib.Path('/nonexistent')), \
                  patch.object(rel.Transaction, 'load', return_value=None):
                 m = rel.status_model(ROOT / 'kit', role='dev')
         self.assertEqual(seen, [installed], 'the pin table must read the installed release')
@@ -3242,7 +3242,7 @@ class StatusModelTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, output.getvalue())
 
         def inspect_fixture(**kw):
-            with patch.object(ce_core, 'as_owner', side_effect=lambda args: workspace_calls.append(args) or args), \
+            with patch.object(om_core, 'as_owner', side_effect=lambda args: workspace_calls.append(args) or args), \
                  patch.object(subprocess, 'run', side_effect=confined_list):
                 findings.extend(inspect(**(ws.kwargs() | kw)))
             return findings
@@ -3260,7 +3260,7 @@ class StatusModelTests(unittest.TestCase):
         payload = b'worktree /fixture/repo\0bare\0\0'
         frame = len(payload).to_bytes(4, 'big') + payload
         answer = subprocess.CompletedProcess([], 0, frame)
-        with patch.object(ce_core, 'as_owner', side_effect=lambda args: args), \
+        with patch.object(om_core, 'as_owner', side_effect=lambda args: args), \
              patch.object(subprocess, 'run', return_value=answer):
             self.assertEqual(contract._git_worktree_batch([root]), {root: [root]})
             for malformed in (frame[:3], frame[:-1], frame + b'\0'):
@@ -3269,26 +3269,26 @@ class StatusModelTests(unittest.TestCase):
                     self.assertEqual(contract._git_worktree_batch([root]), {})
 
     def test_nonthrowing_git_status_failure_is_unverified_even_when_installed_files_match(self):
-        import ce_monitor
-        read_source, read_relation = ce_kit.source_state, ce_kit.relation
+        import om_monitor
+        read_source, read_relation = om_kit.source_state, om_kit.relation
 
         def git(argv):
             if argv[-2:] == ['status', '--porcelain']:
                 return 128, 'status unavailable'
             return 0, ('b' if argv[-1] == 'HEAD^{tree}' else 'a') * 40
 
-        with patch.object(ce_core, 'as_owner', side_effect=lambda cmd: cmd), \
-             patch.object(ce_core, 'capture', side_effect=git):
+        with patch.object(om_core, 'as_owner', side_effect=lambda cmd: cmd), \
+             patch.object(om_core, 'capture', side_effect=git):
             model, _ = self.model(source_reader=read_source, relation_reader=read_relation)
         self.assertEqual(model['release']['relation'], 'matches-worktree-unverified')
         self.assertEqual(model['release']['source_state'], 'CHECKOUT_UNVERIFIED')
         self.assertEqual(rel.status_exit(model), 1)
-        findings = {row['key']: row for row in ce_monitor.update_status_findings({'data': model})['findings']}
+        findings = {row['key']: row for row in om_monitor.update_status_findings({'data': model})['findings']}
         self.assertEqual(findings['dev/release']['level'], 'UNKNOWN')
 
     def test_git_status_decode_failure_leaves_integrity_and_transaction_usable(self):
-        import ce_monitor
-        read_source, read_relation = ce_kit.source_state, ce_kit.relation
+        import om_monitor
+        read_source, read_relation = om_kit.source_state, om_kit.relation
 
         def git(argv):
             if argv[-2:] == ['status', '--porcelain']:
@@ -3296,19 +3296,19 @@ class StatusModelTests(unittest.TestCase):
             return 0, ('b' if argv[-1] == 'HEAD^{tree}' else 'a') * 40
 
         failed = rel.Transaction('fixture', 'dev', '2026-11-21T00:00:00Z', status='failed')
-        with patch.object(ce_core, 'as_owner', side_effect=lambda cmd: cmd), \
-             patch.object(ce_core, 'capture', side_effect=git):
+        with patch.object(om_core, 'as_owner', side_effect=lambda cmd: cmd), \
+             patch.object(om_core, 'capture', side_effect=git):
             model, _ = self.model(source_reader=read_source, relation_reader=read_relation,
                                   integrity=(['Installed tree changed'], False), tx=failed)
         self.assertEqual(model['release']['relation'], 'matches-worktree-unverified')
-        findings = {row['key']: row['level'] for row in ce_monitor.update_status_findings({'data': model})['findings']}
+        findings = {row['key']: row['level'] for row in om_monitor.update_status_findings({'data': model})['findings']}
         self.assertEqual({key: findings[key] for key in ('dev/release', 'dev/release-integrity', 'dev/release-transaction')},
                          {'dev/release': 'UNKNOWN', 'dev/release-integrity': 'FAIL', 'dev/release-transaction': 'FAIL'})
 
     def test_missing_or_unreadable_installed_pins_never_read_checkout_pins(self):
-        import ce_monitor
-        import ce_toolchain
-        compare, read_pins = ce_toolchain.compare, ce_toolchain.pins
+        import om_monitor
+        import om_toolchain
+        compare, read_pins = om_toolchain.compare, om_toolchain.pins
         with tempfile.TemporaryDirectory() as folder:
             installed = pathlib.Path(folder)
             for fault in ('missing', 'unreadable'):
@@ -3322,49 +3322,49 @@ class StatusModelTests(unittest.TestCase):
                             raise PermissionError('unreadable fixture pin authority')
                         return read_pins(root)
 
-                    with patch.object(ce_toolchain, 'pins', side_effect=read) as pin_read:
+                    with patch.object(om_toolchain, 'pins', side_effect=read) as pin_read:
                         model, _ = self.model(installed_root=installed, compare=compare)
                     pin_read.assert_called_once_with(installed)
                     self.assertEqual(model['maintenance']['pins_read_from'], str(installed))
                     self.assertEqual(model['maintenance']['pins'], [])
                     self.assertEqual(model['release']['source_state'], 'CURRENT')
                     self.assertEqual(rel.status_exit(model), 1)
-                    findings = {row['key']: row for row in ce_monitor.update_status_findings({'data': model})['findings']}
+                    findings = {row['key']: row for row in om_monitor.update_status_findings({'data': model})['findings']}
                     self.assertEqual(findings['dev/toolchain']['level'], 'UNKNOWN')
 
     def test_partial_pin_authority_cannot_pass_even_when_a_readable_pin_matches(self):
-        import ce_monitor
-        import ce_toolchain
+        import om_monitor
+        import om_toolchain
         with tempfile.TemporaryDirectory() as folder:
             installed = pathlib.Path(folder)
             (installed / 'templates').mkdir()
             (installed / 'templates/toolchain.json').write_text('{"node_major": 24}')
-            model, _ = self.model(installed_root=installed, compare=ce_toolchain.compare,
+            model, _ = self.model(installed_root=installed, compare=om_toolchain.compare,
                                   metadata=support.tool_metadata({'node': '24'}))
         node, = [row for row in model['maintenance']['pins'] if row['tool'] == 'node']
         self.assertEqual(node['verdict'], 'current')
         self.assertEqual(model['release']['source_state'], 'CURRENT')
         self.assertEqual(rel.status_exit(model), 1)
-        findings = {row['key']: row for row in ce_monitor.update_status_findings({'data': model})['findings']}
+        findings = {row['key']: row for row in om_monitor.update_status_findings({'data': model})['findings']}
         self.assertEqual(findings['dev/toolchain']['level'], 'UNKNOWN')
         self.assertIn('pod', findings['dev/toolchain']['detail'])
 
     def test_missing_pin_keeps_hermes_facts_and_unverified_activation_is_unknown(self):
-        import ce_monitor
+        import om_monitor
         with tempfile.TemporaryDirectory() as folder, \
              patch.object(rel, 'hermes_summary', side_effect=self.read_hermes_summary), \
-             patch.object(ce_hermes_update, 'lifecycle', return_value={'mode': 'gateway'}), \
-             patch.object(ce_hermes_update, 'installed', return_value={'identity': 'v2'}), \
-             patch.object(ce_hermes_update, 'staged', return_value={'identity': 'v3'}), \
-             patch.object(ce_hermes_update, 'read_journal', return_value=None):
+             patch.object(om_hermes_update, 'lifecycle', return_value={'mode': 'gateway'}), \
+             patch.object(om_hermes_update, 'installed', return_value={'identity': 'v2'}), \
+             patch.object(om_hermes_update, 'staged', return_value={'identity': 'v3'}), \
+             patch.object(om_hermes_update, 'read_journal', return_value=None):
             for service, running, expected in (('active', 'v1', 'INFO'), ('unknown', None, 'UNKNOWN')):
                 with self.subTest(service=service), patch.object(
-                        ce_hermes_update, 'running', return_value={'state': service, 'identity': running}):
+                        om_hermes_update, 'running', return_value={'state': service, 'identity': running}):
                     model, _ = self.model(installed_root=pathlib.Path(folder))
                     hermes = model['hermes']
                     self.assertEqual((hermes['pin'], hermes['installed'], hermes['staged'], hermes['running']),
                                      (None, 'v2', 'v3', running))
-                    findings = {row['key']: row for row in ce_monitor.update_status_findings({'data': model})['findings']}
+                    findings = {row['key']: row for row in om_monitor.update_status_findings({'data': model})['findings']}
                     self.assertEqual(findings['hermes/activation']['level'], expected)
 
     def test_an_unidentifiable_installed_release_is_not_a_zero_exit(self):
@@ -3379,7 +3379,7 @@ class StatusModelTests(unittest.TestCase):
         self.assertIn('source unknown', rel.render_status(m))
 
     def test_a_kernel_waiting_for_a_reboot_needs_attention_and_says_so(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ce_core, 'MODULES', pathlib.Path(tmp)):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(om_core, 'MODULES', pathlib.Path(tmp)):
             (pathlib.Path(tmp) / 'some-newer-kernel').mkdir()
             m, _ = self.model()
             self.assertIs(m['maintenance']['reboot_pending'], True)
@@ -3438,10 +3438,10 @@ class StatusModelTests(unittest.TestCase):
              'maintenance': {'machine_lock': {'status': 'CURRENT'}, 'pins': [], 'toolchain_drift': [], 'release_review_pending': False, 'last': None},
              'transaction': None, 'schema': 1}
         with patch.object(rel, 'status_model', return_value=m), patch('sys.stdout', new_callable=io.StringIO) as out:
-            self.assertEqual(ce_kit.status_main([], here=ROOT / 'kit'), 0)
+            self.assertEqual(om_kit.status_main([], here=ROOT / 'kit'), 0)
         self.assertIn('OS UPDATE STATUS', out.getvalue())
         with patch.object(rel, 'status_model', return_value=m), patch('sys.stdout', new_callable=io.StringIO) as out:
-            ce_kit.status_main(['--json'], here=ROOT / 'kit')
+            om_kit.status_main(['--json'], here=ROOT / 'kit')
         d = json.loads(out.getvalue())
         self.assertEqual(d['command'], 'update status'); self.assertEqual(d['data']['schema'], 1)
 
@@ -3464,7 +3464,7 @@ class PlanLayoutTests(unittest.TestCase):
         self.assertIn('    install       lib/new.py', text, 'a lone action keeps its own line')
 
     def test_a_narrow_terminal_gets_the_run_wrapped_once_to_its_width(self):
-        from ce_dev import style
+        from omctl import style
         st = style.Style(color=True, truecolor=True, emoji=True, width=80)
         lines = style.strip(rel.render_plan(self.plan(30), style=st)).split('\n')
         run = [l for l in lines if l.startswith('    rewrite (30)')]
@@ -3494,54 +3494,54 @@ class HermesManagedConfigTests(unittest.TestCase):
     endpoints back (found live after the first system update following the 3.x activation)."""
 
     def test_the_release_renders_with_the_activation_state(self):
-        import ce_hermes, ce_hermes_paths as hp
+        import om_hermes, om_hermes_paths as hp
         state = {'active': True, 'mode': 'relay'}
-        with patch.object(ce_hermes_update, 'stage', return_value={'state': 'staged', 'pending': False}), \
-             patch.object(ce_hermes_update, 'account', return_value=object()), \
-             patch.object(ce_hermes_update, 'running', return_value={'state': 'inactive'}), \
+        with patch.object(om_hermes_update, 'stage', return_value={'state': 'staged', 'pending': False}), \
+             patch.object(om_hermes_update, 'account', return_value=object()), \
+             patch.object(om_hermes_update, 'running', return_value={'state': 'inactive'}), \
              patch.object(hp, 'pin_of', return_value={'tag': 'v1'}), \
              patch.object(hp, 'read_admin_state', return_value=state), \
              patch.object(pathlib.Path, 'read_text', return_value='{}'), \
              patch.object(type(hp.MANAGED), 'exists', return_value=True), \
-             patch.object(ce_hermes, 'ensure_settings', return_value={'s': 1}), \
-             patch.object(ce_hermes, 'write_managed') as write:
+             patch.object(om_hermes, 'ensure_settings', return_value={'s': 1}), \
+             patch.object(om_hermes, 'write_managed') as write:
             rel.stage_hermes([])
         write.assert_called_once_with({'s': 1}, state)
 
     def test_detached_replace_in_hermes_managed_configuration_stops_the_install(self):
-        import ce_hermes
-        import ce_hermes_paths as hp
-        import ce_manage
+        import om_hermes
+        import om_hermes_paths as hp
+        import om_manage
 
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         target = root / 'hermes.yaml'
         target.write_text('owner edit\n')
-        with (patch.dict(os.environ, {'CE_DETACHED_RELEASE': '1'}),
-              patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'),
+        with (patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'}),
+              patch.object(om_kit, 'INSTALLED', ROOT / 'kit'),
               patch.object(hp, 'MANAGED', target),
-              patch.object(ce_manage, 'STATE', root / 'install-files.json'),
-              patch.object(ce_hermes_update, 'stage', return_value={'state': 'staged', 'pending': False}),
-              patch.object(ce_hermes_update, 'account', return_value=object()),
+              patch.object(om_manage, 'STATE', root / 'install-files.json'),
+              patch.object(om_hermes_update, 'stage', return_value={'state': 'staged', 'pending': False}),
+              patch.object(om_hermes_update, 'account', return_value=object()),
               patch.object(hp, 'read_admin_state', return_value={}),
-              patch.object(ce_hermes, 'ensure_settings', return_value={}),
-              patch.object(ce_hermes, 'write_managed',
-                           side_effect=lambda *_: ce_manage.managed_write(target, 'new generated text\n')),
-              self.assertRaisesRegex(ce_manage.DetachedConfirmationRequired, 'requires REPLACE')):
+              patch.object(om_hermes, 'ensure_settings', return_value={}),
+              patch.object(om_hermes, 'write_managed',
+                           side_effect=lambda *_: om_manage.managed_write(target, 'new generated text\n')),
+              self.assertRaisesRegex(om_manage.DetachedConfirmationRequired, 'requires REPLACE')):
             rel.stage_hermes([])
         self.assertEqual(target.read_text(), 'owner edit\n')
 
     def test_controller_retry_leaves_observation_only_service_receipt_alone(self):
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         when = '2025-01-01T00:00:00+00:00'
         controller = MAIN.unit('-controller')
-        observed = 'ce-browser-tls.service'
+        observed = 'om-browser-tls.service'
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         tx = rel.Transaction('a' * 32, 'dev', when)
         facts = {name: {'active': 'active', 'main_pid': 101, 'started_at_unix': 1.0}
                  for name in (controller, observed)}
         with (patch.object(rel, 'RECORD', root / 'receipt.json'),
-              patch.object(rel, '_service_inputs', side_effect=[{}, {controller: ['lib/ce_browser_ctl/server.py']}]),
+              patch.object(rel, '_service_inputs', side_effect=[{}, {controller: ['lib/om_browser_ctl/server.py']}]),
               patch.object(rel, '_service_facts', return_value=facts),
               patch.object(rel, '_controller_deferral', return_value='the controller is busy'),
               patch.object(rel, 'capture') as effect):
@@ -3563,26 +3563,26 @@ class RetiredKeyPreflightTests(unittest.TestCase):
         calls = []
         rel.retired_preflight(check=lambda: [], migrate=lambda: calls.append('migrate'))
         self.assertEqual(calls, [], 'nothing to do, nothing run')
-        found = iter([['/etc/ce-dev/admin.json: repos'], []])
+        found = iter([['/etc/om/admin.json: repos'], []])
         rel.retired_preflight(check=lambda: next(found), migrate=lambda: calls.append('migrate'))
         self.assertEqual(calls, ['migrate'])
         with self.assertRaisesRegex(ValueError, 'host admin setup apply'):
-            rel.retired_preflight(check=lambda: ['/etc/ce-dev/hermes.json: edit_projects'], migrate=lambda: None)
+            rel.retired_preflight(check=lambda: ['/etc/om/hermes.json: edit_projects'], migrate=lambda: None)
 
     def test_retired_keys_are_found_in_each_file(self):
-        import ce_admin
-        import ce_admin_setup
-        import ce_hermes_paths as hp
-        import ce_secrets
+        import om_admin
+        import om_admin_setup
+        import om_hermes_paths as hp
+        import om_secrets
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t)
             (t / 'admin.json').write_text(json.dumps({'owner': 'x', 'repos': []}))
             (t / 'hermes.json').write_text(json.dumps({'schema_version': 1}))
             (t / 'catalog.json').write_text(json.dumps({'aliases': {'a': {'capabilities': []}}}))
-            with patch.object(ce_admin, 'POLICY', t / 'admin.json'), patch.object(hp, 'SETTINGS', t / 'hermes.json'), \
-                    patch.object(ce_secrets, 'CONFIG', t / 'catalog.json'), \
-                    patch.object(ce_secrets, 'protected_json', side_effect=lambda path: json.loads(path.read_text())):
-                found = ce_admin_setup.retired_keys()
+            with patch.object(om_admin, 'POLICY', t / 'admin.json'), patch.object(hp, 'SETTINGS', t / 'hermes.json'), \
+                    patch.object(om_secrets, 'CONFIG', t / 'catalog.json'), \
+                    patch.object(om_secrets, 'protected_json', side_effect=lambda path: json.loads(path.read_text())):
+                found = om_admin_setup.retired_keys()
         self.assertEqual(found, [str(t / 'admin.json') + ': repos', str(t / 'catalog.json') + ': aliases.capabilities'])
 
 
@@ -3594,7 +3594,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        # The installer's own document must not start from this computer's /etc/ce-dev/config.json.
+        # The installer's own document must not start from this computer's /etc/om/config.json.
         self.enterContext(patch.object(inst, 'CONFIG', pathlib.Path(folder.name) / 'no-config.json'))
 
     @staticmethod
@@ -3603,7 +3603,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
         return hashlib.sha256(raw).hexdigest()
 
     def _clean_installed(self, root: pathlib.Path) -> pathlib.Path:
-        """Minimal installed kit root with a matching manifest so ce_kit.integrity() checks
+        """Minimal installed kit root with a matching manifest so om_kit.integrity() checks
         only the managed-config ledger without failing on installed-source drift."""
         import hashlib
         kit_dir = root / 'installed'
@@ -3611,14 +3611,14 @@ class RetiredManagedConfigTests(unittest.TestCase):
         sample = kit_dir / 'sample.txt'
         sample.write_text('ok\n')
         manifest = {'sample.txt': hashlib.sha256(sample.read_bytes()).hexdigest()}
-        (kit_dir / ce_kit.MANIFEST_FILE).write_text(json.dumps(manifest) + '\n')
+        (kit_dir / om_kit.MANIFEST_FILE).write_text(json.dumps(manifest) + '\n')
         return kit_dir
 
     def test_update_records_only_absent_reserved_entries_after_docker_retirement(self):
-        import ce_manage
+        import om_manage
 
         real_reconcile = rel.reconcile_config
-        real_integrity = ce_kit.integrity
+        real_integrity = om_kit.integrity
         stock = b'previous generated configuration\n'
         cases = (
             (None, (0, 'base\npodman'), True),
@@ -3641,10 +3641,10 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 forgotten = [str(daemon)] if retired else []
                 original = {str(daemon): self._sha(stock)}
                 state.write_text(json.dumps(original))
-                with (Harness(a_plan([SOURCE_CHANGE])) as h, patch.object(ce_manage, 'STATE', state),
-                      patch.object(ce_kit, 'INSTALL_FILES', state),
-                      patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()),
-                      patch.object(ce_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)),
+                with (Harness(a_plan([SOURCE_CHANGE])) as h, patch.object(om_manage, 'STATE', state),
+                      patch.object(om_kit, 'INSTALL_FILES', state),
+                      patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
+                      patch.object(om_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)),
                       patch.object(inst, 'RETIRED_DOCKER_DAEMON', str(daemon)),
                       patch.object(rel, 'generated_documents', return_value={}),
                       patch.object(rel, 'active_managed_paths', return_value=set()),
@@ -3652,7 +3652,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                       patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'),
                       patch.object(inst, 'write_sudoers'), patch.object(inst, 'dev_configure'),
                       patch.object(inst, 'capture', return_value=packages) as local_packages,
-                      patch('ce_dev.cli.detect_role', return_value='dev')):
+                      patch('omctl.cli.detect_role', return_value='dev')):
                     h.mocks['reconcile_config'].side_effect = real_reconcile
                     before = rel.config_changes('dev')
                     self.assertEqual(sorted(c.subject for c in before if c.subject in original), forgotten)
@@ -3674,7 +3674,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                     self.assertEqual(daemon.read_bytes(), daemon_content)
 
     def test_returning_daemon_keeps_its_file_and_all_reserved_ledger_entries(self):
-        import ce_manage
+        import om_manage
 
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -3682,7 +3682,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
             state = root / 'install-files.json'
             original = {str(daemon): self._sha(b'old stock')}
             state.write_text(json.dumps(original))
-            managed_retire = ce_manage.managed_retire
+            managed_retire = om_manage.managed_retire
 
             def return_daemon(path, **kwargs):
                 self.assertEqual(path, str(daemon))
@@ -3690,12 +3690,12 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 daemon.write_bytes(b'returned daemon')
                 return managed_retire(path, **kwargs)
 
-            with (patch.object(ce_manage, 'STATE', state),
+            with (patch.object(om_manage, 'STATE', state),
                   patch.object(inst, 'RETIRED_DOCKER_DAEMON', str(daemon)),
                   patch.object(inst, 'capture', return_value=(0, 'podman')),
                   patch.object(rel, 'active_managed_paths', return_value=set()),
-                  patch.object(ce_manage, 'managed_retire', side_effect=return_daemon),
-                  patch.object(ce_manage, 'offer') as offer):
+                  patch.object(om_manage, 'managed_retire', side_effect=return_daemon),
+                  patch.object(om_manage, 'offer') as offer):
                 self.assertEqual(rel.reconcile_retired_config('dev'),
                                  {'removed': [], 'forgotten': [], 'retained': [str(daemon)]})
                 offer.assert_not_called()
@@ -3703,44 +3703,44 @@ class RetiredManagedConfigTests(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text()), original)
 
     def test_active_managed_paths_covers_non_plan_and_external_writers(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         with tempfile.TemporaryDirectory() as d:
             drop_dir = pathlib.Path(d) / 'orca-drop'
             drop_dir.mkdir()
-            present_dropin = drop_dir / '50-ce-projects.conf'
+            present_dropin = drop_dir / '50-om-projects.conf'
             present_dropin.write_text('[Service]\n')
             with patch.object(rel, 'visible_memory_gib', side_effect=OSError('no proc')), \
-                 patch.object(ce_orca, 'DROP', drop_dir):
+                 patch.object(om_orca, 'DROP', drop_dir):
                 dev_active = rel.active_managed_paths('dev')
             for path in (
-                '/etc/php/conf.d/60-ce-dev.ini',
+                '/etc/php/conf.d/60-om.ini',
                 '/etc/shells',
-                '/etc/systemd/system/ce-workloads.slice',
-                '/etc/systemd/system/ce-browser.slice',
+                '/etc/systemd/system/om-workloads.slice',
+                '/etc/systemd/system/om-browser.slice',
                 str(inst.CERT_WINDOW),
                 str(hp.MANAGED),
                 str(hp.MANAGED_ENV),
-                str(ce_orca.UNIT),
-                '/etc/systemd/system/ce-postgresql-dev.service',
-                '/etc/systemd/system/ce-mariadb-dev.service',
+                str(om_orca.UNIT),
+                '/etc/systemd/system/om-postgresql-dev.service',
+                '/etc/systemd/system/om-mariadb-dev.service',
                 str(present_dropin),
             ):
                 self.assertIn(path, dev_active, path + ' must never be treated as retired on dev')
-            self.assertNotIn(str(drop_dir / '10-ce-security.conf'), dev_active,
+            self.assertNotIn(str(drop_dir / '10-om-security.conf'), dev_active,
                              'an already-absent retired Orca drop-in may be forgotten')
             for retired in (
-                '/etc/bash_completion.d/ce-devbox',
+                '/etc/bash_completion.d/omctlbox',
                 '/etc/php/conf.d/60-ce-devbox.ini',
                 '/etc/profile.d/ce-devbox.sh',
                 '/etc/sysctl.d/60-ce-devbox.conf',
                 '/etc/systemd/journald.conf.d/ce-devbox.conf',
-                '/etc/systemd/system/ce-monitor-om.service',
+                '/etc/systemd/system/om-monitor-om.service',
             ):
                 self.assertNotIn(retired, dev_active)
 
     def test_native_messaging_retirement_respects_existing_browser_settings(self):
-        import ce_browser_launch as launch
-        import ce_manage
+        import om_browser_launch as launch
+        import om_manage
 
         legacy_host = 'com.example.previous_helper'
         new_host = inst.NATIVE_MESSAGING_MANIFEST.stem
@@ -3763,9 +3763,9 @@ class RetiredManagedConfigTests(unittest.TestCase):
 
                 def install_new_manifest():
                     documents = inst.browser_documents(rel.KIT / 'templates', visible_gib=16)
-                    ce_manage.managed_write(new, documents[str(new)])
+                    om_manage.managed_write(new, documents[str(new)])
 
-                with (patch.object(ce_manage, 'STATE', state),
+                with (patch.object(om_manage, 'STATE', state),
                       patch.object(inst, 'NATIVE_MESSAGING_HOSTS', native_dir),
                       patch.object(inst, 'NATIVE_MESSAGING_MANIFEST', new),
                       patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'),
@@ -3783,9 +3783,9 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 self.assertEqual(str(legacy) in installed, kept)
 
     def test_plan_and_apply_reconcile_retired_config_on_dev(self):
-        import ce_manage
+        import om_manage
         real_reconcile = rel.reconcile_config
-        real_integrity = ce_kit.integrity
+        real_integrity = om_kit.integrity
         for role in ('dev',):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
                 root = pathlib.Path(d)
@@ -3796,7 +3796,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 active_file.write_text('current stock\n')
                 unedited = root / 'ce-devbox.conf'
                 unedited.write_text('old stock\n')
-                missing = root / 'ce-monitor-om.service'
+                missing = root / 'om-monitor-om.service'
                 edited = root / 'ce-devbox.sh'
                 edited.write_text('owner edited\n')
                 state.write_text(json.dumps({
@@ -3807,7 +3807,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 }, indent=2) + '\n')
                 fake_docs = {str(active_file): 'current stock\n'}
                 # Plan: reports retired unedited/missing as remove and retired hand-edited as conflict.
-                with patch.object(ce_manage, 'STATE', state), \
+                with patch.object(om_manage, 'STATE', state), \
                      patch.object(rel, 'generated_documents', return_value=fake_docs), \
                      patch.object(rel, 'CONFIG', root / 'no-config.json'):
                     changes = rel.config_changes(role)
@@ -3822,20 +3822,20 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 p = a_plan([SOURCE_CHANGE])
                 p.role = role
                 with Harness(p) as h, \
-                     patch.object(ce_manage, 'STATE', state), \
-                     patch.object(ce_manage, 'ROLLBACK', rollback), \
-                     patch.object(ce_kit, 'INSTALL_FILES', state), \
-                     patch.object(ce_kit, 'INSTALLED', kit_dir), \
-                     patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()), \
+                     patch.object(om_manage, 'STATE', state), \
+                     patch.object(om_manage, 'ROLLBACK', rollback), \
+                     patch.object(om_kit, 'INSTALL_FILES', state), \
+                     patch.object(om_kit, 'INSTALLED', kit_dir), \
+                     patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()), \
                      patch.object(rel, 'generated_documents', return_value=fake_docs), \
                      patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'), \
                      patch.object(inst, 'write_sudoers'), \
                      patch.object(inst, 'dev_configure', return_value=[]), \
-                     patch.object(ce_manage.sys.stdin, 'isatty', return_value=True), \
+                     patch.object(om_manage.sys.stdin, 'isatty', return_value=True), \
                      patch('builtins.input', return_value=''), \
                      contextlib.redirect_stderr(io.StringIO()):
                     h.mocks['reconcile_config'].side_effect = real_reconcile
-                    with patch.object(ce_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)):
+                    with patch.object(om_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)):
                         self.assertEqual(rel.apply(role), 1)
                 self.assertFalse(unedited.exists())
                 self.assertTrue(edited.exists())
@@ -3850,20 +3850,20 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 p2 = a_plan([SOURCE_CHANGE])
                 p2.role = role
                 with Harness(p2) as h2, \
-                     patch.object(ce_manage, 'STATE', state), \
-                     patch.object(ce_manage, 'ROLLBACK', rollback), \
-                     patch.object(ce_kit, 'INSTALL_FILES', state), \
-                     patch.object(ce_kit, 'INSTALLED', kit_dir), \
-                     patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()), \
+                     patch.object(om_manage, 'STATE', state), \
+                     patch.object(om_manage, 'ROLLBACK', rollback), \
+                     patch.object(om_kit, 'INSTALL_FILES', state), \
+                     patch.object(om_kit, 'INSTALLED', kit_dir), \
+                     patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()), \
                      patch.object(rel, 'generated_documents', return_value=fake_docs), \
                      patch.object(inst, 'configure_editor'), patch.object(inst, 'configure_theme'), \
                      patch.object(inst, 'write_sudoers'), \
                      patch.object(inst, 'dev_configure', return_value=[]), \
-                     patch.object(ce_manage.sys.stdin, 'isatty', return_value=True), \
+                     patch.object(om_manage.sys.stdin, 'isatty', return_value=True), \
                      patch('builtins.input', return_value='REPLACE'), \
                      contextlib.redirect_stderr(io.StringIO()):
                     h2.mocks['reconcile_config'].side_effect = real_reconcile
-                    with patch.object(ce_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)):
+                    with patch.object(om_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)):
                         self.assertEqual(rel.apply(role), 0)
                 self.assertFalse(edited.exists())
                 self.assertEqual(json.loads(state.read_text()), {
@@ -3873,16 +3873,16 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 self.assertEqual(len(list(rollback.glob('*-ce-devbox.sh'))), 1)
 
     def test_still_generated_hand_edited_drift_is_reported_as_before_on_dev(self):
-        import ce_manage
+        import om_manage
         for role in ('dev',):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
                 root = pathlib.Path(d)
                 state = root / 'install-files.json'
-                active = root / 'ce-theme.sh'
+                active = root / 'om-theme.sh'
                 active.write_text('owner edited theme\n')
                 state.write_text(json.dumps({str(active): self._sha(b'stock theme\n')}, indent=2) + '\n')
                 fake_docs = {str(active): 'stock theme\n'}
-                with patch.object(ce_manage, 'STATE', state), \
+                with patch.object(om_manage, 'STATE', state), \
                      patch.object(rel, 'generated_documents', return_value=fake_docs), \
                      patch.object(rel, 'CONFIG', root / 'no-config.json'):
                     changes = rel.config_changes(role)
@@ -3893,21 +3893,21 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 self.assertEqual(res, {'removed': [], 'forgotten': [], 'retained': []})
                 self.assertTrue(active.exists())
                 self.assertIn(str(active), json.loads(state.read_text()))
-                with patch.object(ce_manage, 'STATE', state), \
-                     patch.object(ce_manage, 'confirm', side_effect=ValueError('REPLACE required')) as confirm, \
+                with patch.object(om_manage, 'STATE', state), \
+                     patch.object(om_manage, 'confirm', side_effect=ValueError('REPLACE required')) as confirm, \
                      contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaisesRegex(ValueError, 'REPLACE required'):
-                        ce_manage.managed_write(active, 'stock theme\n')
+                        om_manage.managed_write(active, 'stock theme\n')
                     confirm.assert_called_once_with(
                         'Existing configuration is not the last kit-generated value: ' + str(active),
                         'REPLACE',
                     )
 
     def test_dev_reconcile_config_real_stale_unit_cleanup_honors_replace_and_daemon_reload_order(self):
-        import ce_manage
+        import om_manage
         real_reconcile = rel.reconcile_config
-        real_integrity = ce_kit.integrity
-        for role, stale_name in (('dev', 'ce-monitor-om.service'),):
+        real_integrity = om_kit.integrity
+        for role, stale_name in (('dev', 'om-monitor-om.service'),):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
                 root = pathlib.Path(d)
                 unit_dir = root / 'systemd'
@@ -3917,23 +3917,23 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 kit_dir = self._clean_installed(root)
 
                 # Record stale units and stale drop-ins through the real managed writer.
-                stock_timer = unit_dir / 'ce-retired-stock.timer'
+                stock_timer = unit_dir / 'om-retired-stock.timer'
                 edited_unit = unit_dir / stale_name
-                drop_dir = unit_dir / 'ce-retired-drop.service.d'
+                drop_dir = unit_dir / 'om-retired-drop.service.d'
                 drop_dir.mkdir()
                 edited_drop = drop_dir / '10-custom.conf'
-                mixed_drop_dir = unit_dir / 'ce-mixed-drop.service.d'
+                mixed_drop_dir = unit_dir / 'om-mixed-drop.service.d'
                 mixed_drop_dir.mkdir()
                 mixed_managed_drop = mixed_drop_dir / '10-managed.conf'
                 mixed_owner_drop = mixed_drop_dir / '99-owner.conf'
                 mixed_owner_drop.write_text('[Service]\n# owner unrecorded drop-in\n')
-                unrecorded = unit_dir / 'ce-unrecorded.service'
+                unrecorded = unit_dir / 'om-unrecorded.service'
                 unrecorded.write_text('[Unit]\nDescription=unrecorded\n')
-                with patch.object(ce_manage, 'STATE', state), patch.object(ce_manage, 'ROLLBACK', rollback):
-                    ce_manage.managed_write(stock_timer, '[Timer]\nOnCalendar=daily\n')
-                    ce_manage.managed_write(edited_unit, '[Unit]\nDescription=stock\n')
-                    ce_manage.managed_write(edited_drop, '[Service]\nEnvironment=STOCK=1\n')
-                    ce_manage.managed_write(mixed_managed_drop, '[Service]\nEnvironment=STOCK_MIXED=1\n')
+                with patch.object(om_manage, 'STATE', state), patch.object(om_manage, 'ROLLBACK', rollback):
+                    om_manage.managed_write(stock_timer, '[Timer]\nOnCalendar=daily\n')
+                    om_manage.managed_write(edited_unit, '[Unit]\nDescription=stock\n')
+                    om_manage.managed_write(edited_drop, '[Service]\nEnvironment=STOCK=1\n')
+                    om_manage.managed_write(mixed_managed_drop, '[Service]\nEnvironment=STOCK_MIXED=1\n')
                 # Hand-edit the recorded stale unit and recorded drop-in.
                 edited_unit.write_text('[Unit]\nDescription=owner-edited\n')
                 edited_drop.write_text('[Service]\nEnvironment=OWNER=1\n')
@@ -3959,11 +3959,11 @@ class RetiredManagedConfigTests(unittest.TestCase):
                     with contextlib.ExitStack() as stack:
                         h = stack.enter_context(Harness(p))
                         for cm in (
-                            patch.object(ce_manage, 'STATE', state),
-                            patch.object(ce_manage, 'ROLLBACK', rollback),
-                            patch.object(ce_kit, 'INSTALL_FILES', state),
-                            patch.object(ce_kit, 'INSTALLED', kit_dir),
-                            patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()),
+                            patch.object(om_manage, 'STATE', state),
+                            patch.object(om_manage, 'ROLLBACK', rollback),
+                            patch.object(om_kit, 'INSTALL_FILES', state),
+                            patch.object(om_kit, 'INSTALLED', kit_dir),
+                            patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
                             patch.object(inst, 'SYSTEMD_DIR', unit_dir),
                             patch.object(inst, 'DEST', ROOT / 'kit'),
                             patch.object(inst, '_preview_dev_units', return_value=frozenset()),
@@ -3977,7 +3977,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                             patch.object(inst, 'quiet'),
                             patch.object(inst, 'run', side_effect=fake_run),
                             patch.object(inst, 'capture', side_effect=fake_capture),
-                            patch.object(ce_manage.sys.stdin, 'isatty', return_value=True),
+                            patch.object(om_manage.sys.stdin, 'isatty', return_value=True),
                             patch('builtins.input', side_effect=fake_input),
                             contextlib.redirect_stderr(io.StringIO()),
                         ):
@@ -3989,7 +3989,7 @@ class RetiredManagedConfigTests(unittest.TestCase):
                             )
                         )
                         h.mocks['reconcile_config'].side_effect = real_reconcile
-                        stack.enter_context(patch.object(ce_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)))
+                        stack.enter_context(patch.object(om_kit, 'integrity', side_effect=lambda: real_integrity(kit_dir)))
                         rc = rel.apply(role)
                     return rc, h, events, prompts
 
@@ -4011,10 +4011,10 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 self.assertIn('drift retained', h1.text())
                 cmd1 = [e[0] for e in events1]
                 self.assertFalse(any(stale_name in argv for argv in cmd1))
-                self.assertIn((['systemctl', 'disable', '--now', 'ce-retired-stock.timer'], True), events1)
-                self.assertLess(cmd1.index(['systemctl', 'disable', '--now', 'ce-retired-stock.timer']),
+                self.assertIn((['systemctl', 'disable', '--now', 'om-retired-stock.timer'], True), events1)
+                self.assertLess(cmd1.index(['systemctl', 'disable', '--now', 'om-retired-stock.timer']),
                                 cmd1.index(['systemctl', 'daemon-reload']))
-                self.assertLess(cmd1.index(['systemctl', 'disable', '--now', 'ce-unrecorded.service']),
+                self.assertLess(cmd1.index(['systemctl', 'disable', '--now', 'om-unrecorded.service']),
                                 cmd1.index(['systemctl', 'daemon-reload']))
 
                 # Pass 2: accept REPLACE -> rollback saved, stop/disable before unlink and daemon-reload, ledger cleared;

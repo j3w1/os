@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401
 
-from ce_browser_ctl.tailnet import TailnetDialTimeout, TailnetTargetRefused, open_tailnet, ping_tailnet
+from om_browser_ctl.tailnet import TailnetDialTimeout, TailnetTargetRefused, open_tailnet, ping_tailnet
 
 
 ADDRESS = '100.64.0.20'
@@ -106,7 +106,7 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
             if not current:
                 raise revoked
 
-        with patch('ce_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=connect):
+        with patch('om_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=connect):
             dial = asyncio.create_task(open_tailnet(ADDRESS, PORT, path=self.path, before_dispatch=check))
             self.addAsyncCleanup(self.close_dial, dial)
             try:
@@ -166,7 +166,7 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(peer.read(1), WAIT), b'')
 
     async def test_local_socket_timeout_does_not_claim_the_remote_port_timed_out(self):
-        with patch('ce_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=TimeoutError):
+        with patch('om_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=TimeoutError):
             with self.assertRaises(TimeoutError) as failed:
                 await open_tailnet(ADDRESS, PORT, path=self.path)
         self.assertNotIsInstance(failed.exception, TailnetDialTimeout)
@@ -180,7 +180,7 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(dial, WAIT)
 
     async def test_local_socket_refusal_does_not_claim_the_fold_refused_the_port(self):
-        with patch('ce_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=ConnectionRefusedError):
+        with patch('om_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=ConnectionRefusedError):
             with self.assertRaises(ConnectionRefusedError) as failed:
                 await open_tailnet(ADDRESS, PORT, path=self.path)
         self.assertNotIsInstance(failed.exception, TailnetTargetRefused)
@@ -227,7 +227,7 @@ class TailnetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(peer.read(1), WAIT), b'')
 
     async def test_invalid_destination_fails_before_connecting(self):
-        with patch('ce_browser_ctl.tailnet.asyncio.open_unix_connection', new_callable=AsyncMock) as connect:
+        with patch('om_browser_ctl.tailnet.asyncio.open_unix_connection', new_callable=AsyncMock) as connect:
             for address, port in (
                 ('fold.example', PORT), ('::1', PORT), ('127.0.0.1', PORT),
                 ('100.63.255.255', PORT), ('100.128.0.0', PORT),

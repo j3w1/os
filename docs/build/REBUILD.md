@@ -20,9 +20,9 @@ means stop and look**: never run the next stage to see whether the problem clear
 ```bash
 archinstall                                                 # on the Arch ISO (step 2)
 # Copy, fill in and validate settings.toml as shown in step 4 before running install.sh.
-sudo bash /root/ce-bootstrap/os/install.sh dev preflight         # the right machine? (step 4)
-sudo bash /root/ce-bootstrap/os/install.sh dev home /dev/sdb     # format /home, then reboot (step 5)
-(cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)  # packages, kit, tools, Orca (step 6)
+sudo bash /root/om-bootstrap/os/install.sh dev preflight         # the right machine? (step 4)
+sudo bash /root/om-bootstrap/os/install.sh dev home /dev/sdb     # format /home, then reboot (step 5)
+(cd / && sudo bash /root/om-bootstrap/os/install.sh dev foundation --yes)  # packages, kit, tools, Orca (step 6)
 sudo omctl link access dev plan                          # key-only SSH, firewall (step 7)
 omctl host rebuild status                                # what is left, at any point
 ```
@@ -141,20 +141,20 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    with a fresh directory. If it exists or any step fails, stop and inspect the failure.
 
    ```bash
-   sudo mkdir -m 0700 /root/ce-bootstrap &&
-   sudo install -m 0600 /tmp/os-source.tar.gz /root/ce-bootstrap/source.tar.gz &&
-   printf '%s  /root/ce-bootstrap/source.tar.gz\n' WORKSTATION_SHA256 | sudo sha256sum --strict -c - &&
-   sudo mkdir -m 0700 /root/ce-bootstrap/os &&
-   sudo tar -xzf /root/ce-bootstrap/source.tar.gz -C /root/ce-bootstrap/os --strip-components=1 &&
-   sudo python3 -IB /root/ce-bootstrap/os/tools/verify-release.py
+   sudo mkdir -m 0700 /root/om-bootstrap &&
+   sudo install -m 0600 /tmp/os-source.tar.gz /root/om-bootstrap/source.tar.gz &&
+   printf '%s  /root/om-bootstrap/source.tar.gz\n' WORKSTATION_SHA256 | sudo sha256sum --strict -c - &&
+   sudo mkdir -m 0700 /root/om-bootstrap/os &&
+   sudo tar -xzf /root/om-bootstrap/source.tar.gz -C /root/om-bootstrap/os --strip-components=1 &&
+   sudo python3 -IB /root/om-bootstrap/os/tools/verify-release.py
    ```
 
-   Expect `/root/ce-bootstrap/source.tar.gz: OK` followed by `PASS release manifest`.
+   Expect `/root/om-bootstrap/source.tar.gz: OK` followed by `PASS release manifest`.
    Only then copy the settings template.
 
    ```bash
-   sudo install -m 0644 /root/ce-bootstrap/os/settings.example.toml /root/ce-bootstrap/settings.toml
-   sudoedit /root/ce-bootstrap/settings.toml
+   sudo install -m 0644 /root/om-bootstrap/os/settings.example.toml /root/om-bootstrap/settings.toml
+   sudoedit /root/om-bootstrap/settings.toml
    ```
 
    Fill in the actual deployment values, including the owner account, machine name, home device
@@ -162,9 +162,9 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    against the machine, put it in place with root ownership and mode 0644, then run the preflight:
 
    ```bash
-   sudo python3 /root/ce-bootstrap/os/kit/lib/ce_settings.py check /root/ce-bootstrap/settings.toml --machine --strict-perms
-   sudo install -D -o root -g root -m 0644 /root/ce-bootstrap/settings.toml /etc/ce-dev/settings.toml
-   sudo bash /root/ce-bootstrap/os/install.sh dev preflight
+   sudo python3 /root/om-bootstrap/os/kit/lib/om_settings.py check /root/om-bootstrap/settings.toml --machine --strict-perms
+   sudo install -D -o root -g root -m 0644 /root/om-bootstrap/settings.toml /etc/om/settings.toml
+   sudo bash /root/om-bootstrap/os/install.sh dev preflight
    ```
 
    `verify-release.py` refuses any file that does not match, or that the release does not list.
@@ -174,9 +174,9 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
 3. If DNS is unhealthy, repair it before anything is installed:
 
    ```bash
-   sudo python3 /root/ce-bootstrap/os/kit/bin/omctl link dns check
-   sudo python3 /root/ce-bootstrap/os/kit/bin/omctl link dns fix-dns          # plan
-   sudo python3 /root/ce-bootstrap/os/kit/bin/omctl link dns fix-dns apply    # asks APPLY-DNS
+   sudo python3 /root/om-bootstrap/os/kit/bin/omctl link dns check
+   sudo python3 /root/om-bootstrap/os/kit/bin/omctl link dns fix-dns          # plan
+   sudo python3 /root/om-bootstrap/os/kit/bin/omctl link dns fix-dns apply    # asks APPLY-DNS
    ```
 
    It changes only the NetworkManager DNS settings of the default-route interface (`--device NAME`
@@ -191,7 +191,7 @@ Nothing else may be running.
    ```bash
    lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS,MODEL
    sudo wipefs -n /dev/sdb
-   sudo bash /root/ce-bootstrap/os/install.sh dev home /dev/sdb
+   sudo bash /root/om-bootstrap/os/install.sh dev home /dev/sdb
    ```
 
    The confirmation is exactly `FORMAT /dev/sdb 620GiB`; anything else cancels. A wrong size, a
@@ -212,7 +212,7 @@ Nothing else may be running.
 1. On **dev**, start from `/` so Python cannot import modules from the login directory.
 
    ```bash
-   (cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)
+   (cd / && sudo bash /root/om-bootstrap/os/install.sh dev foundation --yes)
    ```
 
    `--yes` answers `INSTALL` and `PACKAGES`, so the full `pacman -Syu` runs unattended; a package
@@ -234,7 +234,7 @@ Nothing else may be running.
 2. Load the new environment and finish the home move:
 
    ```bash
-   . /etc/profile.d/ce-dev.sh
+   . /etc/profile.d/om.sh
    omctl host context
    sudo omctl host disk status
    sudo omctl host disk finalize apply
@@ -307,7 +307,7 @@ a sandbox, and no API key replaces a subscription login.
    python3 ~/dev/os/tools/verify-release.py
    sudo omctl host update apply --commit COMMIT # main's full id: step 1's, unless main moved
    sudo omctl host update integrity
-   sudo rm -rf /root/ce-bootstrap                   # only now: ~/dev/os replaces it
+   sudo rm -rf /root/om-bootstrap                   # only now: ~/dev/os replaces it
    omctl agents test example.com apply
    omctl agents run apply example.com bash
    ```
@@ -369,7 +369,7 @@ Read [PREVIEWS.md](../run/PREVIEWS.md). Plan before applying and verify from out
 
 2. Finish the host checks in [ESXI-ARCH.md](ESXI-ARCH.md#host-and-benchmark-checks): memory
    reservation, ballooning and swapping, datastore space, time, autostart and the benchmarks.
-3. Keep evidence under `~/.local/state/ce-dev/reports`, not in a repository.
+3. Keep evidence under `~/.local/state/om/reports`, not in a repository.
 4. Drain jobs, shut dev down cleanly and take a disk-only snapshot without memory
    ([ESXI-ARCH.md](ESXI-ARCH.md#baseline-snapshot)). Check reboot and clients, then delete the
    snapshot within the short validation window.

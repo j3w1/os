@@ -3,17 +3,17 @@
 # Hand edits are detected on the next reconcile and must be reviewed before replacement.
 #
 # Put your own configuration in one of these instead; neither is ever regenerated:
-#   ~/.config/ce-dev/zshrc.local     sourced last, wins over everything below
+#   ~/.config/om/zshrc.local     sourced last, wins over everything below
 #   ~/.oh-my-zsh/custom/*.zsh           oh-my-zsh's own customisation directory
 
-# Machine environment first. /etc/profile.d/ce-dev.sh ASSIGNS PATH rather than
+# Machine environment first. /etc/profile.d/om.sh ASSIGNS PATH rather than
 # appending to it, so loading it after oh-my-zsh would discard whatever plugins and
 # tools add. Re-loading is harmless for the same reason: every entry is absolute.
-[ -r /etc/profile.d/ce-dev.sh ] && . /etc/profile.d/ce-dev.sh
+[ -r /etc/profile.d/om.sh ] && . /etc/profile.d/om.sh
 
 # The j3w1 terminal palette (generated from j3w1/theme). A login shell has already run it
-# through /etc/profile, and it runs only once per shell. CE_THEME=off in ~/.zshenv skips it.
-[ -r /etc/profile.d/ce-theme.sh ] && . /etc/profile.d/ce-theme.sh
+# through /etc/profile, and it runs only once per shell. OM_THEME=off in ~/.zshenv skips it.
+[ -r /etc/profile.d/om-theme.sh ] && . /etc/profile.d/om-theme.sh
 
 export ZSH="$HOME/.oh-my-zsh"
 
@@ -68,4 +68,4 @@ prompt_context() {
 }
 
 # Yours. Last, so it can override anything above.
-[ -r "$HOME/.config/ce-dev/zshrc.local" ] && . "$HOME/.config/ce-dev/zshrc.local"
+[ -r "$HOME/.config/om/zshrc.local" ] && . "$HOME/.config/om/zshrc.local"

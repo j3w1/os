@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 import support
-from ce_work import orca_sidebar
+from om_work import orca_sidebar
 
 
 def envelope(kind, rows, *, runtime='r1'):

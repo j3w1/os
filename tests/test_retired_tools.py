@@ -12,17 +12,17 @@ from unittest.mock import patch
 
 import support
 from support import ROOT, fake_live
-import ce_admin_capabilities as caps
-import ce_agent
-import ce_auth_registry as auth
-import ce_core
-import ce_doctor
-import ce_install
-import ce_inventory
-import ce_machine_update as update
-import ce_retired
-import ce_toolchain
-from ce_dev import cli, live, registry
+import om_admin_capabilities as caps
+import om_agent
+import om_auth_registry as auth
+import om_core
+import om_doctor
+import om_install
+import om_inventory
+import om_machine_update as update
+import om_retired
+import om_toolchain
+from omctl import cli, live, registry
 import test_machine_update
 
 
@@ -38,7 +38,7 @@ class RetirementTests(unittest.TestCase):
                     with self.assertRaises(SystemExit) as exit_:
                         cli.run(['host', 'update', verb, '--only', tools])
                     self.assertEqual(exit_.exception.code, 2)
-                    self.assertIn(ce_retired.retirement_message(), err.getvalue())
+                    self.assertIn(om_retired.retirement_message(), err.getvalue())
 
     def test_hermes_typed_operations_refuse_retired_tool_with_release(self):
         for operation in ('dev.release.plan', 'dev.system.maintain'):
@@ -48,19 +48,19 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(operation=operation), self.assertRaises(caps.Invalid) as caught:
                 caps.get(operation).validate(args)
             self.assertEqual(caught.exception.code, 'retired_tool')
-            self.assertIn(ce_retired.retirement_message(), str(caught.exception))
+            self.assertIn(om_retired.retirement_message(), str(caught.exception))
 
     def test_refusal_names_the_release_that_retired_it(self):
-        self.assertIn(ce_retired.COPILOT_RETIRED_IN, ce_retired.retirement_message())
+        self.assertIn(om_retired.COPILOT_RETIRED_IN, om_retired.retirement_message())
 
     def test_agents_run_refuses_retired_tool_without_launching(self):
         with patch.object(live, 'values', side_effect=fake_live), \
              patch.object(cli, 'detect_role', return_value=registry.DEV), \
-             patch.object(ce_agent, 'launch', side_effect=AssertionError('no worker launched')), \
+             patch.object(om_agent, 'launch', side_effect=AssertionError('no worker launched')), \
              contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.run(['agents', 'run', 'apply', 'example.com', 'copilot']), 2)
         self.assertIn('Unknown agent tool:', err.getvalue())
-        self.assertNotIn('copilot', ce_agent.TOOLS)
+        self.assertNotIn('copilot', om_agent.TOOLS)
 
     def test_auth_check_has_no_retired_row_or_probe(self):
         with patch.object(auth, 'probe', side_effect=lambda p: auth.Status(p.id, auth.NOT_TESTED)) as probe:
@@ -70,18 +70,18 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual({r['id'] for r in rows}, {p.id for p in auth.PROVIDERS})
 
     def test_current_inventory_policy_and_environment_have_no_support(self):
-        for names in (ce_inventory.TOOLS, ce_toolchain.LAUNCHERS, ce_toolchain.NPM_PACKAGES,
-                      ce_toolchain.EXECUTED, ce_doctor.TOOLS, ce_doctor.OWNER_TOOLS,
+        for names in (om_inventory.TOOLS, om_toolchain.LAUNCHERS, om_toolchain.NPM_PACKAGES,
+                      om_toolchain.EXECUTED, om_doctor.TOOLS, om_doctor.OWNER_TOOLS,
                       update.SYSTEM_TOOLS, update.NPM_NAMES, update.ONLY_TOOLS, registry.AGENT_TOOLS):
             self.assertNotIn('copilot', names)
         self.assertNotIn('@github/copilot', update.NPM)
-        self.assertNotIn('COPILOT_CUSTOM_INSTRUCTIONS_DIRS', ce_core.env_values())
-        self.assertNotIn('.copilot', ce_install.ENTRIES)
-        self.assertNotIn('.copilot', ce_install.PROFILES)
-        self.assertNotIn('.copilot/copilot-instructions.md', ce_install.AGENT_POLICY_TARGETS)
+        self.assertNotIn('COPILOT_CUSTOM_INSTRUCTIONS_DIRS', om_core.env_values())
+        self.assertNotIn('.copilot', om_install.ENTRIES)
+        self.assertNotIn('.copilot', om_install.PROFILES)
+        self.assertNotIn('.copilot/copilot-instructions.md', om_install.AGENT_POLICY_TARGETS)
         pins = json.loads((ROOT / 'kit/templates/toolchain.json').read_text())
         self.assertNotIn('@github/copilot', pins['npm_packages'])
-        self.assertNotIn('copilot', [name for _, name, _ in ce_toolchain.pin_entries(pins)])
+        self.assertNotIn('copilot', [name for _, name, _ in om_toolchain.pin_entries(pins)])
 
     def test_existing_config_withdraws_retired_home_entry_and_grant_without_touching_content(self):
         with tempfile.TemporaryDirectory() as d:
@@ -93,8 +93,8 @@ class RetirementTests(unittest.TestCase):
             config.touch()
             old = {'repos': ['owner-project'], 'writable_profiles': ['.copilot', 'owner-profile'],
                    'home_entries': ['.copilot', 'owner-entry']}
-            with patch.object(ce_install, 'CONFIG', config), patch.object(ce_install, 'config', return_value=old):
-                new = ce_install.dev_config_document()
+            with patch.object(om_install, 'CONFIG', config), patch.object(om_install, 'config', return_value=old):
+                new = om_install.dev_config_document()
             self.assertNotIn('.copilot', new['writable_profiles'])
             self.assertNotIn('.copilot', new['home_entries'])
             self.assertIn('owner-profile', new['writable_profiles'])

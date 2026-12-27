@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import support
-from ce_work import analyst_plans
+from om_work import analyst_plans
 
 
 class AnalystPlanTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class AnalystPlanTests(unittest.TestCase):
             plan('archived', 'Touches: pod#3', 'Workboard: 2 / closed · finished yesterday')
             (root / 'os' / 'analysts' / 'symlink').symlink_to(
                 root / 'os' / 'analysts' / 'done', target_is_directory=True)
-            with patch("ce_core.uidgid", return_value=(os.getuid(), os.getgid())):
+            with patch("om_core.uidgid", return_value=(os.getuid(), os.getgid())):
                 plans = analyst_plans.read_open_plans(root, owner_uid=os.getuid())
             self.assertEqual([row.slug for row in plans],
                              ['ambiguous', 'done', 'forming', 'still-open', 'unknown'])
@@ -74,7 +74,7 @@ class AnalystPlanTests(unittest.TestCase):
             write_plan('malformed-empty', 'Workboard: 2 / advising\nDispatcher: run:run_1\nTouches: os#10\nUnfiled:   \n')
             write_plan('malformed-comma', 'Workboard: 2 / advising\nDispatcher: run:run_1\nTouches: os#10\nUnfiled: part A, , part B\n')
 
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 plans = analyst_plans.read_open_plans(root, owner_uid=os.getuid())
                 by_slug = {p.slug: p for p in plans}
                 self.assertEqual(by_slug['legacy'].unfiled, ())
@@ -113,7 +113,7 @@ class AnalystPlanTests(unittest.TestCase):
                     + ('x' * (analyst_plans.MAX_LINE + 10)) + '\n',
                     encoding='utf-8',
                 )
-                with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+                with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                     summary2 = analyst_plans.unfiled_summary(root2, owner_uid=os.getuid())
                 self.assertFalse(summary2['complete'])
                 self.assertEqual(summary2['status'], 'unknown')
@@ -143,7 +143,7 @@ class AnalystPlanTests(unittest.TestCase):
             write_plan('malformed-bare', 'Status: Closed\nWorkboard: 1 / advising\nDispatcher: run:run_1\nTouches: os#10\n')
             write_plan('malformed-dup', 'Status: Closed (2026-12-17, one)\nStatus: Closed (2026-12-17, two)\nTouches: os#10\n')
 
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 plans = analyst_plans.read_open_plans(root, owner_uid=os.getuid())
                 by_slug = {p.slug: p for p in plans}
                 self.assertNotIn('closed-top', by_slug)
@@ -177,13 +177,13 @@ class AnalystPlanTests(unittest.TestCase):
                 return plan
 
             live_p = write_plan('os', 'live-seat', 'Workboard: 1 / working\nDispatcher: run:r1\nTouches: os#1\n')
-            retired_p = write_plan('agy-om', 'ce-dev-om-renovation', '# Legacy title\nBody line\n')
+            retired_p = write_plan('agy-om', 'om-om-renovation', '# Legacy title\nBody line\n')
             legacy_closed_p = write_plan('os', 'lab-setup', 'Workboard: 7 / closed\nDispatcher: run:r1\n')
             already_p = write_plan('os', 'already-done', 'Status: Closed (2026-12-16, analyst closed)\n# Done\n')
             malformed_p = write_plan('os', 'bad-marker', 'Status: broken\n# Bad\n')
 
             live = frozenset({('os', 'live-seat')})
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 # Missing plan is a no-op returning 'missing'.
                 self.assertEqual(
                     analyst_plans.mark_plan_closed(root, 'os', 'no-such-plan', owner_uid=os.getuid()),
@@ -199,7 +199,7 @@ class AnalystPlanTests(unittest.TestCase):
                     closed_date='2026-12-17', reason='retired plan backfill', apply=False,
                 )
                 self.assertEqual(plan_out['mode'], 'plan')
-                self.assertEqual(plan_out['would_mark'], ['agy-om/ce-dev-om-renovation', 'os/lab-setup'])
+                self.assertEqual(plan_out['would_mark'], ['agy-om/om-om-renovation', 'os/lab-setup'])
                 self.assertEqual(plan_out['marked'], [])
                 self.assertEqual(plan_out['live'], ['os/live-seat'])
                 self.assertEqual(plan_out['already_closed'], ['os/already-done'])
@@ -212,7 +212,7 @@ class AnalystPlanTests(unittest.TestCase):
                     closed_date='2026-12-17', reason='retired plan backfill', apply=True,
                 )
                 self.assertEqual(apply_out['mode'], 'apply')
-                self.assertEqual(apply_out['marked'], ['agy-om/ce-dev-om-renovation', 'os/lab-setup'])
+                self.assertEqual(apply_out['marked'], ['agy-om/om-om-renovation', 'os/lab-setup'])
                 self.assertEqual(
                     retired_p.read_text(),
                     'Status: Closed (2026-12-17, retired plan backfill)\n# Legacy title\nBody line\n',
@@ -230,7 +230,7 @@ class AnalystPlanTests(unittest.TestCase):
                 self.assertEqual(repeat_out['marked'], [])
                 self.assertEqual(
                     repeat_out['already_closed'],
-                    ['agy-om/ce-dev-om-renovation', 'os/already-done', 'os/lab-setup'],
+                    ['agy-om/om-om-renovation', 'os/already-done', 'os/lab-setup'],
                 )
                 # After backfill, only live-seat and bad-marker remain visible in read_open_plans.
                 remaining = [f'{p.project}/{p.slug}' for p in analyst_plans.read_open_plans(root, owner_uid=os.getuid())]
@@ -248,7 +248,7 @@ class AnalystPlanTests(unittest.TestCase):
             {'id': 'proj::' + root, 'path': root, 'isMainWorktree': True},
             {'id': ws_live, 'path': root, 'isMainWorktree': False},
         ]
-        with patch('ce_coordinator_launch.scan_folder_analyst_records', return_value=scan):
+        with patch('om_coordinator_launch.scan_folder_analyst_records', return_value=scan):
             # Real Native.orca parse_orca envelope (result.worktrees).
             self.assertEqual(
                 analyst_plans.live_analyst_plans(
@@ -289,7 +289,7 @@ class AnalystPlanTests(unittest.TestCase):
                 'Workboard: 2 / advising · note\nDispatcher: run:r1\nTouches: os#10\n',
                 encoding='utf-8',
             )
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 outcome = analyst_plans.mark_plan_closed(
                     root, 'os', 'shipped-plan',
                     owner_uid=os.getuid(), closed_date='2026-12-17', reason='analyst closed',
@@ -312,7 +312,7 @@ class AnalystPlanTests(unittest.TestCase):
                 real_fsync(fd)
                 plan2.write_text('Workboard: 2 / working\nConcurrent Analyst update\n', encoding='utf-8')
 
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch('os.fsync', side_effect=race_during_fsync):
                 with self.assertRaisesRegex(ValueError, 'plan_modified_concurrently'):
                     analyst_plans.mark_plan_closed(
@@ -323,7 +323,7 @@ class AnalystPlanTests(unittest.TestCase):
             self.assertEqual([p.name for p in folder2.iterdir()], ['PLAN.md'])
 
             # Live recheck during backfill apply skips a plan whose Analyst started concurrently.
-            with patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 res = analyst_plans.plan_backfill_closed(
                     root, owner_uid=os.getuid(), live_plans=frozenset(),
                     closed_date='2026-12-17', reason='retired plan backfill', apply=True,

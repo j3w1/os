@@ -25,18 +25,18 @@ import uuid
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401
-import ce_admin
-import ce_admin_capabilities as caps
-import ce_admin_fam_pod as fam
-import ce_admin_store as st
-from ce_owner_requests import Refused
-from ce_roles_thin import RoleRecords, placement
-import ce_core as c
-import ce_monitor as mon
-import ce_report as rp
+import om_admin
+import om_admin_capabilities as caps
+import om_admin_fam_pod as fam
+import om_admin_store as st
+from om_owner_requests import Refused
+from om_roles_thin import RoleRecords, placement
+import om_core as c
+import om_monitor as mon
+import om_report as rp
 
 ROOT = support.ROOT
-WHO = {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'}
+WHO = {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'}
 T0 = 1_790_000_000.0
 
 
@@ -87,7 +87,7 @@ class Relay:
             if outcome == 'relay-uncertain':
                 return {'ok': False, 'sent': None, 'message_ids': [], 'error': 'Telegram notice delivery is uncertain'}
             if outcome == 'down':
-                raise FileNotFoundError('/run/ce-telegram/control.sock')
+                raise FileNotFoundError('/run/om-telegram/control.sock')
             if outcome == 'refused':
                 return {'ok': False, 'error': 'Bad Request: chat not found'}
             self.next_id += 1
@@ -132,12 +132,12 @@ class Systemctl:
 
 
 class Admin:
-    """What the monitor uses of ce_admin.Admin: its accepted policy and request(), backed by a real store.
+    """What the monitor uses of om_admin.Admin: its accepted policy and request(), backed by a real store.
     The policy names the owner (set up) and holds no routine repair list: 4.0.0 has none."""
 
     def __init__(self, store):
         self.store = store
-        self.policy = dict(ce_admin.POLICY_DEFAULT, owner={'login': c.OWNER, 'github_id': 4242})
+        self.policy = dict(om_admin.POLICY_DEFAULT, owner={'login': c.OWNER, 'github_id': 4242})
         self.requests = []
         self.refuse = None
         self.reconciled = 0
@@ -155,7 +155,7 @@ class Admin:
     def request(self, req, who):
         self.requests.append((req, who))
         if self.refuse:
-            raise ce_admin.Refusal(self.refuse, 'refused in the test')
+            raise om_admin.Refusal(self.refuse, 'refused in the test')
         op = self.store.create({'capability': req['capability'], 'args': req['args'], 'state': 'requested'})
         for state in ('planned', 'starting', 'running'):
             op = self.store.update(op['id'], lambda o, s=state: o.update(state=s))
@@ -390,8 +390,8 @@ class ThresholdTests(MonitorCase):
         for resource, condition in (('dev', 'disk usage is high'), ('Dev', 'x'), ('dev', ''), ('dev', 'a' * 200)):
             with self.subTest(condition), self.assertRaises(ValueError):
                 F(resource, condition, 'WARN')
-        self.assertEqual(F('dev', 'failed-unit:ce-project-audit.service', 'FAIL')['key'],
-                         'dev/failed-unit:ce-project-audit.service')
+        self.assertEqual(F('dev', 'failed-unit:om-project-audit.service', 'FAIL')['key'],
+                         'dev/failed-unit:om-project-audit.service')
 
 
 class FlapTests(MonitorCase):
@@ -491,7 +491,7 @@ class SuppressionTests(MonitorCase):
         self.assertIn('Telegram gateway: outage', self.texts()[0])
 
     def test_the_cli_hand_back_pauses_hermes_instead_of_alerting(self):
-        self.world.context['lifecycle'] = {'mode': 'interactive', 'level': 'PASS', 'chat': 'ce-hermes-chat-0123456789ab.service'}
+        self.world.context['lifecycle'] = {'mode': 'interactive', 'level': 'PASS', 'chat': 'om-hermes-chat-0123456789ab.service'}
         for _ in range(6):
             self.sweep(F('hermes', 'gateway', 'PASS', 'interactive: a chat owns the home'),
                        F('relay', 'backlog', 'WARN', '90 waiting'))
@@ -606,7 +606,7 @@ class BlindSpotTests(MonitorCase):
 
     def test_the_relay_down_and_silent_are_different(self):
         def down(req):
-            raise FileNotFoundError('/run/ce-telegram/control.sock')
+            raise FileNotFoundError('/run/om-telegram/control.sock')
 
         def silent(req):
             raise TimeoutError('no answer')
@@ -638,14 +638,14 @@ class BlindSpotTests(MonitorCase):
 
     def test_host_check_rows_map_onto_stable_keys(self):
         doc = {'checks': [
-            {'level': 'FAIL', 'check': 'failed-units', 'detail': '● ce-project-audit.service loaded failed failed Audit\n'
+            {'level': 'FAIL', 'check': 'failed-units', 'detail': '● om-project-audit.service loaded failed failed Audit\n'
                                                                  '● orca-serve.service loaded failed failed Orca'},
             {'level': 'WARN', 'check': 'space:/home', 'detail': '9.1 GiB available, 88.0% used'},
             {'level': 'NOT_TESTED', 'check': 'sshd-policy', 'detail': 'not inspectable'},
             {'level': 'FAIL', 'check': 'tool:codex', 'detail': 'ignored: drift belongs to update status'}]}
         out = mon.host_check_findings(doc)
         levels = {f['key']: f['level'] for f in out['findings']}
-        self.assertEqual(levels['dev/failed-unit:ce-project-audit.service'], 'FAIL')
+        self.assertEqual(levels['dev/failed-unit:om-project-audit.service'], 'FAIL')
         self.assertEqual(levels['dev/failed-unit:orca-serve.service'], 'FAIL')
         self.assertEqual(levels['dev/disk:/home'], 'WARN')
         self.assertEqual(levels['dev/sshd-policy'], 'UNKNOWN', 'NOT_TESTED as root is a blind spot')
@@ -668,7 +668,7 @@ class BlindSpotTests(MonitorCase):
 
     def test_default_host_collector_reuses_the_doctor_without_starting_a_cli(self):
         rows = [{'level': 'FAIL', 'check': 'dns-default', 'detail': {'status': 'TIMEOUT'}}]
-        with patch('ce_doctor.check_rows', return_value=rows, create=True) as check, \
+        with patch('om_doctor.check_rows', return_value=rows, create=True) as check, \
              patch.object(mon.subprocess, 'run', side_effect=AssertionError('no host check process')):
             result = mon.collect_host_check()
         check.assert_called_once_with(monitor=True)
@@ -735,7 +735,7 @@ class BlindSpotTests(MonitorCase):
         found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'local',
                                                     'verdict': 'Could not prepare the gateway connection on this host; nothing was sent.'}}])
         self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('UNKNOWN', False))
-        found, asked = self.edge([ce_admin.Refusal('stopped', 'Administration is stopped.')])
+        found, asked = self.edge([om_admin.Refusal('stopped', 'Administration is stopped.')])
         self.assertEqual(asked, ['edge.health'])
         self.assertEqual(found['edge/reachable']['level'], 'UNKNOWN')
         self.assertIn('refused: stopped', found['edge/reachable']['detail'])
@@ -855,7 +855,7 @@ class OutboxTests(MonitorCase):
 
     def test_a_retry_never_collects_repairs_or_investigates(self):
         state = self.monitor.load()
-        self.monitor.enqueue(state, rp.build('incident', 'OS Network', summary='s', items=[rp.item('x', 'FAIL', 'y')]))
+        self.monitor.enqueue(state, rp.build('incident', 'Network', summary='s', items=[rp.item('x', 'FAIL', 'y')]))
         state['outbox'][0]['resend'] = True
         collected = []
         self.world.findings = [F('dev', 'disk:/', 'FAIL', 'full')]
@@ -1079,10 +1079,10 @@ class CollectorPublicationTests(MonitorCase):
 # ---------- model-free observation routing and legacy investigation history ----------
 
 class RepairTests(MonitorCase):
-    KEY = 'dev/failed-unit:ce-project-audit.service'
+    KEY = 'dev/failed-unit:om-project-audit.service'
 
     def failed(self):
-        return F('dev', 'failed-unit:ce-project-audit.service', 'FAIL', 'listed')
+        return F('dev', 'failed-unit:om-project-audit.service', 'FAIL', 'listed')
 
     def test_every_rule_is_a_class_r_capability_the_monitor_may_request(self):
         for key, (cap_id, args) in mon.REPAIRS.items():
@@ -1093,12 +1093,12 @@ class RepairTests(MonitorCase):
                 cap.validate(args, {})
 
     def test_the_monitor_peer_comes_from_the_kernel(self):
-        facts = {'uids': [0] * 4, 'no_new_privileges': 1, 'cgroup': '/system.slice/ce-monitor.service'}
-        with patch('ce_peer.proc_facts', return_value=facts), patch('os.getuid', return_value=0), \
-                patch('pwd.getpwnam', side_effect=KeyError('ce-telegram')):
+        facts = {'uids': [0] * 4, 'no_new_privileges': 1, 'cgroup': '/system.slice/om-monitor.service'}
+        with patch('om_peer.proc_facts', return_value=facts), patch('os.getuid', return_value=0), \
+                patch('pwd.getpwnam', side_effect=KeyError('om-telegram')):
             self.assertEqual(mon.monitor_peer()['kind'], 'monitor')
             facts['cgroup'] = '/user.slice/user-1000.slice/session-3.scope'
-            with self.assertRaises(ce_admin.Refusal):
+            with self.assertRaises(om_admin.Refusal):
                 mon.monitor_peer()
 
     def test_a_rule_is_requested_as_the_monitor_with_backoff_and_escalation(self):
@@ -1107,9 +1107,9 @@ class RepairTests(MonitorCase):
         self.assertEqual(who, WHO)
         self.assertNotIn('source', req, 'routine repair is the monitor\'s standing authority, not an owner instruction')
         self.assertEqual((req['v'], req['capability'], req['args']), (3, 'dev.unit.start',
-                                                                      {'unit': 'ce-project-audit.service'}))
-        self.assertTrue(req['client_ref'].startswith('ce-monitor:inc-'))
-        self.assertIn('Routine repair requested for failed unit ce-project-audit.service', self.texts()[0])
+                                                                      {'unit': 'om-project-audit.service'}))
+        self.assertTrue(req['client_ref'].startswith('om-monitor:inc-'))
+        self.assertIn('Routine repair requested for failed unit om-project-audit.service', self.texts()[0])
         self.sweep(self.failed())                                   # in flight: nothing new
         self.assertEqual(len(self.admin.requests), 1)
         self.admin.finish('failed')
@@ -1134,7 +1134,7 @@ class RepairTests(MonitorCase):
         # Each attempt is its own action: admission returns the earlier operation for a reused client_ref.
         inc = self.rec(self.KEY)['incident']
         self.assertEqual([r['client_ref'] for r, _ in self.admin.requests],
-                         ['ce-monitor:' + inc + ':1', 'ce-monitor:' + inc + ':2', 'ce-monitor:' + inc + ':3'])
+                         ['om-monitor:' + inc + ':1', 'om-monitor:' + inc + ':2', 'om-monitor:' + inc + ':3'])
 
     def test_a_repair_that_works_ends_the_incident_and_resets_the_count(self):
         self.world.covers = ['dev/failed-unit:']
@@ -1142,7 +1142,7 @@ class RepairTests(MonitorCase):
         self.admin.finish('succeeded')
         self.sweep(F('dev', 'memory', 'PASS'))
         self.sweep(F('dev', 'memory', 'PASS'))
-        self.assertIn('failed unit ce-project-audit.service recovered', self.texts()[-1])
+        self.assertIn('failed unit om-project-audit.service recovered', self.texts()[-1])
         self.assertNotIn('repair', self.rec(self.KEY))
         self.sweep(self.failed())
         self.assertEqual(self.rec(self.KEY)['repair']['attempts'], 1)
@@ -1151,9 +1151,9 @@ class RepairTests(MonitorCase):
         # No policy list gates a rule any more (routine_repair is a retired key the policy refuses); the
         # monitor's standing authority still needs the administrator set up and running.
         self.assertNotIn('routine_repair', self.admin.policy)
-        self.assertIn('routine_repair', ce_admin.RETIRED_POLICY_KEYS)
-        with self.assertRaises(ce_admin.Refusal):
-            ce_admin.validate_policy({'routine_repair': ['dev.unit.start']}, [])
+        self.assertIn('routine_repair', om_admin.RETIRED_POLICY_KEYS)
+        with self.assertRaises(om_admin.Refusal):
+            om_admin.validate_policy({'routine_repair': ['dev.unit.start']}, [])
         setup = self.store.state()['setup']
         self.store.update_state(lambda s: s.update(mode='stopped'))
         self.sweep(self.failed())
@@ -1177,7 +1177,7 @@ class RepairTests(MonitorCase):
         self.assertEqual((repair['attempts'], repair['refused']), (0, 'not_implemented'))
         self.assertNotIn('escalated', repair)
         refs = {r['client_ref'] for r, _ in self.admin.requests}
-        self.assertEqual(refs, {'ce-monitor:' + self.rec(self.KEY)['incident'] + ':1'}, 'a refusal keeps its name')
+        self.assertEqual(refs, {'om-monitor:' + self.rec(self.KEY)['incident'] + ':1'}, 'a refusal keeps its name')
 
     def test_a_suppressed_or_coalesced_fault_is_not_repaired(self):
         self.held = {c.LOCKS['release']}
@@ -1240,8 +1240,8 @@ class ProjectionSweepTests(MonitorCase):
         self.assertNotIn('lead:demo', self.state().get('exited_tabs', {}))
 
     def test_sweep_persists_pending_agy_quota_intent_before_pod_runner_and_reconciles(self):
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         pod_state = {'paused': {}, 'drained': {}}
         observed_before_write = []
@@ -1294,7 +1294,7 @@ class ProjectionSweepTests(MonitorCase):
             watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
             agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
         )
-        with (patch('ce_claude_usage.tick', return_value=None),
+        with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', return_value=snap)):
             m.sweep()
 
@@ -1313,8 +1313,8 @@ class ProjectionSweepTests(MonitorCase):
 
     def test_only_the_real_sweep_reads_antigravitys_own_log(self):
         """#1339: a test clock never opens the host's log folder."""
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         for clock, expected in ((self.clock, None), (time.time, qh.AGY_LOG_DIR)):
             m = mon.Monitor(
@@ -1324,15 +1324,15 @@ class ProjectionSweepTests(MonitorCase):
                 systemctl=self.systemctl, clock=clock, held=lambda paths: set(),
                 watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
             )
-            with (patch('ce_claude_usage.tick', return_value=None), patch.object(oq, 'read_quota', return_value=None),
+            with (patch('om_claude_usage.tick', return_value=None), patch.object(oq, 'read_quota', return_value=None),
                   patch.object(qh, 'upkeep', return_value={}) as upkeep):
                 m.sweep()
             self.assertEqual(upkeep.call_args.kwargs['agy_log_dir'], expected)
 
     def test_sweep_block_form_pod_config_and_unpause_crash_fail_closed(self):
         """#752 a3.2 & a3.4 monitor regressions: sweep reuses bounded Pod JSON for Claude alongside AGY owner holds, fails closed on unreadable config, and persists status='pending' before unpause safely across crashes."""
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         now = [self.clock()]
         reset_at = now[0] + 86400.0
@@ -1343,12 +1343,12 @@ class ProjectionSweepTests(MonitorCase):
             'schema: pod/v2\n'
             'paused_agents:\n'
             '  claude: null\n'
-            '  agy-claude: owner=ce-quota reason="quota pause"\n'
+            '  agy-claude: owner=om-quota reason="quota pause"\n'
         )
         pod_state = {
             'paused': {
                 'claude': None,
-                'agy-claude': {'agent': 'agy-claude', 'owner': 'ce-quota',
+                'agy-claude': {'agent': 'agy-claude', 'owner': 'om-quota',
                                'reason': 'quota pause', 'until': None, 'ttl': None},
             },
             'drained': {},
@@ -1434,7 +1434,7 @@ class ProjectionSweepTests(MonitorCase):
             'claude': {'episode': 'pause:claude:1', 'stage': 'paused', 'paused_at': now[0] - 600, 'resets_at': reset_at},
             'agy-claude': {
                 'episode': 'agy-pause:agy-claude:1', 'pool': 'agy-claude', 'stage': 'paused',
-                'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota pause',
+                'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota pause',
                 'resets_at': None, 'source': 'agy-usage', 'at': now[0] - 600,
                 'status': 'active', 'hold_verified': True,
                 'hold': dict(pod_state['paused']['agy-claude']),
@@ -1444,7 +1444,7 @@ class ProjectionSweepTests(MonitorCase):
 
         with (patch.object(qh, 'POD_CONFIG_DEFAULT', pod_cfg),
               patch.object(qh, '_default_pod_runner', side_effect=fake_metered_runner),
-              patch('ce_claude_usage.tick', side_effect=fake_claude),
+              patch('om_claude_usage.tick', side_effect=fake_claude),
               patch.object(oq, 'read_quota', side_effect=fake_agy)):
             # 1) Block-form paused_agents with agy-claude owner: claude at 0% does NOT re-pause!
             m.sweep()
@@ -1498,9 +1498,9 @@ class ProjectionSweepTests(MonitorCase):
             self.assertNotIn('agy-claude', pod_state['paused'])
 
     def test_sweep_agy_epoch_placeholder_drain_pause_recovery_and_safeguards(self):
-        """#798 item 1: end-to-end parser -> Monitor.sweep() -> ce_quota_handoff for native agy Unix-epoch placeholder resets (3% drain, 1% pause, >5% recovery, no rollover confirmation, foreign/manual/stale/crash safeguards)."""
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        """#798 item 1: end-to-end parser -> Monitor.sweep() -> om_quota_handoff for native agy Unix-epoch placeholder resets (3% drain, 1% pause, >5% recovery, no rollover confirmation, foreign/manual/stale/crash safeguards)."""
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         now = [self.clock()]
         root = self.tmp / 'monitor-agy-798'
@@ -1587,7 +1587,7 @@ class ProjectionSweepTests(MonitorCase):
             agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
         )
 
-        with (patch('ce_claude_usage.tick', return_value=None),
+        with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', side_effect=lambda *a, **k: current_snap[0])):
             # 1) 2.5% remaining with Unix-epoch reset -> leaves both AGY pools open (#834: no 3% AGY drain).
             current_snap[0] = make_snapshot(cld_rem=0.025, gem_rem=0.50)
@@ -1698,8 +1698,8 @@ class ProjectionSweepTests(MonitorCase):
     def test_sweep_agy_5h_empty_pause_ttl_and_unknown_reset_recovery(self):
         """#815: Monitor.sweep() pauses an empty 5-hour AGY pool with TTL at reset or no expiry for placeholder reset, and lifts on >1% recovery."""
         import datetime as dt
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         now = [self.clock()]
         root = self.tmp / 'monitor-agy-815-5h'
@@ -1772,13 +1772,13 @@ class ProjectionSweepTests(MonitorCase):
             agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
         )
 
-        with (patch('ce_claude_usage.tick', return_value=None),
+        with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', side_effect=lambda *a, **k: current_snap[0])):
             # 1) agy-gemini 5h empty with known reset (+2400s), agy-claude 5h healthy -> pauses ONLY agy-gemini with ttl=2400.
             gem_reset = now[0] + 2400.0
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.40, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 2400)])
+            self.assertEqual(agy_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 2400)])
             self.assertIn('agy-gemini', pod_state['paused'])
             self.assertNotIn('agy-claude', pod_state['paused'])
             self.assertEqual(pod_state['paused']['agy-gemini']['until'], iso_utc(gem_reset))
@@ -1792,7 +1792,7 @@ class ProjectionSweepTests(MonitorCase):
             # Exact zero with placeholder reset adds a hold with no expiry.
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.0, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls[-1], ('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', None))
+            self.assertEqual(agy_calls[-1], ('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', None))
             self.assertIsNone(pod_state['paused']['agy-claude']['until'])
             self.assertIsNone(pod_state['paused']['agy-claude']['ttl'])
 
@@ -1800,15 +1800,15 @@ class ProjectionSweepTests(MonitorCase):
             now[0] += 120.0
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.00001, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
+            self.assertEqual(agy_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
             self.assertNotIn('agy-claude', pod_state['paused'])
             self.assertIn('agy-gemini', pod_state['paused'])
 
     def test_sweep_agy_unknown_to_known_baseline_rollover_and_replay(self):
         """#798 a2.3: verified auto hold created at unknown reset adopts first known fresh boundary as episode baseline (including across pending crash replay) while empty so a genuine positive rollover clears the hold."""
         import datetime as dt
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         now = [self.clock()]
         root = self.tmp / 'monitor-agy-798-baseline'
@@ -1897,7 +1897,7 @@ class ProjectionSweepTests(MonitorCase):
             'agent': 'agy-gemini', 'owner': 'other-owner', 'reason': 'maintenance', 'until': None, 'ttl': None,
         }
 
-        with (patch('ce_claude_usage.tick', return_value=None),
+        with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', side_effect=lambda *a, **k: current_snap[0])):
             # Part A: unknown reset -> crash during pause -> replay with known reset adopts baseline -> a positive rollover clears the hold.
             current_snap[0] = make_snapshot(cld_rem=0.0)
@@ -2001,23 +2001,23 @@ class UnitTests(unittest.TestCase):
         return int(m.group(1)) * (60 if m.group(2) == 'min' else 1)
 
     def test_the_timer_fires_three_minutes_after_boot_then_every_five_plus_minus_thirty_seconds(self):
-        t = self.unit('ce-monitor.timer')['Timer']
+        t = self.unit('om-monitor.timer')['Timer']
         jitter = self.seconds(t['RandomizedDelaySec'][0])
         self.assertEqual(jitter, 60)
         self.assertEqual(self.seconds(t['OnBootSec'][0]) + jitter // 2, 180)
         self.assertEqual(self.seconds(t['OnUnitActiveSec'][0]) + jitter // 2, mon.PROFILE['interval_s'])
         self.assertEqual(t['AccuracySec'], ['1s'])
-        self.assertEqual(self.unit('ce-monitor.timer')['Install']['WantedBy'], ['timers.target'])
+        self.assertEqual(self.unit('om-monitor.timer')['Install']['WantedBy'], ['timers.target'])
 
     def test_om_timer_is_adopted_by_the_active_monitor_on_upgrade(self):
-        companion = 'ce-om-projection.timer'
-        inputs_timer_unit = 'ce-om-projection-inputs.timer'
-        inputs_unit = 'ce-om-projection-inputs.service'
-        comms_unit = 'ce-om-comms.service'
-        health_timer = self.unit('ce-monitor.timer')['Unit']
-        health = self.unit('ce-monitor.service')['Unit']
+        companion = 'om-projection.timer'
+        inputs_timer_unit = 'om-projection-inputs.timer'
+        inputs_unit = 'om-projection-inputs.service'
+        comms_unit = 'om-comms.service'
+        health_timer = self.unit('om-monitor.timer')['Unit']
+        health = self.unit('om-monitor.service')['Unit']
         timer = self.unit(companion)
-        projection = self.unit('ce-om-projection.service')
+        projection = self.unit('om-projection.service')
         inputs_timer = self.unit(inputs_timer_unit)
         inputs = self.unit(inputs_unit)
         comms = self.unit(comms_unit)
@@ -2029,52 +2029,52 @@ class UnitTests(unittest.TestCase):
         self.assertNotIn(inputs_unit, ' '.join(health['Wants']).split())
         self.assertIn(comms_unit, ' '.join(health_timer['Wants']).split())
         self.assertIn(comms_unit, ' '.join(health['Wants']).split())
-        self.assertFalse({'ce-om-projection.service', companion, inputs_timer_unit, inputs_unit, comms_unit}
+        self.assertFalse({'om-projection.service', companion, inputs_timer_unit, inputs_unit, comms_unit}
                          & set(' '.join(health.get('After', [])).split()))
-        self.assertEqual(timer['Unit']['PartOf'], ['ce-monitor.timer'])
-        self.assertEqual(timer['Unit']['Requisite'], ['ce-monitor.timer'])
-        self.assertEqual(timer['Unit']['After'], ['ce-monitor.timer'])
+        self.assertEqual(timer['Unit']['PartOf'], ['om-monitor.timer'])
+        self.assertEqual(timer['Unit']['Requisite'], ['om-monitor.timer'])
+        self.assertEqual(timer['Unit']['After'], ['om-monitor.timer'])
         self.assertEqual(timer['Timer']['OnCalendar'], ['*-*-* *:00/2:00'])
         self.assertNotIn('OnUnitActiveSec', timer['Timer'])
         self.assertNotIn('Install', timer)
         self.assertIn(companion, ' '.join(projection['Unit']['PartOf']).split())
         self.assertEqual(projection['Service']['Type'], ['oneshot'])
-        self.assertEqual(projection['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor project-status'])
+        self.assertEqual(projection['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor project-status'])
         self.assertNotIn('MemoryMax', projection['Service'], 'snapshot oneshot forks orca/pod and must never be 64M-capped')
         self.assertLess(self.seconds(projection['Service']['TimeoutStartSec'][0]), 240)
         # Independent recurring timer for slow GitHub & Git inputs refresher (no health-sweep jitter blind gap)
-        self.assertEqual(inputs_timer['Unit']['PartOf'], ['ce-monitor.timer'])
-        self.assertEqual(inputs_timer['Unit']['Requisite'], ['ce-monitor.timer'])
-        self.assertEqual(inputs_timer['Unit']['After'], ['ce-monitor.timer'])
+        self.assertEqual(inputs_timer['Unit']['PartOf'], ['om-monitor.timer'])
+        self.assertEqual(inputs_timer['Unit']['Requisite'], ['om-monitor.timer'])
+        self.assertEqual(inputs_timer['Unit']['After'], ['om-monitor.timer'])
         self.assertEqual(inputs_timer['Timer']['OnActiveSec'], ['1s'])
         self.assertEqual(inputs_timer['Timer']['OnUnitInactiveSec'], ['300s'])
         self.assertEqual(inputs_timer['Timer']['AccuracySec'], ['1s'])
         self.assertNotIn('RandomizedDelaySec', inputs_timer['Timer'])
         self.assertNotIn('Install', inputs_timer)
         self.assertEqual(inputs['Unit']['PartOf'], [inputs_timer_unit])
-        self.assertIn('ce-monitor.timer', ' '.join(inputs['Unit']['After']).split())
+        self.assertIn('om-monitor.timer', ' '.join(inputs['Unit']['After']).split())
         self.assertNotIn('Install', inputs)
         self.assertEqual(inputs['Service']['Type'], ['oneshot'])
-        self.assertEqual(inputs['Service']['ExecCondition'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor active'])
-        self.assertEqual(inputs['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor refresh-inputs'])
+        self.assertEqual(inputs['Service']['ExecCondition'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor active'])
+        self.assertEqual(inputs['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor refresh-inputs'])
         self.assertEqual(inputs['Service']['NoNewPrivileges'], ['yes'])
         self.assertNotIn('MemoryMax', inputs['Service'], 'slow inputs oneshot runs gh/git and must never be 64M-capped')
         self.assertLess(self.seconds(inputs['Service']['TimeoutStartSec'][0]), 240)
         # Lightweight resident comms tailer runs in its own capped unit
-        self.assertEqual(comms['Unit']['PartOf'], ['ce-monitor.timer'])
-        self.assertEqual(comms['Unit']['Requisite'], ['ce-monitor.timer'])
-        self.assertEqual(comms['Unit']['After'], ['ce-monitor.timer'])
+        self.assertEqual(comms['Unit']['PartOf'], ['om-monitor.timer'])
+        self.assertEqual(comms['Unit']['Requisite'], ['om-monitor.timer'])
+        self.assertEqual(comms['Unit']['After'], ['om-monitor.timer'])
         self.assertEqual(comms['Service']['Type'], ['simple'])
-        self.assertEqual(comms['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor comms-daemon'])
+        self.assertEqual(comms['Service']['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor comms-daemon'])
         self.assertEqual(comms['Service']['Nice'], ['15'])
         self.assertEqual(comms['Service']['MemoryMax'], ['64M'])
         self.assertLess(self.seconds(comms['Service']['TimeoutStartSec'][0]), 60)
 
     def test_slow_inputs_timer_cadence_has_no_due_check_blind_gap(self):
-        from ce_work import slow_inputs
+        from om_work import slow_inputs
 
-        timer = self.unit('ce-om-projection-inputs.timer')
-        service = self.unit('ce-om-projection-inputs.service')
+        timer = self.unit('om-projection-inputs.timer')
+        service = self.unit('om-projection-inputs.service')
         self.assertEqual(set(timer), {'Unit', 'Timer'})
         self.assertEqual(set(service), {'Unit', 'Service'})
         inactive_s = self.seconds(timer['Timer']['OnUnitInactiveSec'][0])
@@ -2094,11 +2094,11 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(slow_inputs._is_due(entry_sleep, t_next2, slow_inputs.SLEEPING_REFRESH_S, has_value=True))
 
     def test_the_service_is_a_root_oneshot_gated_on_the_monitoring_state(self):
-        u = self.unit('ce-monitor.service')
+        u = self.unit('om-monitor.service')
         s = u['Service']
         self.assertEqual((s['Type'], s['User']), (['oneshot'], ['root']))
-        self.assertEqual(s['ExecCondition'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor active'])
-        self.assertEqual(s['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-monitor sweep'])
+        self.assertEqual(s['ExecCondition'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor active'])
+        self.assertEqual(s['ExecStart'], ['/usr/bin/python3 -I /usr/local/lib/om/bin/om-monitor sweep'])
         self.assertEqual(s['NoNewPrivileges'], ['yes'])
         self.assertGreaterEqual(self.seconds(s['TimeoutStartSec'][0]), 300)
         self.assertNotIn('Install', u, 'started only by its timer and the OnFailure= prompt sweeps')
@@ -2106,8 +2106,8 @@ class UnitTests(unittest.TestCase):
                          'a sweep reports Hermes and the relay down instead of waiting for them')
 
     def test_the_units_ship_and_the_executable_exists(self):
-        self.assertTrue(os.access(ROOT / 'kit/bin/ce-monitor', os.X_OK))
-        self.assertIn('KeyboardInterrupt', (ROOT / 'kit/bin/ce-monitor').read_text())
+        self.assertTrue(os.access(ROOT / 'kit/bin/om-monitor', os.X_OK))
+        self.assertIn('KeyboardInterrupt', (ROOT / 'kit/bin/om-monitor').read_text())
 
 
 class NoticeSettlementTests(MonitorCase):
@@ -2128,7 +2128,7 @@ class NoticeSettlementTests(MonitorCase):
         self.assertIn('Checked Sun 01:24', anchor)
 
     def test_notice_cleanup_failure_does_not_skip_expiry_or_compaction(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with patch.object(Requests, 'settle_notices', side_effect=OSError('Fixture unreadable notice')), \
                 patch.object(Requests, 'expire') as expire, patch.object(Requests, 'compact') as compact:
             result = self.sweep()
@@ -2137,7 +2137,7 @@ class NoticeSettlementTests(MonitorCase):
         self.assertEqual(result['notice_settlement'], {'operation': None, 'route': None, 'role': None, 'settled': None})
 
     def test_expiry_failure_keeps_the_count_of_applied_notice_settlements(self):
-        from ce_owner_requests import Requests, record_notice
+        from om_owner_requests import Requests, record_notice
         admin = types.SimpleNamespace(store=self.store, wall=self.clock)
         op = self.store.create({'state': 'succeeded', 'capability': 'owner.exec'})
         notice = record_notice(admin, op, 'notice', 'Fixture')
@@ -2147,7 +2147,7 @@ class NoticeSettlementTests(MonitorCase):
         self.assertEqual(Requests(self.store).get(notice['id'])['state'], 'superseded')
 
     def test_sweep_reports_only_proved_unattempted_notice_settlement(self):
-        from ce_owner_requests import Requests, record_notice
+        from om_owner_requests import Requests, record_notice
         requests = Requests(self.store, clock=self.clock)
         op = self.store.create({'state': 'succeeded', 'capability': 'owner.exec'})
         admin = types.SimpleNamespace(store=self.store, wall=self.clock)
@@ -2178,7 +2178,7 @@ class ProfileTests(MonitorCase):
 
     def test_an_unknown_outcome_is_read_back_each_sweep_only_once_set_up(self):
         # 4.0.0 has no approval cards to expire: the sweep's only administrator upkeep is the readback.
-        self.assertFalse(hasattr(ce_admin.Admin, 'expire_waiting'))
+        self.assertFalse(hasattr(om_admin.Admin, 'expire_waiting'))
         op = self.store.create({'capability': 'dev.hermes.restart', 'state': 'requested'})
         for state in ('planned', 'starting', 'running', 'unknown'):
             self.store.update(op['id'], lambda o, s=state: o.update(state=s))
@@ -2228,7 +2228,7 @@ class SeatReturnSweepTests(MonitorCase):
         """#1304: seats come back in their own service. A failure here never costs the rest of the sweep."""
         for answer, shown in (({'status': 'started'}, {'status': 'started'}), ({'status': 'noop'}, {'status': 'started'}),
                               (OSError('gone'), {'status': 'error', 'error': 'OSError'})):
-            with self.subTest(answer), patch('ce_orca_restart.wake_owed', side_effect=[answer]) as wake:
+            with self.subTest(answer), patch('om_orca_restart.wake_owed', side_effect=[answer]) as wake:
                 self.sweep()
                 wake.assert_called_once_with(self.store)
                 self.assertEqual(self.state()['boot_resume'], shown)
@@ -2236,7 +2236,7 @@ class SeatReturnSweepTests(MonitorCase):
 
 class PrioritySweepTests(MonitorCase):
     def test_priority_deadline_refuses_late_results_without_aborting_the_sweep(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         previous = {'rows': [{'number': 987}], 'observed_at': self.clock(), 'omitted': 0}
         mon.watch_change(self.store, lambda watch: watch.update(priority_queue=previous), self.clock())
@@ -2246,7 +2246,7 @@ class PrioritySweepTests(MonitorCase):
 
         def monitor_cgroup(path, *args, **kwargs):
             if path == pathlib.Path('/proc/self/cgroup'):
-                return '0::/system.slice/ce-monitor.service\n'
+                return '0::/system.slice/om-monitor.service\n'
             return read_text(path, *args, **kwargs)
 
         for phase in ('priority_observe', 'priority_ageing'):
@@ -2311,13 +2311,13 @@ class RecordRetentionTests(unittest.TestCase):
         self.store.init()
         self.later = c.iso_now() + dt.timedelta(days=31)
         # No release is running in these tests, whatever this computer's own release record says.
-        self.enterContext(patch('ce_release.RECORD', pathlib.Path(tmp.name) / 'release-update-status.json'))
+        self.enterContext(patch('om_release.RECORD', pathlib.Path(tmp.name) / 'release-update-status.json'))
 
     def op(self, capability='work.handover', **fields):
         return self.store.create(dict(capability=capability, state='succeeded', **{'class': 'M'}, **fields))['id']
 
     def test_work_role_and_transitive_receipts_survive_but_unrelated_history_expires(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         parent = self.op()
         role = self.op('dev.roles.resume', work_continuation={'parent': parent, 'key': 'fixture'})
         unrelated = self.op('github.issue.comment')
@@ -2328,7 +2328,7 @@ class RecordRetentionTests(unittest.TestCase):
 
     def test_a_maintenance_hold_that_may_still_own_a_pause_survives_retention(self):
         # #322/#323 B12-3: age and a terminal state never drop the only record of a paused automation.
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         row = {'id': 'a', 'name': 'auto a', 'updatedAt': 1}
         def maintenance(state, **hold):
             return self.store.create({'capability': 'dev.orca.maintain', 'state': state, 'class': 'M',
@@ -2344,7 +2344,7 @@ class RecordRetentionTests(unittest.TestCase):
         self.assertEqual({op['id'] for op in self.store.list()}, {cancelled, failed, invalid})
 
     def test_an_aged_successful_start_with_no_work_or_role_reference_is_kept(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         binding = {'project': 'pod', 'task': 'fixture', 'worktree': '/w/fixture',
                    'links': {'terminal': {'handle': 'term_fixture'}}}
         start = self.op('pod.objective.start', pod=binding)
@@ -2358,7 +2358,7 @@ class RecordRetentionTests(unittest.TestCase):
         self.assertEqual({op['id'] for op in self.store.list()}, {start, successor})
 
     def test_a_start_binding_no_kept_reader_uses_is_not_kept(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         kept = {self.op('pod.objective.start', pod={'links': {'terminal': {'handle': 'term_fixture'}}}),
                 self.op('pod.objective.continue', pod={'project': 'pod', 'worktree': '/w/fixture'})}
         unused = {self.op('pod.objective.start', pod={'unused': True}),
@@ -2370,7 +2370,7 @@ class RecordRetentionTests(unittest.TestCase):
         self.assertEqual({op['id'] for op in self.store.list()}, kept)
 
     def test_a_kept_start_with_malformed_args_keeps_its_dependencies_and_never_stops_pruning(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         predecessor = self.op('github.issue.comment')
         owner = self.op('github.issue.comment')
         binding = {'project': 'pod', 'worktree': '/w/fixture', 'start': predecessor}
@@ -2384,7 +2384,7 @@ class RecordRetentionTests(unittest.TestCase):
 
     def test_reference_snapshot_is_under_the_same_store_lock_as_removal(self):
         import fcntl
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         self.op()
         def refs(_):
             fd = os.open(self.store.lock_path, os.O_RDWR)
@@ -2398,7 +2398,7 @@ class RecordRetentionTests(unittest.TestCase):
             self.assertEqual(len(mon.prune_operations(self.store, now=self.later)), 1)
 
     def test_unreadable_record_inventory_prevents_any_removal(self):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
         ident = self.op()
         with patch.object(RoleRecords, 'operation_references_locked', side_effect=ValueError('unreadable'), create=True):
             with self.assertRaises(ValueError):
@@ -3141,7 +3141,7 @@ class DiskMergeAndBootTests(MonitorCase):
 
 
 class PressureAlertTests(MonitorCase):
-    """#766: sustained host memory PSI warnings on the existing ce-monitor sweep and Telegram path,
+    """#766: sustained host memory PSI warnings on the existing om-monitor sweep and Telegram path,
     with separate some/full streaks, attribution-free notices, and atomic boot-marker reset on reboot."""
 
     thresholds = None  # real production cadence (WARN_SWEEPS=4, RECOVER_SWEEPS=4)
@@ -3174,7 +3174,7 @@ class PressureAlertTests(MonitorCase):
         self._write_psi(proc, 'cpu', 95.00, 50.00)
         self._write_psi(proc, 'io', 90.00, 50.00)
 
-        # Dropped I/O and attribution helpers must not remain in ce_monitor.
+        # Dropped I/O and attribution helpers must not remain in om_monitor.
         for dropped in ('_top_cgroup_for_pressure', '_top_program_for_pressure', 'PRESSURE_IO_SOME_WARN'):
             self.assertFalse(hasattr(mon, dropped), dropped)
         self.assertNotIn('pressure:io', mon.LABELS)
@@ -3505,9 +3505,9 @@ class RetiredConditionTests(MonitorCase):
 
     def test_a_failed_unit_an_earlier_release_started_is_listed_like_any_other(self):
         doc = lambda detail: {'checks': [{'check': 'failed-units', 'level': 'FAIL', 'detail': detail}]}
-        found = mon.host_check_findings(doc('● ce-runtime-dispatch.service loaded failed failed Capacity'))
+        found = mon.host_check_findings(doc('● om-runtime-dispatch.service loaded failed failed Capacity'))
         self.assertEqual([f['key'] for f in found['findings'] if f['level'] == 'FAIL'],
-                         ['dev/failed-unit:ce-runtime-dispatch.service'])
+                         ['dev/failed-unit:om-runtime-dispatch.service'])
 
 
 class WatchOrca:
@@ -3555,7 +3555,7 @@ class WatchOrca:
         return self.letters[-1]
 
     def objective(self, name, run, worktree):
-        from ce_pod_reads import Row
+        from om_pod_reads import Row
         self.objectives.append(Row(objective=name, repository='j3w1/fixture', worktree=worktree, branch='orca/' + name,
                                    run=run, target='main', opened='2026-11-13T08:00:00Z'))
 
@@ -3669,8 +3669,8 @@ class WatchCase(MonitorCase):
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(fam, 'Native', return_value=self.orca))
         stack.enter_context(patch.object(RoleRecords, 'rows', side_effect=lambda: list(self.roles)))
-        stack.enter_context(patch('ce_lead_asks.read', return_value=None))
-        self.hook_health = stack.enter_context(patch('ce_lead_mail.hook_health', return_value=None))
+        stack.enter_context(patch('om_lead_asks.read', return_value=None))
+        self.hook_health = stack.enter_context(patch('om_lead_mail.hook_health', return_value=None))
         stack.enter_context(patch.object(mon.time, 'time', self.clock))
         self.outcome = stack.enter_context(patch.object(fam, 'send_to_run', return_value={'state': 'verified'}))
         self.epoch = self.store.state()['epoch']
@@ -3856,7 +3856,7 @@ class WatchStandstillTests(WatchCase):
     def setUp(self):
         super().setUp()
         import sqlite3
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
 
         self.monitor._watch_pane_checks = True
         db = self.tmp / 'orca.sqlite'
@@ -3915,11 +3915,11 @@ class WatchStandstillTests(WatchCase):
         self.queries = []
         self.commit_replies, self.graphql_errors = {}, []
         self.enterContext(patch.object(self.orca, 'call', side_effect=call))
-        self.enterContext(patch('ce_core._open_orca_db_ro', side_effect=open_db))
+        self.enterContext(patch('om_core._open_orca_db_ro', side_effect=open_db))
         self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
             'ok': True, 'errors': [], 'rows': list(self.roles)}))
-        self.enterContext(patch('ce_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
-        self.enterContext(patch('ce_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
+        self.enterContext(patch('om_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
+        self.enterContext(patch('om_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
         self.enterContext(patch.object(mon, '_watch_standstill_logs', side_effect=lambda *a, **k: mon.standstill_logs(6)))
         self.enterContext(patch.object(self.monitor, '_watch_pane_inventory',
                                        side_effect=lambda native: (self.worktrees, list(self.orca.live.values()))))
@@ -3946,7 +3946,7 @@ class WatchStandstillTests(WatchCase):
 
     def notices(self, run='run_lead'):
         return [call.args[3] for call in self.outcome.call_args_list
-                if call.args[1] == 'run:' + run and call.args[2].startswith('OS Watch: Standstill')]
+                if call.args[1] == 'run:' + run and call.args[2].startswith('Watch: Standstill')]
 
     def passes(self):
         self.watch(0)
@@ -3971,7 +3971,7 @@ class WatchStandstillTests(WatchCase):
                     contexts={'totalCount': 1, 'nodes': [context]})
 
     def dependency(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
         self.orca.objectives[0] = dataclasses.replace(self.job, pr=28,
             waits=(Wait('task', 'parked', 'merge-order-pr23', T0 - 200),))
         return self.add_job('second', 23)
@@ -4201,18 +4201,18 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices())
 
     def test_local_release_issue_reaches_its_owner_request(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
         self.orca.objectives[0] = dataclasses.replace(self.job, pr=28, waits=(Wait('task','release','#23',T0),))
         self.add_job('second', 45)
         self.logs[1]['source'] = dict(kind='issue', repository='j3w1/fixture', number=23)
-        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+        with patch('om_owner_requests.Requests.rows', return_value=[self.owner_card()]):
             self.watch(0)
         self.assertIn('PR 28 is held by PR 45', self.notices()[0])
 
     def test_foreign_qualified_number_never_links_to_a_local_pr(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
         self.dependency()
-        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+        with patch('om_owner_requests.Requests.rows', return_value=[self.owner_card()]):
             for value in ('j3w1/pod#23', 'unrelated/pr-23', 'surpr23'):
                 self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked',value,T0),))
                 self.watch(1)
@@ -4230,7 +4230,7 @@ class WatchStandstillTests(WatchCase):
         rollup = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
         rollup['state'] = 'SUCCESS'
         rollup['contexts']['nodes'][0].update(status='COMPLETED', completedAt=self.stamp(T0))
-        with patch('ce_owner_requests.Requests.rows', return_value=[self.owner_card()]):
+        with patch('om_owner_requests.Requests.rows', return_value=[self.owner_card()]):
             self.watch(0)
         body, = self.notices()
         self.assertIn('PR 28 is held by PR 23', body)
@@ -4239,7 +4239,7 @@ class WatchStandstillTests(WatchCase):
     def test_each_independent_owner_question_is_reported_once(self):
         self.dependency()
         cards = [self.owner_card(), self.owner_card(letter='b')]
-        with patch('ce_owner_requests.Requests.rows', return_value=cards):
+        with patch('om_owner_requests.Requests.rows', return_value=cards):
             self.watch(0)
             cards.pop(0)
             self.watch(1)
@@ -4322,7 +4322,7 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices())
         card = dict(id='oq-' + 'a'*24, kind='decision', source={'answer_run': blocker.run}, state='open',
                     created_at=T0 - 200, epoch=self.epoch)
-        with patch('ce_owner_requests.Requests.rows', return_value=[card]):
+        with patch('om_owner_requests.Requests.rows', return_value=[card]):
             self.watch(1)
             self.watch(1)
             card.update(state='answered')
@@ -4334,14 +4334,14 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices('run_coord') + self.notices('run_director'))
 
     def test_three_links_question_and_loop(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
         self.dependency()
         self.orca.objectives[1] = dataclasses.replace(self.orca.objectives[1], waits=(Wait('second', 'issue', '31', T0),))
         self.add_job('third', 31, waits=(Wait('third', 'parked', 'after-#32', T0),))
         job = self.add_job('fourth', 32)
         question = dict(id='oq-' + 'c'*24, kind='question', source={'answer_run': job.run},
                         state='open', created_at=T0 - 200, epoch=self.epoch)
-        with patch('ce_owner_requests.Requests.rows', return_value=[question]):
+        with patch('om_owner_requests.Requests.rows', return_value=[question]):
             self.watch(0)
         body, = self.notices()
         self.assertIn('PR 28', body)
@@ -4353,7 +4353,7 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('loop', self.notices()[-1].lower())
 
     def test_own_release_is_not_a_hold_even_at_the_end_of_a_chain(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
 
         self.dependency()
         second = self.orca.objectives[1]
@@ -4363,7 +4363,7 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices())
 
     def test_own_release_does_not_add_a_loop_to_a_real_card_hold(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
 
         second = self.dependency()
         first = self.orca.objectives[0]
@@ -4371,7 +4371,7 @@ class WatchStandstillTests(WatchCase):
             first, waits=(*first.waits, Wait('task', 'release', '#12', T0)))
         card = dict(id='oq-' + 'a'*24, kind='decision', source={'answer_run': second.run},
                     state='open', created_at=T0 - 200, epoch=self.epoch)
-        with patch('ce_owner_requests.Requests.rows', return_value=[card]):
+        with patch('om_owner_requests.Requests.rows', return_value=[card]):
             self.watch(0)
         body, = self.notices()
         self.assertIn('PR 28 is held by PR 23', body)
@@ -4379,7 +4379,7 @@ class WatchStandstillTests(WatchCase):
         self.assertNotIn('(loop)', body)
 
     def test_project_quiet_once_until_real_progress_even_after_new_wait_or_mail(self):
-        from ce_pod_reads import Wait
+        from om_pod_reads import Wait
         self.logs[0]['last_at'] = self.stamp(T0 - 3599)
         self.watch(0)
         self.assertFalse(self.notices())
@@ -4403,7 +4403,7 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices('run_coord') + self.notices('run_director'))
 
     def test_five_rewritten_notes_and_waits_do_not_advance_a_quiet_job(self):
-        from ce_pod_reads import Wait, fold_objective_stream
+        from om_pod_reads import Wait, fold_objective_stream
         entries = [dict(self.logs[0], kind='objective', id='task', at=self.stamp(T0 - 4000))]
         for n in range(6):
             if n:
@@ -4443,7 +4443,7 @@ class WatchStandstillTests(WatchCase):
         self.watch(3601)
         check.update(status='completed', conclusion='success')
         card = dict(id='oq-'+'b'*24, kind='decision', source={'answer_run':'run_coord'}, state='open', created_at=T0, epoch=self.epoch)
-        with patch('ce_owner_requests.Requests.rows', return_value=[card]):
+        with patch('om_owner_requests.Requests.rows', return_value=[card]):
             self.watch(1)
         self.assertFalse(self.notices())
         self.watch(1)
@@ -4675,7 +4675,7 @@ class WatchStandstillTests(WatchCase):
 
 class WatchDirectorLaunchTests(WatchCase):
     def test_full_launch_sends_no_notice(self):
-        with patch('ce_roles_thin.director_launch_observation', return_value={
+        with patch('om_roles_thin.director_launch_observation', return_value={
                 'process': ('boot', 200, '300'), 'run': 'run_director', 'missing': []}) as observe:
             self.assertEqual(self.watch()['mailed'], 0)
         observe.assert_called_once()
@@ -4685,7 +4685,7 @@ class WatchDirectorLaunchTests(WatchCase):
         launch = {'process': ('boot', 200, '300'), 'run': 'run_director',
                   'missing': ['--settings with the Director state-card hooks', '--autocompact 330k']}
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-director-launch'}
-        with (patch('ce_roles_thin.director_launch_observation', return_value=launch) as observe,
+        with (patch('om_roles_thin.director_launch_observation', return_value=launch) as observe,
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead')):
             self.assertEqual(self.watch()['mailed'], 2)
             self.assertEqual({to for to, _ in self.mails()}, {'run:run_director', 'run:run_lead'})
@@ -4705,7 +4705,7 @@ class WatchDirectorLaunchTests(WatchCase):
     def test_pending_notice_waits_for_process_proof_and_retires_on_healthy_replacement(self):
         launch = {'process': ('boot', 200, '300'), 'run': 'run_director', 'missing': ['--autocompact 330k']}
         self.outcome.return_value = {'state': 'uncertain'}
-        with (patch('ce_roles_thin.director_launch_observation', return_value=launch) as observe,
+        with (patch('om_roles_thin.director_launch_observation', return_value=launch) as observe,
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead')):
             self.assertEqual(self.watch()['sending'], 2)
             self.assertEqual(self.outcome.call_count, 2)
@@ -5308,7 +5308,7 @@ class WatchLeadMailHookTests(WatchCase):
         binding = {'run': 'run_lead', 'orca_runtime': 'runtime', 'terminal': 'term_lead',
                    'provider_process': {'pid': 200, 'start_ticks': '300'}, 'lead_mail_hook_missing': True}
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-lead-mail-hook'}
-        with patch('ce_lead_mail.role_binding', return_value=binding):
+        with patch('om_lead_mail.role_binding', return_value=binding):
             self.assertEqual(self.watch()['mailed'], 1)
             self.assertEqual(self.watch()['mailed'], 0)
             self.assertEqual(self.outcome.call_count, 1)
@@ -5327,7 +5327,7 @@ class WatchLeadMailHookTests(WatchCase):
             'dominant_reason': 'run_generation_mismatch',
             'degraded': True, 'window_seconds': 3600,
         }
-        with patch('ce_lead_mail.role_binding', return_value=binding):
+        with patch('om_lead_mail.role_binding', return_value=binding):
             self.assertEqual(self.watch()['mailed'], 1)
             self.assertEqual(self.watch()['mailed'], 0)  # rate-limited within the hour
             args = self.outcome.call_args.args
@@ -5356,7 +5356,7 @@ class WatchLeadMailHookTests(WatchCase):
             'batches': 8, 'peeks': 0, 'ratio': 0.0, 'reasons': {'not_settled': 8},
             'dominant_reason': 'not_settled', 'degraded': True, 'window_seconds': 3600,
         }
-        with (patch('ce_lead_mail.role_binding', return_value=None),
+        with (patch('om_lead_mail.role_binding', return_value=None),
               patch.object(self.monitor, '_dev_os_lead_run', return_value=None),
               patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director'))):
             self.assertEqual(self.watch()['mailed'], 1)
@@ -5460,7 +5460,7 @@ class WatchLeadMailHookTests(WatchCase):
             'batches': 3, 'peeks': 0, 'ratio': 0.0, 'reasons': {'not_running': 3},
             'dominant_reason': 'not_running', 'degraded': False, 'window_seconds': 3600,
         }
-        with patch('ce_lead_mail.role_binding', return_value=binding):
+        with patch('om_lead_mail.role_binding', return_value=binding):
             self.assertEqual(self.watch()['mailed'], 0)
 
     def test_pending_ratio_alert_is_cancelled_on_recovery_or_reason_change(self):
@@ -5472,7 +5472,7 @@ class WatchLeadMailHookTests(WatchCase):
         }
         # Sweep 1: delivery is uncertain so the ratio row stays pending.
         self.outcome.return_value = {'state': 'uncertain'}
-        with patch('ce_lead_mail.role_binding', return_value=binding):
+        with patch('om_lead_mail.role_binding', return_value=binding):
             self.assertEqual(self.watch()['mailed'], 0)
             self.assertIn('lead-mail-hook-ratio:run_lead:run_generation_mismatch', self.record()['rows'])
             # Sweep 2: hook recovered -> pending row is cancelled without delivering a stale alert.
@@ -5522,7 +5522,7 @@ class WatchWaitingIssuesTests(WatchCase):
             stack.enter_context(patch.object(self.monitor, other, return_value={}))
         self.lead = stack.enter_context(patch.object(
             self.monitor, '_project_lead_run', side_effect=lambda project: {'fixture': 'run_lead'}.get(project)))
-        stack.enter_context(patch('ce_hermes_broker.canonical_origin_repository', side_effect=lambda name: 'j3w1/' + name))
+        stack.enter_context(patch('om_hermes_broker.canonical_origin_repository', side_effect=lambda name: 'j3w1/' + name))
         stack.enter_context(patch.object(self.orca, 'call', side_effect=self.call))
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
 
@@ -5585,7 +5585,7 @@ class WatchWaitingIssuesTests(WatchCase):
         self.assertEqual(self.watch(60)['mailed'], 1)
 
     def test_recheck_dates_as_the_leads_write_them(self):
-        from ce_priority import waiting_issue_findings
+        from om_priority import waiting_issue_findings
 
         def listed(body, now, *, written='2026-12-24T04:00:00Z', number=12, others=(400,)):
             rows = [{'number': number, 'title': 'T', 'labels': ['wait:date'], 'texts': [{'at': written, 'body': body}]}]
@@ -5627,10 +5627,10 @@ class WatchLeadAskBackstopTests(WatchCase):
         self.addCleanup(stack.close)
         self.routes = stack.enter_context(patch.object(
             self.monitor, '_lead_ask_routes', return_value=('run_lead', 'run_director', 'run_director')))
-        stack.enter_context(patch('ce_lead_asks.ASKS_SINCE', self.cutover))
+        stack.enter_context(patch('om_lead_asks.ASKS_SINCE', self.cutover))
         stack.enter_context(patch.object(self.monitor, 'release_wait_watch', return_value=({'rows': None}, None)))
-        stack.enter_context(patch('ce_lead_mail.shown_at', return_value={}))
-        self.read_asks = stack.enter_context(patch('ce_lead_asks.read', side_effect=self.snapshot))
+        stack.enter_context(patch('om_lead_mail.shown_at', return_value={}))
+        self.read_asks = stack.enter_context(patch('om_lead_asks.read', side_effect=self.snapshot))
 
     def ask(self, ident, **values):
         row = dict(id=ident, sender='term_coord', sender_run='run_coord', issue=1075,
@@ -5691,7 +5691,7 @@ class WatchLeadAskBackstopTests(WatchCase):
 
     def use_mail_fixture(self, messages):
         import sqlite3
-        from ce_lead_asks import project
+        from om_lead_asks import project
 
         db = self.store.root / 'orca-fixture.db'
         sent = dt.datetime.fromtimestamp(self.cutover, dt.timezone.utc).isoformat()
@@ -5779,7 +5779,7 @@ class WatchLeadAskBackstopTests(WatchCase):
                     self.outcome.reset_mock()
                     self.watch(1200 if state == 'live' else 1)
                     sent = {call.args[2].split(' · ')[0] for call in self.outcome.call_args_list}
-                    self.assertEqual(sent, {'OS Watch: Lead ask past its reply deadline'} if state == 'live' else set())
+                    self.assertEqual(sent, {'Watch: Lead ask past its reply deadline'} if state == 'live' else set())
                     if state == 'live':
                         self.assertEqual(self.outcome.call_count, 1)
                         self.assertTrue(all(call.args[1] == 'run:run_director' for call in self.outcome.call_args_list))
@@ -6040,7 +6040,7 @@ class WatchOperationTests(WatchCase):
             else:
                 self.store.update(ident, lambda row: row.update(capability=capability))
             ref = f'{index:012x}'
-            subject = f'OS Watch: {ident} failed · {ref[:6]}'
+            subject = f'Watch: {ident} failed · {ref[:6]}'
             row = {'state': 'sending', 'to': 'run:run_lead', 'epoch': self.epoch, 'ref': ref,
                    'subject': subject, 'body': 'Old failure notice'}
             mon.watch_change(self.store, lambda watch: watch['rows'].update({'op:' + ident: row}))
@@ -6061,9 +6061,9 @@ class WatchOperationTests(WatchCase):
         bodies = {call.args[2].split(' · ')[0]: call.args[3] for call in self.outcome.call_args_list}
         label = 'settled as superseded by ' + proof
         self.assertIn(settled + ' (dev.roles.resume) ' + label + '.',
-                      bodies['OS Watch: ' + settled + ' ' + label])
+                      bodies['Watch: ' + settled + ' ' + label])
         self.assertIn(failed + ' (dev.roles.resume) ended failed.',
-                      bodies['OS Watch: ' + failed + ' failed'])
+                      bodies['Watch: ' + failed + ' failed'])
         self.assertEqual(self.store.read(settled)['state'], 'failed')
 
     def test_reconcile_settled_by_a_later_reconcile_is_mailed_as_settled_not_failed(self):
@@ -6073,7 +6073,7 @@ class WatchOperationTests(WatchCase):
         self.assertEqual(self.watch()['mailed'], 1)
         label = 'settled by a later reconcile ' + proof
         subject, body = self.outcome.call_args.args[2].split(' · ')[0], self.outcome.call_args.args[3]
-        self.assertEqual(subject, 'OS Watch: ' + settled + ' ' + label)
+        self.assertEqual(subject, 'Watch: ' + settled + ' ' + label)
         self.assertIn(settled + ' (dev.roles.reconcile) ' + label + '.', body)
         self.assertNotIn('ended failed', body)
         self.assertEqual(self.store.read(settled)['state'], 'failed')
@@ -6166,7 +6166,7 @@ class WatchOperationTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 0)
 
     def test_a_card_admitted_operation_is_mailed_to_the_run_that_asked_for_the_card(self):
-        """OS OM confirmation cards: no typed caller; the asking agent's Run is at `source.run`."""
+        """OS status confirmation cards: no typed caller; the asking agent's Run is at `source.run`."""
         ident = self.store.create({'capability': 'dev.orca.maintain', 'state': 'succeeded', 'epoch': self.epoch,
                                    'watch': True, 'initiator': {'kind': 'owner-card'},
                                    'source': {'kind': 'owner-card', 'id': 'oq-' + 'a' * 24, 'run': 'run_director'}})['id']
@@ -6332,7 +6332,7 @@ class WatchWakeTests(WatchCase):
                                            'status': status, 'updatedAt': at}).encode(), b'')
 
     def test_ci_wake_mails_once_when_the_run_completes_and_a_rerun_can_be_set_again(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             with self.assertRaisesRegex(Refused, 'not found'):
                 self.wake(ci_run='123')
@@ -6358,7 +6358,7 @@ class WatchWakeTests(WatchCase):
     def ci_round(self, ends_during=None, takes=0):
         """One whole round. The GitHub run ends with `ends_during`, or the round loses `takes` seconds, after Watch's
         first look. Returns how many mails were sent in it, and how often GitHub was asked."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.monitor._watch_upkeep, self.monitor.collectors = self.monitor.watch, {}
         spent, real, mails = [0], time.monotonic, self.outcome.call_count
 
@@ -6376,7 +6376,7 @@ class WatchWakeTests(WatchCase):
         return self.outcome.call_count - mails, sum(call[:3] == ('gh', 'run', 'view') for call in self.orca.calls)
 
     def waiting_ci(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.ci('in_progress')
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.assertEqual(self.wake(ci_run='123')['state'], 'recorded')
@@ -6428,7 +6428,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 0)
 
     def test_ci_wake_asked_again_after_it_fired_is_never_mailed_twice(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress')
             self.wake(ci_run='123')
@@ -6472,7 +6472,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 1)
 
     def test_github_read_that_hangs_starves_neither_mail_nor_the_other_ci_wakes(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         runs = ['121', '122', '123', '124']
         for idx, run in enumerate(runs, start=1):
             with patch.object(hb, 'canonical_origin_repository', return_value=f'j3w1/fixture-{idx}'):
@@ -6717,7 +6717,7 @@ class WatchWakeTests(WatchCase):
             self.operation(run)
         sent, journal = self.service_round(before=110, tabs=5)
         self.assertEqual(sent, [])
-        self.assertIn('ce-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
+        self.assertIn('om-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
         self.assertEqual([row.get('reads', 0) for row in self.record()['rows'].values()], [0, 0])     # no try spent
         sent, journal = self.service_round(before=5, tabs=5)
         self.assertEqual(len(sent), 2)
@@ -6781,7 +6781,7 @@ class WatchWakeTests(WatchCase):
 
     def test_a_wake_due_during_an_orca_restart_is_mailed_once_when_orca_is_back(self):
         """#1293 c6, c7: three tries under one request; a refusal after a lost reply is read back first."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         lost = lambda: fam.parse_orca(None, b'', b'TimeoutExpired', orchestration=True)
         down = lambda: {'ok': False, 'code': 'runtime_unavailable', 'outage': True, 'message': 'down'}
@@ -6835,7 +6835,7 @@ class WatchWakeTests(WatchCase):
                  'completed_at': now - 3000, 'observed_at': now - 60, 'delay_s': 2940.0, 'project': 'theme'}
         doc = {'since': now - 7200,
                'rows': {key: {'state': 'sending', 'to': 'run:run_theme_lead', 'epoch': self.epoch, 'ref': 'abcdef123456',
-                              'subject': 'OS Watch: late CI wake (theme) · abcdef', 'body': 'late', 'mark': key,
+                              'subject': 'Watch: late CI wake (theme) · abcdef', 'body': 'late', 'mark': key,
                               'project': 'theme'},
                         'wake:later': self.timed_row('run_seat_c', -20)},
                'seen': {'late-ci-wake:old:1': now - 60, 'late-ci-wake-dropped:old:2': now - 60, 'wake:done:1': now - 60},
@@ -6853,7 +6853,7 @@ class WatchWakeTests(WatchCase):
 
     def test_four_wakes_for_finished_runs_do_not_block_a_new_wake_but_unfinished_ones_do(self):
         """#1293: run_19d37046eacb could set no wake: its four slots were held by finished runs."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             for run in ('901', '902', '903', '904', '905', '906'):
                 self.ci('in_progress', run=int(run), of=run)
@@ -7034,7 +7034,7 @@ class WatchWakeTests(WatchCase):
 
     def test_late_ci_wake_mails_no_returning_lead_ages_past_15m_and_uses_admitted_project(self):
         """#1268 a1.3, a1.4, a2.3, a2.4, a2.5: no late mail when the lead returns, even after a delayed retry."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         now = self.clock()
         late_at = mon.iso(now - 20 * 60)
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/new-origin'):
@@ -7085,7 +7085,7 @@ class WatchWakeTests(WatchCase):
 
     def test_a3_regressions_receipt_budget_7d_boundary_reruns_admission_age_origin_unreadable_and_lead_retarget(self):
         """#1268 a3.1-a3.7: bounded receipt reads, 7d boundary, consecutive attempts, admission age, unreadable origin, lead retarget."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a3.6: one matching checkout + one unreadable (None) checkout -> unresolved (None).
         with patch.object(c, 'config', return_value={'repos': ['repo-ok', 'repo-unreadable']}), \
@@ -7151,7 +7151,7 @@ class WatchWakeTests(WatchCase):
             'rows': {
                 'wake:rerun1': {
                     'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': 'abcdef123456',
-                    'subject': 'OS Watch: your wake · abcdef', 'body': 'attempt 2',
+                    'subject': 'Watch: your wake · abcdef', 'body': 'attempt 2',
                     'mark': 'wake:rerun1:2', 'wake': True, 'ci_run': '7301',
                     'repository': 'j3w1/theme', 'project': 'theme', 'run': 'run_coord',
                     'attempt': 2, 'completed_at': now - 20 * 60,
@@ -7216,7 +7216,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:rnf1': {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': 'aabbccddeeff',
-                'subject': 'OS Watch: your wake · aabbcc', 'body': 'done',
+                'subject': 'Watch: your wake · aabbcc', 'body': 'done',
                 'mark': 'wake:rnf1:1', 'wake': True, 'reads': 0,
             },
         }, 'seen': {}}
@@ -7260,7 +7260,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:defer1': {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': '112233445566',
-                'subject': 'OS Watch: your wake · 112233', 'body': 'done',
+                'subject': 'Watch: your wake · 112233', 'body': 'done',
                 'mark': 'wake:defer1:1', 'wake': True, 'reads': 0,
             },
         }, 'seen': {}}
@@ -7298,7 +7298,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             stale_key: {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': old_epoch, 'ref': '334455667788',
-                'subject': 'OS Watch: your wake · 334455', 'body': 'pre-stop wake',
+                'subject': 'Watch: your wake · 334455', 'body': 'pre-stop wake',
                 'mark': stale_key + ':1', 'wake': True, 'project': 'theme', 'reads': 0,
             },
         }, 'seen': {}}
@@ -7399,7 +7399,7 @@ class WatchWakeTests(WatchCase):
 
     def test_a6_regressions_stop_after_charge_save_clean_rollback_and_live_late_clock(self):
         """#1268 a6.1, a6.2, a6.3: Stop fence after charge save, clean first-send rollback, live clock late threshold."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a6.1: Stop recorded immediately after charge save releases lock prevents send_to_run.
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -7541,7 +7541,7 @@ class WatchWakeTests(WatchCase):
     def test_a7_regressions_stop_during_role_read_budget_during_gone_and_atomic_late_settlement(self):
         """#1268 a7.1-a7.4: Stop during final role read, budget cross during gone(), atomic late settlement."""
         import errno
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a7.1: store.set_mode('stopped') commits DURING the final watch_quiet role read inside gone().
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -7692,7 +7692,7 @@ class WatchWakeTests(WatchCase):
     def test_a8_regressions_locked_state_fence_no_rollback_write_and_on_time_replay_settlement(self):
         """#1268 a8.1-a8.3: locked Store.state() fence, zero-write pre-send budget deferral, on-time replay settlement."""
         import errno
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a8.1: gone() acquires store.lock() around Store.state() so Store.set_mode('stopped') cannot slip in mid-witness.
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -7859,7 +7859,7 @@ class WatchWakeTests(WatchCase):
         """#1268 a9.5, a9.6, a9.7: budget-deferred/failed-settlement retry does not false-age, first-send receipt
         an on-time receipt and a delayed refusal keep their own delivery marks."""
         import errno
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a9.5: On-time delivery at 899s + ENOSPC on settlement -> Sweep 2 at 903s budget-deferred -> zero false alarm.
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -8009,7 +8009,7 @@ class WatchWakeTests(WatchCase):
         """#1268 a10.1-a10.4: timestampless receipt at +903s, on-time verified + ENOSPC crossing +900s, final
         request-show budget exhaustion, and post-charge rollback ENOSPC."""
         import errno
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         # a10.1: First send replies at +903s and exact request-show confirms message WITHOUT timestamp -> no false alarm.
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
@@ -8151,7 +8151,7 @@ class WatchWakeTests(WatchCase):
             w4_mid = json.loads((self.store.root / 'watch.json').read_text())
             self.assertNotIn('send', w4_mid['rows'][key])
             self.assertEqual(w4_mid['rows'][key].get('reads', 0), 0)
-            # Fresh Monitor instance (matching oneshot ce-monitor.service lifecycle, a11.2)!
+            # Fresh Monitor instance (matching oneshot om-monitor.service lifecycle, a11.2)!
             fresh_mon = mon.Monitor(store=self.store, clock=self.clock, held=lambda _: set())
             self.outcome.reset_mock()
             self.outcome.return_value = {'state': 'failed', 'code': 'run_not_found'}
@@ -8199,7 +8199,7 @@ class WatchWakeTests(WatchCase):
     def test_a12_real_role_lock_post_save_deadline_eio_and_receiptless_timeout(self):
         import errno
         import stat
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def _lead_row(run_id):
             return {
@@ -8337,7 +8337,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(len(w5['rows']), 1)
 
     def test_a13_post_save_atomic_stop_admission_expiry_and_double_fsync_eio(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def _lead_row(run_id):
             return {
@@ -8396,7 +8396,7 @@ class WatchWakeTests(WatchCase):
                 'attempt': 1, 'conclusion': 'success', 'databaseId': 9903,
                 'status': 'completed', 'updatedAt': mon.iso(completed_at), 'headSha': 'aaaa9903',
             }).encode(), b'')
-            from ce_peer import Refusal
+            from om_peer import Refusal
             base_mono = time.monotonic()
             t_cur = [base_mono]
             real_admission_lock = st.admission_lock
@@ -8522,7 +8522,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(w4_4['rows'][key4]['reads'], 1)
 
     def test_github_read_that_fails_outright_costs_no_mail_its_turn(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.ci('in_progress')
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.wake(ci_run='123')
@@ -8532,7 +8532,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual((result['mailed'], result['problem'], result['waiting']), (1, 'wake RuntimeError', 1))
 
     def test_ci_wake_that_never_completes_says_so_once_after_seven_days(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.ci('in_progress')
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.wake(ci_run='123')
@@ -8541,8 +8541,8 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 1)
 
     def test_admission_route_schedules_and_mails_ci_wake_once_for_unsuccessful_and_reran_conclusions(self):
-        import ce_admin as adm
-        import ce_hermes_broker as hb
+        import om_admin as adm
+        import om_hermes_broker as hb
         with patch.object(adm, 'POLICY', self.tmp / 'admin.json'):
             real_admin = adm.Admin(self.store, registered={'fixture': {}})
         self.outcome.side_effect = WatchOptionalRealSend.real
@@ -8578,7 +8578,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0]['to'], 'run:run_coord')
             self.assertEqual(sent[0]['from'], fam.SERVICE_SENDER)
-            self.assertTrue(sent[0]['subject'].startswith('OS Watch: your wake · '))
+            self.assertTrue(sent[0]['subject'].startswith('Watch: your wake · '))
             self.assertEqual(sent[0]['body'], 'CI run 123 in j3w1/fixture completed: failure. Failing jobs: unavailable.')
             self.assertTrue(sent[0]['retry_request'])
             fired = real_admin.internal({'v': 1, 'op': 'work.wake', 'ci_run': '123', 'sender': sender},
@@ -8609,8 +8609,8 @@ class WatchWakeTests(WatchCase):
         self.assertIn('Your one-shot wake for ', sent[2]['body'])
 
     def test_admission_route_refuses_unauthorized_peers_descriptors_bad_protocol_and_paths(self):
-        import ce_admin as adm
-        import ce_hermes_broker as hb
+        import om_admin as adm
+        import om_hermes_broker as hb
         with patch.object(adm, 'POLICY', self.tmp / 'admin.json'):
             real_admin = adm.Admin(self.store, registered={'fixture': {}})
         pane = self.orca.live['term_coord']
@@ -8661,8 +8661,8 @@ class WatchWakeTests(WatchCase):
             self.assertEqual((reply['ok'], reply['state'], reply['run']), (True, 'recorded', 'run_canon'))
 
     def test_wake_uses_bounded_reads_and_rechecks_peer_and_stop_gate_after_ci_read(self):
-        import ce_hermes_broker as hb
-        import ce_peer
+        import om_hermes_broker as hb
+        import om_peer
         self.ci('in_progress')
         observed = []
         real_orca = self.orca.orca
@@ -8693,7 +8693,7 @@ class WatchWakeTests(WatchCase):
 
         def peer_check():
             if fail_after[0]:
-                raise ce_peer.Refusal('peer', 'Caller exited during admission.')
+                raise om_peer.Refusal('peer', 'Caller exited during admission.')
 
         peer.check.side_effect = peer_check
 
@@ -8706,7 +8706,7 @@ class WatchWakeTests(WatchCase):
                'sender': {'handle': 'term_coord', 'pane': pane['tabId'] + ':' + pane['leafId']}}
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
                 patch.object(self.orca, 'call', side_effect=vanish_during_gh):
-            with self.assertRaises(ce_peer.Refusal):
+            with self.assertRaises(om_peer.Refusal):
                 mon.schedule_wake(self.admin, req, {'kind': 'orca-question'}, peer)
         self.assertEqual(self.record()['rows'], {})
         # Stop or parking racing with gh read refuses before writing watch.json.
@@ -8731,7 +8731,7 @@ class WatchWakeTests(WatchCase):
                 self.assertEqual(self.record()['rows'], {})
 
     def test_watch_save_failure_does_not_publish_unsaved_sending_row_or_duplicate_wake(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.outcome.side_effect = WatchOptionalRealSend.real
         sent = []
 
@@ -8808,7 +8808,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(len(sent), 1)
 
     def test_ci_wake_retries_runtime_unavailable_with_same_retry_id_through_real_native_and_marks_fired_only_on_delivery(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         real_native_cls = WatchLegacyMigrationTests._REAL_NATIVE
         send_calls = []
         send_replies = [
@@ -8864,7 +8864,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.wake(ci_run='123')['state'], 'fired')
 
     def test_ci_wake_distinguishes_known_dropped_from_ambiguous_drop_and_preserves_at_most_once(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         def run_setup():
             self.setUp()
@@ -9014,7 +9014,7 @@ class WatchWakeTests(WatchCase):
                 self.assertEqual(self.record()['rows'], {})
 
     def test_wake_admission_lock_respects_parent_budget_and_peer_cancellation_under_real_contention(self):
-        import ce_peer
+        import om_peer
 
         def hold_lock():
             acquired = threading.Event()
@@ -9047,11 +9047,11 @@ class WatchWakeTests(WatchCase):
             try:
                 raised_inside = []
                 budget = 0.04
-                with (patch.object(st, 'time', admission_clock), self.assertRaises(ce_peer.Refusal),
+                with (patch.object(st, 'time', admission_clock), self.assertRaises(om_peer.Refusal),
                       st.admission_budget(seconds=budget)):
                     try:
                         self.wake(at=mon.iso(self.clock() + 600))
-                    except ce_peer.Refusal as error:
+                    except om_peer.Refusal as error:
                         raised_inside.append(error)
                         raise
                 self.assertEqual(len(raised_inside), 1)
@@ -9078,14 +9078,14 @@ class WatchWakeTests(WatchCase):
 
             def peer_check():
                 if cancelled.is_set():
-                    raise ce_peer.Refusal('caller', 'Caller exited during lock wait.')
+                    raise om_peer.Refusal('caller', 'Caller exited during lock wait.')
 
             peer.check.side_effect = peer_check
             pane = self.orca.live['term_coord']
             req = {'v': 1, 'op': 'work.wake', 'at': mon.iso(self.clock() + 600),
                    'sender': {'handle': 'term_coord', 'pane': pane['tabId'] + ':' + pane['leafId']}}
             try:
-                with patch.object(st, 'time', admission_clock), self.assertRaises(ce_peer.Refusal) as raised:
+                with patch.object(st, 'time', admission_clock), self.assertRaises(om_peer.Refusal) as raised:
                     mon.schedule_wake(self.admin, req, {'kind': 'orca-question'}, peer)
                 self.assertEqual(raised.exception.code, 'caller')
                 admission_clock.sleep.assert_called_once()
@@ -9107,7 +9107,7 @@ class WatchWakeTests(WatchCase):
                 thread.join(timeout=1.0)
 
     def test_wake_final_read_to_write_boundary_fences_pre_replace_and_preserves_committed_outcome(self):
-        import ce_peer
+        import om_peer
         pane = self.orca.live['term_coord']
         req = {'v': 1, 'op': 'work.wake', 'at': mon.iso(self.clock() + 600),
                'sender': {'handle': 'term_coord', 'pane': pane['tabId'] + ':' + pane['leafId']}}
@@ -9120,7 +9120,7 @@ class WatchWakeTests(WatchCase):
 
             def peer_check():
                 if peer_dead[0]:
-                    raise ce_peer.Refusal('caller', 'Caller exited during final role read.')
+                    raise om_peer.Refusal('caller', 'Caller exited during final role read.')
 
             peer.check.side_effect = peer_check
             role_reads = [0]
@@ -9132,7 +9132,7 @@ class WatchWakeTests(WatchCase):
                 return list(self.roles)
 
             with patch.object(RoleRecords, 'rows', side_effect=racing_roles):
-                with self.assertRaises(ce_peer.Refusal) as raised:
+                with self.assertRaises(om_peer.Refusal) as raised:
                     mon.schedule_wake(self.admin, req, {'kind': 'orca-question'}, peer)
             self.assertEqual(raised.exception.code, 'caller')
             self.assertEqual(role_reads[0], 2)
@@ -9155,7 +9155,7 @@ class WatchWakeTests(WatchCase):
             self.admin.state = racing_state
             with patch.object(st.time, 'monotonic', side_effect=lambda: fake_now[0]), \
                     patch.object(st, 'admission_diagnostic'):
-                with self.assertRaises(ce_peer.Refusal) as raised:
+                with self.assertRaises(om_peer.Refusal) as raised:
                     mon.schedule_wake(self.admin, req, {'kind': 'orca-question'}, Mock())
             self.assertEqual(raised.exception.code, 'admission_deadline')
             self.assertEqual(state_reads[0], 2)
@@ -9170,7 +9170,7 @@ class WatchWakeTests(WatchCase):
 
             def peer_check():
                 if peer_dead[0]:
-                    raise ce_peer.Refusal('caller', 'Caller exited after commit.')
+                    raise om_peer.Refusal('caller', 'Caller exited after commit.')
 
             peer.check.side_effect = peer_check
             real_replace = st.os.replace
@@ -9207,7 +9207,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.record()['rows'][reply['wake']]['state'], 'waiting')
 
     def test_ci_wake_overlap_during_in_progress_read_never_rerecords_or_duplicates_after_fired_or_dropped(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         for mode in ('fired', 'dropped'):
             with self.subTest(mode=mode):
@@ -9288,7 +9288,7 @@ class WatchWakeTests(WatchCase):
                 self.assertEqual(self.record()['rows'][key]['state'], 'waiting')
 
     def test_ci_wake_stale_persisted_waiting_row_is_suppressed_under_lock_without_sending_or_recreating_deleted_row(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         for mark_kind in ('fired', 'dropped'):
             with self.subTest(mark_kind=mark_kind):
@@ -9328,7 +9328,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.record()['rows'], {})
 
     def test_ci_wake_receiptless_ok_requires_message_id_or_exact_readback_through_real_native_without_false_fired(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         real_native_cls = WatchLegacyMigrationTests._REAL_NATIVE
 
         # (a) Receiptless ok (empty result, then top-level id without message.id) retries under the same retry_request
@@ -9627,7 +9627,7 @@ class WatchWakeTests(WatchCase):
                 self.assertEqual(len(send_rids), 2)
 
     def test_timed_wake_and_ci_expiry_keep_standard_delivery_without_ci_completion_retry_or_dropped_mark(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         with self.subTest('timed_wake_outage_keeps_the_row_without_request_show'):
             self.setUp()
@@ -9666,7 +9666,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual([call for call in self.orca.calls if call[:2] == ('orchestration', 'request-show')], [])
 
     def test_hosted_ci_wake_mails_run_id_sha_conclusion_and_failing_jobs_once_with_no_duplicate(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         sha = 'bf2a71ba5f96a723f0081d3dd3f9c5d9f6123173'
         run_id = '49431232223'
         self.outcome.side_effect = WatchOptionalRealSend.real
@@ -9741,12 +9741,12 @@ class WatchWakeTests(WatchCase):
             'to': 'run:run_coord',
             'epoch': epoch,
             'ref': 'abcdef',
-            'subject': 'OS Watch: your wake · abcdef',
+            'subject': 'Watch: your wake · abcdef',
             'body': 'CI run 123 in j3w1/fixture completed: failure.',
             'mark': key + ':1',
         }
         import uuid
-        retry_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + row['ref']))
+        retry_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + row['ref']))
         row['send'] = {
             'v': 2,
             'to': row['to'],
@@ -9762,7 +9762,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(sent_argvs[0][sent_argvs[0].index('--retry-request') + 1], retry_id)
 
     def test_ci_wake_accepts_explicit_registered_repo_and_refuses_unregistered_or_at_combo(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.orca.pane('term_director', '/home/j3w1')
         self.orca.run('run_director', 'term_director')
         self.admin.registered = {'os': {}, 'fixture': {}}
@@ -9801,7 +9801,7 @@ class WatchWakeTests(WatchCase):
 
     def test_ci_wake_keeps_sha_and_marks_failing_jobs_unavailable_on_detail_timeout_or_tight_budget(self):
         # a1.2: headSha comes from status read; failing jobs explicitly marked unavailable when detail times out or skipped.
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         sha = 'bf2a71ba5f96a723f0081d3dd3f9c5d9f6123173'
         at = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -9864,7 +9864,7 @@ class WatchWakeTests(WatchCase):
 
     def test_ci_detail_read_respects_watch_reads_and_never_defers_pending_operation_mail(self):
         # a1.3: reproduce exact tight-deadline scenario with 2 pending operation mails and a failed completed CI run.
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         sha = 'bf2a71ba5f96a723f0081d3dd3f9c5d9f6123173'
         at = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -9929,7 +9929,7 @@ class WatchRecordTests(WatchCase):
     """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
 
     def test_mixed_legacy_wait_keeps_overlap_receipt_through_failed_refresh(self):
-        from ce_release_waits import read_stale_entries
+        from om_release_waits import read_stale_entries
 
         now, repo = self.clock(), 'j3w1/os'
         release = dict(repository=repo, objective='task', reasons=['release'])
@@ -9964,7 +9964,7 @@ class WatchRecordTests(WatchCase):
         (self.store.root / 'watch.json').write_text(json.dumps(record))
 
     def test_retired_watch_records_disappear_without_mail_or_loss_of_current_counters(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
         now = self.clock()
         week = admission.china_iso_week(now)
         old = admission.record_weekly_pass(None, now=now, never_started_reason='host_memory_low')
@@ -10115,7 +10115,7 @@ class WatchUnknownOperationTests(WatchCase):
 
         def expected(last):
             ref = hashlib.sha256(('unknown-wake:' + str(int(last)) + ':' + digest + ':run_director').encode())
-            return str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref.hexdigest()[:12]))
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref.hexdigest()[:12]))
         self.assertEqual(self.outcome.call_args.kwargs['retry_request'], expected(0))
         last = self.clock()
         self.watch(30 * 60)
@@ -10211,7 +10211,7 @@ class WatchUnknownOperationTests(WatchCase):
     def test_a_5_0_101_per_operation_row_is_replaced_by_one_grouped_wake(self):
         old, other = self.unknown(), self.unknown()
         legacy = {'state': 'sending', 'to': 'run:run_director', 'epoch': self.epoch, 'ref': 'a1b2c3d4e5f6',
-                  'subject': 'OS Watch: unknown operation ' + old + ' · a1b2c3', 'body': 'old',
+                  'subject': 'Watch: unknown operation ' + old + ' · a1b2c3', 'body': 'old',
                   'mark': 'unknown:' + old}
         mon.watch_change(self.store, lambda w: (w['rows'].update({'unknown:' + old + ':0': legacy}),
                                                 w['seen'].update({'unknown:' + other: self.clock()})))
@@ -10345,10 +10345,10 @@ class WatchUnknownOperationTests(WatchCase):
         self.assertEqual(self.record()['seen'], self.marks(ident))
 
     def test_a_settlement_a_card_cannot_make_names_the_ssh_command(self):
-        import ce_roles_thin
+        import om_roles_thin
         ident = self.unknown()
         refuse = types.SimpleNamespace(action='refuse')
-        with patch.object(ce_roles_thin, 'classify_settlement', return_value=refuse):
+        with patch.object(om_roles_thin, 'classify_settlement', return_value=refuse):
             self.watch()
         (_, _, body), = self.wakes()
         self.assertIn('Settle: sudo omctl host admin resolve ' + ident + ' succeeded|failed apply.', body)
@@ -10368,7 +10368,7 @@ class WatchUnknownOperationTests(WatchCase):
 
 class WatchOwedFollowUpTests(WatchCase):
     def test_follow_up_wakes_the_director_once_at_fifteen_minutes(self):
-        from ce_telegram_results import ResultStore
+        from om_telegram_results import ResultStore
 
         results = ResultStore(self.store.root / 'telegram-results')
         results.record('tg-77-before', 'Earlier answer.', reply_to=77, chat=True)
@@ -10423,7 +10423,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.addCleanup(director.stop)
 
     def answered_card(self, reference, message_id, *, task='lead', question='Can we share the private draft?'):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         requests = Requests(self.store, clock=self.clock)
         row = requests.create(
@@ -10441,7 +10441,7 @@ class WatchOverdueAnswerTests(WatchCase):
                                        'date': int(self.clock())}, option=0)
 
     def test_overdue_answer_alerts_the_director_once_per_card(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         row = self.answered_card('first', 101)
         delivered = self.answered_card('second', 102)
@@ -10462,7 +10462,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.outcome.assert_called_once()
 
     def test_unreadable_recipient_gets_bounded_retry_grace_before_overdue_alert(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         pending = self.answered_card('slow-terminal-read', 103)
         recovered = self.answered_card('recovered-terminal-read', 104)
@@ -10496,7 +10496,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.outcome.assert_called_once()
 
     def test_retry_grace_survives_unresolved_mail_after_the_recipient_recovers(self):
-        from ce_owner_requests import Service
+        from om_owner_requests import Service
 
         row = self.answered_card('terminal-recovered-mail-unproved', 105)
         admin = types.SimpleNamespace(store=self.store, wall=self.clock, ready=lambda: True,
@@ -10526,7 +10526,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertIn(row['id'], self.outcome.call_args.args[2])
 
     def test_retry_grace_survives_an_unproved_run_before_mail_intent(self):
-        from ce_owner_requests import Service
+        from om_owner_requests import Service
 
         scheduled = self.answered_card('unproved-run-scheduled', 106)
         legacy = self.answered_card('unproved-run-legacy', 107)
@@ -10570,7 +10570,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertEqual(self.watch(59)['mailed'], 2)
 
     def test_undeliverable_final_answer_alerts_director_immediately_with_oq_id_and_reason(self):
-        from ce_owner_requests import Requests, Service
+        from om_owner_requests import Requests, Service
 
         seat_blocked = self.answered_card('seat-mismatch-final', 109)
         sender_changed = self.answered_card('sender-changed-final', 110, task='issue-42')
@@ -10672,7 +10672,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertIn('wait for automatic recovery', self.outcome.call_args.args[3])
 
     def test_interrupted_mail_reconciliation_does_not_extend_recipient_retry_grace(self):
-        from ce_owner_requests import Service
+        from om_owner_requests import Service
 
         row = self.answered_card('interrupted-mail', 108)
         admin = types.SimpleNamespace(store=self.store, wall=self.clock, ready=lambda: True,
@@ -10768,7 +10768,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertIn(row['id'], self.outcome.call_args.args[2])
 
     def test_unverified_answered_card_yields_zero_watch_wakes(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         requests = Requests(self.store, clock=self.clock)
         phantom_no_source = self.answered_card('phantom-no-source', 111)
@@ -10786,7 +10786,7 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertIn(verified['id'], self.outcome.call_args.args[2])
 
     def test_watch_reports_orphaned_answer_once_and_stops_after_end_state(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         requests = Requests(self.store, clock=self.clock)
         proof = {
@@ -10932,7 +10932,7 @@ class WatchOverdueAnswerTests(WatchCase):
 
     def _open_owner_card(self, ref, *, status='refused', send_failure=502, message_id=None,
                          destination_verified=None, expires_in_s=None, retire=None):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         requests = Requests(self.store, clock=self.clock)
         row = requests.create(
             thread={'route': 'standalone', 'project': 'fixture', 'task': 'owner-card-891'},
@@ -10956,7 +10956,7 @@ class WatchOverdueAnswerTests(WatchCase):
 
     def _attach_owner_wait(self, objective, ident):
         import dataclasses
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
         wait = Wait(objective=objective, type='owner', value=ident, at=int(self.clock()))
         for idx, row in enumerate(self.orca.objectives):
             if row.objective == objective:
@@ -10969,7 +10969,7 @@ class WatchOverdueAnswerTests(WatchCase):
         ))
 
     def test_undelivered_owner_card_retries_once_and_settles_on_success(self):
-        from ce_owner_requests import Requests, card_retry_failed
+        from om_owner_requests import Requests, card_retry_failed
         row = self._open_owner_card('retry-ok', status='refused', send_failure=502)
         self._attach_owner_wait('task', row['id'])
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_dir1'}
@@ -10994,8 +10994,8 @@ class WatchOverdueAnswerTests(WatchCase):
 
     def test_an_objective_with_unknown_waits_does_not_stop_the_retry_of_another_card(self):
         """#1304: one name open in two repositories had silenced this check for every objective."""
-        from ce_owner_requests import Requests
-        from ce_pod_reads import Row
+        from om_owner_requests import Requests
+        from om_pod_reads import Row
 
         row = self._open_owner_card('beside-unknown', status='refused', send_failure=502)
         self._attach_owner_wait('task', row['id'])
@@ -11008,8 +11008,8 @@ class WatchOverdueAnswerTests(WatchCase):
         self.assertEqual((active, deferred), (None, {key}))          # its own alert is kept, not dropped as settled
 
     def test_undelivered_owner_card_failed_retry_warns_workboard_and_notifies_director_once(self):
-        from ce_owner_requests import Requests, card_retry_failed
-        from ce_work import board
+        from om_owner_requests import Requests, card_retry_failed
+        from om_work import board
         row = self._open_owner_card('retry-fail', status='refused', send_failure='destination')
         self._attach_owner_wait('task', row['id'])
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_dir2'}
@@ -11051,7 +11051,7 @@ class WatchOverdueAnswerTests(WatchCase):
 
     def test_undelivered_owner_card_ignores_closed_replaced_delivered_and_partial_pod(self):
         import dataclasses
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         closed = self._open_owner_card('closed-req', retire='closed')
         replaced = self._open_owner_card('replaced-req', retire='superseded')
         expired = self._open_owner_card('expired-req', expires_in_s=60)
@@ -11076,7 +11076,7 @@ class WatchOverdueAnswerTests(WatchCase):
 
     def test_undelivered_owner_card_notice_cancels_when_wait_clears_before_send(self):
         import dataclasses
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         row = self._open_owner_card('cancel-wait', status='refused', send_failure=502)
         self._attach_owner_wait('task', row['id'])
         reqs = Requests(self.store, clock=self.clock)
@@ -11169,7 +11169,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.addCleanup(director.stop)
 
     def _clear_requests(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         root = Requests(self.store, clock=self.clock).root
         if root.exists():
@@ -11180,8 +11180,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                      handle='term_coord', run='run_coord', worktree=None, repository='j3w1/fixture',
                      objective='task', attach_wait=True, wait_at=None, option=0, answer=None,
                      answer_source=None, epoch=None, clear=True):
-        from ce_owner_requests import Requests
-        from ce_pod_reads import Row, Wait
+        from om_owner_requests import Requests
+        from om_pod_reads import Row, Wait
 
         if clear:
             self._clear_requests()
@@ -11214,9 +11214,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         return row
 
     def test_pod_afk_wakes_lead_then_run_once_per_phase(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -11252,7 +11252,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             wake()
             self.assertFalse(watch['rows'])
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             wake()
             wake()
             [selection_wake] = watch['rows'].values()
@@ -11260,7 +11260,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(selection_wake['to'], 'run_lead')
             self.assertIn(f"omctl tasks afk select --card {row['id']} --revision=1 --window ", selection_wake['body'])
             with self.store.lock():
-                window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+                window = om_afk.delegated_window_locked(self.store, clock=self.clock)
             self.assertIsNotNone(requests.select_pod_afk(
                 row['id'], revision=row['revision'], window_id=window['id'], selector='term_lead',
                 epoch=self.epoch, check=lambda card: None,
@@ -11274,8 +11274,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                           claim_wake['body'])
 
     def test_watch_answers_a_typed_ordinary_card_once_while_afk(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests, delivery_due
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests, delivery_due
 
         requests = Requests(self.store, clock=self.clock)
         sender = self.orca.live['term_coord']
@@ -11304,7 +11304,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.clock.advance(POD_AFK_DELAY)
             self.watch(0)
             self.assertNotIn('afk_answer', requests.get(typed['id']))      # AFK is off
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             with patch.object(Requests, 'apply_afk', one_write_fails):
                 self.watch(0)
                 self.watch(0)
@@ -11315,8 +11315,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertNotIn('afk_answer', requests.get(waits['id']))
 
     def test_watch_has_a_card_afk_cannot_answer_asked_again_once_per_window(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
 
         requests = Requests(self.store, clock=self.clock)
         sender = self.orca.live['term_coord']
@@ -11353,7 +11353,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.clock.advance(POD_AFK_DELAY)
             self.watch(0)
             self.assertEqual(asked(), [])                                    # AFK is off
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(0)
             self.watch(0)
             self.assertEqual({to for to, _ in asked()}, {'run:run_coord'})
@@ -11366,16 +11366,16 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 self.clock.advance(POD_AFK_DELAY)
                 self.watch(0)
             self.assertEqual(len(asked()), len(again))
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(3600)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(0)
             self.assertEqual(len(asked()), 2 * len(again))                   # a new AFK window asks again
 
     def test_a_pod_card_gets_a_new_letter_after_a_question_from_j3w1(self):
-        import ce_afk
-        from ce_owner_requests import AFK_QUESTION_DELAY, POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import AFK_QUESTION_DELAY, POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         sender, failed = self.orca.live['term_coord'], ['j3w1--fixture/task#1']
@@ -11415,9 +11415,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             with self.store.lock():
-                window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+                window = om_afk.delegated_window_locked(self.store, clock=self.clock)
             for update, phase, typed, sent in ((230, 'select', True, 1), (240, 'select', False, 2),
                                                (250, 'claim', True, 1), (260, 'claim', False, 2)):
                 with self.subTest(phase=phase, typed=typed):
@@ -11438,8 +11438,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                             epoch=self.epoch, check=lambda _card: None))
 
     def test_watch_sends_one_summary_when_afk_ends(self):
-        import ce_afk
-        from ce_owner_requests import Requests
+        import om_afk
+        from om_owner_requests import Requests
 
         Requests(self.store, clock=self.clock).create(
             thread={'project': 'fixture', 'task': 'task', 'route': 'standalone'}, source={'kind': 'orca'},
@@ -11452,10 +11452,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.watch(0)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(60)
             self.assertEqual(summaries(), [])                                # never without a finished window
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.relay.outcomes = ['down', 'uncertain', 'ok']
             for _ in range(5):
                 self.watch(60)
@@ -11463,15 +11463,15 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(len({call['dedupe_key'] for call in summaries()}), 1)
             self.assertIn('Waiting for you (1)', summaries()[-1]['text_html'])
             self.assertIn(summaries()[0]['dedupe_key'], self.record()['seen'])
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(60)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.watch(60)
             self.assertEqual(len({call['dedupe_key'] for call in summaries()}), 2)    # a new window, a new summary
 
     def test_watch_tells_j3w1_once_about_an_unreadable_afk_record_across_restarts(self):
-        import ce_afk
-        from ce_telegram_relay import Relay
+        import om_afk
+        from om_telegram_relay import Relay
 
         def notices():
             return [call for call in self.relay.calls if str(call.get('dedupe_key')).startswith('afk-unreadable:')]
@@ -11484,11 +11484,11 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             legacy = {'v': 1, 'boot_id': boot, 'started_at': self.clock() - 7200, 'started_ticks': 1000,
                       'source': 'switch', 'words': 'going to sleep',
                       'ended_at': self.clock() - 3600, 'end_reason': 'backstop_0900'}
-            st.write_atomic(ce_afk.afk_path(self.store), st.canonical(legacy) + b'\n')
+            st.write_atomic(om_afk.afk_path(self.store), st.canonical(legacy) + b'\n')
             self.watch(0)
             self.assertEqual(notices(), [])
             # A genuinely unreadable record reads as off and tells j3w1 once, even across restarts and days.
-            ce_afk.afk_path(self.store).write_text('{broken json')
+            om_afk.afk_path(self.store).write_text('{broken json')
             self.relay.outcomes = ['down', 'uncertain', 'ok']
             for _ in range(5):
                 self.watch(60)
@@ -11508,9 +11508,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(len(notices()), 3)
 
     def test_a_pod_card_keeps_the_reason_it_waits(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         sender = self.orca.live['term_coord']
@@ -11528,7 +11528,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value=None)):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             for objectives, reason in (([], 'does not record a wait'), ([waiting], 'No other running lead')):
                 with self.subTest(reason=reason):
                     self.orca.objectives = objectives
@@ -11539,9 +11539,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                     self.assertEqual(requests.get(row['id']), noted)         # the same reason is written once
 
     def test_pod_afk_wakes_and_revalidates_when_seat_worktree_differs_from_objective_worktree(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         seat_worktree = self.FIXTURE + '/coordinator'
@@ -11566,13 +11566,13 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # Full watch() exercises both _wake_pod_afk_cards discovery and _pod_afk_mail_still_valid delivery.
             self.watch(0)
             self.assertEqual([to for to, subj in self.mails() if to == 'run:run_lead' and 'Pod AFK select' in subj],
                              ['run:run_lead'])
             with self.store.lock():
-                window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+                window = om_afk.delegated_window_locked(self.store, clock=self.clock)
             self.assertIsNotNone(requests.select_pod_afk(
                 row['id'], revision=row['revision'], window_id=window['id'], selector='term_lead',
                 epoch=self.epoch, check=lambda card: None,
@@ -11613,9 +11613,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             ))
 
     def test_pod_afk_wake_marks_dedup_after_send_drop_and_skip_self_select(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -11636,7 +11636,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         with (patch.object(st, 'boot_id', return_value=boot),
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # Never wake a seat to select its own card.
             watch = {'rows': {}, 'seen': {}}
             with patch.object(self.monitor, '_project_lead_run', return_value='run_coord'):
@@ -11666,7 +11666,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # A dropped claim mark is preserved by watch_change and suppresses re-waking.
             with self.store.lock():
-                window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+                window = om_afk.delegated_window_locked(self.store, clock=self.clock)
             self.assertIsNotNone(requests.select_pod_afk(
                 row['id'], revision=row['revision'], window_id=window['id'], selector='term_lead',
                 epoch=self.epoch, check=lambda card: None,
@@ -11685,8 +11685,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(len(afk_calls_after), 1)
 
     def _pod_afk_waiting_card(self):
-        from ce_owner_requests import Requests
-        from ce_pod_reads import Row, Wait
+        from om_owner_requests import Requests
+        from om_pod_reads import Row, Wait
 
         worktree, sender = self.FIXTURE + '/task', self.orca.live['term_coord']
         requests = Requests(self.store, clock=self.clock)
@@ -11704,9 +11704,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
     def test_pod_afk_mail_survives_a_slow_pod_list_and_a_long_turn(self):
         """The live run of 2026-12-24: `pod status --all` took 1.2 to 2.1 s, the runner allowed 1.0 s, nobody was told."""
-        import ce_afk
-        import ce_hermes_broker as hb
-        from ce_owner_requests import POD_AFK_DELAY
+        import om_afk
+        import om_hermes_broker as hb
+        from om_owner_requests import POD_AFK_DELAY
 
         requests, row = self._pod_afk_waiting_card()
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_select'}
@@ -11731,7 +11731,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(self.orca, 'pod_objectives', side_effect=slow_list),
               patch.object(self.monitor, 'overdue_answer_alerts', side_effect=rest_of_the_turn)):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             with st.admission_budget(seconds=110):
                 self.assertEqual(self.watch(0)['mailed'], 2)
         self.assertTrue(shares)
@@ -11740,9 +11740,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertIn('had not selected', requests.get(row['id'])['afk_wait']['reason'])
 
     def test_every_early_stop_leaves_its_reason_on_the_waiting_card(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY
-        from ce_pod_reads import Problem
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY
+        from om_pod_reads import Problem
 
         requests, row = self._pod_afk_waiting_card()
         broken = [dataclasses.replace(self.orca.objectives[0], problem='unreadable')]
@@ -11759,7 +11759,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.assertIn('no time left', reason(0))
             for error in (TimeoutError('killed'), Problem('pod_unavailable', 'down')):
                 with patch.object(self.orca, 'pod_objectives', side_effect=error):
@@ -11778,12 +11778,12 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertIn('could not confirm the mail', requests.get(row['id'])['afk_wait']['reason'])
 
     def afk_review(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY
 
         requests, row = self._pod_afk_waiting_card()
         for patcher in (patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')),
-                        patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), None)),
+                        patch('om_pod_reads.objective_title_context', return_value=(('stamp', 0), None)),
                         patch.object(self.monitor, '_project_lead_run', return_value='run_lead'),
                         patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
                         patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
@@ -11791,9 +11791,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.addCleanup(patcher.stop)
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_afk'}
         self.clock.advance(POD_AFK_DELAY)
-        ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+        om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
         with self.store.lock():
-            window = ce_afk.delegated_window_locked(self.store, clock=self.clock)
+            window = om_afk.delegated_window_locked(self.store, clock=self.clock)
 
         def select(selector='term_lead', revision=row['revision']):
             return requests.select_pod_afk(row['id'], revision=revision, window_id=window['id'],
@@ -11826,7 +11826,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertIn(row['id'], call.args[3])
 
     def test_afk_late_clock_starts_after_question_pause(self):
-        from ce_owner_requests import AFK_QUESTION_DELAY
+        from om_owner_requests import AFK_QUESTION_DELAY
 
         requests, row, window, select = self.afk_review()
         requests.claim_card(row['id'])
@@ -11870,7 +11870,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         def before_send(native, key, mail, *args, **kwargs):
             if 'Pod AFK late' in mail['subject']:
-                labels.append({'name': 'on-hold:j3w1'})
+                labels.append({'name': 'on-hold:owner'})
             return deliver(native, key, mail, *args, **kwargs)
 
         def read(argv, **kwargs):
@@ -11878,7 +11878,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
             return call(argv, **kwargs)
 
-        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+        with (patch('om_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
               patch.object(self.orca, 'call', side_effect=read),
               patch.object(self.monitor, 'watch_mail', side_effect=before_send)):
             self.watch(600)
@@ -11912,13 +11912,13 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 raise TimeoutError('final issue read')
             return 0, json.dumps(dict(number=42, labels=labels)).encode(), b''
 
-        with (patch('ce_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
+        with (patch('om_pod_reads.objective_title_context', return_value=(('stamp', 0), 42)),
               patch.object(self.orca, 'call', side_effect=read),
               patch.object(self.monitor, 'answer_alert_receipt', return_value=False)):
             self.watch(600)
             self.assertTrue(timeouts)
             self.assertFalse(self.late_mail())
-            labels.append({'name': 'on-hold:j3w1'})
+            labels.append({'name': 'on-hold:owner'})
             self.watch(60)
             self.assertFalse(self.late_mail())
             labels.clear()
@@ -12003,7 +12003,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(bool(current.get('afk_recorded_at')), reply is status)
 
     def test_afk_closure_distinguishes_earlier_question_and_back_from_new_input(self):
-        from ce_owner_requests import AFK_QUESTION_DELAY
+        from om_owner_requests import AFK_QUESTION_DELAY
 
         for action in ('earlier', 'back', 'newer'):
             with self.subTest(action=action):
@@ -12060,8 +12060,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(requests.get(row['id'])['state'], 'closed')
 
     def test_watch_marks_a_claimed_card_only_when_pod_shows_that_answer(self):
-        from ce_owner_requests import POD_AFK_DELAY, pod_afk_card
-        from ce_peer import Refusal
+        from om_owner_requests import POD_AFK_DELAY, pod_afk_card
+        from om_peer import Refusal
 
         requests, row = self._pod_afk_waiting_card()
         self.clock.advance(POD_AFK_DELAY)
@@ -12076,7 +12076,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         def recorded(answer, seconds=15):
             with (patch.object(self.orca, 'pod_objective', side_effect=[answer], create=True) as read,
-                  patch('ce_admin_fam_pod.Native', return_value=self.orca)):
+                  patch('om_admin_fam_pod.Native', return_value=self.orca)):
                 self.monitor._confirm_pod_afk_records(self.orca, requests, self.clock(), lambda: seconds)
             return requests.get(row['id']).get('afk_recorded_at'), read.call_count
 
@@ -12092,9 +12092,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
     def test_pod_afk_serves_a_card_beside_an_objective_with_unknown_waits(self):
         """#1304: one name open in two repositories had stopped AFK for every card. Its own queued mail waits."""
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         worktree, sender = self.FIXTURE + '/task', self.orca.live['term_coord']
         requests, rows, cards = Requests(self.store, clock=self.clock), {}, {}
@@ -12117,7 +12117,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(self.monitor, 'answer_alert_receipt', return_value=False),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.orca.objectives = [rows['shared']]
             self.outcome.return_value = {'state': 'uncertain'}
             self.assertEqual(self.watch(0)['sending'], 1)
@@ -12129,9 +12129,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual((self.watch(60)['sending'], named()), (0, ['shared', 'task', 'shared']))
 
     def test_pod_afk_stale_queued_row_drops_without_retry_after_afk_ends(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -12153,13 +12153,13 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
               patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # First pass has an uncertain send: row stays queued with retry_request.
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-afk-stale-1'}
             first = self.watch(0)
             self.assertEqual((first['mailed'], first['sending']), (0, 1))
             # Turn AFK off and remove the owner wait before the next Watch pass.
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
                                         branch='orca/task', run='run_coord', target='main', waits=())]
             # Reconcile prior attempt via request-show; Watch must NOT retry send_to_run for the stale AFK wake.
@@ -12174,9 +12174,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual(len([k for k in saved_watch['seen'] if k.startswith('pod-afk-select-dropped:')]), 1)
 
     def test_pod_afk_rechecks_state_at_delivery_and_dedups_per_destination(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -12197,13 +12197,13 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         with (patch.object(st, 'boot_id', return_value=boot),
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # a2.4: AFK ends between the scan and delivery in the same Watch pass -> no send.
             orig_scan = self.monitor._wake_pod_afk_cards
 
             def end_afk_after_scan(*args, **kwargs):
                 result = orig_scan(*args, **kwargs)
-                ce_afk.transition(self.store, now=self.clock, source='switch')
+                om_afk.transition(self.store, now=self.clock, source='switch')
                 return result
 
             self.outcome.reset_mock()
@@ -12215,7 +12215,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # a2.5: Uncertain send to old lead is dropped when lead Run changes, and replacement lead still wakes.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-old-lead'}
             with patch.object(self.monitor, '_project_lead_run', return_value='run_lead_1'):
                 first = self.watch(0)
@@ -12233,9 +12233,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # a3.4: Lead Run changes between scan and delivery in the same Watch pass -> no wake to old lead.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             current_lead = ['run_lead_old']
 
             def switch_lead_after_scan(*args, **kwargs):
@@ -12252,9 +12252,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # a4.3: AFK ends inside the final pod_objectives read -> local recheck blocks stale send.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             orig_pod_objectives = self.orca.pod_objectives
             calls = [0]
 
@@ -12262,7 +12262,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 calls[0] += 1
                 result = orig_pod_objectives(*args, **kwargs)
                 if calls[0] >= 2:
-                    ce_afk.transition(self.store, now=self.clock, source='switch')
+                    om_afk.transition(self.store, now=self.clock, source='switch')
                 return result
 
             self.outcome.reset_mock()
@@ -12274,7 +12274,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # a4.4: Timeout during validation after an uncertain send keeps frozen intent; healthy pass retries.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.outcome.reset_mock()
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-a44-1'}
             with patch.object(self.monitor, '_project_lead_run', return_value='run_lead_a44'):
@@ -12303,9 +12303,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                              ['run:run_lead_a44'])
 
     def test_pod_afk_watch_mail_timeout_preserves_row_and_stop_blocks_dispatch(self):
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -12327,10 +12327,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         with (patch.object(st, 'boot_id', return_value=boot),
               patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
             self.clock.advance(POD_AFK_DELAY)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # a5.1 / a6.1 / a7.2: Repeated timeouts specifically inside watch_mail's pod_afk_gone keep retry budget and row intact.
             import inspect
-            from ce_peer import Refusal
+            from om_peer import Refusal
 
             self.outcome.reset_mock()
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-a51-1'}
@@ -12386,7 +12386,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 self.assertFalse([to for to, subj in self.mails() if 'Pod AFK ' in subj])
             # a8.1: Ambiguous Pod wait snapshot (waits=None from duplicate objective IDs across repos)
             # is treated as unknown during both scan and watch_mail delivery without dropping the frozen row.
-            import ce_pod_reads as pod_reads
+            import om_pod_reads as pod_reads
 
             ambiguous_rows = pod_reads.objectives(0, json.dumps({
                 'schema': pod_reads.SCHEMA,
@@ -12442,9 +12442,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             # a9.1: At WATCH_TRIES, a transient EIO while saving a verified receipt settlement keeps
             # the frozen row instead of writing a drop mark, and the next sweep settles it cleanly.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.outcome.reset_mock()
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-a91-1'}
             with patch.object(self.monitor, '_project_lead_run', return_value='run_lead_a91'):
@@ -12487,9 +12487,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # a5.2 / a6.2 / a7.3: Real Store.set_mode('stopped', by='owner') during the post-Pod lead lookup inside watch_mail blocks dispatch.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             lead_in_watch_mail = [0]
 
             def stop_admin_in_final_lead_lookup(_project):
@@ -12511,10 +12511,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
     def test_pod_afk_journal_faults_preserve_row_and_avoid_speculative_retry_writes(self):
         import inspect
-        import ce_afk
-        from ce_owner_requests import POD_AFK_DELAY, Requests
-        from ce_peer import Refusal
-        from ce_pod_reads import Row, Wait
+        import om_afk
+        from om_owner_requests import POD_AFK_DELAY, Requests
+        from om_peer import Refusal
+        from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
         worktree = self.FIXTURE + '/task'
@@ -12539,9 +12539,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         def new_window_and_queue(lead_run, *, reads):
             self.clock.advance(2)
             if afk_on[0]:
-                ce_afk.transition(self.store, now=self.clock, source='switch')
+                om_afk.transition(self.store, now=self.clock, source='switch')
                 self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             afk_on[0] = True
             self.outcome.reset_mock()
             self.outcome.return_value = {'state': 'uncertain', 'retry_request': 'req-' + lead_run}
@@ -12623,9 +12623,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             # (boundary set BEFORE the fault, no corrective write after) keeps durable reads at 2 and
             # retry_request frozen so the next healthy sweep dispatches the last attempt with that exact ID.
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch')
+            om_afk.transition(self.store, now=self.clock, source='switch')
             self.clock.advance(2)
-            ce_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
+            om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # Enqueue the row via discovery while delivery validation times out, then set reads = WATCH_TRIES - 1
             # BEFORE injecting the post-rename EIO on watch_mail's send-intent save.
             hit_enqueue_only = [0]
@@ -12785,7 +12785,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 afk_err = [0]
 
                 def fail_afk_read(path, *args, _err=err, _afk_err=afk_err, **kwargs):
-                    if (path == ce_afk.afk_path(self.store) and not _afk_err[0]
+                    if (path == om_afk.afk_path(self.store) and not _afk_err[0]
                             and any(frame.function == '_wake_pod_afk_cards' for frame in inspect.stack())):
                         _afk_err[0] += 1
                         raise _err
@@ -12799,7 +12799,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 self.assertEqual(during_afk_err['dropped'], 0)
                 self.assertFalse([to for to, subj in self.mails() if 'Pod AFK ' in subj])
             # (c) Unreadable role store in lead lookup:
-            from ce_roles_thin import RoleRecords
+            from om_roles_thin import RoleRecords
             self.outcome.reset_mock()
             with (patch.object(self.monitor, '_project_lead_run', return_value=None),
                   patch.object(RoleRecords, 'inspect_rows', return_value={'ok': False, 'errors': ['io']})):
@@ -12881,7 +12881,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertFalse([k for k in after_op_settled['seen'] if k.startswith('pod-afk-select-dropped:')])
 
     def test_verified_answer_wakes_bound_seat_once_after_ten_minutes(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         row = self.waiting_card()
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_wake_1'}
@@ -12915,8 +12915,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
     def test_stale_owner_waits_require_an_answer_after_recording_and_skip_unreadable_cards(self):
         from dataclasses import replace
-        from ce_owner_requests import Requests
-        from ce_pod_reads import Wait
+        from om_owner_requests import Requests
+        from om_pod_reads import Wait
 
         card = self.waiting_card(wait_at=self.clock() - 1)
         row = self.orca.objectives[0]
@@ -12941,7 +12941,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
     def test_an_objective_with_unknown_waits_does_not_silence_another_answer(self):
         """#1304: one name open in two repositories had kept every verified answer from its seat."""
-        from ce_pod_reads import Row
+        from om_pod_reads import Row
 
         row = self.waiting_card('beside-unknown', 214)
         self.orca.objectives.append(Row('shared', 'j3w1/other', worktree='/w/shared', run='run_other', waits=None))
@@ -12953,7 +12953,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
     def test_an_answer_reaches_the_run_holder_whose_card_was_asked_from_another_worktree(self):
         """#1293: one coordinator holds objectives of several worktrees; the Run ties the card to the objective."""
         from dataclasses import replace
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         card = self.waiting_card('helper-worktree', 215)
         asked_in = self.orca.objectives[0]
@@ -13021,8 +13021,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_args.args[1:3], ('run:run_coord', 'CE owner answer: ' + row['id']))
 
     def test_cleared_or_stale_wait_does_not_wake(self):
-        from ce_owner_requests import Requests
-        from ce_pod_reads import Problem, Row
+        from om_owner_requests import Requests
+        from om_pod_reads import Problem, Row
 
         # Cleared wait (no owner:<oq> wait on the objective).
         self.waiting_card('cleared', 210, attach_wait=False)
@@ -13062,7 +13062,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.outcome.assert_not_called()
 
     def test_unknown_or_mismatched_binding_does_not_wake(self):
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_nope'}
 
@@ -13140,7 +13140,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.assertNotIn(changed_card['question'], body)
 
     def test_unverified_answer_does_not_wake(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_nope'}
         requests = Requests(self.store, clock=self.clock)
@@ -13177,7 +13177,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.outcome.assert_not_called()
 
     def test_uncertain_delivery_reconciles_without_duplicate_send(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         row = self.waiting_card('reconcile-once', 240)
         rid = row['delivery']['retry_id']
@@ -13200,9 +13200,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.outcome.assert_called_once()
 
     def test_candidate_delivery_error_is_isolated_from_other_wakes_and_director_alerts(self):
-        from ce_owner_requests import Service
-        from ce_peer import Refusal
-        from ce_pod_reads import Row
+        from om_owner_requests import Service
+        from om_peer import Refusal
+        from om_pod_reads import Row
 
         dev_worktree = str(c.WORKTREES / 'os' / 'task-b')
         self.orca.live['term_lead']['worktreePath'] = dev_worktree
@@ -13253,7 +13253,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
 class WatchSweepTests(WatchCase):
     def test_transient_monitor_read_keeps_sunday_gap_and_pending_notice_for_retry(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         week, sunday = self._fail_sunday_watch()
         state = self.monitor.load()
@@ -13289,7 +13289,7 @@ class WatchSweepTests(WatchCase):
                           if r['dedupe_key'] == 'original-alert'], ['Original alert'])
 
     def test_unreadable_monitor_alert_uses_relay_dedupe_and_preserves_the_error(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         from test_telegram_relay import CLIENT, HERMES_UID, OWNER, TOKEN
 
         directory = self.tmp / 'relay'
@@ -13316,14 +13316,14 @@ class WatchSweepTests(WatchCase):
                 self.assertIs(caught.exception, error)
                 self.assertEqual(send.call_count, deliveries)
             self.assertIn(str(path), send.call_args.args[0])
-            self.assertIn('systemctl status ce-monitor.service', send.call_args.args[0])
+            self.assertIn('systemctl status om-monitor.service', send.call_args.args[0])
             with patch.object(self.monitor, 'send', side_effect=RuntimeError('relay unavailable')):
                 with self.assertRaises(PermissionError) as caught:
                     self.monitor.sweep()
                 self.assertIs(caught.exception, error)
 
     def test_legacy_notice_save_failure_records_gap_without_crossing_the_send_fence(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         state = self.monitor.load()
         self.monitor.enqueue(state, {'kind': 'incident'}, dedupe_key='legacy',
@@ -13360,7 +13360,7 @@ class WatchSweepTests(WatchCase):
         self.assertIn('weekly delivery counters unavailable', log.getvalue())
 
     def test_initial_monitor_save_failure_books_the_gap_before_aborting(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         sunday = 1_797_177_300.0
         week = admission.china_iso_week(sunday)
@@ -13391,7 +13391,7 @@ class WatchSweepTests(WatchCase):
                 self.assertNotIn('pending_watch_gaps', self.state())
 
     def test_owner_gap_reaches_weekly_file_before_tab_lookup_when_monitor_save_fails(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         monday = 1_797_177_610.0
         week = admission.china_iso_week(monday)
@@ -13428,8 +13428,8 @@ class WatchSweepTests(WatchCase):
                 mon.watch_change(self.store, lambda w: w.pop('weekly_counters', None), self.clock())
 
     def _owner_week_boundary(self, case, *, crash=False):
-        import ce_coordinator_launch as launch
-        import ce_delivery_admission as admission
+        import om_coordinator_launch as launch
+        import om_delivery_admission as admission
 
         sunday = 1_797_177_540.0  # Sunday 23:59 in China
         monday = sunday + 70
@@ -13471,7 +13471,7 @@ class WatchSweepTests(WatchCase):
 
         def cgroup(p, *args, **kwargs):
             if p == pathlib.Path('/proc/self/cgroup'):
-                return '0::/system.slice/ce-monitor.service\n'
+                return '0::/system.slice/om-monitor.service\n'
             return read_text(p, *args, **kwargs)
 
         def unit(code, *args, **kwargs):
@@ -13490,7 +13490,7 @@ class WatchSweepTests(WatchCase):
               patch.object(self.monitor, '_look_for_old_tabs', return_value=found,
                            side_effect=SystemExit if case in ('lookup', 'unwritable') else None),
               patch.object(self.monitor, '_name_held_restarts'),
-              patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
+              patch('om_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
               patch.object(launch, '_verify_coordinator_replacement', return_value=proof),
               patch.object(self.monitor, '_watch_ready_unit', side_effect=unit),
               patch.object(self.monitor, '_watch_restart_stopped', side_effect=SystemExit if crash else None,
@@ -13545,7 +13545,7 @@ class WatchSweepTests(WatchCase):
         self.assertTrue(failed)
 
     def test_sunday_commit_then_failed_rewrite_keeps_the_later_sweep_gap(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         self.clock.t = 1_797_177_300.0 - 300
         now = self.clock()
@@ -13575,8 +13575,8 @@ class WatchSweepTests(WatchCase):
         self.assertNotIn('pending_watch_gaps', self.state())
 
     def test_sweep_keeps_owner_accounting_failure_when_only_final_pass_can_write(self):
-        import ce_coordinator_launch as launch
-        import ce_delivery_admission as admission
+        import om_coordinator_launch as launch
+        import om_delivery_admission as admission
 
         week = admission.china_iso_week(self.clock())
         path = mon.c.HOME / 'worktrees' / 'os' / 'issue-899'
@@ -13590,7 +13590,7 @@ class WatchSweepTests(WatchCase):
 
         def monitor_cgroup(path, *args, **kwargs):
             if path == pathlib.Path('/proc/self/cgroup'):
-                return '0::/system.slice/ce-monitor.service\n'
+                return '0::/system.slice/om-monitor.service\n'
             return read_text(path, *args, **kwargs)
 
         def unit(code, *args, **kwargs):
@@ -13615,7 +13615,7 @@ class WatchSweepTests(WatchCase):
               patch.object(pathlib.Path, 'read_text', monitor_cgroup),
               patch.object(self.monitor, '_dev_os_lead_run', return_value='run_lead'),
               patch.object(self.monitor, '_prepare_after_look', return_value=(prepared, [])),
-              patch('ce_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
+              patch('om_start_ready.watch_lead_worktree', return_value=str(path.parent / 'lead')),
               patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': route}, None)),
               patch.object(self.monitor, '_watch_ready_unit', side_effect=unit),
               patch.object(self.monitor, '_watch_restart_stopped', return_value={'ok': True, 'state': 'none'}),
@@ -13631,7 +13631,7 @@ class WatchSweepTests(WatchCase):
         self.assertEqual((bucket['passes'], bucket['gaps']), (1, 1))
 
     def _fail_sunday_watch(self, *, interrupt=False):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         self.clock.t = 1_797_177_300.0
         sunday = self.clock()
@@ -13680,7 +13680,7 @@ class WatchSweepTests(WatchCase):
         self.assertEqual((bucket['passes'], bucket['gaps']), (2, 1))
 
     def test_interrupted_watch_persists_before_upkeep_and_bounds_pending_weeks(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         now = self.clock()
         week = admission.china_iso_week(now)
@@ -13697,7 +13697,7 @@ class WatchSweepTests(WatchCase):
         self.assertNotIn('pending_watch_gaps', self.state())
 
     def test_committed_pass_does_not_hide_a_second_interruption_in_the_same_week(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         self.clock.t = 1_797_177_300.0 - 600
         now = self.clock()
@@ -13717,7 +13717,7 @@ class WatchSweepTests(WatchCase):
         self.assertEqual((bucket['passes'], bucket['gaps']), (2, 1))
 
     def test_weekly_gap_survives_failed_watch_writes_and_restart_without_replaying_a_committed_pass(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         sunday = 1_797_177_300.0
         week = admission.china_iso_week(sunday)
@@ -13779,9 +13779,9 @@ class WatchSweepTests(WatchCase):
 
     def test_r7_monitor_units_want_om_path_trigger(self):
         root = pathlib.Path(__file__).resolve().parent.parent
-        timer = (root / 'kit/templates/ce-monitor.timer').read_text()
-        service = (root / 'kit/templates/ce-monitor.service').read_text()
-        path_unit = (root / 'kit/templates/ce-om-projection.path').read_text()
+        timer = (root / 'kit/templates/om-monitor.timer').read_text()
+        service = (root / 'kit/templates/om-monitor.service').read_text()
+        path_unit = (root / 'kit/templates/om-projection.path').read_text()
 
         def parse_unit(name):
             sections, current = {}, None
@@ -13793,16 +13793,16 @@ class WatchSweepTests(WatchCase):
                     current.setdefault(key, []).append(value)
             return sections
 
-        proj_unit = parse_unit('ce-om-projection.service')
-        parsed_path = parse_unit('ce-om-projection.path')
-        self.assertIn('ce-om-projection.path', timer)
-        self.assertIn('ce-om-projection.path', service)
-        self.assertEqual(parsed_path['Unit']['PartOf'], ['ce-monitor.timer'])
-        self.assertEqual(parsed_path['Unit']['Requisite'], ['ce-monitor.timer'])
-        self.assertEqual(parsed_path['Path']['Unit'], ['ce-om-projection.service'])
+        proj_unit = parse_unit('om-projection.service')
+        parsed_path = parse_unit('om-projection.path')
+        self.assertIn('om-projection.path', timer)
+        self.assertIn('om-projection.path', service)
+        self.assertEqual(parsed_path['Unit']['PartOf'], ['om-monitor.timer'])
+        self.assertEqual(parsed_path['Unit']['Requisite'], ['om-monitor.timer'])
+        self.assertEqual(parsed_path['Path']['Unit'], ['om-projection.service'])
         self.assertEqual(
             parsed_path['Path']['PathExists'],
-            ['/run/ce-admin/om/wake.pending', '/run/ce-admin/om-refresh/refresh.req'],
+            ['/run/om-admin/om/wake.pending', '/run/om-admin/om-refresh/refresh.req'],
         )
         self.assertNotIn('PathChanged', parsed_path['Path'], 'changed-only edges drop while oneshot is active')
         self.assertNotIn('PathModified', parsed_path['Path'])
@@ -13813,8 +13813,8 @@ class WatchSweepTests(WatchCase):
                          'inactive monitoring must clear PathExists latches in project-status rather than looping')
 
     def test_wake_latch_cleared_when_monitoring_inactive_and_slow_refresh_wakes_only_when_active(self):
-        from ce_work import slow_inputs
-        from ce_work import wake
+        from om_work import slow_inputs
+        from om_work import wake
 
         wake_path = self.monitor._om_wake_path()
         refresh_path = self.monitor._om_refresh_path()
@@ -13864,10 +13864,10 @@ class WatchSweepTests(WatchCase):
         self.assertIn('"refreshed"', out.getvalue())
 
     def test_slow_producer_latches_only_after_a_semantic_commit(self):
-        from ce_work import slow_inputs as inputs
-        from ce_work import projection as proj
-        from ce_work import status
-        from ce_work import wake
+        from om_work import slow_inputs as inputs
+        from om_work import projection as proj
+        from om_work import status
+        from om_work import wake
 
         root = self.monitor.root
         wake_path = self.monitor._om_wake_path()
@@ -13913,9 +13913,9 @@ class WatchSweepTests(WatchCase):
         import contextlib
         import io
         import types
-        import ce_core as c
-        from ce_work import projection as proj
-        from ce_work import status as om_st
+        import om_core as c
+        from om_work import projection as proj
+        from om_work import status as om_st
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -13985,18 +13985,18 @@ class WatchSweepTests(WatchCase):
 
     def test_project_status_preserves_cleanup_unknown_halt_with_zero_post_halt_native_reads(self):
         import types
-        import ce_admin
-        import ce_admin_fam_pod
-        import ce_core as c
-        import ce_hermes_broker as hb
-        from ce_work import board as ob
-        from ce_work import slow_inputs
-        from ce_work import projection as proj
-        from ce_work import status as om_st
-        import ce_orca_quota as oq
-        from ce_owner_requests import Requests
+        import om_admin
+        import om_admin_fam_pod
+        import om_core as c
+        import om_hermes_broker as hb
+        from om_work import board as ob
+        from om_work import slow_inputs
+        from om_work import projection as proj
+        from om_work import status as om_st
+        import om_orca_quota as oq
+        from om_owner_requests import Requests
 
-        broker_unit = 'ce-hermes-observe-aabbccddeeff'
+        broker_unit = 'om-hermes-observe-aabbccddeeff'
         now = 1_795_764_600.0
 
         for slow_mode, quota_mode in (('cold', 'cold'), ('warm', 'cold'), ('warm', 'warm')):
@@ -14067,8 +14067,8 @@ class WatchSweepTests(WatchCase):
                     ts = float(now)
                     return {
                         'generated_at': ts,
-                        'text': 'OS OM (halted)',
-                        'digest': 'OS OM (halted)',
+                        'text': 'OS status (halted)',
+                        'digest': 'OS status (halted)',
                         'board': {
                             'work': [
                                 {'id': 'os#590', 'lane': 'paused', 'repo': 'os',
@@ -14101,10 +14101,10 @@ class WatchSweepTests(WatchCase):
                       patch.object(c, 'WORKTREES', base / 'worktrees'),
                       patch.object(om_st, 'generate', side_effect=halted_generate),
                       patch.object(om_st, '_relay_public_bot', side_effect=_forbid('_relay_public_bot')),
-                      patch.object(ce_admin, 'hermes_runtime', side_effect=_forbid('hermes_runtime')),
-                      patch.object(ce_admin_fam_pod.Native, 'call', side_effect=_forbid('Native.call')),
-                      patch.object(ce_admin_fam_pod.Native, 'orca', side_effect=_forbid('Native.orca')),
-                      patch.object(ce_admin_fam_pod.Native, 'pod_objectives', side_effect=_forbid('Native.pod_objectives')),
+                      patch.object(om_admin, 'hermes_runtime', side_effect=_forbid('hermes_runtime')),
+                      patch.object(om_admin_fam_pod.Native, 'call', side_effect=_forbid('Native.call')),
+                      patch.object(om_admin_fam_pod.Native, 'orca', side_effect=_forbid('Native.orca')),
+                      patch.object(om_admin_fam_pod.Native, 'pod_objectives', side_effect=_forbid('Native.pod_objectives')),
                       patch.object(ob, '_pod_inventory', side_effect=_forbid('_pod_inventory')),
                       patch.object(ob, '_pending_pod_runs', side_effect=_forbid('_pending_pod_runs')),
                       patch.object(om_st.Sources, 'holder', side_effect=_forbid('Sources.holder')),
@@ -14154,18 +14154,18 @@ class WatchSweepTests(WatchCase):
 
     def test_publisher_overlay_and_holder_cleanup_unknown_halt_build_and_preserve_ordinary_page(self):
         import types
-        import ce_admin
-        import ce_admin_fam_pod
-        import ce_core as c
-        import ce_hermes_broker as hb
-        from ce_work import board as ob
-        from ce_work import projection as proj
-        from ce_work import status as om_st
-        import ce_orca_quota as oq
-        from ce_owner_requests import Requests
+        import om_admin
+        import om_admin_fam_pod
+        import om_core as c
+        import om_hermes_broker as hb
+        from om_work import board as ob
+        from om_work import projection as proj
+        from om_work import status as om_st
+        import om_orca_quota as oq
+        from om_owner_requests import Requests
 
         now = 1_790_000_000.0
-        broker_unit = 'ce-hermes-observe-112233445566'
+        broker_unit = 'om-hermes-observe-112233445566'
 
         for origin in ('pending-overlay', 'holder-verification'):
             with self.subTest(origin=origin), tempfile.TemporaryDirectory() as tmp:
@@ -14229,8 +14229,8 @@ class WatchSweepTests(WatchCase):
                         })
                     return {
                         'generated_at': ts,
-                        'text': 'OS OM (clean producer)',
-                        'digest': 'OS OM (clean producer)',
+                        'text': 'OS status (clean producer)',
+                        'digest': 'OS status (clean producer)',
                         'board': {
                             'work': work_rows,
                             'agents': [],
@@ -14267,8 +14267,8 @@ class WatchSweepTests(WatchCase):
                       patch.object(c, 'DEV_ROOT', base / 'dev'),
                       patch.object(c, 'WORKTREES', base / 'worktrees'),
                       patch.object(ob, 'POD_RUNTIME', pod_runtime),
-                      patch.object(ce_admin, 'owner_telegram_id', return_value='123456789'),
-                      patch.object(ce_admin, 'hermes_runtime', return_value={'active': False}),
+                      patch.object(om_admin, 'owner_telegram_id', return_value='123456789'),
+                      patch.object(om_admin, 'hermes_runtime', return_value={'active': False}),
                       patch.object(om_st, '_relay_public_bot', return_value=None),
                       patch.object(om_st, 'generate', side_effect=clean_generate),
                       patch.object(om_st.Sources, 'release_tool_versions', return_value={}),
@@ -14325,10 +14325,10 @@ class WatchLegacyMigrationTests(WatchCase):
     _REAL_SEND_TO_RUN = staticmethod(fam.send_to_run)
 
     def _seed_legacy_row(self, key='op:op-1234567890ab', *, ref='a1b2c3d4e5f6',
-                         to='run:run_lead', subject='OS Watch: op-1234567890ab succeeded · a1b2c3',
+                         to='run:run_lead', subject='Watch: op-1234567890ab succeeded · a1b2c3',
                          body='op-1234567890ab (dev.roles.start) ended succeeded.'):
         import uuid
-        rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
+        rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
         row = {
             'state': 'sending',
             'to': to,
@@ -14509,7 +14509,7 @@ class WatchLegacyMigrationTests(WatchCase):
         self.assertFalse([c for c in self.orca.calls if c[:2] == ('orchestration', 'request-show')])
 
     def test_fresh_watch_service_send_passes_service_sender_and_uuid_to_orca(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         calls = []
 
         def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
@@ -14538,7 +14538,7 @@ class WatchLegacyMigrationTests(WatchCase):
         proof = 'op-bab79d879d18'
         ident = self.operation(state='failed', watch=False, role_supersession={'operation': proof})
         ref = 'a1b2c3d4e5f6'
-        old_subject = f'OS Watch: {ident} failed · {ref[:6]}'
+        old_subject = f'Watch: {ident} failed · {ref[:6]}'
         old_body = f'{ident} (dev.roles.start) ended failed. Read the result with omctl tasks operation show {ident} --json.'
         key, rid, row = self._seed_legacy_row(key='op:' + ident, ref=ref, subject=old_subject, body=old_body)
         self.orca.requests = {
@@ -14581,10 +14581,10 @@ class WatchLegacyMigrationTests(WatchCase):
                 proof = 'op-bab79d879d18'
                 ident = self.operation(state='failed', watch=False, role_supersession={'operation': proof})
                 ref = 'b2c3d4e5f6a1'
-                old_subject = f'OS Watch: {ident} failed · {ref[:6]}'
+                old_subject = f'Watch: {ident} failed · {ref[:6]}'
                 old_body = (f'{ident} (dev.roles.start) ended failed. '
                             f'Read the result with omctl tasks operation show {ident} --json.')
-                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
+                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
                 row = {
                     'state': 'sending',
                     'to': 'run:run_lead',
@@ -14624,7 +14624,7 @@ class WatchLegacyMigrationTests(WatchCase):
 
     def test_v2_send_intent_mismatch_fails_closed_without_sending(self):
         import uuid
-        other_valid_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:other-ref'))
+        other_valid_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:other-ref'))
         cases = (
             ('row', 'to', 'run:run_director'),
             ('row', 'subject', 'Mutated subject'),
@@ -14639,9 +14639,9 @@ class WatchLegacyMigrationTests(WatchCase):
                 key = 'op:op-1234567890ab'
                 ref = 'c3d4e5f6a1b2'
                 orig_to = 'run:run_lead'
-                orig_subject = 'OS Watch: op-1234567890ab failed · c3d4e5'
+                orig_subject = 'Watch: op-1234567890ab failed · c3d4e5'
                 orig_body = 'op-1234567890ab (dev.roles.start) ended failed.'
-                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
+                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
                 row = {
                     'state': 'sending',
                     'to': orig_to,
@@ -14674,9 +14674,9 @@ class WatchLegacyMigrationTests(WatchCase):
 class ProjectionHotRebuildTests(MonitorCase):
     def test_refresh_status_reports_stage_time_when_stage_raises(self):
         import types
-        from ce_work import slow_inputs
-        from ce_work import projection as proj
-        from ce_work import status as om_st
+        from om_work import slow_inputs
+        from om_work import projection as proj
+        from om_work import status as om_st
 
         mon_dir = self.store.root.parent / 'monitor'
         mon_dir.mkdir(exist_ok=True)
@@ -14703,13 +14703,13 @@ class ProjectionHotRebuildTests(MonitorCase):
 
     def test_project_status_reports_stage_timings(self):
         import types
-        import ce_core as c
-        from ce_work import projection as proj
-        from ce_work import status as om_st
-        from ce_work import wake
-        from ce_admin_fam_pod import Native
-        from ce_pod_reads import FIELDS, SCHEMA, Row
-        from ce_quota_handoff import POD_CONFIG_DEFAULT
+        import om_core as c
+        from om_work import projection as proj
+        from om_work import status as om_st
+        from om_work import wake
+        from om_admin_fam_pod import Native
+        from om_pod_reads import FIELDS, SCHEMA, Row
+        from om_quota_handoff import POD_CONFIG_DEFAULT
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -14813,7 +14813,7 @@ class ProjectionHotRebuildTests(MonitorCase):
                   patch.object(om_st, 'Sources', FixtureSources),
                   patch.object(om_st, '_relay_public_bot', return_value=None),
                   patch.object(om_st, 'workboard_usage', return_value={'providers': [], 'gaps': []}),
-                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'Concierge',
+                  patch.object(om_st, 'concierge_agent', return_value={'id': 'role:concierge', 'who': 'OM Hermes',
                                                                        'project': '', 'agent': 'hermes', 'model': '',
                                                                        'effort': '', 'state': 'idle', 'source': ''}),
                   patch.object(om_st, 'running_orca_release', return_value=None),
@@ -15015,7 +15015,7 @@ class PublishMonitorFindingsR4Tests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), previous)
         self.assertEqual(list(root.glob('.monitor-findings.json.tmp.*')), [])
         self.assertEqual(stderr.getvalue(),
-                         f'ce-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
+                         f'om-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
 
     def test_root_publish_sets_root_j3w1_ownership_and_0640_mode(self):
         from types import SimpleNamespace
@@ -15181,7 +15181,7 @@ class MonitorStorageAndPressurePublishTests(MonitorCase):
         os.link(hl1, hl2)
         hl_expected_bytes = os.stat(hl1).st_blocks * 512
 
-        # Finding 11: Owner-readable .ssh / .gnupg / .config/ce-dev are NOT hidden; Podman skipped; caches collapsed.
+        # Finding 11: Owner-readable .ssh / .gnupg / .config/om are NOT hidden; Podman skipped; caches collapsed.
         (scan_root / '.ssh').mkdir(parents=True)
         (scan_root / '.ssh' / 'id_ed25519').write_bytes(b'K' * 8192)
         (scan_root / '.gnupg').mkdir(parents=True)
@@ -15644,12 +15644,12 @@ class MemoryToolsCollectorTests(unittest.TestCase):
             cg = pathlib.Path(tmp) / 'cgroup'
             cg.mkdir()
             # Parent slice has rolled-up sum of children (1000 + 400 = 1400): must NOT be recorded alongside children.
-            self._mk_cg(cg / 'ce.slice', 1400)
-            self._mk_cg(cg / 'ce.slice' / 'ce-workloads.slice', 1000)
-            self._mk_cg(cg / 'ce.slice' / 'ce-workloads.slice' / 'orca-serve.service', 1000)
+            self._mk_cg(cg / 'om.slice', 1400)
+            self._mk_cg(cg / 'om.slice' / 'om-workloads.slice', 1000)
+            self._mk_cg(cg / 'om.slice' / 'om-workloads.slice' / 'orca-serve.service', 1000)
             # Unit with internal sub-cgroups: must record only the unit (400), never its sub-cgroup (350).
-            self._mk_cg(cg / 'ce.slice' / 'ce-browser.service', 400)
-            self._mk_cg(cg / 'ce.slice' / 'ce-browser.service' / 'workers', 350)
+            self._mk_cg(cg / 'om.slice' / 'om-browser.service', 400)
+            self._mk_cg(cg / 'om.slice' / 'om-browser.service' / 'workers', 350)
             # Leaf slice with no subdirs: recorded as its own independent total.
             self._mk_cg(cg / 'machine.slice', 250)
             # Escaped unit name under system.slice.
@@ -15665,10 +15665,10 @@ class MemoryToolsCollectorTests(unittest.TestCase):
             self.assertEqual(res['cadence_s'], mon.PROFILE['interval_s'])
             self.assertEqual(res['metric'], 'cgroup_memory_current')
             names = [it['name'] for it in res['items']]
-            self.assertEqual(names, ['orca-serve.service', 'ce-browser.service', 'machine.slice', 'ce-monitor.service'])
+            self.assertEqual(names, ['orca-serve.service', 'om-browser.service', 'machine.slice', 'om-monitor.service'])
             self.assertEqual(sum(it['bytes'] for it in res['items']), 1000 + 400 + 250 + 120)
-            self.assertNotIn('ce.slice', names)
-            self.assertNotIn('ce-workloads.slice', names)
+            self.assertNotIn('om.slice', names)
+            self.assertNotIn('om-workloads.slice', names)
             self.assertNotIn('workers', names)
 
             # Symlink rejection + caps + unavailable.
@@ -15866,13 +15866,13 @@ class PreviewHealthMonitorTests(unittest.TestCase):
             def fake_systemctl(argv, timeout):
                 systemctl_calls.append((argv, timeout))
                 blocks = [
-                    'Id=ce-preview-ok-one.service\nLoadState=loaded\nActiveState=active\nSubState=running',
-                    'Id=ce-preview-start-one.service\nLoadState=loaded\nActiveState=activating\nSubState=start',
-                    'Id=ce-preview-fail-http.service\nLoadState=loaded\nActiveState=active\nSubState=running',
-                    'Id=ce-preview-edge-miss.service\nLoadState=loaded\nActiveState=active\nSubState=running',
-                    'Id=ce-preview-edge-partial.service\nLoadState=loaded\nActiveState=active\nSubState=running',
-                    'Id=ce-preview-edge-mismatch.service\nLoadState=loaded\nActiveState=active\nSubState=running',
-                    'Id=ce-preview-expired-one.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead',
+                    'Id=om-preview-ok-one.service\nLoadState=loaded\nActiveState=active\nSubState=running',
+                    'Id=om-preview-start-one.service\nLoadState=loaded\nActiveState=activating\nSubState=start',
+                    'Id=om-preview-fail-http.service\nLoadState=loaded\nActiveState=active\nSubState=running',
+                    'Id=om-preview-edge-miss.service\nLoadState=loaded\nActiveState=active\nSubState=running',
+                    'Id=om-preview-edge-partial.service\nLoadState=loaded\nActiveState=active\nSubState=running',
+                    'Id=om-preview-edge-mismatch.service\nLoadState=loaded\nActiveState=active\nSubState=running',
+                    'Id=om-preview-expired-one.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead',
                 ]
                 return 0, '\n\n'.join(blocks) + '\n'
 
@@ -16085,7 +16085,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
 
             def fake_systemctl(argv, timeout):
                 blocks = [
-                    f'Id=ce-preview-{ident}.service\nLoadState=loaded\nActiveState=active\nSubState=running'
+                    f'Id=om-preview-{ident}.service\nLoadState=loaded\nActiveState=active\nSubState=running'
                     for ident, _, _ in recs
                 ]
                 return 0, '\n\n'.join(blocks) + '\n'
@@ -16177,7 +16177,7 @@ class WatchLeadWakeTests(WatchCase):
 
     def setUp(self):
         super().setUp()
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
         self.pod_reads = pod_reads
         self.admin.state = self.store.state
         self.admin.registered = {'os': {}, 'fixture': {}}
@@ -16297,7 +16297,7 @@ class WatchLeadWakeTests(WatchCase):
         self.assertTrue(all('issue-876' in body and 'issue-123' not in body for body in stale_bodies))
 
     def test_ci_lead_wake_settles_both_marks_on_receipt_after_report_reset(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         row = self.pod_reads.Row('issue-876', 'j3w1/os')
         context = {'rows': {(row.repository, row.objective): row}}
@@ -16346,7 +16346,7 @@ class WatchLeadWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 1)
 
     def test_ci_lead_wakes_preserve_individual_delivery_without_lists(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/os'):
             for ci_run in ('9001', '9002', '9003'):
                 ci = dict(status='in_progress', conclusion=None, databaseId=int(ci_run), attempt=1,
@@ -16420,7 +16420,7 @@ class WatchLeadWakeTests(WatchCase):
         self.assertEqual(self.record()['rows'], {})
 
     def test_inaccessible_pod_log_is_unknown_and_does_not_stop_a_timed_wake(self):
-        with patch('ce_pod_reads.read_all_objective_logs', return_value=([], [{'namespace': 'j3w1--os'}])):
+        with patch('om_pod_reads.read_all_objective_logs', return_value=([], [{'namespace': 'j3w1--os'}])):
             self.assertEqual(mon.standstill_logs(6)['problems'], ['j3w1--os'])
         for _ in range(3):
             self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
@@ -16452,7 +16452,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         monitor = mon.Monitor(store=store)
         result = {'ok': True, 'phase': 'calibrating', 'refusal': None}
         with (patch.object(monitor, '_watch_ready_unit', return_value=result) as unit,
-              patch('ce_delivery_admission.watch_pressure_witness', side_effect=[None, (1, 2, 3, 4)]),
+              patch('om_delivery_admission.watch_pressure_witness', side_effect=[None, (1, 2, 3, 4)]),
               patch.object(mon.time, 'monotonic', return_value=100),
               patch.object(mon.time, 'monotonic_ns', return_value=100_000_000_000)):
             self.assertEqual(monitor._watch_delivery_pressure(7), {'ok': False, 'code': 'watch_inactive'})
@@ -16463,7 +16463,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
     def test_delivery_pressure_owner_code_passes_the_epoch_and_absolute_deadline(self):
         result = {'phase': 'calibrating', 'available': False, 'refusal': None}
-        with (patch('ce_delivery_admission.observe_watch_pressure', return_value=result) as sample,
+        with (patch('om_delivery_admission.observe_watch_pressure', return_value=result) as sample,
               patch.object(mon.sys, 'path', list(mon.sys.path)),
               patch.object(mon.sys, 'argv', ['-c', str(ROOT / 'kit/lib'), '8', '108000000000', '[1,2,3,4]']),
               patch('builtins.print') as printed):
@@ -16473,8 +16473,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
     def test_owner_submit_returns_confirmation_without_gate_evidence_work(self):
         for code, target, value, state in (
-            (mon.WATCH_READY_START_CODE, 'ce_start_ready.submit_watch_start', '883', 'started'),
-            (mon.WATCH_RESTART_STOPPED_CODE, 'ce_resume_stopped.submit_watch_restart', 'issue-883', 'restarted'),
+            (mon.WATCH_READY_START_CODE, 'om_start_ready.submit_watch_start', '883', 'started'),
+            (mon.WATCH_RESTART_STOPPED_CODE, 'om_resume_stopped.submit_watch_restart', 'issue-883', 'restarted'),
         ):
             with self.subTest(state=state):
                 result = {'ok': True, 'state': state}
@@ -16507,15 +16507,15 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             self.assertEqual(restarted, {'ok': True, 'objective': 'issue-884', 'state': 'restarted'})
 
     def test_prepared_refusals_preserve_pressure_codes_in_watch(self):
-        import ce_start_ready as sr
+        import om_start_ready as sr
 
         self.assertIn('pressure_host_memory_some', sr.PREPARED_REFUSALS)
         self.assertIn('pressure_workload_io_full', sr.PREPARED_REFUSALS)
         self.assertIn('pressure_state_unreadable', sr.PREPARED_REFUSALS)
 
     def test_watch_launch_submits_only_after_exact_host_receipt(self):
-        import ce_coordinator_launch as launch
-        import ce_start_ready as ready
+        import om_coordinator_launch as launch
+        import om_start_ready as ready
 
         store = Mock()
         store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
@@ -16573,8 +16573,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             self.assertEqual(unit.call_args.args[4], ready.watch_receipt_digest(receipt))
 
     def test_watch_restart_submits_only_after_exact_host_receipt(self):
-        import ce_coordinator_launch as launch
-        import ce_start_ready as ready
+        import om_coordinator_launch as launch
+        import om_start_ready as ready
 
         store = Mock()
         store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
@@ -16617,8 +16617,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             self.assertEqual(unit.call_args.args[4], ready.watch_receipt_digest(receipt))
 
     def test_watch_reoffers_legacy_complex_seats_to_the_exact_receipt_guard(self):
-        import ce_coordinator_launch as launch
-        import ce_start_ready as ready
+        import om_coordinator_launch as launch
+        import om_start_ready as ready
 
         store = Mock()
         store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
@@ -16674,10 +16674,10 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
             with patch.object(monitor, '_watch_upkeep', return_value={'status': 'ran'}), \
                     patch.object(mon.os, 'geteuid', return_value=0), \
-                    patch.object(mon.pathlib.Path, 'read_text', return_value='0::/system.slice/ce-monitor.service\n'), \
+                    patch.object(mon.pathlib.Path, 'read_text', return_value='0::/system.slice/om-monitor.service\n'), \
                     patch.object(monitor, '_watch_start_ready', return_value={'ok': True, 'state': 'none'}), \
                     patch.object(monitor, '_watch_restart_stopped', return_value={'ok': False, 'code': 'restart_held_sleeping_session'}), \
-                    patch('ce_release_jobs.reconcile_mail'), \
+                    patch('om_release_jobs.reconcile_mail'), \
                     patch.object(monitor, 'collect', return_value=([], [], {})), \
                     patch.object(monitor, 'context', return_value={}), \
                     patch.object(monitor, 'check_exited_tabs', return_value=[]), \
@@ -16762,7 +16762,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         for result in ({'ok': False, 'refused': True, 'code': 'coordinator_active', 'error': 'private text',
                         'passed': [{'objective': 'issue-906', 'code': 'coordinator_active'}], 'never_started': ['job-0']},
                        {'ok': True, 'state': 'none', 'never_started': ['job-0']}):
-            with self.subTest(ok=result['ok']), patch('ce_resume_stopped.prepare_watch_restart', return_value=(3, result)), \
+            with self.subTest(ok=result['ok']), patch('om_resume_stopped.prepare_watch_restart', return_value=(3, result)), \
                     patch.object(mon.sys, 'path', list(mon.sys.path)), \
                     patch.object(mon.sys, 'argv', ['-c', str(ROOT / 'kit/lib'), 'run_lead']), \
                     patch('builtins.print') as printed:
@@ -16778,8 +16778,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         monitor = mon.Monitor(store=Mock())
         unseen = {'job': 'issue-906', 'worktree': str(mon.c.HOME / 'worktrees/os/issue-906')}
         look = {'seen': ['term_1'], 'skip': ['issue-905']}
-        for code, helper in ((mon.WATCH_READY_START_CODE, 'ce_start_ready.prepare_watch_start'),
-                             (mon.WATCH_RESTART_STOPPED_CODE, 'ce_resume_stopped.prepare_watch_restart')):
+        for code, helper in ((mon.WATCH_READY_START_CODE, 'om_start_ready.prepare_watch_start'),
+                             (mon.WATCH_RESTART_STOPPED_CODE, 'om_resume_stopped.prepare_watch_restart')):
             for words, expected in (((), {'external_handoff_hops': None}),
                                     (('null', json.dumps(look)), {'external_handoff_hops': None, **look})):
                 refused = {'ok': False, 'code': 'coordinator_tabs_unseen', 'detail': 'private text', 'unseen': unseen}
@@ -16818,7 +16818,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                                  answer if accepted else {'ok': False, 'code': 'reservation_unknown'})
 
     def test_watch_start_uses_existing_project_write_unit_and_checks_reply(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         monitor = mon.Monitor(store=Mock())
         monitor.store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
@@ -16852,7 +16852,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             self.assertEqual(monitor._watch_start_ready(8)['code'], 'issue_held')
 
     def test_watch_start_refuses_before_entering_unit_without_lead_or_visible_pod_state(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         monitor = mon.Monitor(store=Mock())
         monitor.store.state.return_value = {'mode': 'normal', 'epoch': 8, 'setup': True}
@@ -16867,9 +16867,9 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             unit.assert_not_called()
 
     def test_real_native_owner_unit_invocation_shape_and_no_root_log_open(self):
-        import ce_admin_fam_pod as fam
-        import ce_hermes_broker as hb
-        import ce_pod_reads as pod
+        import om_admin_fam_pod as fam
+        import om_hermes_broker as hb
+        import om_pod_reads as pod
 
         seen = []
 
@@ -16922,10 +16922,10 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout), {'ok': False, 'code': 'watch_read_budget_exhausted'})
 
     def test_private_tmp_deadline_and_malformed_responses_no_root_fallback(self):
-        import ce_admin_fam_pod as fam
-        import ce_hermes_broker as hb
-        import ce_pod_reads as pod
-        from ce_peer import Refusal
+        import om_admin_fam_pod as fam
+        import om_hermes_broker as hb
+        import om_pod_reads as pod
+        from om_peer import Refusal
 
         # 1) PrivateTmp=yes + /tmp POD_STATE_HOME fails closed before launching owner_unit or opening logs.
         with patch.dict(os.environ, {'POD_STATE_HOME': '/tmp/pod-hidden'}, clear=False), \
@@ -16978,9 +16978,9 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             self.assertEqual('watch_read_budget_exhausted', mon._watch_standstill_logs(native_refusal)['code'])
 
     def test_closed_seats_owner_unit_validation_and_bootstrap(self):
-        import ce_admin_fam_pod as fam
-        import ce_hermes_broker as hb
-        import ce_pod_reads as pod
+        import om_admin_fam_pod as fam
+        import om_hermes_broker as hb
+        import om_pod_reads as pod
 
         seen = []
 
@@ -17023,7 +17023,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout), {'ok': False, 'code': 'watch_read_budget_exhausted'})
 
     def test_coordinator_quota_fallback_with_antigravity_survey(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         now = 1_796_852_000.0
         worktree = '/home/j3w1/worktrees/os/issue-1231'
@@ -17049,7 +17049,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         self.assertEqual(resumer.call_args.kwargs['refused_reason'], banner)
 
     def test_shared_lists_only_find_a_refused_seat_and_a_fresh_read_decides_1293(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
 
@@ -17101,9 +17101,9 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         self.assertEqual(resumer.call_count, 3)
 
     def test_seat_search_reads_the_shared_lists_once_and_skips_seats_without_a_live_terminal_1293(self):
-        import ce_admin_fam_pod as fam
-        import ce_coordinator_launch as launch
-        import ce_quota_handoff as qh
+        import om_admin_fam_pod as fam
+        import om_coordinator_launch as launch
+        import om_quota_handoff as qh
 
         paths = [f'/home/j3w1/worktrees/theme/seat-{n}' for n in range(6)]
         terminals = [{'handle': f'term_{n}', 'worktreePath': path, 'connected': n != 5} for n, path in enumerate(paths[1:], 1)]
@@ -17149,7 +17149,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
     def test_coordinator_quota_fallback_banner_and_fresh_codex_zero_credits_915(self):
         """#915 c1: monitor sweep auto-resumes coordinators on usage-limit banner or fresh Codex 0% + no credits."""
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         now = 1_796_852_000.0
         wt = '/home/j3w1/worktrees/os/quota-fallback-915'
@@ -17414,8 +17414,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 disk_check=lambda: [], pressure_check=lambda: None,
                 exited_tab_check=lambda: None, status_refresh=lambda *a, **k: {},
             )
-            import ce_admin_fam_pod
-            import ce_coordinator_launch as launch
+            import om_admin_fam_pod
+            import om_coordinator_launch as launch
 
             orca_calls = []
             sent_prompts = []
@@ -17468,7 +17468,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                         }}
                     return {'ok': True, '_meta': {'runtimeId': 'rt_1'}, 'result': {}}
 
-            with patch.object(ce_admin_fam_pod, 'Native', FakeNative), \
+            with patch.object(om_admin_fam_pod, 'Native', FakeNative), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[clean_pane]), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_route}, None)):
@@ -17499,7 +17499,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 self.assertFalse(wait_calls[0]['bounded_read'])
 
     def test_coordinator_content_refusal_sweep_and_mixed_hops_1086(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         now = 1770000000.0
         wt = '/home/j3w1/worktrees/os/issue-1086'
@@ -17814,8 +17814,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 disk_check=lambda: [], pressure_check=lambda: None,
                 exited_tab_check=lambda: None, status_refresh=lambda *a, **k: {},
             )
-            import ce_admin_fam_pod
-            import ce_coordinator_launch as launch
+            import om_admin_fam_pod
+            import om_coordinator_launch as launch
 
             sent_prompts, forwarded_reqs = [], []
             unit_replies = [
@@ -17882,7 +17882,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                         }}
                     return {'ok': True, '_meta': {'runtimeId': 'rt_1'}, 'result': {}}
 
-            with patch.object(ce_admin_fam_pod, 'Native', FakeNative), \
+            with patch.object(om_admin_fam_pod, 'Native', FakeNative), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_route}, None)):
                 with patch.object(launch, '_worktree_coordinator_panes', return_value=[sol_pane]):
@@ -17913,7 +17913,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
     def test_1090_diagnostics_cap_isolation_shared_watch_cap_and_duplicate_key_fail_closed(self):
         """#1090: diagnostics tail cap never evicts 6h hops; Watch & sweep share cap; duplicate keys fail closed."""
         import types
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         now = 1_797_210_000.0
         relay_admin = types.SimpleNamespace(relay=Mock())
@@ -18210,8 +18210,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 class ReleaseWaitWatchTests(unittest.TestCase):
     def test_duplicate_requires_same_issue_and_no_run_on_handle_or_pane(self):
         import sqlite3
-        from ce_pod_reads import Row
-        from ce_release_waits import unbound_duplicates
+        from om_pod_reads import Row
+        from om_release_waits import unbound_duplicates
 
         repo = 'j3w1/os'
         root = '/home/j3w1/worktrees/os'
@@ -18247,7 +18247,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_a_wait_that_names_a_live_release_or_commit_wakes_its_seat_once(self):
         """#1293 c5: recorded after the install, or older than it, or a commit; a later install does not repeat the wake."""
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         name, live, unmerged, unknown = 'issue-1065', 'b' * 12, 'c' * 12, 'd' * 12
         live_full, unmerged_full = 'b' * 40, 'c' * 40
@@ -18287,7 +18287,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                               {'version': version, 'source_commit': 'a' * 40}, at)),
                           patch.object(monitor, '_release_wait_recipient', return_value=True),
                           patch.object(monitor, '_duplicate_tabs', return_value=[]),
-                          patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
+                          patch('om_pod_reads.objective_title_context', return_value=(None, 1065))):
                         context, _ = monitor.release_wait_watch(native, watch, save, letter, now, set())
                         for key, row in list(watch['rows'].items()):
                             self.assertTrue(monitor._release_wait_still_valid(native, row, context, now))
@@ -18316,7 +18316,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_an_issue_wait_beside_a_live_release_is_mailed_once_whichever_is_seen_first(self):
         """#1293: the shipped issue, its closing and a later install are three reasons for the same one mail."""
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         name = 'issue-1065'
         for value, steps in (('5.0.405', (('5.0.406', {50}, False), ('5.0.406', {50}, True), ('5.0.407', set(), True))),
@@ -18340,7 +18340,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                        side_effect=lambda _n, _r, num, _c: num in shipped),
                           patch.object(monitor, '_release_wait_recipient', return_value=True),
                           patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
-                          patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
+                          patch('om_pod_reads.objective_title_context', return_value=(None, 1065))):
                         monitor.release_wait_watch(native, watch, save, lambda run, subject, body, **_: {
                             'to': 'run:' + run, 'subject': subject, 'body': body}, T0 + step, set())
                     for key in list(watch['rows']):
@@ -18349,8 +18349,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 self.assertEqual(len(sent), 1, sent)
 
     def test_closed_issue_wait_triggers_only_when_every_recorded_wait_is_met(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import ready
+        from om_pod_reads import Row, Wait
+        from om_release_waits import ready
 
         objective = 'issue-1065'
         row = Row(objective, 'j3w1/os', worktree='/work/task', run='run_coord',
@@ -18367,7 +18367,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertTrue(due(T0 - 10, True))
 
     def test_watch_enqueues_a_closed_issue_wait_and_rechecks_before_sending(self):
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         issue = 'issue-1065'
         row = Row(issue, 'j3w1/os', worktree='/work/task', branch='agent/task', run='run_coord',
@@ -18385,7 +18385,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 100)),
                   patch.object(monitor, '_release_wait_recipient', return_value=True),
                   patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
-                  patch('ce_pod_reads.objective_title_context', return_value=(None, 1065))):
+                  patch('om_pod_reads.objective_title_context', return_value=(None, 1065))):
                 native.call.return_value = (0, json.dumps(
                     {'number': 1064, 'state': 'CLOSED', 'closedAt': mon.iso(T0 - 10)}).encode(), b'')
                 context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
@@ -18399,7 +18399,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def _met_issue_wait(self, objectives, *, waits, tab, closed=T0 - 4000, runs=None):
         """Watch's wait pass over a real Pod list: `(wakes queued, stale entries)` for one closed theme issue (#1293)."""
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
 
         installed = {'version': '5.0.406', 'source_commit': 'a' * 40}
         doc = {'schema': pod_reads.SCHEMA, 'waits': waits, 'objectives': [
@@ -18437,7 +18437,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 return {'to': 'run:' + run, 'subject': subject, 'body': body, 'epoch': monitor.store.state()['epoch']}
 
             with (patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 5000)),
-                  patch('ce_pod_reads.objective_title_context', return_value=(None, 9539))):
+                  patch('om_pod_reads.objective_title_context', return_value=(None, 9539))):
                 context, _ = monitor.release_wait_watch(native, watch, save, letter, T0, set())
                 stale = ([] if context['rows'] is None else
                          monitor._stale_waits(native, watch, context, T0, monitor.store.state()['epoch']))
@@ -18452,7 +18452,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                          [('run:run_00000000000a', 'issue-9539')])
 
     def test_only_the_connected_local_holder_of_that_run_is_a_wait_recipient(self):
-        from ce_pod_reads import Row
+        from om_pod_reads import Row
 
         row = Row('issue-9539', 'j3w1/theme', worktree='/work/helper', run='run_a')
         good_run = {'id': 'run_a', 'coordinator_handle': 'term_a'}
@@ -18497,7 +18497,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                                       closed=closed)[0], expected)
 
     def test_dev_wakes_ordinary_wait_but_not_pending_edge_waits(self):
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -18518,9 +18518,9 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             native = Mock()
             native.pod_objectives.return_value = rows
             mon.watch_change(store, lambda watch: watch['seen'].update({'release-wait-active': T0 - 60}), T0 - 60)
-            with (patch('ce_admin_fam_pod.Native', return_value=native),
-                  patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': 'msg_ok'}) as send,
-                  patch('ce_pod_reads.objective_title_context',
+            with (patch('om_admin_fam_pod.Native', return_value=native),
+                  patch('om_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': 'msg_ok'}) as send,
+                  patch('om_pod_reads.objective_title_context',
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1]))),
                   patch.object(monitor, '_dev_os_lead_run', return_value='run_lead'),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
@@ -18541,8 +18541,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 send.assert_not_called()
 
     def test_original_wait_fixtures_require_a_newly_met_typed_release(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import ready, stale_entries
+        from om_pod_reads import Row, Wait
+        from om_release_waits import ready, stale_entries
 
         repo, at = 'j3w1/os', T0 - 3600
 
@@ -18577,8 +18577,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertTrue(all(item['reasons'] == ['untyped'] for item in entries))
 
     def test_stale_wait_reasons_aggregate_and_respect_strict_age_cutoffs(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import accepted_candidates, read_stale_entries, stale_entries
+        from om_pod_reads import Row, Wait
+        from om_release_waits import accepted_candidates, read_stale_entries, stale_entries
 
         repo = 'j3w1/os'
         objective = 'issue-876'
@@ -18610,8 +18610,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertEqual(read_stale_entries(dict(report, items=[*entries, entries[0]]), T0), [])
 
     def test_met_wait_must_be_over_thirty_minutes_old(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import stale_entries
+        from om_pod_reads import Row, Wait
+        from om_release_waits import stale_entries
 
         row = Row('issue-876', 'j3w1/os', waits=(Wait('issue-876', 'release', '5.0.312', T0 - 3600),))
         for age in (0, 1, 1800, 1801):
@@ -18621,8 +18621,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 self.assertEqual(bool(entries), age > 1800)
 
     def test_release_train_and_edge_without_accepted_candidate_are_unreadable(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import queue_complete, stale_entries
+        from om_pod_reads import Row, Wait
+        from om_release_waits import queue_complete, stale_entries
 
         repo = 'j3w1/os'
         self.assertTrue(queue_complete({'ok': True, 'observed_at': T0, 'rows': [], 'omitted': 0}, T0))
@@ -18668,7 +18668,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 )
 
     def test_stale_evidence_includes_quiet_and_runless_repo_key_objectives(self):
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         repo, slug = 'j3w1--os', 'j3w1/os'
         quiet = Row('issue-876', repo, worktree='/fixture/quiet', branch='orca/landed', run='run_quiet',
@@ -18713,7 +18713,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_edge_wait_replacing_a_sent_or_uncertain_dev_wait_stays_pending(self):
         from dataclasses import replace
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         installed = {'version': '5.0.312', 'source_commit': 'a' * 40}
         objective = 'issue-876'
@@ -18730,7 +18730,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
                 with (patch.object(fam, 'Native', return_value=native),
                       patch.object(fam, 'send_to_run', return_value=dev_send) as send,
-                      patch('ce_pod_reads.objective_title_context', return_value=(None, 876)),
+                      patch('om_pod_reads.objective_title_context', return_value=(None, 876)),
                       patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
                       patch.object(monitor, '_release_issue_live', return_value=True),
                       patch.object(monitor, '_release_wait_issue_unheld', return_value=True),
@@ -18750,7 +18750,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_attempted_release_wake_defers_unreadable_evidence_and_pending_retarget(self):
         from dataclasses import replace
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         with tempfile.TemporaryDirectory() as tmp:
             monitor = self._monitor(tmp)
@@ -18787,7 +18787,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             with (patch.object(fam, 'Native', return_value=native),
                   patch.object(fam, 'send_to_run', side_effect=[
                       {'state': 'uncertain'}, {'state': 'verified', 'message': 'msg_new'}]) as send,
-                  patch('ce_pod_reads.objective_title_context', return_value=(None, 876)),
+                  patch('om_pod_reads.objective_title_context', return_value=(None, 876)),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
                   patch.object(monitor, 'director_launch_watch')):
                 self.assertEqual(monitor.watch(T0)['sending'], 1)
@@ -18817,8 +18817,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_other_waits_need_exact_evidence_by_required_install(self):
         from dataclasses import replace
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import ready
+        from om_pod_reads import Row, Wait
+        from om_release_waits import ready
 
         repo, objective, version = 'j3w1/os', 'issue-876', '5.0.312'
         release = Wait(objective, 'release', version, T0 - 120)
@@ -18842,7 +18842,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                                own_issue=876, shipped=set(), owner_answer=valid_owner))
 
     def test_completed_dev_marker_must_match_the_protected_transaction(self):
-        from ce_installed_release import SweepEnv, completed_dev_release
+        from om_installed_release import SweepEnv, completed_dev_release
 
         with tempfile.TemporaryDirectory() as tmp:
             marker, journal = (pathlib.Path(tmp) / name for name in ('marker.json', 'journal.json'))
@@ -18867,7 +18867,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             self.assertIsNone(completed_dev_release(env, installed))
 
     def test_list_only_then_wake_exactly_once_for_the_same_install(self):
-        from ce_pod_reads import Row, Wait
+        from om_pod_reads import Row, Wait
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -18902,9 +18902,9 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             native = Mock()
             native.pod_objectives.return_value = rows
             native.call.return_value = 0, b'', b''
-            with (patch('ce_admin_fam_pod.Native', return_value=native),
-                  patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': 'msg_ok'}) as send,
-                  patch('ce_pod_reads.objective_title_context',
+            with (patch('om_admin_fam_pod.Native', return_value=native),
+                  patch('om_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': 'msg_ok'}) as send,
+                  patch('om_pod_reads.objective_title_context',
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1]))),
                   patch.object(monitor, '_release_wait_issue_unheld', side_effect=lambda n, r, i: i != 726),
                   patch.object(monitor, '_dev_release_for_waits', return_value=(installed, T0 - 20)),
@@ -18956,8 +18956,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 send.assert_not_called()
 
     def test_release_issue_and_commit_waits_wake_when_installed_commit_contains_merge(self):
-        from ce_pod_reads import Row, Wait
-        from ce_release_waits import CLOSED_WITHOUT_MERGE_REASON, RETIRED_RELEASE_WAIT_REASON
+        from om_pod_reads import Row, Wait
+        from om_release_waits import CLOSED_WITHOUT_MERGE_REASON, RETIRED_RELEASE_WAIT_REASON
 
         installed_before = {'version': '5.0.500', 'source_commit': '1' * 40}
         installed_after = {'version': '5.0.501', 'source_commit': '2' * 40}
@@ -19081,7 +19081,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
             with (patch.object(monitor, '_release_wait_recipient', return_value=True),
                   patch.object(monitor, '_duplicate_tabs', return_value=[]),
-                  patch('ce_pod_reads.objective_title_context',
+                  patch('om_pod_reads.objective_title_context',
                         side_effect=lambda row, **kw: (None, int(row.objective.split('-')[1])))):
                 # Before the installed commit contains the merge: nobody wakes; unproved waits report why.
                 with patch.object(monitor, '_dev_release_for_waits', return_value=(installed_before, T0 - 20)):
@@ -19133,7 +19133,7 @@ class NetworkAlertFormatTests(MonitorCase):
     """#951: generated network alerts use plain words, state whether j3w1 must act, name open items, IDs last."""
 
     def test_hermes_boundary_alert_fixture_renders_plain_network_alert(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         # Pre-open two other incidents so the alert names them instead of counting "2 still open".
         self.clock.t = dt.datetime.fromisoformat('2026-12-10T12:16:00+08:00').timestamp() - 600
@@ -19166,7 +19166,7 @@ class NetworkAlertFormatTests(MonitorCase):
         self.assertEqual(results.network_alert_warnings(text), [])
 
     def test_owner_action_alert_gives_exact_step_and_command(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         self.sweep(F('relay', 'token', 'FAIL', 'bot token rejected'))
         text = self.texts()[0]
@@ -19188,10 +19188,10 @@ class NetworkAlertFormatTests(MonitorCase):
     def test_enqueue_runs_post_kind_style_warnings_on_generated_alerts(self):
         import io
         import contextlib
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         bad_old = (
-            '<b>OS Network · Attention</b>\n'
+            '<b>Network · Attention</b>\n'
             '1 problem found, 2 still open.\n'
             '• ❔ Hermes · boundary: broker, policy, unit or settings changed after the last probe.\n'
             'Doing: Watching\n'
@@ -19227,7 +19227,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
         return mon.Monitor(root=root, store=store, clock=lambda: 1_797_300_000.0)
 
     def test_antigravity_refusal_stop_records_redacted_bounded_finding_without_hop(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         self.assertIsNone(qh.classify_coordinator_refusal('content_refusal:antigravity:safety'))
         self.assertFalse(qh.has_content_refusal_banners('antigravity'))
@@ -19328,7 +19328,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                              ('pod_refusal', 'content_refusal:antigravity:safety'))
 
     def test_non_refusal_and_fenced_stops_write_nothing_and_bounds_and_errors_are_safe(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         with tempfile.TemporaryDirectory() as tmp:
             m = self._make_monitor(tmp)
@@ -19388,7 +19388,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                 self.assertFalse(m._record_neon_refusal_finding({'objective': 'issue-fail', 'banner_excerpt': 'blocked by safety'}))
 
     def test_a5_6_adjacent_and_inline_sensitive_text_never_reaches_write_atomic(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
 
         with tempfile.TemporaryDirectory() as tmp:
             m = self._make_monitor(tmp)
@@ -19476,7 +19476,7 @@ class BatchA5MonitorRegressionTests(MonitorCase):
         return m, store, clock
 
     def test_1070_prepared_refusal_non_start_classifications(self):
-        import ce_start_ready as sr
+        import om_start_ready as sr
 
         self.assertEqual(sr._classify_refusal_non_start('pressure_host_memory_some'), 'held')
         self.assertEqual(sr._classify_refusal_non_start('pressure_state_unreadable'), 'unavailable')
@@ -19499,9 +19499,9 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
         return m, store, clock_box
 
     def test_a9_2_monitor_quota_fallback_preserves_reserved_tier_across_json_serialization(self):
-        import ce_coordinator_launch as launch
-        import ce_quota_handoff as qh
-        import ce_roles_thin as roles_thin
+        import om_coordinator_launch as launch
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
 
         now = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
@@ -19584,7 +19584,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     return {'run': {'id': 'run_92', 'coordinator_handle': old_binding['handle']}}
                 raise AssertionError(argv)
 
-            import ce_orca_quota as oq
+            import om_orca_quota as oq
             ms = int(now * 1000)
             healthy_quota = oq.parse_rate_limits({
                 'ok': True,
@@ -19628,7 +19628,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         # Execute real launch.prepare_quota_resume on the JSON-deserialized request!
                         with patch.object(launch, '_preflight_coordinator_agy'), \
                                 patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                                patch('ce_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / a)):
+                                patch('om_roles_thin.agent_executable', side_effect=lambda a: str(bin_dir / a)):
                             prepared = launch.prepare_quota_resume(
                                 req['worktree'],
                                 objective=req['objective'],
@@ -19688,8 +19688,8 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[pane]), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
-                    patch('ce_admin_fam_pod.Native', FakeNative), \
-                    patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
+                    patch('om_admin_fam_pod.Native', FakeNative), \
+                    patch('om_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out = m._run_coordinator_quota_fallback(
                     relay_admin, {}, quota_snapshot={'codex': {'status': 'ok'}}, claude_reading=None, now=now,
                 )
@@ -19709,8 +19709,8 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_worktree_coordinator_panes', return_value=[std_pane]), \
                     patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': opus_high}, None)), \
-                    patch('ce_admin_fam_pod.Native', FakeNative), \
-                    patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
+                    patch('om_admin_fam_pod.Native', FakeNative), \
+                    patch('om_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
                 out_esc = m._run_coordinator_quota_fallback(
                     relay_admin, {}, quota_snapshot={'codex': {'status': 'ok'}}, claude_reading=None, now=now,
                 )
@@ -19726,9 +19726,9 @@ class BatchA7MonitorRegressionTests(MonitorCase):
     _make_mon = BatchA5MonitorRegressionTests._make_mon
 
     def test_a7_9_monitor_watch_start_ready_records_pre_submit_failure_once_in_delivery_weekly_counters(self):
-        import ce_coordinator_launch as launch
-        import ce_delivery_admission as admission
-        import ce_start_ready as sr
+        import om_coordinator_launch as launch
+        import om_delivery_admission as admission
+        import om_start_ready as sr
 
         ts = 1_796_788_800.0
         wk = admission.china_iso_week(ts)
@@ -19743,8 +19743,8 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             m, store, clock = self._make_mon(tmp)
             epoch = store.state()['epoch']
             lead_run = 'run_lead1234567890'
-            import ce_orca_quota as oq
-            import ce_quota_handoff as qh
+            import om_orca_quota as oq
+            import om_quota_handoff as qh
             pod_cfg = {
                 'path': str(qh.POD_CONFIG_DEFAULT),
                 'status': 'ok',
@@ -19888,9 +19888,9 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             )
 
     def test_a9_7_watch_start_ready_finalizes_once_on_pre_submit_store_oserror_and_never_double_counts_ambiguous_submit(self):
-        import ce_coordinator_launch as launch
-        import ce_delivery_admission as admission
-        import ce_start_ready as sr
+        import om_coordinator_launch as launch
+        import om_delivery_admission as admission
+        import om_start_ready as sr
 
         ts = 1_796_788_800.0
         wk = admission.china_iso_week(ts)
@@ -19905,8 +19905,8 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             m, store, clock = self._make_mon(tmp)
             epoch = store.state()['epoch']
             lead_run = 'run_lead1234567890'
-            import ce_orca_quota as oq
-            import ce_quota_handoff as qh
+            import om_orca_quota as oq
+            import om_quota_handoff as qh
             pod_cfg = {
                 'path': str(qh.POD_CONFIG_DEFAULT), 'status': 'ok',
                 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [], 'role_holds': [],
@@ -20030,9 +20030,9 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             self.assertEqual(len(calls2), 2, 'Submit must be attempted once and never finalized with --fail')
 
     def test_a1_9_monitor_marks_watch_accounting_gap_on_weekly_write_error_without_replaying_submit(self):
-        import ce_coordinator_launch as launch
-        import ce_delivery_admission as admission
-        import ce_start_ready as sr
+        import om_coordinator_launch as launch
+        import om_delivery_admission as admission
+        import om_start_ready as sr
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -20079,8 +20079,8 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             fake_native = Mock()
             fake_native.call.return_value = (0, refusal_payload, b'')
             with patch.object(mon.c, 'HOME', root), \
-                    patch('ce_admin_fam_pod.pod_state_env', return_value={}), \
-                    patch('ce_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/j3w1/.local/state/pod')):
+                    patch('om_admin_fam_pod.pod_state_env', return_value={}), \
+                    patch('om_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/j3w1/.local/state/pod')):
                 parsed = m._watch_ready_unit(mon.WATCH_READY_START_CODE, 'run_lead1234567890', timeout=30, native=fake_native)
             self.assertEqual(parsed, {
                 'ok': False, 'code': 'host_memory_low', 'eligible': 2,
@@ -20088,7 +20088,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             })
 
     def test_early_watch_failure_counts_once_in_the_week_it_happened(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         with tempfile.TemporaryDirectory() as tmp:
             m, store, clock = self._make_mon(tmp)
@@ -20126,7 +20126,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             self.assertEqual(st.read_json(store.root / 'watch.json'), original)
 
     def test_a3_3_seventeen_sweep_failures_spanning_week_boundary_preserve_sunday_and_monday_gaps(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         with tempfile.TemporaryDirectory() as tmp:
             # Sun 2026-12-13 23:55 CST (Week 50), followed by 16 Monday Week 51 failures at 5-min intervals!
@@ -20614,7 +20614,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
 
     def test_real_agy_164_survey_wakes_lead_and_quoted_or_diff_near_misses_do_not_1378(self):
         """#1378: real agy 1.6.4 survey (bracketed controls + agy footer) wakes lead once; quoted/diff near misses stay silent."""
-        agy_footer = '? for shortcuts                                   auto · ce-coordinator-552655283a798a09 (Gemini Neon · medium)  /agents'
+        agy_footer = '? for shortcuts                                   auto · om-coordinator-552655283a798a09 (Gemini Neon · medium)  /agents'
         real_survey = (
             "How's the CLI experience so far? Help us improve:\n"
             "[1] Good [2] Fine [3] Bad [0] Skip\n"
@@ -20764,7 +20764,7 @@ class WatchLimitMenuTests(WatchCase):
             for name, (used, days) in ends.items() if used is not None}}}
 
     def quota(self, **reading):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
         state = self.monitor.load()
         state['quota_handoff_last'] = {'assessments': {
             'claude': qh.assess_claude(self.reading(**reading), now=self.clock())}}
@@ -20890,7 +20890,7 @@ class WatchLimitMenuTests(WatchCase):
         self.assertEqual([len(self.keys), [to for to, _ in self.mails()]], [2, ['run:run_coord'] * 2])
 
     def test_1304_the_provider_switch_leaves_this_menu_alone_only_while_the_limit_is_healthy(self):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
         now, moved = self.clock(), []
 
         def sweep(preview, weekly, session, age=60, woken=()):
@@ -21002,7 +21002,7 @@ class WatchQuietStates1377Tests(MonitorCase):
         return doc
 
     def test_point1_orca_policy_waiting_and_workspace_repeat_open_no_incident_or_message(self):
-        import ce_project_contract as contract
+        import om_project_contract as contract
 
         doc = self._update_status_0434()
         found = {f['key']: f for f in mon.update_status_findings(doc)['findings']}
@@ -21078,19 +21078,19 @@ class WatchQuietStates1377Tests(MonitorCase):
         self.assertEqual(self.rec('hermes/boundary')['phase'], 'open')
 
     def test_point3_watch_oom_names_service_and_closes_after_quiet_period(self):
-        import ce_doctor as d
+        import om_doctor as d
 
         journal_lines = '\n'.join([
             r'1798225360.075926 os kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
             r'cpuset=system-ce\x2dgov\x2dcredential.slice,mems_allowed=0,'
             r'oom_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
-            r'ce-gov-credential@166-89715-641808_13219333-0.service,'
+            r'om-gov-credential@166-89715-641808_13219333-0.service,'
             r'task_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
-            r'ce-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
+            r'om-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
             r'1798225514.442709 os kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
-            r'cpuset=ce-credmem-cold1.service,mems_allowed=0,'
-            r'oom_memcg=/system.slice/ce-credmem-cold1.service,'
-            r'task_memcg=/system.slice/ce-credmem-cold1.service,task=python3,pid=697505,uid=0',
+            r'cpuset=om-credmem-cold1.service,mems_allowed=0,'
+            r'oom_memcg=/system.slice/om-credmem-cold1.service,'
+            r'task_memcg=/system.slice/om-credmem-cold1.service,task=python3,pid=697505,uid=0',
         ])
         parsed = d.parse_kernel_oom_kills(journal_lines)
         base = self.tmp / 'oom-baseline.json'
@@ -21103,8 +21103,8 @@ class WatchQuietStates1377Tests(MonitorCase):
         self.sweep(*findings)
         self.assertEqual(len(self.relay.notices()), 1)
         alert_text = self.texts()[0]
-        self.assertIn('ce-credmem-cold1.service', alert_text)
-        self.assertIn('ce-gov-credential@.service', alert_text)
+        self.assertIn('om-credmem-cold1.service', alert_text)
+        self.assertIn('om-gov-credential@.service', alert_text)
 
         # Past quiet period without a new kill: oom_row returns PASS and Watch closes the incident.
         lvl2, chk2, det2 = d.oom_row({'oom_kill': '2'}, 1798230840.0, 'boot-1', False, base, kernel_kills=parsed)

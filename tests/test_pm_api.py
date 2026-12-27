@@ -1,52 +1,52 @@
-"""The Password Manager's interface module (ce_pm_api): principals, the operation table, codes, exact values,
+"""The Password Manager's interface module (om_pm_api): principals, the operation table, codes, exact values,
 private hosts, origins, sites and the one slug rule. Pure functions; no IO, no broker, no values but synthetic ones.
 """
 import support  # noqa: F401  (first: guards pwd and the network)
 import unittest
 
-import ce_pm_api as a
-import ce_secrets as s
+import om_pm_api as a
+import om_secrets as s
 
 #: R3's special-character passwords, synthetic.
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', ' leading', 'trailing ', '${HOME}', 'back\\slash,comma:)',
-           'Ünïcödé', '😀 emoji', 'שלום עולם', 'ce-enc:b64:QQ==', 'line\nbreak', 'tab\tinside']
+           'Ünïcödé', '😀 emoji', 'שלום עולם', 'om-enc:b64:QQ==', 'line\nbreak', 'tab\tinside']
 
 
 class PrincipalTests(unittest.TestCase):
     def test_modes_map_to_principals(self):
-        admin_unit = '0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service'
+        admin_unit = '0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service'
         cases = [
             (a.MODE_LOGIN, '0::/user.slice/user-1000.slice/session-3.scope', None, a.OWNER),
             (a.MODE_ADMIN_AGENT, admin_unit, None, a.ADMIN_AGENT),
             (a.MODE_ADMIN_AGENT, admin_unit, 'owner_ui', a.ADMIN_AGENT),
-            (a.MODE_ORCA, '0::/ce.slice/ce-workloads.slice/orca-serve.service', None, a.ORCA_AGENT),
-            (a.MODE_ORCA, '0::/ce.slice/ce-workloads.slice/orca-serve.service/x.scope', None, a.ORCA_AGENT),
-            (a.MODE_CODING, '0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service', None, a.CODING_WORKER),
-            (a.MODE_ROOT_STEP, '0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-1.service', None, a.HERMES),
-            (a.MODE_CONTROLLER, '0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 'owner_ui', a.OWNER_UI),
-            (a.MODE_CONTROLLER, '0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 'hermes', a.CONTROLLER),
-            (a.MODE_CONTROLLER, '0::/ce.slice/ce-browser.slice/ce-browser-controller.service', None, a.CONTROLLER),
-            (a.MODE_RELAY, '0::/system.slice/ce-telegram-relay.service', None, a.RELAY),
+            (a.MODE_ORCA, '0::/om.slice/om-workloads.slice/orca-serve.service', None, a.ORCA_AGENT),
+            (a.MODE_ORCA, '0::/om.slice/om-workloads.slice/orca-serve.service/x.scope', None, a.ORCA_AGENT),
+            (a.MODE_CODING, '0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service', None, a.CODING_WORKER),
+            (a.MODE_ROOT_STEP, '0::/om.slice/om-gov.slice/om-govr-0123456789ab-1.service', None, a.HERMES),
+            (a.MODE_CONTROLLER, '0::/om.slice/om-browser.slice/om-browser-controller.service', 'owner_ui', a.OWNER_UI),
+            (a.MODE_CONTROLLER, '0::/om.slice/om-browser.slice/om-browser-controller.service', 'hermes', a.CONTROLLER),
+            (a.MODE_CONTROLLER, '0::/om.slice/om-browser.slice/om-browser-controller.service', None, a.CONTROLLER),
+            (a.MODE_RELAY, '0::/system.slice/om-telegram-relay.service', None, a.RELAY),
         ]
         for mode, cgroup, behalf, expected in cases:
             with self.subTest(mode=mode, behalf=behalf):
                 self.assertEqual(a.principal(mode, cgroup, behalf), expected)
 
     def test_a_served_name_in_the_wrong_place_is_served_nothing(self):
-        """ce_context.classify matches several names anywhere in the path; the Password Manager also needs the place
+        """om_context.classify matches several names anywhere in the path; the Password Manager also needs the place
         systemd starts them, so a user unit or a nested cgroup that borrows a name gets nothing."""
         cases = [
             (a.MODE_ORCA, '0::/user.slice/user-1000.slice/user@1000.service/app.slice/orca-serve.service'),
             (a.MODE_ORCA, '0::/system.slice/orca-serve.service'),
-            (a.MODE_ORCA, '0::/ce.slice/ce-workloads.slice/orca-serve.service.d'),
-            (a.MODE_CODING, '0::/user.slice/user-1000.slice/user@1000.service/ce-agent-0123456789ab.service'),
-            (a.MODE_CODING, '0::/ce.slice/ce-workloads.slice/ce-agent-x.service'),
-            (a.MODE_ROOT_STEP, '0::/system.slice/ce-govr-0123456789ab-1.service'),
-            (a.MODE_ROOT_STEP, '0::/ce.slice/ce-gov.slice/ce-govx-0123456789ab-1.service'),
-            (a.MODE_RELAY, '0::/user.slice/user-1000.slice/user@1000.service/ce-telegram-relay.service'),
-            (a.MODE_CONTROLLER, '0::/system.slice/orca-serve.service/ce.slice/ce-browser.slice/ce-browser-controller.service'),
+            (a.MODE_ORCA, '0::/om.slice/om-workloads.slice/orca-serve.service.d'),
+            (a.MODE_CODING, '0::/user.slice/user-1000.slice/user@1000.service/om-agent-0123456789ab.service'),
+            (a.MODE_CODING, '0::/om.slice/om-workloads.slice/om-agent-x.service'),
+            (a.MODE_ROOT_STEP, '0::/system.slice/om-govr-0123456789ab-1.service'),
+            (a.MODE_ROOT_STEP, '0::/om.slice/om-gov.slice/om-govx-0123456789ab-1.service'),
+            (a.MODE_RELAY, '0::/user.slice/user-1000.slice/user@1000.service/om-telegram-relay.service'),
+            (a.MODE_CONTROLLER, '0::/system.slice/orca-serve.service/om.slice/om-browser.slice/om-browser-controller.service'),
             (a.MODE_LOGIN, '0::/user.slice/user-1000.slice/user@1000.service/app.slice/session-1.scope'),
-            (a.MODE_ADMIN_AGENT, '0::/user.slice/ce-admin-0123456789ab.service'),
+            (a.MODE_ADMIN_AGENT, '0::/user.slice/om-admin-0123456789ab.service'),
         ]
         for mode, cgroup in cases:
             with self.subTest(mode=mode, cgroup=cgroup):
@@ -95,7 +95,7 @@ class PrincipalTests(unittest.TestCase):
         self.assertEqual(ops['pm.cert_window'][:2], ({'state'}, {'host', 'sha256', 'permit'}))
         self.assertLessEqual(a.CERT_WINDOW_S, 60)
         self.assertEqual(a.CERT_WINDOW_KEY, 'SSLErrorOverrideAllowedForOrigins')
-        self.assertTrue(a.CERT_WINDOW_FILE.startswith('/etc/ce-dev/browser-policies/'))
+        self.assertTrue(a.CERT_WINDOW_FILE.startswith('/etc/om/browser-policies/'))
 
     def test_codes_have_messages(self):
         self.assertIn('login_failed_before', a.CODES)

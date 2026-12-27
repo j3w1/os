@@ -1,8 +1,8 @@
 """The Password Manager through OM Hermes (#137, #149 W3b), mocked.
 
 Every row is a root step and a client of the root secrets broker. The broker here is FakeBroker, which follows
-contract.md section 3 for principal `hermes` (a CE GOVERNED ROOT STEP): it is reached through ce_secrets.exchange,
-the transport ce_pm_api.call sends every request on, so the tests see each request exactly as it is sent.
+contract.md section 3 for principal `hermes` (a CE GOVERNED ROOT STEP): it is reached through om_secrets.exchange,
+the transport om_pm_api.call sends every request on, so the tests see each request exactly as it is sent.
 
 Values travel one of four ways and no other: in as the owner's Telegram reply or a row's ephemeral input (one
 sealed memory file on the step's stdin), out to the relay (secrets.reveal) or as the row's ephemeral output (printed
@@ -28,18 +28,18 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from test_admin import AdminCase
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_families as families
-import ce_admin_fam_owner as fam
-import ce_admin_store as st
-import ce_delivery
-import ce_peer
-import ce_pm_api as api
-import ce_secrets as s
-import ce_telegram_relay as relay
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_families as families
+import om_admin_fam_owner as fam
+import om_admin_store as st
+import om_delivery
+import om_peer
+import om_pm_api as api
+import om_secrets as s
+import om_telegram_relay as relay
 
 #: Synthetic values, each with an ASCII core the scan looks for in every encoding a record could use.
 PASS1 = 'P@ss-1-sentinel  ü'            # the demo account's Default: edge spaces and non-ASCII kept exactly
@@ -69,7 +69,7 @@ class Code(Exception):
 
 class FakeBroker:
     """The root secrets broker for one principal, hermes, as contract.md section 3 describes it: exact fields
-    (ce_pm_api's tables), the agent rules (no Default change: confirmation_required), the answers the contract
+    (om_pm_api's tables), the agent rules (no Default change: confirmation_required), the answers the contract
     names. Its store is in memory; `requests` keeps each request as it was sent, values included, so a test can
     say exactly what a row asked for. `faults` injects a refusal code, or 'lost' (the answer never arrives,
     after the effect was applied), for one (operation[, account id])."""
@@ -101,7 +101,7 @@ class FakeBroker:
             'sync': {'marked': marked, 'state': 'synced' if marked else 'unmarked', 'last': None},
             'cert_exceptions': []}
 
-    # ---- the wire: ce_secrets.exchange ----
+    # ---- the wire: om_secrets.exchange ----
 
     def exchange(self, payload: bytes) -> bytes:
         request = json.loads(payload)
@@ -381,7 +381,7 @@ class FakeBroker:
 
 
 class StepRunner:
-    """systemd-run as admission uses it. A root step runs ce_admin_exec in this process with the instructions the
+    """systemd-run as admission uses it. A root step runs om_admin_exec in this process with the instructions the
     credential service would deliver (fd 0 is the descriptor --pipe passes; stdout is the waiting caller's pipe
     for --wait --pipe and the journal otherwise), then its ExecStopPost settles it. A detached unit runs at once,
     as a fast one does."""
@@ -467,7 +467,7 @@ class Case(AdminCase):
             return plain(req)
         self.admin.relay = relay_
 
-    RELAY = {'kind': 'relay', 'peer': 'relay', 'unit': 'ce-telegram-relay.service'}
+    RELAY = {'kind': 'relay', 'peer': 'relay', 'unit': 'om-telegram-relay.service'}
 
     def instruction(self):
         """A new owner message in the DM, so the next change is a new instruction (one is acted on once)."""
@@ -489,7 +489,7 @@ class Case(AdminCase):
         return [r for r in self.broker.requests if operation is None or r['operation'] == operation]
 
     def deliver(self, op_id, value=TELEGRAM, *, prompt=PROMPT, update_id=9001, fd=None):
-        fd = ce_delivery.sealed(value.encode('utf-8')) if fd is None else fd
+        fd = om_delivery.sealed(value.encode('utf-8')) if fd is None else fd
         try:
             return self.admin.internal({'v': 1, 'op': 'pm.input.deliver', 'request_id': op_id, 'update_id': update_id,
                                         'prompt_message_id': prompt}, self.RELAY, None, [fd])
@@ -548,7 +548,7 @@ class RowTests(unittest.TestCase):
                 self.assertEqual(cap.locks, (), 'the broker serializes; an ephemeral row never waits for a lock')
                 self.assertLessEqual(set(cap.inputs), allowed, 'a value never travels as an input')
                 self.assertNotIn('note', cap.inputs, 'notes are values (R5): secrets.pm.note, ephemeral')
-                self.assertTrue(families.steps()[cid][0].__module__ == 'ce_admin_fam_owner')
+                self.assertTrue(families.steps()[cid][0].__module__ == 'om_admin_fam_owner')
                 if cap.cls == 'D':
                     self.assertTrue(cap.notice)
                 if cap.ephemeral_in or cap.ephemeral_out:
@@ -656,7 +656,7 @@ class RowTests(unittest.TestCase):
 # ---------- the broker requests each row sends ----------
 
 class BrokerRequestTests(Case):
-    """Each row's exact request: ce_pm_api's fields, the hermes principal's own rows, the operation as the audit
+    """Each row's exact request: om_pm_api's fields, the hermes principal's own rows, the operation as the audit
     label, nothing else."""
 
     def test_each_row_sends_exactly_its_broker_requests(self):
@@ -722,9 +722,9 @@ class BrokerRequestTests(Case):
 
     def test_nothing_reaches_the_password_manager_except_through_the_broker(self):
         """Contract section 7: no row opens the store, takes the broker's lock or journal, or reaches the project."""
-        import ce_password_manager as pm
+        import om_password_manager as pm
         source = pathlib.Path(fam.__file__).read_text()
-        for word in ('ce_password_manager', 'pm.Vault', 'Journal(', 'write.lock', 'ce_pm_store', 'pm_binding'):
+        for word in ('om_password_manager', 'pm.Vault', 'Journal(', 'write.lock', 'om_pm_store', 'pm_binding'):
             self.assertNotIn(word, source)
         boom = AssertionError('the Password Manager was reached directly')
         with patch.object(pm, 'Vault', side_effect=boom), patch.object(pm, 'write', side_effect=boom), \
@@ -840,7 +840,7 @@ class ValueTests(Case):
         self.assertIn('--pipe', self.launches()[-1])
         self.assertClean({k: v for k, v in reply.items() if k != 'ephemeral'})
         # What Hermes can ask for later holds no value: the operation's view and result, and admin.ops.
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         later = hb.admin_ops(self.admin, {'op': reply['op']['id']})
         self.assertNoValue(json.dumps(later))
         entry = self.row('secrets.pm.value', {'account': DEMO_ID, 'field': 'PASSWORD', 'entry': E2})
@@ -1049,7 +1049,7 @@ class TelegramInputTests(Case):
                 self.assertEqual((op['state'], op['input']['state']), (state, 'closed'))
                 self.assertEqual(self.deliver(op_id)['error'], 'state')
         op_id = self.enrol()['op']['id']
-        self.admin.stop('telegram-owner', '/ce_stop')
+        self.admin.stop('telegram-owner', '/os_stop')
         self.assertEqual(self.store.read(op_id)['state'], 'safely-stopped')
         self.assertEqual(self.requests(), [])
 
@@ -1187,7 +1187,7 @@ class EphemeralInputTests(Case):
             os.close(read)
         self.assertEqual((e.exception.code, e.exception.definite), ('input', True))
         for doc in (b'[1]', b'{"value": 7}', b'\xff', b'{"other": "x"}'):
-            fd = ce_delivery.sealed(doc)
+            fd = om_delivery.sealed(doc)
             try:
                 with self.subTest(doc), self.assertRaises(ex.StepError) as e:
                     fam.pm_entry_add({'op': 'op-0123456789ab', 'n': 1, 'capability': 'secrets.pm.entry.add',
@@ -1443,13 +1443,13 @@ class ImportTests(Case):
         return seen, read
 
     def test_a_file_is_read_as_the_owner_previewed_then_applied_exactly(self):
-        import ce_core as c
+        import om_core as c
         seen, read = self.owner_file()
         with patch.object(fam, 'read_as_owner', side_effect=read):
             preview = self.row('secrets.pm.import', {'alias': 'password-manager', 'mode': 'preview',
-                                                     'path': '~/.cache/ce-dev/tasks/x/import/edge.csv'})
-        self.assertEqual(seen[0], c.as_owner([fam.PYTHON, '-I', str(c.INSTALLED / 'lib/ce_delivery.py'), 'read',
-                                              '~/.cache/ce-dev/tasks/x/import/edge.csv']))
+                                                     'path': '~/.cache/om/tasks/x/import/edge.csv'})
+        self.assertEqual(seen[0], c.as_owner([fam.PYTHON, '-I', str(c.INSTALLED / 'lib/om_delivery.py'), 'read',
+                                              '~/.cache/om/tasks/x/import/edge.csv']))
         self.assertEqual(preview['ephemeral'], {'csv_sha256': CSV_SHA})
         self.assertEqual(preview['result']['native']['counts']['accounts_new'], 2)
         [sent] = self.requests('pm.import')
@@ -1457,7 +1457,7 @@ class ImportTests(Case):
         self.assertNotIn(CSV_SHA, self.records(), 'nothing derived from the file is recorded')
         with patch.object(fam, 'read_as_owner', side_effect=read):
             applied = self.row('secrets.pm.import', {'alias': 'password-manager', 'mode': 'apply',
-                                                     'path': '~/.cache/ce-dev/tasks/x/import/edge.csv'},
+                                                     'path': '~/.cache/om/tasks/x/import/edge.csv'},
                                {'preview_sha256': preview['ephemeral']['csv_sha256']})
         self.assertTrue(applied['result']['ok'], applied['result'])
         self.assertEqual(self.requests('pm.import')[-1]['preview_sha256'], CSV_SHA)
@@ -1557,7 +1557,7 @@ class ReceiveTests(unittest.TestCase):
 
     def test_a_request_may_carry_one_descriptor_with_the_connectors_credentials(self):
         a, b, peer = self.pair()
-        fd = ce_delivery.sealed(b'synthetic')
+        fd = om_delivery.sealed(b'synthetic')
         socket.send_fds(a, [b'{"op":"x"}\n'], [fd])
         os.close(fd)
         raw, fds = adm.receive_internal(b, peer, 4096)
@@ -1569,15 +1569,15 @@ class ReceiveTests(unittest.TestCase):
 
     def test_two_descriptors_or_another_senders_credentials_are_refused_and_nothing_is_left_open(self):
         a, b, peer = self.pair()
-        one, two = ce_delivery.sealed(b'1'), ce_delivery.sealed(b'2')
+        one, two = om_delivery.sealed(b'1'), om_delivery.sealed(b'2')
         socket.send_fds(a, [b'{}\n'], [one, two])
-        with self.assertRaises(ce_peer.Refusal):
+        with self.assertRaises(om_peer.Refusal):
             adm.receive_internal(b, peer, 4096)
         for fd in (one, two):
             os.close(fd)
         a, b, _ = self.pair()
         a.sendall(b'{}\n')
-        with self.assertRaises(ce_peer.Refusal):
+        with self.assertRaises(om_peer.Refusal):
             adm.receive_internal(b, PeerStub((os.getpid(), os.getuid() + 1, os.getgid())), 4096)
 
     def test_a_plain_request_still_works(self):
@@ -1588,7 +1588,7 @@ class ReceiveTests(unittest.TestCase):
 
 class ClassifyTests(AdminCase):
     """peer.classify: the relay passes the OM Browser controller's pidfd; admission reads that process (the relay
-    cannot) and classifies it with ce_context.classify."""
+    cannot) and classifies it with om_context.classify."""
 
     def fake_proc(self, pid, fd, *, cgroup, nnp=1, uids=(1000, 1000, 1000, 1000)):
         root = self.tmp / 'proc'
@@ -1609,11 +1609,11 @@ class ClassifyTests(AdminCase):
 
     def test_the_controller_cgroup_with_no_new_privileges_classifies_as_the_controller(self):
         proc, fd = self.child()
-        controller = '/ce.slice/ce-browser.slice/ce-browser-controller.service'
+        controller = '/om.slice/om-browser.slice/om-browser-controller.service'
         for cgroup, nnp, uids, mode in (
                 (controller, 1, (1000,) * 4, 'CE BROWSER CONTROLLER'),
                 (controller, 0, (1000,) * 4, 'CE BROWSER CONTROLLER — ISOLATION MISMATCH'),
-                ('/ce.slice/ce-browser.slice/ce-browser.service', 1, (1000,) * 4, 'CE BROWSER'),
+                ('/om.slice/om-browser.slice/om-browser.service', 1, (1000,) * 4, 'CE BROWSER'),
                 ('/user.slice/user-1000.slice/session-3.scope', 0, (1000,) * 4,
                  'ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED'),
                 (controller, 1, (1000, 1000, 0, 1000), 'INCONSISTENT CREDENTIALS')):
@@ -1623,7 +1623,7 @@ class ClassifyTests(AdminCase):
 
     def test_an_exited_process_or_a_descriptor_that_is_no_pidfd_is_refused(self):
         proc, fd = self.child()
-        root = self.fake_proc(proc.pid, fd, cgroup='/ce.slice/ce-browser.slice/ce-browser-controller.service')
+        root = self.fake_proc(proc.pid, fd, cgroup='/om.slice/om-browser.slice/om-browser-controller.service')
         proc.kill()
         proc.wait()
         select.select([fd], [], [], 5)

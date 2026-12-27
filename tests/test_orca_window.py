@@ -22,17 +22,17 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin_exec as ex
-import ce_admin_store as st
-import ce_decisions as d
-import ce_machine_update as mu
-import ce_manage
-import ce_orca as orca
-import ce_orca_maintenance as om
-import ce_orca_update as u
-import ce_orca_window as w
+import om_admin_exec as ex
+import om_admin_store as st
+import om_decisions as d
+import om_machine_update as mu
+import om_manage
+import om_orca as orca
+import om_orca_maintenance as om
+import om_orca_update as u
+import om_orca_window as w
 import test_orca_maintenance as maintenance
-import ce_orca_resume as resume_module
+import om_orca_resume as resume_module
 SEALED = w.sealed
 CAPTURE = resume_module.capture
 RESTORE = resume_module.restore
@@ -50,7 +50,7 @@ def runtime(n):
 class Systemd:
     """orca-serve as systemd reports it: one invocation at a time, each with its own main process and child.
     `survive` keeps the old child alive across the next stop or restart."""
-    CG = '/ce-test.slice/orca-serve-fixture.service'      # a cgroup no real machine has
+    CG = '/om-test.slice/orca-serve-fixture.service'      # a cgroup no real machine has
 
     def __init__(self, active=True):
         self.n, self.active, self.survive, self.leftover, self.hide_cgroup = 1, active, False, {}, False
@@ -147,10 +147,10 @@ class WindowCase(unittest.TestCase):
         self.addCleanup(self.stack.close)
         # Resume has its own disposable-file/native adapter suite. Window
         # contract tests exercise the call boundary without touching live state.
-        self.resume_capture = self.stack.enter_context(patch('ce_orca_resume.capture'))
-        self.resume_restore = self.stack.enter_context(patch('ce_orca_resume.restore'))
-        self.stack.enter_context(patch('ce_orca_resume.hold_owed'))
-        self.stack.enter_context(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))
+        self.resume_capture = self.stack.enter_context(patch('om_orca_resume.capture'))
+        self.resume_restore = self.stack.enter_context(patch('om_orca_resume.restore'))
+        self.stack.enter_context(patch('om_orca_resume.hold_owed'))
+        self.stack.enter_context(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))
         self.stack.enter_context(patch.object(w, 'sealed', return_value=True))
         for name, value in (('ROOT', self.root), ('_service', self.systemd.facts), ('_orca', self.native),
                             ('_default_store', lambda: self.store), ('_owner_shell', lambda: True),
@@ -158,7 +158,7 @@ class WindowCase(unittest.TestCase):
                             ('_processes', self.systemd.processes), ('_start', self.systemd.start_of)):
             self.stack.enter_context(patch.object(w, name, value))
         self.stack.enter_context(patch.object(u, '_live_processes', side_effect=self.systemd.live))
-        self.stack.enter_context(patch.object(ce_manage, 'AUTO', set()))
+        self.stack.enter_context(patch.object(om_manage, 'AUTO', set()))
         self.stack.enter_context(patch.object(orca, 'latest_ready', side_effect=lambda: {'runtimeId': self.native.runtime()}))
         self.stack.enter_context(patch.object(orca, 'status', return_value={
             'inspected': True, 'errors': [], 'limitations': []}))
@@ -306,7 +306,7 @@ class StatusPruneTests(unittest.TestCase):
             return db.execute('SELECT count(*) FROM rows').fetchone()[0]
 
     def prune(self, authority=lambda: True):
-        from ce_orca_status_prune import prune_database
+        from om_orca_status_prune import prune_database
         with self.copy.open('wb') as backup:
             return prune_database(self.status, [self.profile], self.tabs[17:28], backup, authority,
                                   owner_home=self.base)
@@ -323,7 +323,7 @@ class StatusPruneTests(unittest.TestCase):
 
     def test_offline_child_matches_only_the_configured_owner_home(self):
         import sqlite3
-        import ce_orca_status_prune as prune
+        import om_orca_status_prune as prune
 
         owner_home = self.base / 'other.owner'
         locations = (owner_home / 'worktrees/demo/other-task', owner_home / 'dev/demo',
@@ -410,8 +410,8 @@ class StatusPruneTests(unittest.TestCase):
     def test_owner_child_copies_before_commit_and_holds_or_reports_unknown_on_failures(self):
         import shutil
         from unittest.mock import Mock
-        import ce_core
-        import ce_orca_status_prune as prune
+        import om_core
+        import om_orca_status_prune as prune
 
         config = self.base / '.config/orca'
         profiles, hooks = config / 'profiles', config / 'agent-hooks'
@@ -452,8 +452,8 @@ class StatusPruneTests(unittest.TestCase):
                             raise ValueError('maintenance stopped')
 
                 with contextlib.ExitStack() as stack:
-                    stack.enter_context(patch.object(ce_core, 'HOME', self.base))
-                    stack.enter_context(patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
+                    stack.enter_context(patch.object(om_core, 'HOME', self.base))
+                    stack.enter_context(patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
                     stack.enter_context(patch.object(orca, 'PROFILES', profiles))
                     stack.enter_context(patch.object(orca, 'profile_path', return_value=profile / 'orca-data.json'))
                     stack.enter_context(patch.object(prune.subprocess, 'Popen', side_effect=owner_child))
@@ -507,7 +507,7 @@ class CaptureTests(WindowCase):
 
         with patch.object(w, 'lifecycle', return_value=grant), \
              patch.object(w, 'ended', return_value=True), patch.object(w, '_part') as record, \
-             patch('ce_orca_status_prune.maintenance_prune', side_effect=prune):
+             patch('om_orca_status_prune.maintenance_prune', side_effect=prune):
             with self.assertRaisesRegex(ValueError, 'proved stopped'):
                 w.prune_stopped_status(handle)
             self.systemd.stop()
@@ -682,7 +682,7 @@ class CaptureTests(WindowCase):
     def test_host_update_records_its_activation_restart_and_its_system_stop_under_the_run_drained(self):
         w.remember_run_drained('host update apply')                   # preflight: the owner typed DRAINED
         decided = w._RUN[0]['decided_at']
-        self.stack.enter_context(patch.object(ce_manage, 'AUTO', {'DRAINED'}))     # then authorized for the run
+        self.stack.enter_context(patch.object(om_manage, 'AUTO', {'DRAINED'}))     # then authorized for the run
         with patch.object(orca, 'pending', return_value={'generation': 'g'}), \
                 patch.object(orca, 'management', return_value=contextlib.nullcontext()), \
                 patch.object(orca, 'activate_now', side_effect=self.activate), \
@@ -713,7 +713,7 @@ class CaptureTests(WindowCase):
         w.remember_run_drained('host update apply')
         self.store.set_mode('stopped', by='test')                      # the owner stopped administration
         self.store.set_mode('normal', by='test')                       # and resumed it, before the step
-        self.stack.enter_context(patch.object(ce_manage, 'AUTO', {'DRAINED'}))
+        self.stack.enter_context(patch.object(om_manage, 'AUTO', {'DRAINED'}))
         with patch.object(orca, 'pending', return_value={'generation': 'g'}), \
                 patch.object(orca, 'management', return_value=contextlib.nullcontext()), \
                 patch.object(orca, 'activate_now', side_effect=self.activate), \
@@ -734,20 +734,20 @@ class CaptureTests(WindowCase):
 class MaintenanceDeadlineTests(WindowCase):
     def setUp(self):
         super().setUp()
-        import ce_admin
-        import ce_core
+        import om_admin
+        import om_core
 
         # Caller binding constructs an Admin even when effect_binding is mocked.
         config = self.base / 'config.json'
         config.write_text(json.dumps({'repos': [], 'writable_profiles': []}))
         policy = self.base / 'admin.json'
         policy.write_text('{}')
-        self.stack.enter_context(patch.object(ce_core, 'CONFIG', config))
-        self.stack.enter_context(patch.object(ce_admin, 'POLICY', policy))
+        self.stack.enter_context(patch.object(om_core, 'CONFIG', config))
+        self.stack.enter_context(patch.object(om_admin, 'POLICY', policy))
 
     def check_deadline(self, *, native_floor=False, disk_failure=False, before_seal=False):
-        import ce_admin
-        from ce_admin_fam_pod import Native
+        import om_admin
+        from om_admin_fam_pod import Native
 
         clock = maintenance.Clock()
         instruction = maintenance.step('update', wait_minutes=1)
@@ -786,7 +786,7 @@ class MaintenanceDeadlineTests(WindowCase):
 
         def bind(*_args, **_kwargs):
             if native_floor and st.admission_deadline() is not None and clock.now > 1059:
-                from ce_peer import Refusal
+                from om_peer import Refusal
                 try:
                     native.call(['orca-ide', 'status', '--json'])
                 except Refusal as error:
@@ -810,7 +810,7 @@ class MaintenanceDeadlineTests(WindowCase):
             return 0, '\n'.join(f'{k}={v}' for k, v in self.systemd.facts().items())
 
         for fixture in (
-            patch.object(ce_admin.Admin, 'effect_binding', side_effect=bind),
+            patch.object(om_admin.Admin, 'effect_binding', side_effect=bind),
             patch.object(native.hb, 'observe_props', return_value={}),
             patch.object(native.hb, 'env_values', return_value={}),
             patch.object(st.time, 'monotonic', side_effect=clock),
@@ -884,7 +884,7 @@ class MaintenanceDeadlineTests(WindowCase):
         self.check_deadline(disk_failure=True, before_seal=True)
 
     def test_down_orca_restart_finishes_after_its_wait_time(self):
-        import ce_admin
+        import om_admin
 
         clock = maintenance.Clock()
         instruction = maintenance.step('restart', wait_minutes=1)
@@ -904,7 +904,7 @@ class MaintenanceDeadlineTests(WindowCase):
                 clock.sleep(61)
 
         with (
-            patch.object(ce_admin.Admin, 'effect_binding'),
+            patch.object(om_admin.Admin, 'effect_binding'),
             patch.object(ex, 'dispatch'),
             patch.object(om, '_service', side_effect=self.systemd.facts),
             patch.object(om, '_version', return_value='v1.4.220'),
@@ -1090,7 +1090,7 @@ class RecordTests(WindowCase):
         return window
 
     def _real_resume_storage(self):
-        """Allow real ce_orca_resume capture/save/load/restore in the temp store as non-root."""
+        """Allow real om_orca_resume capture/save/load/restore in the temp store as non-root."""
         real_fstat = os.fstat
 
         def temp_dir(root, *, owner=0):
@@ -1263,32 +1263,32 @@ class RecordTests(WindowCase):
             self.assertEqual(path.read_bytes(), before)
 
     def test_retire_resume_owner_admission_checks_the_ssh_login(self):
-        import ce_admin
+        import om_admin
 
         proc = self.base / 'proc'
         (proc / 'self').mkdir(parents=True)
         (proc / 'self/loginuid').write_text('1000')
         (proc / 'self/cgroup').write_text('0::/user.slice/session-42.scope\n')
-        owner_principal = ce_admin.owner_principal
+        owner_principal = om_admin.owner_principal
         login = types.SimpleNamespace(returncode=0, stdout='Service=sshd\nRemote=yes\nState=active\nUser=1000\n')
 
         def principal():
             with patch.object(os, 'geteuid', return_value=0), patch.object(os, 'isatty', return_value=True), \
                     patch.object(os, 'ttyname', return_value='/dev/pts/42'), \
-                    patch.dict(os.environ, {'SUDO_UID': '1000'}), patch.object(ce_admin.c, 'uidgid', return_value=(1000, 1000)):
+                    patch.dict(os.environ, {'SUDO_UID': '1000'}), patch.object(om_admin.c, 'uidgid', return_value=(1000, 1000)):
                 return owner_principal(proc=proc, run=lambda *_args, **_kwargs: login)
 
-        with patch('ce_context.inspect', return_value={'euid': 0, 'no_new_privileges': 0, 'mode': 'ROOT ADMIN SESSION'}), \
-                patch.object(ce_admin, 'owner_principal', side_effect=principal):
+        with patch('om_context.inspect', return_value={'euid': 0, 'no_new_privileges': 0, 'mode': 'ROOT ADMIN SESSION'}), \
+                patch.object(om_admin, 'owner_principal', side_effect=principal):
             self.assertEqual(resume_module._retirement_operator()['session'], '42')
             login.stdout = login.stdout.replace('State=active', 'State=closing')
-            with self.assertRaises(ce_admin.Refusal):
+            with self.assertRaises(om_admin.Refusal):
                 resume_module._retirement_operator()
 
     def test_retire_resume_admits_fresh_director_and_lead_via_live_provider(self):
-        import ce_admin_callers
-        import ce_context
-        import ce_roles_thin as roles
+        import om_admin_callers
+        import om_context
+        import om_roles_thin as roles
 
         records = roles.RoleRecords(self.store)
         route = {'agent': 'claude', 'model': 'claude-opus-4-6', 'effort': 'medium'}
@@ -1301,10 +1301,10 @@ class RecordTests(WindowCase):
                 row.update(run=f'run_{role}', terminal=WORKER)
                 saved = records.change(role, place['project'], lambda _old: row, create=row)
                 self.assertIsNone(saved['provider_process'])
-                ctx = {'euid': 0, 'no_new_privileges': 0, 'mode': ce_context.ORCA_OWNER}
-                with patch.object(ce_context, 'inspect', return_value=ctx), \
+                ctx = {'euid': 0, 'no_new_privileges': 0, 'mode': om_context.ORCA_OWNER}
+                with patch.object(om_context, 'inspect', return_value=ctx), \
                         patch.object(roles, 'RoleRecords', return_value=records), \
-                        patch.object(ce_admin_callers, '_standing_caller_observation',
+                        patch.object(om_admin_callers, '_standing_caller_observation',
                                      return_value={'process': process}), \
                         patch.object(roles, 'descendant', side_effect=[role == 'director', True]) as ancestry:
                     operator = resume_module._retirement_operator()
@@ -1778,7 +1778,7 @@ class RecordTests(WindowCase):
             'entries': entries,
             'seal': st.digest([resume_module._entry_binding(row) for row in entries]),
         }]
-        with self.host(), patch('ce_orca_resume._manifests', return_value=manifests), \
+        with self.host(), patch('om_orca_resume._manifests', return_value=manifests), \
                 patch.object(orca, 'latest_ready', side_effect=orca.NoReadiness('not ready')) as ready:
             self.assertEqual(orca.main(['resume-owed', 'apply']), 0)
         ready.assert_not_called()
@@ -1794,22 +1794,22 @@ class RecordTests(WindowCase):
             'entries': [],
             'seal': st.digest([]),
         }]
-        with self.host(), patch('ce_orca_resume._manifests', return_value=manifests), \
+        with self.host(), patch('om_orca_resume._manifests', return_value=manifests), \
                 patch.object(orca, 'latest_ready', side_effect=orca.NoReadiness('not ready')) as ready:
             with self.assertRaises(orca.NoReadiness):
                 orca.main(['resume-owed', 'apply'])
         ready.assert_called_once_with()
 
     def test_resume_owed_keeps_readiness_fallback_for_unreadable_manifests(self):
-        import ce_orca_resume
+        import om_orca_resume
 
         self.assertTrue(w.after(self.stop(), runtime(5)))
-        with patch.object(ce_orca_resume, '_manifests', side_effect=OSError('unreadable recovery evidence')):
+        with patch.object(om_orca_resume, '_manifests', side_effect=OSError('unreadable recovery evidence')):
             with self.host(), patch.object(orca, 'latest_ready', side_effect=orca.NoReadiness('not ready')):
                 with self.assertRaises(orca.NoReadiness):
                     orca.main(['resume-owed', 'apply'])
             with patch.object(orca, 'latest_ready', return_value={'runtimeId': runtime(5)}) as ready:
-                with ce_orca_resume.batch():
+                with om_orca_resume.batch():
                     self.assertFalse(w.ready_owed())
                     ready.assert_called_once_with()
 
@@ -1944,7 +1944,7 @@ class AuthorityTests(WindowCase):
                 self.denied(handle['old_runtime'], 'window_not_authorized')   # no verified owner source
 
     def standing_update(self):
-        import ce_admin_callers as callers
+        import om_admin_callers as callers
 
         source = {'kind': 'monitor', 'by': callers.DIRECTOR_DUTY}
         director = {'role': 'director', 'runtime': {'terminal': 'term_director'}}
@@ -1978,7 +1978,7 @@ class AuthorityTests(WindowCase):
         native = maintenance.FakeOrca()
         native.automation('scheduled', True)
         clock = maintenance.Clock()
-        with (patch('ce_admin.Admin') as admin,
+        with (patch('om_admin.Admin') as admin,
               patch.object(om, '_assert_no_stage_d_hold'),
               patch.object(om, 'foreground_jobs', return_value={'jobs': [], 'agents': 0}),
               patch.object(om, '_service', return_value=self.systemd.facts()),
@@ -2053,8 +2053,8 @@ class ReviewRoundOneTests(WindowCase):
                 self.denied(old, 'window_authority_stale')
 
     def test_r1_02_host_update_windows_carry_the_epoch_of_the_run_drained_through_the_real_preflight(self):
-        import ce_kit
-        import ce_network
+        import om_kit
+        import om_network
         epochs = []
 
         def confirm(_message, phrase):
@@ -2062,11 +2062,11 @@ class ReviewRoundOneTests(WindowCase):
                 epochs.append(self.store.state()['epoch'])
         with patch.object(mu, 'refreshable_candidate'), patch.object(mu, '_orca_state', return_value=True), \
                 patch.object(mu, 'confirm', side_effect=confirm), patch.object(u, 'owner_admin'), \
-                patch.object(ce_kit, 'installed_release', return_value={'state': 'ok'}), \
-                patch.object(ce_network, 'query', return_value={'healthy': True}):
+                patch.object(om_kit, 'installed_release', return_value={'state': 'ok'}), \
+                patch.object(om_network, 'query', return_value={'healthy': True}):
             mu._preflight(None, 'dev', {}, {mu.ORCA})
         self.assertEqual((epochs, w._RUN[0]['epoch'], w._RUN[0]['confirmation']), ([1], 1, 'typed'))
-        self.assertIn('DRAINED', ce_manage.AUTO)
+        self.assertIn('DRAINED', om_manage.AUTO)
         self.store.set_mode('stopped', by='owner')                     # an owner Stop after the DRAINED
         self.store.set_mode('normal', by='owner')
         with patch.object(orca, 'pending', return_value={'generation': 'g'}), \
@@ -2130,7 +2130,7 @@ class ReviewRoundOneTests(WindowCase):
             self.denied(runtime(n), 'window_not_found')
 
     def test_r1_05_a_surviving_process_is_no_completed_stop(self):
-        self.stack.enter_context(patch.object(ce_manage, 'AUTO', {'DRAINED'}))
+        self.stack.enter_context(patch.object(om_manage, 'AUTO', {'DRAINED'}))
         w.remember_run_drained('host update apply')
         self.systemd.survive = True                                  # the old child outlives the stop
 
@@ -2371,7 +2371,7 @@ class FixedBoundaryTests(WindowCase):
 
     def test_missing_or_unsealed_manifest_refuses_before_the_unit_effect(self):
         handle = w.step(w.owner_drained('host orca restart apply'), 'restart', w.command_id(), 'host.orca.restart')
-        with patch('ce_orca_resume.load', side_effect=ValueError('no sealed manifest')), \
+        with patch('om_orca_resume.load', side_effect=ValueError('no sealed manifest')), \
                 patch.object(w, 'sealed', side_effect=SEALED), \
                 self.assertRaisesRegex(ValueError, 'manifest'):
             w.unit('restart', window=handle, runner=lambda *_a, **_k: self.fail('unsealed effect'))
@@ -2386,8 +2386,8 @@ class FixedBoundaryTests(WindowCase):
         self.resume_restore.assert_not_called()
 
     def test_stage_d_hold_blocks_unit_early_and_after_window_capture(self):
-        import ce_stage_d as stage_d
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        import om_hold as stage_d
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         hold.write_text('hold')
         calls = []
         for action in ('stop', 'start', 'restart'):
@@ -2435,20 +2435,20 @@ class BootResume660Tests(unittest.TestCase):
             side_effect=lambda root, *, owner=None: os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC),
         ))
         self.stack.enter_context(patch.object(st, 'boot_id', return_value=self.CURRENT_BOOT))
-        self.stack.enter_context(patch('ce_stage_d.assert_no_hold'))
-        self.stack.enter_context(patch('ce_orca_update.management', return_value=contextlib.nullcontext()))
+        self.stack.enter_context(patch('om_hold.assert_no_hold'))
+        self.stack.enter_context(patch('om_orca_update.management', return_value=contextlib.nullcontext()))
         self.stack.enter_context(patch.object(self.store, 'foreign', return_value=False))
-        self.stack.enter_context(patch('ce_coordinator_launch.scan_folder_analyst_records', return_value={
+        self.stack.enter_context(patch('om_coordinator_launch.scan_folder_analyst_records', return_value={
             'ok': True, 'records': [], 'errors': []}))
-        self.stack.enter_context(patch('ce_coordinator_launch.relink_restored_analysts', return_value={
+        self.stack.enter_context(patch('om_coordinator_launch.relink_restored_analysts', return_value={
             'ok': True, 'items': [], 'errors': []}))
         self.coordinators = self.stack.enter_context(patch(
-            'ce_coordinator_launch.recover_restored_coordinators', return_value={
+            'om_coordinator_launch.recover_restored_coordinators', return_value={
                 'ok': True, 'state': 'ran', 'items': [], 'errors': []}))
 
     def _seed_role(self, role: str, project: str, *, state: str = 'running', boot_id: str | None = None,
                    terminal: str = 'term_old-1', run_id: str = 'run_old1', runtime: str = 'rt-old'):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         place = rt.placement(role, project)
         row = {
             'schema': rt.SCHEMA,
@@ -2521,7 +2521,7 @@ class BootResume660Tests(unittest.TestCase):
 
     def _one_route(self, start):
         """No restored pane is found, so the real recovery starts each role again through `start(role, project)`."""
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         def fence(_records, _adapter, record, **_options):
             return {'ok': True, 'code': 'fenced_session_resumed', 'record': start(record['role'], record['project'])}
@@ -2532,7 +2532,7 @@ class BootResume660Tests(unittest.TestCase):
 
     def _proved_readback(self):
         """Per-test readback helper for mock-lifecycle BootResume660Tests (approved edit #5, msg_77a98fbb8939)."""
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         def _fake_readback(_adapter, record, *, proc=None):
             if (isinstance(record, dict)
@@ -2555,7 +2555,7 @@ class BootResume660Tests(unittest.TestCase):
         return patch.object(rt, 'standing_role_readback', side_effect=_fake_readback)
 
     def test_empty_manifest_reboot_resumes_director_and_leads_then_the_coordinators(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         self._seed_role('director', 'os', terminal='term_dir-old', run_id='run_dir')
         self._seed_role('lead', 'demo', terminal='term_lead-old', run_id='run_lead')
 
@@ -2593,7 +2593,7 @@ class BootResume660Tests(unittest.TestCase):
         self.assertEqual(second['status'], 'already_ran')
 
     def test_bindingless_manifest_reboot_resumes_director_and_leads_and_settles_deferred(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         self._seed_role('director', 'os', terminal='term_dir-old', run_id='run_dir')
         self._seed_role('lead', 'demo', terminal='term_lead-old', run_id='run_lead')
 
@@ -2647,7 +2647,7 @@ class BootResume660Tests(unittest.TestCase):
         self.assertEqual(resume_module._deferred_from(resume_module._manifests(self.manifest_root), self.manifest_root, store=self.store), [])
 
     def test_sleeping_or_restored_session_in_agent_list_holds_without_launching_beside_it(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         row = self._seed_role('lead', 'demo', terminal='term_lead-old', run_id='run_lead')
         sleeping_row = {
             'orcaSessionId': 'sess-asleep-1',
@@ -2699,7 +2699,7 @@ class BootResume660Tests(unittest.TestCase):
         resume_module.check_no_restored_role_session(dead_adapter, row['worktree'])
 
     def test_a_back_seat_is_only_read_and_a_parked_one_is_left_alone_also_beside_a_bound_manifest(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         # One seat already BACK on current boot, one parked from prior boot.
         self._seed_role('director', 'os', state='running', boot_id=self.CURRENT_BOOT, terminal='term_dir-back')
         self._seed_role('lead', 'demo', state='parked', boot_id=self.PRIOR_BOOT, terminal='term_lead-parked')
@@ -2742,7 +2742,7 @@ class BootResume660Tests(unittest.TestCase):
         self.assertFalse(any(write for _, write in calls))
 
     def test_cross_boot_adoption_via_real_reconcile_updates_boot_id_and_prior_history(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         row = self._seed_role('lead', 'demo', terminal='term_lead-old', run_id='run_lead', runtime='rt-old')
         new_pane = {
             'handle': 'term_lead-restored',
@@ -2788,7 +2788,7 @@ class BootResume660Tests(unittest.TestCase):
                             for h in updated.get('runtime_history') or ()))
 
     def test_settled_historical_bound_manifest_does_not_block_cold_reboot(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         self._seed_role('director', 'os', terminal='term_dir-old', run_id='run_dir')
         settled_entry = {
             'id': 's1', 'handle': 'term_dir-prev', 'incarnation': 'inc-prev', 'title': 'Director',
@@ -2820,7 +2820,7 @@ class BootResume660Tests(unittest.TestCase):
         self.assertEqual(len(out['resumed']), 1)
 
     def test_empty_manifest_reboot_holds_role_in_owed_when_readback_unproved(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         self._seed_role('director', 'os', terminal='term_dir-old', run_id='run_dir')
         self._seed_role('lead', 'demo', terminal='term_lead-old', run_id='run_lead')
         adapter, _ = self._make_adapter()

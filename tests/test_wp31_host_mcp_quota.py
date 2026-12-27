@@ -25,21 +25,21 @@ from unittest.mock import AsyncMock, Mock, patch
 import support  # noqa: F401
 from support import ROOT
 
-import ce_browser_ctl.peers as peers
-import ce_browser_ctl.policy as policy
-import ce_browser_instances as instances
-import ce_coordinator_launch as launch
-import ce_director_card as director_card
-from ce_work import status as om_status
-import ce_pod_reads as pod_reads
-import ce_quota_handoff as qh
-import ce_roles_thin as roles
+import om_browser_ctl.peers as peers
+import om_browser_ctl.policy as policy
+import om_browser_instances as instances
+import om_coordinator_launch as launch
+import om_director_card as director_card
+from om_work import status as om_status
+import om_pod_reads as pod_reads
+import om_quota_handoff as qh
+import om_roles_thin as roles
 
-ADAPTER_PATH = ROOT / 'kit/bin/ce-browser-mcp'
+ADAPTER_PATH = ROOT / 'kit/bin/om-browser-mcp'
 
 
 def _load_adapter():
-    loader = machinery.SourceFileLoader('ce_browser_mcp_wp31', str(ADAPTER_PATH))
+    loader = machinery.SourceFileLoader('om_browser_mcp_wp31', str(ADAPTER_PATH))
     spec = util.spec_from_loader(loader.name, loader)
     module = util.module_from_spec(spec)
     loader.exec_module(module)
@@ -79,11 +79,11 @@ class AgyIdentityAndDeclaredScopeTests(unittest.TestCase):
 
     def test_declared_scope_takes_most_restrictive_and_fails_closed(self):
         self.assertIsNone(mcp_adapter.declared_scope({}))
-        self.assertEqual(mcp_adapter.declared_scope({'CE_BROWSER_SCOPE': 'readonly'}), 'readonly')
-        self.assertEqual(mcp_adapter.declared_scope({'CE_BROWSER_SCOPE': 'full'}, cli_scope='readonly'), 'readonly')
-        self.assertEqual(mcp_adapter.declared_scope({'CE_BROWSER_SCOPE': 'none'}, cli_scope='full'), 'none')
-        self.assertEqual(mcp_adapter.declared_scope({'CE_BROWSER_SCOPE': 'bogus'}), 'none')
-        msg = mcp_adapter.hello({'CE_BROWSER_SCOPE': 'readonly', 'CE_BROWSER_ROLE': 'Analyst',
+        self.assertEqual(mcp_adapter.declared_scope({'OM_BROWSER_SCOPE': 'readonly'}), 'readonly')
+        self.assertEqual(mcp_adapter.declared_scope({'OM_BROWSER_SCOPE': 'full'}, cli_scope='readonly'), 'readonly')
+        self.assertEqual(mcp_adapter.declared_scope({'OM_BROWSER_SCOPE': 'none'}, cli_scope='full'), 'none')
+        self.assertEqual(mcp_adapter.declared_scope({'OM_BROWSER_SCOPE': 'bogus'}), 'none')
+        msg = mcp_adapter.hello({'OM_BROWSER_SCOPE': 'readonly', 'OM_BROWSER_ROLE': 'Analyst',
                                  'ANTIGRAVITY_AGENT': '1'})
         self.assertEqual(msg['hints']['agent'], 'antigravity')
         self.assertEqual(msg['hints']['scope'], 'readonly')
@@ -143,7 +143,7 @@ class AgyIdentityAndDeclaredScopeTests(unittest.TestCase):
         async def body(h):
             # Connect an orca_agent declaring readonly scope (strictest of top-level and hint wins, A8).
             c = await h.client('orca_agent')
-            reply = await c.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'ce-browser-mcp'},
+            reply = await c.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'om-browser-mcp'},
                                   'scope': 'full', 'hints': {'agent': 'antigravity', 'scope': 'readonly'}})
             self.assertTrue(reply['ok'])
             self.assertEqual(reply['scope'], 'readonly')
@@ -185,13 +185,13 @@ class AgyIdentityAndDeclaredScopeTests(unittest.TestCase):
 
         async def body(h):
             c_none = await h.client('orca_agent')
-            await c_none.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'ce-browser-mcp'},
+            await c_none.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'om-browser-mcp'},
                                'hints': {'agent': 'codex', 'scope': 'none'}})
             none_tools = (await c_none.request('tools/list'))['result']['tools']
             self.assertEqual(none_tools, [])
 
             c_ro = await h.client('orca_agent')
-            await c_ro.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'ce-browser-mcp'},
+            await c_ro.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'om-browser-mcp'},
                              'hints': {'agent': 'antigravity', 'scope': 'readonly'}})
             ro_names = {t['name'] for t in (await c_ro.request('tools/list'))['result']['tools']}
             self.assertIn('browser_status', ro_names)
@@ -204,7 +204,7 @@ class AgyIdentityAndDeclaredScopeTests(unittest.TestCase):
             self.assertNotIn('browser_click', ro_names)
 
             c_full = await h.client('orca_agent')
-            await c_full.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'ce-browser-mcp'},
+            await c_full.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'om-browser-mcp'},
                                'hints': {'agent': 'antigravity', 'scope': 'full'}})
             full_names = {t['name'] for t in (await c_full.request('tools/list'))['result']['tools']}
             self.assertIn('browser_login', full_names)
@@ -267,10 +267,10 @@ class LaunchLayerMcpScopingTests(unittest.TestCase):
         self.assertIn('--strict-mcp-config', claude_flags)
         self.assertEqual(claude_flags[claude_flags.index('--mcp-config') + 1], '{"mcpServers":{}}')
         self.assertEqual(claude_flags[claude_flags.index('--disallowed-tools') + 1],
-                         'mcp__ce-browser')
+                         'mcp__om-browser')
         codex_flags = roles.role_mcp_flags('lead', 'codex')
         self.assertEqual(codex_flags, [
-            '--config', 'mcp_servers.ce-browser.enabled=false',
+            '--config', 'mcp_servers.om-browser.enabled=false',
         ])
 
     def test_director_denies_browser_and_has_no_mcp_servers(self):
@@ -279,19 +279,19 @@ class LaunchLayerMcpScopingTests(unittest.TestCase):
         cfg = json.loads(claude_flags[claude_flags.index('--mcp-config') + 1])
         self.assertEqual(cfg, {'mcpServers': {}})
         disallowed = set(claude_flags[claude_flags.index('--disallowed-tools') + 1].split(','))
-        self.assertIn('mcp__ce-browser', disallowed)
-        self.assertEqual(disallowed, {'mcp__ce-browser'})
+        self.assertIn('mcp__om-browser', disallowed)
+        self.assertEqual(disallowed, {'mcp__om-browser'})
 
         codex_flags = roles.role_mcp_flags('director', 'codex')
-        self.assertIn('mcp_servers.ce-browser.enabled=false', codex_flags)
-        self.assertEqual(codex_flags, ['--config', 'mcp_servers.ce-browser.enabled=false'])
+        self.assertIn('mcp_servers.om-browser.enabled=false', codex_flags)
+        self.assertEqual(codex_flags, ['--config', 'mcp_servers.om-browser.enabled=false'])
 
     def test_non_mcp_profiles_disable_browser_mcp_at_launch(self):
         codex_argv, codex_env = launch.profile_launch_argv(
             'codex', '/fixture/codex', 'gpt-6.2-sol', 'high', mcp=False, role='reviewer'
         )
-        self.assertIn('mcp_servers.ce-browser.enabled=false', codex_argv)
-        self.assertEqual(codex_env['CE_BROWSER_SCOPE'], 'none')
+        self.assertIn('mcp_servers.om-browser.enabled=false', codex_argv)
+        self.assertEqual(codex_env['OM_BROWSER_SCOPE'], 'none')
         self.assertTrue(launch.allowed_argv(codex_argv))
 
         claude_argv, claude_env = launch.profile_launch_argv(
@@ -299,19 +299,19 @@ class LaunchLayerMcpScopingTests(unittest.TestCase):
         )
         self.assertIn('--strict-mcp-config', claude_argv)
         self.assertEqual(claude_argv[claude_argv.index('--mcp-config') + 1], '{"mcpServers":{}}')
-        self.assertEqual(claude_env['CE_BROWSER_SCOPE'], 'none')
+        self.assertEqual(claude_env['OM_BROWSER_SCOPE'], 'none')
 
         agy_argv, agy_env = launch.profile_launch_argv(
             'antigravity', '/fixture/agy', 'gemini-4-neon', 'medium', mcp=False, role='scout'
         )
         self.assertEqual(agy_argv, ['/fixture/agy', '--model', 'gemini-4-neon-medium'])
-        self.assertEqual(agy_env['CE_BROWSER_SCOPE'], 'none')
-        self.assertEqual(agy_env['CE_BROWSER_ROLE'], 'Scout')
+        self.assertEqual(agy_env['OM_BROWSER_SCOPE'], 'none')
+        self.assertEqual(agy_env['OM_BROWSER_ROLE'], 'Scout')
 
         agy_mcp_argv, agy_mcp_env = launch.profile_launch_argv(
             'antigravity', '/fixture/agy', 'gemini-4-neon', 'medium', mcp=True, role='scout'
         )
-        self.assertEqual(agy_mcp_env['CE_BROWSER_SCOPE'], 'full')
+        self.assertEqual(agy_mcp_env['OM_BROWSER_SCOPE'], 'full')
 
     def test_allowed_argv_accepts_all_four_codex_forms_and_rejects_wrong_flag(self):
         base = [
@@ -335,13 +335,13 @@ class QuotaHandoffTests(unittest.TestCase):
     NOW = 1_790_000_000.0
 
     def test_both_zero_monitor_sweep_sends_no_pause_notice_or_run_mail_and_loads_legacy_state(self):
-        """#655: production ce_monitor.main(['sweep']) sends no pause notice or Run mail on both-zero; old state loads."""
+        """#655: production om_monitor.main(['sweep']) sends no pause notice or Run mail on both-zero; old state loads."""
         import contextlib
         import io
-        import ce_admin_store as st
-        import ce_core as core
-        import ce_monitor as mon
-        from ce_orca_quota import read_quota
+        import om_admin_store as st
+        import om_core as core
+        import om_monitor as mon
+        from om_orca_quota import read_quota
 
         now = self.NOW
         raw = json.loads((ROOT / 'tests/fixtures/orca-account-quota.json').read_text())
@@ -414,7 +414,7 @@ class QuotaHandoffTests(unittest.TestCase):
                     root=monitor_root, store=store, clock=lambda: now, relay=relay,
                     collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
                     admin=lambda: types.SimpleNamespace(reconcile=lambda: [], announce_pending=lambda: None),
-                    who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'},
+                    who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'},
                     systemctl=lambda argv: (0, ''), held=lambda paths: set(), watch_upkeep=lambda t: {},
                     quota_upkeep=lambda *a, **kw: {'status': 'claude-fixture'},
                     status_refresh=lambda *a, **kw: {'status': 'fixture'},
@@ -427,9 +427,9 @@ class QuotaHandoffTests(unittest.TestCase):
             with (patch('os.geteuid', return_value=0),
                   patch.object(mon.st, 'Store', return_value=store),
                   patch.object(mon, 'Monitor', side_effect=make_monitor),
-                  patch('ce_admin_fam_pod.Native', return_value=native),
-                  patch('ce_orca_quota.read_quota', return_value=snapshot),
-                  patch('ce_roles_thin.role_reservations', return_value=[
+                  patch('om_admin_fam_pod.Native', return_value=native),
+                  patch('om_orca_quota.read_quota', return_value=snapshot),
+                  patch('om_roles_thin.role_reservations', return_value=[
                       {'role': 'lead', 'state': 'running', 'run': 'run_lead', 'worktree': lead,
                        'terminal': 'term_lead'}]),
                   contextlib.redirect_stdout(buf)):
@@ -598,8 +598,8 @@ class QuotaHandoffTests(unittest.TestCase):
         records = FakeRecords()
         runner = lambda argv: (calls.append(argv), (0, b'ok', b''))[1]
         now = 1_700_000_000.0
-        # FB-5: quota_handoff_upkeep is in ce_quota_handoff.upkeep() and ce_work_monitor is deleted (R2).
-        self.assertFalse((ROOT / 'kit/lib/ce_work_monitor.py').exists())
+        # FB-5: quota_handoff_upkeep is in om_quota_handoff.upkeep() and om_work_monitor is deleted (R2).
+        self.assertFalse((ROOT / 'kit/lib/om_work_monitor.py').exists())
         def reading(used, at=now, reset=now + 3600):
             return {'reading': {'observed_at': at - 5, 'windows': {
                 'seven_day': {'used_percentage': used, 'resets_at': reset}}}}
@@ -645,10 +645,10 @@ class QuotaHandoffTests(unittest.TestCase):
                 self.assertEqual(state['paused_providers'], {})
 
     def test_monitor_sweep_invokes_quota_handoff_upkeep(self):
-        """Regression test (FB-5): fails if ce_monitor.Monitor.sweep() does not invoke ce_quota_handoff.upkeep()."""
-        import ce_admin_store as st
-        import ce_claude_usage as claude
-        import ce_monitor as mon
+        """Regression test (FB-5): fails if om_monitor.Monitor.sweep() does not invoke om_quota_handoff.upkeep()."""
+        import om_admin_store as st
+        import om_claude_usage as claude
+        import om_monitor as mon
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -691,7 +691,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
                 relay=fake_relay,
                 admin=lambda: types.SimpleNamespace(reconcile=lambda: [], announce_pending=lambda: None),
-                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'},
+                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'},
                 systemctl=lambda argv: (0, ''),
                 clock=lambda: now[0],
                 held=lambda paths: set(),
@@ -708,11 +708,11 @@ class QuotaHandoffTests(unittest.TestCase):
                   patch.object(qh, '_default_pod_runner', side_effect=runner),
                   patch.object(claude, 'read', side_effect=read_claude),
                   patch.object(claude, 'tick', side_effect=lambda: claude_tick(clock=lambda: now[0])),
-                  patch('ce_orca_quota.read_quota', return_value=None),
+                  patch('om_orca_quota.read_quota', return_value=None),
                   patch.object(qh, 'upkeep', wraps=qh.upkeep) as upkeep_spy):
                 # 14% weekly is plain headroom. An empty five-hour window has no hold effect.
                 monitor.sweep()
-                self.assertEqual(upkeep_spy.call_count, 1, 'ce_monitor.Monitor.sweep() must call ce_quota_handoff.upkeep()')
+                self.assertEqual(upkeep_spy.call_count, 1, 'om_monitor.Monitor.sweep() must call om_quota_handoff.upkeep()')
                 assessed = monitor.load()['quota_handoff_last']['assessments']['claude']
                 self.assertEqual(assessed['stage'], 'healthy')
                 self.assertEqual(assessed['weekly_remaining_percent'], 14.0)
@@ -850,9 +850,9 @@ class QuotaHandoffTests(unittest.TestCase):
     def test_monitor_sweep_enforces_independent_agy_pool_zero_and_resets(self):
         """#752 slice b: real Monitor.sweep() pauses at zero, releases independently, and records resets for #751."""
         import datetime as dt
-        import ce_admin_store as st
-        import ce_monitor as mon
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_monitor as mon
+        import om_orca_quota as oq
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -922,7 +922,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
                 relay=fake_relay,
                 admin=lambda: types.SimpleNamespace(reconcile=lambda: [], announce_pending=lambda: None),
-                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'},
+                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'},
                 systemctl=lambda argv: (0, ''),
                 clock=lambda: now[0],
                 held=lambda paths: set(),
@@ -932,7 +932,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 pod_config_reader=read_cfg,
             )
 
-            with (patch('ce_claude_usage.tick', return_value=None),
+            with (patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, '_default_orca_read', side_effect=orca_missing_agy),
                   patch.object(oq, '_default_agy_read', side_effect=fake_agy_read)):
                 # Sweep 1: Gemini 68% weekly (5h healthy 50%); Claude/GPT at 0% -> pauses ONLY agy-claude.
@@ -941,7 +941,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 last = state['quota_handoff_last']
                 self.assertEqual(last['assessments']['agy-gemini']['stage'], 'healthy')
                 self.assertEqual(last['assessments']['agy-claude']['stage'], 'hard_handoff')
-                self.assertEqual(pod_calls, [('pause', 'agy-claude', 'ce-quota', 'quota pause')])
+                self.assertEqual(pod_calls, [('pause', 'agy-claude', 'om-quota', 'quota pause')])
                 self.assertEqual(list(pod_state['paused']), ['agy-claude'])
                 self.assertEqual(list(pod_state['drained']), [])
                 self.assertEqual(len(notices), 1)
@@ -993,7 +993,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 now[0] += 120.0
                 agy_state['gem'] = 0.0
                 monitor.sweep()
-                self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'quota pause'))
+                self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'quota pause'))
                 self.assertEqual(set(pod_state['paused']), {'agy-claude', 'agy-gemini'})
                 self.assertEqual(list(pod_state['drained']), [])
                 self.assertEqual(len(notices), 2)
@@ -1002,19 +1002,19 @@ class QuotaHandoffTests(unittest.TestCase):
                 now[0] += 120.0
                 agy_state['gem'] = 0.025
                 monitor.sweep()
-                self.assertEqual(pod_calls[-1], ('unpause', 'agy-gemini', 'ce-quota', None))
+                self.assertEqual(pod_calls[-1], ('unpause', 'agy-gemini', 'om-quota', None))
                 self.assertEqual(list(pod_state['paused']), ['agy-claude'])
 
             # The recorded reset alone clears the matching hold when the provider times out.
             now[0] = cld_reset_1 + 60.0
-            with (patch('ce_claude_usage.tick', return_value=None),
+            with (patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, '_default_orca_read', side_effect=orca_missing_agy),
                   patch.object(oq, '_default_agy_read', side_effect=TimeoutError('agy timeout'))):
                 monitor.sweep()
                 last7 = monitor.load()['quota_handoff_last']
                 self.assertEqual(last7['assessments']['agy-claude']['stage'], 'unknown')
                 self.assertEqual(last7['assessments']['agy-gemini']['stage'], 'unknown')
-                self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None))
+                self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None))
                 self.assertTrue(last7['actions'][-1]['verified'])
                 self.assertEqual(pod_state['paused'], {})
                 self.assertEqual(monitor.load()['quota_handoff']['paused_providers'], {})
@@ -1026,7 +1026,7 @@ class QuotaHandoffTests(unittest.TestCase):
             now[0] = cld_reset_1 + 180.0
             agy_state['cld'] = 0.04
             agy_state['cld_reset'] = '2026-12-10T09:00:00Z'
-            with (patch('ce_claude_usage.tick', return_value=None),
+            with (patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, '_default_orca_read', side_effect=orca_missing_agy),
                   patch.object(oq, '_default_agy_read', side_effect=fake_agy_read)):
                 monitor.sweep()
@@ -1069,7 +1069,7 @@ class QuotaHandoffTests(unittest.TestCase):
                     },
                 }
 
-            with (patch('ce_claude_usage.tick', return_value=None),
+            with (patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, '_default_orca_read', side_effect=fresh_orca_post_reset),
                   patch.object(oq, '_default_agy_read', side_effect=AssertionError('fresh Orca must win'))):
                 monitor.sweep()
@@ -1110,7 +1110,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 recovered = dict(quota, stage='healthy', remaining_percent=100.0, resets_at=reset + 86400)
                 self.assertEqual(reconcile({pool: recovered}, reset)['actions'], [])
                 self.assertEqual(pod_state['paused'][pool], hold)
-        self.assertEqual(calls, [('pause', pool, 'ce-quota', 'quota pause')])
+        self.assertEqual(calls, [('pause', pool, 'om-quota', 'quota pause')])
 
     def test_agy_ownership_foreign_manual_provider_and_native_json_fail_closed(self):
         """#752 slice b: manual, foreign, unrecorded, provider-wide, config-changed holds stay intact; malformed/absent/wrong-path JSON fails closed."""
@@ -1121,14 +1121,14 @@ class QuotaHandoffTests(unittest.TestCase):
         read_cfg, hold_runner, calls, modes, pod_state = self._make_fake_pod_env(clock=lambda: now)
         # Pre-seed Director's manual agy-claude drain (no owner), foreign-owned agy-gemini pause, and provider-wide antigravity pause.
         pod_state['paused'] = {
-            'antigravity': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+            'antigravity': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
             'agy-gemini': {'owner': 'other-tool', 'reason': 'maintenance', 'until': None, 'ttl': None},
         }
         pod_state['drained'] = {
             'agy-claude': {'owner': None, 'reason': 'standard: short jobs only', 'until': None, 'ttl': None},
         }
         records = {'paused_providers': {'antigravity': {
-            'episode': 'agy-pause:antigravity:1', 'trigger': 'auto', 'owner': 'ce-quota',
+            'episode': 'agy-pause:antigravity:1', 'trigger': 'auto', 'owner': 'om-quota',
             'stage': 'paused', 'resets_at': now - 10, 'hold_verified': True,
         }}}
 
@@ -1150,8 +1150,8 @@ class QuotaHandoffTests(unittest.TestCase):
         self.assertEqual(by_pool['agy-gemini']['code'], 'foreign_hold')
         self.assertEqual(by_pool['agy-claude']['code'], 'manual_hold')
 
-        # Unrecorded hold carrying owner=ce-quota without an episode record is ALSO skipped (never cleared).
-        pod_state['paused'] = {'agy-gemini': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}}
+        # Unrecorded hold carrying owner=om-quota without an episode record is ALSO skipped (never cleared).
+        pod_state['paused'] = {'agy-gemini': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}}
         pod_state['drained'] = {}
         healthy_both = {
             'agy-gemini': assessments['agy-gemini'],
@@ -1182,7 +1182,7 @@ class QuotaHandoffTests(unittest.TestCase):
             admin, rec_prov, low_gem, paused_now=[], now=now,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(calls, [('pause', 'agy-gemini', 'ce-quota', 'quota pause')])
+        self.assertEqual(calls, [('pause', 'agy-gemini', 'om-quota', 'quota pause')])
         self.assertEqual(set(pod_state['paused']), {'antigravity', 'agy-gemini'})
         self.assertEqual(list(pod_state['drained']), [])
         self.assertTrue(res_prov['actions'][0]['verified'])
@@ -1199,8 +1199,8 @@ class QuotaHandoffTests(unittest.TestCase):
         self.assertIn('agy-gemini', pod_state['paused'])
 
         # Conflicting dual holds in both maps -> uncertain, untouched.
-        pod_state['paused']['agy-gemini'] = {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}
-        pod_state['drained']['agy-gemini'] = {'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None}
+        pod_state['paused']['agy-gemini'] = {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}
+        pod_state['drained']['agy-gemini'] = {'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None}
         res_conf = qh.reconcile_paused_agents(
             admin, rec_prov, healthy_gem, paused_now=[], now=now + 120,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
@@ -1345,15 +1345,15 @@ class QuotaHandoffTests(unittest.TestCase):
         # 4) Failed escalation from verified legacy drain -> pause keeps verified legacy drain intact!
         pod_state['paused'].clear()
         pod_state['drained'] = {
-            'agy-gemini': {'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'agy-gemini': {'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         records['paused_providers']['agy-gemini'] = {
             'episode': f'agy-drain:agy-gemini:{int(now + 3600)}',
             'pool': 'agy-gemini', 'stage': 'drained', 'window': 'weekly',
-            'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota drain',
+            'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota drain',
             'resets_at': now + 3600, 'source': 'agy-usage', 'at': now,
             'status': 'active', 'hold_verified': True,
-            'hold': {'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'hold': {'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         modes.append('fail')
         res4 = qh.reconcile_paused_agents(
@@ -1415,7 +1415,7 @@ class QuotaHandoffTests(unittest.TestCase):
 
     def test_default_native_owner_runtime(self):
         """#752 slice b: legacy helpers stay narrow, default AGY hooks use confined Native runtime."""
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         now = 1_790_000_000.0
         # 1) Duplicated YAML helpers remain removed; CLI helpers accept PROVIDERS + AGY_POOLS and reject unknown targets.
@@ -1446,7 +1446,7 @@ class QuotaHandoffTests(unittest.TestCase):
                     'paused_agents': [],
                     'soft_drained_agents': ['agy-gemini'],
                     'soft_drained_meta': {
-                        'agy-gemini': {'agent': 'agy-gemini', 'owner': 'ce-quota',
+                        'agy-gemini': {'agent': 'agy-gemini', 'owner': 'om-quota',
                                        'reason': 'quota drain', 'until': None, 'ttl': None},
                     },
                 })
@@ -1457,12 +1457,12 @@ class QuotaHandoffTests(unittest.TestCase):
 
         with patch.object(hb.subprocess, 'run', side_effect=fake_subproc):
             raw_cfg = qh._default_agy_config_reader()
-            out = qh._default_agy_hold_runner('drain', 'agy-gemini', owner='ce-quota', reason='quota drain')
+            out = qh._default_agy_hold_runner('drain', 'agy-gemini', owner='om-quota', reason='quota drain')
 
         parsed = qh.parse_pod_config_holds(raw_cfg, now=now)
         self.assertTrue(parsed['ok'])
         self.assertEqual(parsed['soft_drained_agents'], ['agy-gemini'])
-        self.assertEqual(parsed['soft_drained_meta']['agy-gemini']['owner'], 'ce-quota')
+        self.assertEqual(parsed['soft_drained_meta']['agy-gemini']['owner'], 'om-quota')
         self.assertTrue(out['ok'])
         self.assertNotIn(fake_secret, out['stdout'])
         self.assertEqual(len(captured), 2)
@@ -1547,7 +1547,7 @@ class QuotaHandoffTests(unittest.TestCase):
             FakeAdmin(), records, None, agy_usage=snapshot, now=now[0],
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 3600)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 3600)])
         self.assertEqual(list(pod_state['paused']), ['agy-gemini'])
         self.assertNotIn('agy-claude', pod_state['paused'])
         self.assertEqual(res1['assessments']['agy-gemini']['session_stage'], 'empty')
@@ -1583,11 +1583,11 @@ class QuotaHandoffTests(unittest.TestCase):
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
         self.assertEqual(result['assessments']['agy-gemini']['session_stage'], 'unknown')
-        self.assertEqual(pod_calls[1:], [('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', 3600)])
+        self.assertEqual(pod_calls[1:], [('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', 3600)])
         snapshot['pools']['agy-claude']['session']['used_percent'] = 99.0
         resumed = qh.upkeep(FakeAdmin(), records, None, agy_usage=snapshot, now=now[0],
                             pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
         self.assertTrue(resumed['actions'][-1]['verified'])
 
     def test_agy_5h_empty_unknown_reset_keeps_hold_until_positive(self):
@@ -1645,7 +1645,7 @@ class QuotaHandoffTests(unittest.TestCase):
         # 1) 0% remaining with unknown reset -> pauses agy-claude with NO ttl/expiry.
         qh.upkeep(None, records, None, agy_usage=make_snap(100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', None)])
+        self.assertEqual(pod_calls, [('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', None)])
         self.assertIsNone(pod_state['paused']['agy-claude']['until'])
         self.assertIsNone(pod_state['paused']['agy-claude']['ttl'])
         self.assertNotIn('agy-gemini', pod_state['paused'])
@@ -1670,7 +1670,7 @@ class QuotaHandoffTests(unittest.TestCase):
         now[0] += 300.0
         res4 = qh.upkeep(None, records, None, agy_usage=make_snap(99.999), now=now[0],
                          pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
         self.assertNotIn('agy-claude', pod_state['paused'])
         self.assertNotIn('agy-claude', records.get('paused_providers', {}))
         self.assertTrue(res4['actions'][-1]['verified'])
@@ -1741,7 +1741,7 @@ class QuotaHandoffTests(unittest.TestCase):
         records = {}
         qh.upkeep(None, records, None, agy_usage=snap(97.5, 100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800))
+        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800))
         self.assertIn('agy-gemini', pod_state['paused'])
         self.assertNotIn('agy-gemini', pod_state['drained'])
 
@@ -1749,7 +1749,7 @@ class QuotaHandoffTests(unittest.TestCase):
         now[0] += 60.0
         qh.upkeep(None, records, None, agy_usage=snap(100.0, 100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'quota pause', None))
+        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'quota pause', None))
         self.assertIsNone(pod_state['paused']['agy-gemini']['until'])
         self.assertEqual(records['paused_providers']['agy-gemini']['window'], 'weekly')
 
@@ -1804,7 +1804,7 @@ class QuotaHandoffTests(unittest.TestCase):
         ttl_expected = int(s_reset - now[0])
         pod_state['paused'] = {
             'agy-gemini': {
-                'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'agy 5-hour window empty',
+                'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'agy 5-hour window empty',
                 'until': until_iso, 'ttl': ttl_expected,
             },
         }
@@ -1813,7 +1813,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 'agy-gemini': {
                     'episode': f'agy-5h-pause:agy-gemini:{int(s_reset)}',
                     'pool': 'agy-gemini', 'stage': 'paused', 'window': 'session',
-                    'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'agy 5-hour window empty',
+                    'owner': 'om-quota', 'trigger': 'auto', 'reason': 'agy 5-hour window empty',
                     'resets_at': None, 'session_resets_at': s_reset, 'ttl': ttl_expected,
                     'has_expiry': True, 'source': 'agy-usage', 'at': now[0],
                     'status': 'pending', 'hold_verified': False,
@@ -1833,9 +1833,9 @@ class QuotaHandoffTests(unittest.TestCase):
         """#752 a2.1: delayed Monitor.sweep() samples fresh quota clock, preserves live vs injected clock, and avoids cache poisoning."""
         import datetime as dt
         import time as _time
-        import ce_admin_store as st
-        import ce_monitor as mon
-        import ce_orca_quota as oq
+        import om_admin_store as st
+        import om_monitor as mon
+        import om_orca_quota as oq
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1916,7 +1916,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
                 relay=fake_relay,
                 admin=lambda: types.SimpleNamespace(reconcile=lambda: [], announce_pending=lambda: None),
-                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'},
+                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'},
                 systemctl=lambda argv: (0, ''),
                 clock=lambda: now[0],
                 held=lambda paths: set(),
@@ -1929,7 +1929,7 @@ class QuotaHandoffTests(unittest.TestCase):
             )
 
             with (patch.object(qh, 'POD_CONFIG_DEFAULT', paused_cfg),
-                  patch('ce_claude_usage.tick', return_value=None),
+                  patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, '_default_orca_read', side_effect=fake_orca_read),
                   patch.object(oq, '_default_agy_read', side_effect=fake_agy_read)):
                 # Sweep 1: delayed by 65s; fresh Orca readings must stay ok, not poison cache, and not trigger agy fallback.
@@ -1977,7 +1977,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
                 relay=fake_relay,
                 admin=lambda: types.SimpleNamespace(reconcile=lambda: [], announce_pending=lambda: None),
-                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'ce-monitor.service'},
+                who=lambda: {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'},
                 systemctl=lambda argv: (0, ''),
                 clock=_time.time,
                 held=lambda paths: set(),
@@ -1989,7 +1989,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 },
             )
             with (patch.object(qh, 'POD_CONFIG_DEFAULT', paused_cfg),
-                  patch('ce_claude_usage.tick', return_value=None),
+                  patch('om_claude_usage.tick', return_value=None),
                   patch.object(oq, 'read_quota', side_effect=spy_read_quota)):
                 live_monitor.sweep()
             self.assertEqual(seen_now, [None], 'live Monitor.sweep() must pass now=None to read_quota()')
@@ -2134,7 +2134,7 @@ class QuotaHandoffTests(unittest.TestCase):
             'schema: pod/v2\n'
             'paused_agents:\n'
             '  claude: null\n'
-            '  agy-claude: owner=ce-quota reason="quota pause"\n'
+            '  agy-claude: owner=om-quota reason="quota pause"\n'
             'soft_drained_agents: []\n'
         )
         seq_yaml = (
@@ -2158,7 +2158,7 @@ class QuotaHandoffTests(unittest.TestCase):
             read_cfg, hold_runner, agy_calls, _, pod_state = self._make_fake_pod_env(path=cfg, clock=lambda: now)
             pod_state['paused'] = {
                 'claude': {'owner': None, 'reason': None, 'until': None, 'ttl': None},
-                'agy-claude': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+                'agy-claude': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
             }
             read_count = 0
 
@@ -2173,10 +2173,10 @@ class QuotaHandoffTests(unittest.TestCase):
                 'claude': {'episode': 'pause:claude:1', 'stage': 'paused', 'paused_at': now - 600, 'resets_at': now + 3600},
                 'agy-claude': {
                     'episode': 'agy-pause:agy-claude:1', 'pool': 'agy-claude', 'stage': 'paused',
-                    'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota pause',
+                    'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota pause',
                     'resets_at': now + 3600, 'source': 'agy-usage', 'at': now - 600,
                     'status': 'active', 'hold_verified': True,
-                    'hold': {'agent': 'agy-claude', 'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+                    'hold': {'agent': 'agy-claude', 'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
                 },
             }}
             claude_low = {'provider': 'claude', 'stage': 'hard_handoff', 'remaining_percent': 0.5,
@@ -2330,7 +2330,7 @@ class QuotaHandoffTests(unittest.TestCase):
             admin, records, make_assess(4.0, new_boundary), paused_now=[], now=boundary + 10.0,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(calls[-1], ('unpause', 'agy-gemini', 'ce-quota', None))
+        self.assertEqual(calls[-1], ('unpause', 'agy-gemini', 'om-quota', None))
         self.assertEqual(len(records['agy_resets']), 1)
         self.assertEqual(records['agy_resets'][0]['old_resets_at'], boundary)
         self.assertEqual(records['agy_resets'][0]['new_resets_at'], new_boundary)
@@ -2576,8 +2576,8 @@ class QuotaHandoffTests(unittest.TestCase):
         res_mig = qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=97.5, cld_w=97.0), now=now[0],
                             pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
         self.assertEqual(pod_calls, [
-            ('unpause', 'agy-gemini', 'ce-quota', None, None),
-            ('unpause', 'agy-claude', 'ce-quota', None, None),
+            ('unpause', 'agy-gemini', 'om-quota', None, None),
+            ('unpause', 'agy-claude', 'om-quota', None, None),
         ])
         self.assertEqual(pod_state['drained'], {})
         self.assertEqual(list(pod_state['paused']), ['antigravity'])
@@ -2589,7 +2589,7 @@ class QuotaHandoffTests(unittest.TestCase):
         seed_legacy_drain(records, 'agy-gemini')
         qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=100.0, cld_w=20.0, gem_5h=100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'quota pause', None)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'quota pause', None)])
         self.assertNotIn('agy-gemini', pod_state['drained'])
         self.assertEqual(pod_state['paused']['agy-gemini']['reason'], 'quota pause')
         self.assertIsNone(pod_state['paused']['agy-gemini']['until'])
@@ -2602,7 +2602,7 @@ class QuotaHandoffTests(unittest.TestCase):
         seed_legacy_drain(records, 'agy-gemini')
         qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=97.5, cld_w=20.0, gem_5h=100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800)])
         self.assertNotIn('agy-gemini', pod_state['drained'])
         self.assertEqual(pod_state['paused']['agy-gemini']['reason'], 'agy 5-hour window empty')
         self.assertIsNotNone(pod_state['paused']['agy-gemini']['until'])
@@ -2623,9 +2623,9 @@ class QuotaHandoffTests(unittest.TestCase):
         self.assertEqual(res_prot1['holds']['agy-gemini']['code'], 'manual_hold')
         self.assertEqual(res_prot1['holds']['agy-claude']['code'], 'foreign_hold')
 
-        # Unrecorded ce-quota drain (no record) and config-changed drain (reason edited) both stay untouched.
+        # Unrecorded om-quota drain (no record) and config-changed drain (reason edited) both stay untouched.
         pod_state['drained'] = {
-            'agy-gemini': {'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'agy-gemini': {'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         rec_changed: dict = {}
         seed_legacy_drain(rec_changed, 'agy-claude')
@@ -2683,14 +2683,14 @@ class QuotaHandoffTests(unittest.TestCase):
         pod_state['paused']['agy-claude']['owner'] = None
         qh.upkeep(admin, records, agy_usage=legacy_recovery, now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800)])
         self.assertIsNone(pod_state['paused']['agy-claude']['owner'])
         self.assertTrue(records['paused_providers']['agy-gemini']['empty_only'])
 
         pod_state['paused']['agy-claude']['owner'] = qh.AGY_HOLD_OWNER
         qh.upkeep(admin, records, agy_usage=legacy_recovery, now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
         self.assertNotIn('agy-claude', records['paused_providers'])
         self.assertIn('antigravity', pod_state['paused'])
 
@@ -2885,8 +2885,8 @@ class DirectorStateCardTests(unittest.TestCase):
         row = {'director': True, 'sent': 100, 'state': 'open'}
         rows = [dict(row, id='msg_open'), dict(row, id='msg_held', state='held'),
                 dict(row, id='msg_answered', state='answered'), dict(row, id='msg_seat', director=False)]
-        with (patch('ce_lead_mail._binding', return_value=binding),
-              patch('ce_lead_asks.read', return_value=rows) as read):
+        with (patch('om_lead_mail._binding', return_value=binding),
+              patch('om_lead_asks.read', return_value=rows) as read):
             output = io.StringIO()
             director_card.hook_main(['mail-wake'], stdin=io.StringIO(json.dumps(event)), stdout=output,
                                     environ={'ORCA_TERMINAL_HANDLE': 'term_director'})
@@ -2968,7 +2968,7 @@ class DirectorStateCardTests(unittest.TestCase):
 
     def _message(self, env, session, *, binding='term_director', prompt='hello', **event):
         out = io.StringIO()
-        with patch('ce_lead_mail._binding', return_value=binding and {
+        with patch('om_lead_mail._binding', return_value=binding and {
                 'run': 'run_lead', 'director_run': 'run_director', 'director_terminal': binding}):
             director_card.hook_main(['mail-wake'], stdout=out, environ=env, stdin=io.StringIO(json.dumps(
                 {'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': prompt, **event})))
@@ -2982,12 +2982,12 @@ class DirectorStateCardTests(unittest.TestCase):
                     '--terminal term_director`.')
             asks = [{'director': True, 'sent': 100, 'state': 'open', 'id': 'msg_open'}]
             with (patch.object(director_card, '_read_sources', return_value=sources) as read,
-                  patch('ce_lead_asks.read', return_value=asks)):
+                  patch('om_lead_asks.read', return_value=asks)):
                 # Another tab, a role record that is not written yet, a subagent and j3w1's own session get nothing.
                 self.assertEqual(self._message(env, 's1', binding='term_other'), '')
                 self.assertEqual(self._message(env, 's1', binding=None), '')
                 self.assertEqual(self._message(env, 's1', agent_id='a1'), '')
-                self.assertEqual(self._message({**env, 'CE_DEV_OWNER_SESSION': '1'}, 's1'), '')
+                self.assertEqual(self._message({**env, 'OM_OWNER_SESSION': '1'}, 's1'), '')
                 read.assert_not_called()
                 self.assertIn('Current open card', self._message(env, 's1'))
                 self.assertEqual(self._message(env, 's1'), '')
@@ -3003,10 +3003,10 @@ class DirectorStateCardTests(unittest.TestCase):
             # Without an answer from the owner service the last good card stays, and a wake is never lost.
             old = time.time() - director_card.REFRESH_SECONDS - 1
             os.utime(env[director_card.CARD_ENV], (old, old))
-            with patch('ce_telegram_relay.exchange', side_effect=TimeoutError):
+            with patch('om_telegram_relay.exchange', side_effect=TimeoutError):
                 self.assertIn('Current open card', self._message(env, 's4'))
             with (patch.object(director_card, '_first_card', side_effect=KeyError('count')),
-                  patch('ce_lead_asks.read', return_value=asks)):
+                  patch('om_lead_asks.read', return_value=asks)):
                 self.assertIn('msg_open', self._message(env, 's5', prompt=wake))
 
     def test_compact_session_refreshes_only_a_stale_or_missing_card(self):
@@ -3077,8 +3077,8 @@ class DirectorStateCardTests(unittest.TestCase):
         hooks = proj['settings'].get('hooks') or {}
         self.assertIn('PreCompact', hooks)
         self.assertIn('SessionStart', hooks)
-        self.assertIn('ce-director-card-hook', hooks['PreCompact'][0]['hooks'][0]['command'])
-        self.assertIn('ce-director-card-hook', hooks['SessionStart'][0]['hooks'][0]['command'])
+        self.assertIn('om-director-card-hook', hooks['PreCompact'][0]['hooks'][0]['command'])
+        self.assertIn('om-director-card-hook', hooks['SessionStart'][0]['hooks'][0]['command'])
 
 
 class CoordinatorQuotaUnprivilegedTests(unittest.TestCase):
@@ -3099,7 +3099,7 @@ class CoordinatorQuotaUnprivilegedTests(unittest.TestCase):
     def _snap(self, *, now=None, codex_used=20, codex_extra=None, codex_ok=True,
               agy_gemini_used=10, agy_gemini_5h_used=10, agy_ok=True,
               claude_used=40, claude_ok=True):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         ts = self._now() if now is None else now
         ms = int(ts * 1000)
@@ -3139,7 +3139,7 @@ class CoordinatorQuotaUnprivilegedTests(unittest.TestCase):
         return oq.parse_rate_limits({'ok': True, 'result': {'rateLimits': rate_limits}}, now=ts)
 
     def test_local_orca_account_list_and_agy_usage_sanitize_env_and_handle_errors(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         seen = []
 
@@ -3270,7 +3270,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
     @staticmethod
     def _fake_pod_overlays(overlays: list[dict]):
         """Simulate Pod's shipped `pod models overlay end --when reset:POOL --at ISO --source ID --json`."""
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         argv_calls: list[list[str]] = []
         hook_calls: list[tuple[str, float, str]] = []
@@ -3362,7 +3362,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
             overlay_end_runner=overlay_runner,
         )
-        expected_source = f'ce-quota-reset:agy-gemini:{int(boundary)}:{int(new_boundary)}'
+        expected_source = f'om-quota-reset:agy-gemini:{int(boundary)}:{int(new_boundary)}'
         self.assertEqual(hook_calls, [('agy-gemini', t_obs, expected_source)])
         self.assertEqual(len(pod_calls), 1)
         self.assertEqual(
@@ -3670,7 +3670,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
         run.assert_not_called()
         sweep(boundary + 70, boundary + 10, new_boundary)
         run.assert_called_once_with('codex', observed_at=boundary + 10,
-                                    source=f'ce-quota-reset:codex:{int(boundary)}:{int(new_boundary)}')
+                                    source=f'om-quota-reset:codex:{int(boundary)}:{int(new_boundary)}')
 
     def test_claude_reset_rejects_implausible_weekly_horizon(self):
         boundary = 1_790_600_600.0
@@ -3690,7 +3690,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
     def test_overlay_reset_end_records_bounded_preserving_undelivered(self):
         records = {'overlay_reset_ends': [
             {
-                'source_id': 'ce-quota-reset:codex:1:2',
+                'source_id': 'om-quota-reset:codex:1:2',
                 'pool': 'codex',
                 'when': 'reset:codex',
                 'at': '2026-12-01T00:00:00Z',
@@ -3704,7 +3704,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
             },
             *[
                 {
-                    'source_id': f'ce-quota-reset:agy-gemini:{100 + i}:{200 + i}',
+                    'source_id': f'om-quota-reset:agy-gemini:{100 + i}:{200 + i}',
                     'pool': 'agy-gemini',
                     'when': 'reset:agy-gemini',
                     'at': '2026-12-02T00:00:00Z',
@@ -3725,14 +3725,14 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
         entries = records['overlay_reset_ends']
         self.assertLessEqual(len(entries), qh.MAX_AGY_RESET_RECORDS)
         ids = {e['source_id'] for e in entries}
-        self.assertIn('ce-quota-reset:codex:1:2', ids)
-        self.assertIn('ce-quota-reset:agy-claude:500:600', ids)
+        self.assertIn('om-quota-reset:codex:1:2', ids)
+        self.assertIn('om-quota-reset:agy-claude:500:600', ids)
 
 
 class TimerHygieneTests(unittest.TestCase):
     def test_three_high_frequency_timers_are_widened(self):
         for name, expected in (
-            ('ce-preview-local-expire.timer', 'OnUnitActiveSec=10min'),
+            ('om-preview-local-expire.timer', 'OnUnitActiveSec=10min'),
         ):
             text = (ROOT / 'kit/templates' / name).read_text()
             self.assertIn(expected, text, name)

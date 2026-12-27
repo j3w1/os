@@ -1,8 +1,8 @@
 'use strict';
-// LIVE (real machine): only with CE_LIVE_TESTS=1. Starts Xvfb on a free display, the test launcher
+// LIVE (real machine): only with OM_LIVE_TESTS=1. Starts Xvfb on a free display, the test launcher
 // with /usr/lib/chromium/chromium --remote-debugging-pipe and a scratch profile, a localhost
 // fixture site, and the engine; drives every engine mechanism against the real browser; then
-// stops everything it started. CE_LIVE_REPORT=FILE writes the observations as JSON.
+// stops everything it started. OM_LIVE_REPORT=FILE writes the observations as JSON.
 
 const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -15,16 +15,16 @@ const live = require('./live/support');
 const fixtureSite = require('./live/fixture-server');
 const { spawn } = require('node:child_process');
 
-const LIVE = process.env.CE_LIVE_TESTS === '1';
-const SECRET = 'CE-live-synthetic-Secret-58Kq';
+const LIVE = process.env.OM_LIVE_TESTS === '1';
+const SECRET = 'OM-live-synthetic-Secret-58Kq';
 const FIXTURE_EXT_ID = 'kkanpimmkdbekkkkppmhhahfmbhcjgce';
 const observations = {};
 const note = (key, value) => { observations[key] = value; };
 
-describe('LIVE certificate security regressions with private Chromium', { skip: !LIVE && 'live test: set CE_LIVE_TESTS=1' }, () => {
+describe('LIVE certificate security regressions with private Chromium', { skip: !LIVE && 'live test: set OM_LIVE_TESTS=1' }, () => {
   async function certificateRegression(mode) {
     const child = spawn('unshare', ['-Urmn', process.execPath, path.join(__dirname, 'live', 'certificates.js'), mode],
-      { env: { ...process.env, CE_ENGINE_TEST_TMP: fs.realpathSync(process.env.CE_ENGINE_TEST_TMP || os.tmpdir()) },
+      { env: { ...process.env, OM_ENGINE_TEST_TMP: fs.realpathSync(process.env.OM_ENGINE_TEST_TMP || os.tmpdir()) },
         stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let output = '';
     child.stdout.on('data', d => { output += d; });
@@ -65,7 +65,7 @@ describe('LIVE certificate security regressions with private Chromium', { skip: 
   });
 });
 
-describe('LIVE engine against Chromium over the pipe', { skip: !LIVE && 'live test: set CE_LIVE_TESTS=1' }, () => {
+describe('LIVE engine against Chromium over the pipe', { skip: !LIVE && 'live test: set OM_LIVE_TESTS=1' }, () => {
   let dir, xvfb, launcher, site, engine, mods, tmpBefore;
   const procs = [];
   let mcpId = 100;
@@ -121,8 +121,8 @@ describe('LIVE engine against Chromium over the pipe', { skip: !LIVE && 'live te
     await live.sleep(500);
     const leftovers = launcher && live.alive(launcher.chromiumPid);
     note('chromium_alive_after_cleanup', leftovers);
-    if (process.env.CE_LIVE_REPORT) fs.writeFileSync(process.env.CE_LIVE_REPORT, JSON.stringify(observations, null, 2));
-    if (!process.env.CE_LIVE_KEEP) fs.rmSync(dir, { recursive: true, force: true });
+    if (process.env.OM_LIVE_REPORT) fs.writeFileSync(process.env.OM_LIVE_REPORT, JSON.stringify(observations, null, 2));
+    if (!process.env.OM_LIVE_KEEP) fs.rmSync(dir, { recursive: true, force: true });
     assert.equal(leftovers, false, 'Chromium is gone after the launcher stopped');
   });
 
@@ -185,15 +185,15 @@ describe('LIVE engine against Chromium over the pipe', { skip: !LIVE && 'live te
     }, 15_000, 'v1 logs');
     note('sw_logs_v1', v1.entries.map(e => `${e.kind}/${e.level}: ${e.text}`));
     assert.equal(v1.entries[0].text, 'service worker attached before its first instruction');
-    assert.ok(v1.entries.some(e => e.kind === 'console' && e.level === 'log' && e.text === 'ce-fixture sw started v1'));
-    assert.ok(v1.entries.some(e => e.kind === 'console' && e.level === 'error' && e.text === 'ce-fixture sw deliberate error v1'));
-    assert.ok(v1.entries.some(e => e.kind === 'exception' && e.text.includes('ce-fixture sw deliberate exception v1')));
+    assert.ok(v1.entries.some(e => e.kind === 'console' && e.level === 'log' && e.text === 'om-fixture sw started v1'));
+    assert.ok(v1.entries.some(e => e.kind === 'console' && e.level === 'error' && e.text === 'om-fixture sw deliberate error v1'));
+    assert.ok(v1.entries.some(e => e.kind === 'exception' && e.text.includes('om-fixture sw deliberate exception v1')));
 
     fs.writeFileSync(path.join(extDir, 'sw.js'), fs.readFileSync(path.join(extDir, 'sw.js'), 'utf8').replace("'v1'", "'v2'"));
     assert.deepEqual(await engine.call('ext.reload', { id }), { id });
     const v2 = await waitFor(async () => {
       const l = await engine.call('ext.sw_logs', { id, since: v1.next_seq });
-      return l.entries.some(e => e.text === 'ce-fixture sw started v2') && l;
+      return l.entries.some(e => e.text === 'om-fixture sw started v2') && l;
     }, 15_000, 'v2 logs');
     note('sw_logs_after_reload', v2.entries.map(e => `${e.kind}/${e.level}: ${e.text}`));
     // Raw CDP into the extension's service worker (a non-page target).
@@ -515,7 +515,7 @@ describe('LIVE engine against Chromium over the pipe', { skip: !LIVE && 'live te
   });
 });
 
-describe('LIVE restored tabs', { skip: !LIVE && 'live test: set CE_LIVE_TESTS=1' }, () => {
+describe('LIVE restored tabs', { skip: !LIVE && 'live test: set OM_LIVE_TESTS=1' }, () => {
   test('a restored form result that Chromium has not loaded is loaded as it was, and nothing is sent', { timeout: 90_000 }, async () => {
     const dir = tmpdir('restore'), mods = modules(), profile = path.join(dir, 'profile');
     const xvfb = await live.startXvfb(path.join(dir, 'xvfb.log')), site = await fixtureSite.start();

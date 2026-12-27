@@ -84,7 +84,7 @@ function render(route) {
   const driver = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'kit', 'lib'))})
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 assets = server.Assets()
 route = ${JSON.stringify(route)}
 page = server.RENOVATION_ROUTES.get(route, server.NOT_FOUND_PAGE)
@@ -338,8 +338,8 @@ async function startServer(route, mode) {
     if (url.pathname === '/api/files/upload' && req.method === 'POST') {
       const body = [];
       for await (const piece of req) body.push(piece);
-      const name = decodeURIComponent(req.headers['x-ce-filename']);
-      uploads.push({ name, body: Buffer.concat(body).toString(), csrf: req.headers['x-ce-csrf'] });
+      const name = decodeURIComponent(req.headers['x-om-filename']);
+      uploads.push({ name, body: Buffer.concat(body).toString(), csrf: req.headers['x-om-csrf'] });
       downloads = [name, ...downloads];
       return reply({ complete: true, name });
     }
@@ -347,11 +347,11 @@ async function startServer(route, mode) {
       const parts = [];
       for await (const part of req) parts.push(part);
       const payload = JSON.parse(Buffer.concat(parts).toString());
-      signIns.push({ ...payload, csrf: req.headers['x-ce-csrf'] });
+      signIns.push({ ...payload, csrf: req.headers['x-om-csrf'] });
       return reply({ result: { state: 'accepted' } });
     }
     if (req.method === 'POST' && ['/api/control/stop', '/api/control/resume'].includes(url.pathname)) {
-      if (req.headers['x-ce-csrf'] !== 'fixture-csrf') return send(res, 403, 'text/plain', 'Forbidden');
+      if (req.headers['x-om-csrf'] !== 'fixture-csrf') return send(res, 403, 'text/plain', 'Forbidden');
       const action = url.pathname.slice('/api/control/'.length);
       controls.push(action);
       control.mode = action === 'stop' ? 'stopped' : 'agents';
@@ -1466,7 +1466,7 @@ async function filesEvidence(browser, fixture) {
 }
 
 async function firstPaint(browser, fixture, route, mark) {
-  const sheet = route === ROUTES.phone ? 'ce-phone.css' : 'ce-ui.css';
+  const sheet = route === ROUTES.phone ? 'om-phone.css' : 'om-ui.css';
   const pending = fixture.hold(url => url.pathname.endsWith('/app/' + sheet));
   const context = await createGuardedContext(browser, fixture.base, { colorScheme: 'dark', reducedMotion: 'reduce' });
   try {
@@ -1526,7 +1526,7 @@ async function main(mode) {
       'vault-state': ROUTES.passwords, 'phone-surface': ROUTES.phone, 'password-actions': ROUTES.passwords, 'password-tables': ROUTES.passwords,
       'password-poll': ROUTES.passwords, 'passwords-states': ROUTES.passwords, 'password-fidelity': ROUTES.passwords }[mode];
   if (!route) throw new Error('unknown slice S proof');
-  const timingFile = mode === 'files-first-paint' && process.env.CE_TEST_FILES_FIRST_PAINT_TIMINGS;
+  const timingFile = mode === 'files-first-paint' && process.env.OM_TEST_FILES_FIRST_PAINT_TIMINGS;
   const milliseconds = {};
   let last = performance.now();
   const mark = phase => {

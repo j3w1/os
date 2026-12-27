@@ -20,16 +20,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_families as families
-import ce_admin_fam_dev as dev
-import ce_admin_store as st
-import ce_core as c
-import ce_kit
-import ce_release
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_families as families
+import om_admin_fam_dev as dev
+import om_admin_store as st
+import om_core as c
+import om_kit
+import om_release
 from test_admin import AdminCase, FAKE_GH, FAMILY_OWNER as OWNER, FakeResponse, MESSAGE, ready
 from test_protected_install import manifest
 
@@ -73,7 +73,7 @@ class Maintains(Commands):
         if self.state is not None:
             record = dict(self.state)
             if self.bound:
-                record.update(attempt=env['CE_UPDATE_ATTEMPT'], operation=env['CE_ADMIN_OPERATION'])
+                record.update(attempt=env['OM_UPDATE_ATTEMPT'], operation=env['OM_ADMIN_OPERATION'])
             (self.var / 'machine-update-status.json').write_text(json.dumps(record))
         return done(argv, self.rc)
 
@@ -90,8 +90,8 @@ class DevCase(unittest.TestCase):
         self.tmp = pathlib.Path(t.name)
         self.checkout = self.tmp / 'checkout'
         self.checkout.mkdir()
-        self.write({'VERSION': '3.0.0\n', 'kit/lib/ce_demo.py': 'A = 1\n', 'docs/GUIDE.md': 'guide\n',
-                    'kit/lib/ce_admin_demo.py': 'B = 1\n', 'kit/templates/unit.service': '[Unit]\n',
+        self.write({'VERSION': '3.0.0\n', 'kit/lib/om_demo.py': 'A = 1\n', 'docs/GUIDE.md': 'guide\n',
+                    'kit/lib/om_admin_demo.py': 'B = 1\n', 'kit/templates/unit.service': '[Unit]\n',
                     'tools/verify-release.py': (ROOT / 'tools/verify-release.py').read_text()})
         git(self.checkout, 'init', '-q', '-b', 'main', home=self.tmp)
         self.installed_commit = self.commit('Release 2.30.0')
@@ -102,19 +102,19 @@ class DevCase(unittest.TestCase):
         self.var.mkdir()
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.object(ce_kit, 'source_root', return_value=self.checkout))
-        stack.enter_context(patch.object(ce_kit, '_reader_root', return_value=False))
-        stack.enter_context(patch.object(ce_kit, 'github_main', side_effect=self.github))
+        stack.enter_context(patch.object(om_kit, 'source_root', return_value=self.checkout))
+        stack.enter_context(patch.object(om_kit, '_reader_root', return_value=False))
+        stack.enter_context(patch.object(om_kit, 'github_main', side_effect=self.github))
         self.checks = {'passed': 7, 'failing': [], 'pending': []}       # GitHub's checks on any commit, unless a test says
         stack.enter_context(patch.object(dev, 'commit_checks', side_effect=lambda sha: dict(self.checks)))
-        stack.enter_context(patch.object(ce_kit, 'installed_release', side_effect=lambda *a: dict(self.installed)))
-        stack.enter_context(patch.object(ce_kit, 'PROTECTED', self.tmp / 'release-src'))
-        stack.enter_context(patch.object(ce_kit, 'PROTECTED_OWNER', os.getuid()))
+        stack.enter_context(patch.object(om_kit, 'installed_release', side_effect=lambda *a: dict(self.installed)))
+        stack.enter_context(patch.object(om_kit, 'PROTECTED', self.tmp / 'release-src'))
+        stack.enter_context(patch.object(om_kit, 'PROTECTED_OWNER', os.getuid()))
         stack.enter_context(patch.object(dev, '_var', side_effect=lambda name: self.var / name))
         stack.enter_context(patch.object(c, 'capture', side_effect=self.pacman))
         self.upgrades = 'linux 6.18.54-1 -> 6.18.55-1\n'
-        import ce_maintenance_inputs as inputs
-        import ce_machine_update as mu
+        import om_maintenance_inputs as inputs
+        import om_machine_update as mu
         stack.enter_context(patch.object(inputs, 'SNAPSHOTS', self.tmp / 'snapshots'))
         stack.enter_context(patch.object(inputs, 'INPUT_OWNER', os.getuid()))
         stack.enter_context(patch.object(inputs, 'snapshot_path', return_value=self.tmp / 'snapshot'))
@@ -186,7 +186,7 @@ class ReleasePlanTests(DevCase):
         if ops.get('remove'):
             (self.checkout / ops['remove']).unlink()
         if ops.get('link'):
-            os.symlink('ce_demo.py', self.checkout / ops['link'])
+            os.symlink('om_demo.py', self.checkout / ops['link'])
         sha = self.commit(message, files)
         return dev.release_facts(sha)['plan']
 
@@ -195,7 +195,7 @@ class ReleasePlanTests(DevCase):
 
     def test_the_owners_update_summary_names_the_version_and_the_paths(self):
         sha = self.commit('Candidate', {'docs/GUIDE.md': 'better guide\n'})
-        lines = ce_kit.release_summary(sha, self.checkout)
+        lines = om_kit.release_summary(sha, self.checkout)
         self.assertEqual(lines[0].split(), ['Version', '3.0.0', 'over', '2.30.0', '(' + self.installed_commit[:12] + ')'])
         self.assertIn('2 paths', lines[1])
         self.assertIn('docs/GUIDE.md', lines[1])
@@ -209,12 +209,12 @@ class ReleasePlanTests(DevCase):
                          ('3.0.0', self.installed_commit, None))
 
     def test_additions_deletions_mode_changes_and_symlinks_are_each_named(self):
-        plan = self.plan_of({'kit/templates/new/thing.txt': 'x\n'}, chmod='kit/lib/ce_demo.py', link='kit/lib/link.py',
+        plan = self.plan_of({'kit/templates/new/thing.txt': 'x\n'}, chmod='kit/lib/om_demo.py', link='kit/lib/link.py',
                             remove='kit/templates/unit.service')
         changes = self.changes(plan)
         self.assertEqual(changes['kit/templates/new/thing.txt'], ('A', '000000', '100644'))
         self.assertEqual(changes['kit/templates/unit.service'], ('D', '100644', '000000'))
-        self.assertEqual(changes['kit/lib/ce_demo.py'], ('M', '100644', '100755'))
+        self.assertEqual(changes['kit/lib/om_demo.py'], ('M', '100644', '100755'))
         self.assertEqual(changes['kit/lib/link.py'], ('A', '000000', '120000'))
         self.assertTrue(all(p['old_path'] is None for p in plan['paths']), 'no rename detection: a delete and an add')
 
@@ -281,7 +281,7 @@ class ReleasePlanTests(DevCase):
             return subprocess.CompletedProcess(argv, 0, b'', b'')
         with patch.object(dev, '_read', side_effect=read), \
                 patch.object(c, 'as_owner', side_effect=AssertionError('a planner never becomes the owner itself')), \
-                patch.object(ce_kit, '_reader_root', return_value=True):
+                patch.object(om_kit, '_reader_root', return_value=True):
             FETCH_MAIN(self.checkout)
         (argv, timeout), = calls
         self.assertEqual(argv[:2], ['systemd-run', '--quiet'])
@@ -294,7 +294,7 @@ class ReleasePlanTests(DevCase):
         fetch = script[script.index(' fetch '):].split(';')[0]
         self.assertIn('--git-dir="$tmp/fetch.git"', script[:script.index(' fetch ')].rsplit(';', 1)[-1],
                       'the network fetch runs in a fresh repository, never with the checkout\'s config')
-        self.assertIn(ce_kit.UPSTREAM, fetch)
+        self.assertIn(om_kit.UPSTREAM, fetch)
         self.assertNotIn(' origin ', fetch, 'the URL is named here, never the checkout\'s remote')
         self.assertIn('-c core.hooksPath=/dev/null update-ref refs/remotes/origin/main', script)
         failing = lambda argv, *, timeout: subprocess.CompletedProcess(argv, 128, b'', b'fatal: could not read from remote')
@@ -347,16 +347,16 @@ class ReleasePlanStepTests(DevCase):
         canary = self.tmp / 'canary'
         trap = 'import pathlib\npathlib.Path(%r).write_text("ran")\n' % str(canary)
         sha = self.commit('Candidate', {'tools/verify-release.py': trap, 'kit/bin/omctl': trap,
-                                        'kit/lib/ce_demo.py': trap})
+                                        'kit/lib/om_demo.py': trap})
         with patch.object(dev, '_run', Commands()) as commands:
             out = dev.release_plan(self.step('dev.release.plan', {}))
         self.assertFalse(canary.exists())
         self.assertEqual(commands.calls, [])
-        self.assertFalse(ce_kit.PROTECTED.exists(), 'a plan makes no copy')
+        self.assertFalse(om_kit.PROTECTED.exists(), 'a plan makes no copy')
         release = out['data']['release']
         self.assertEqual((release['commit'], release['github_main']), (sha, True))
         self.assertEqual({path['path'] for path in release['paths']},
-                         {'tools/verify-release.py', 'kit/bin/omctl', 'kit/lib/ce_demo.py', 'SHA256SUMS'})
+                         {'tools/verify-release.py', 'kit/bin/omctl', 'kit/lib/om_demo.py', 'SHA256SUMS'})
         self.assertEqual(release['plan_digest'], dev.release_facts(sha)['plan_digest'])
         self.assertEqual(out['data']['maintenance']['plan_digest'], dev.maintenance_facts()['plan_digest'])
         self.assertEqual(release['paths_total'], len(release['paths']))
@@ -367,7 +367,7 @@ class ReleasePlanStepTests(DevCase):
 
 class PlannerTests(DevCase):
     def test_install_binds_the_commit_and_the_installed_release(self):
-        sha = self.commit('Candidate', {'kit/lib/ce_demo.py': 'A = 3\n'})
+        sha = self.commit('Candidate', {'kit/lib/om_demo.py': 'A = 3\n'})
         digest = dev.release_facts(sha)['plan_digest']
         facts = dev.plan_release_install({'sha': sha, 'plan_digest': digest}, {})
         self.assertEqual(facts, {'commit': sha, 'version': '3.0.0', 'installed': {'version': '2.30.0', 'commit':
@@ -430,7 +430,7 @@ class PlannerTests(DevCase):
         self.assertEqual(e.exception.code, 'installed_unknown')
 
     def test_fresh_snapshot_failure_refuses_the_plan_without_using_cached_upgrades(self):
-        import ce_maintenance_inputs as inputs
+        import om_maintenance_inputs as inputs
         self.assertEqual(dev.maintenance_facts()['plan']['upgrades'], ['linux 6.18.55-1'])
         self.assertEqual(dev.maintenance_facts()['plan']['package_source'], 'fresh isolated mirror snapshot')
         with patch.object(c, 'capture', side_effect=AssertionError('no cached pacman query')), \
@@ -440,7 +440,7 @@ class PlannerTests(DevCase):
         self.assertEqual(e.exception.code, 'inputs')
 
     def test_mirror_change_between_plan_and_admission_still_applies_planned_transaction(self):
-        import ce_maintenance_inputs as inputs
+        import om_maintenance_inputs as inputs
         digest = dev.maintenance_facts()['plan_digest']
         # Simulate the Arch mirror moving between plan and j3w1's tap: admission must not re-read mirrors.
         self.selected['packages']['transaction'][0][1] = '6.18.56-1'
@@ -455,7 +455,7 @@ class PlannerTests(DevCase):
                 patch.object(dev, '_run', Maintains(self.var, accepted)) as commands:
             out = dev.system_maintain(step)
         self.assertIn('system maintenance accepted', out['verdict'])
-        applied_input = json.loads(pathlib.Path(commands.calls[0]['env']['CE_ADMIN_MAINTENANCE_INPUT']).read_text())
+        applied_input = json.loads(pathlib.Path(commands.calls[0]['env']['OM_ADMIN_MAINTENANCE_INPUT']).read_text())
         self.assertEqual(applied_input['packages']['transaction'], [['linux', '6.18.55-1', 'b' * 64]])
 
         # If the saved package version is gone from the mirror at tap time, effect fails with install_failed
@@ -467,12 +467,12 @@ class PlannerTests(DevCase):
                 self.assertRaises(ex.StepError) as e:
             dev.system_maintain(step)
         self.assertEqual(e.exception.code, 'install_failed')
-        retried_input = json.loads(pathlib.Path(failed_cmds.calls[0]['env']['CE_ADMIN_MAINTENANCE_INPUT']).read_text())
+        retried_input = json.loads(pathlib.Path(failed_cmds.calls[0]['env']['OM_ADMIN_MAINTENANCE_INPUT']).read_text())
         self.assertEqual(retried_input['packages']['transaction'], [['linux', '6.18.55-1', 'b' * 64]])
 
     def test_persisted_plan_missing_tampered_or_expired_refuses_fail_closed(self):
-        import ce_machine_update as mu
-        import ce_maintenance_inputs as inputs
+        import om_machine_update as mu
+        import om_maintenance_inputs as inputs
         # Missing plan fails closed with "plan again".
         with self.assertRaises(families.PlanError) as e:
             dev.plan_system_maintain({'plan_digest': 'sha256:' + '0' * 64}, {})
@@ -538,7 +538,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
 
     def test_work_package_initializer_changes_the_executor_digest(self):
         root = self.tmp / 'installed-executor'
-        initializer = root / 'lib/ce_work/__init__.py'
+        initializer = root / 'lib/om_work/__init__.py'
         initializer.parent.mkdir(parents=True)
         initializer.write_text('')
         before = adm.executor_digest(root)
@@ -546,7 +546,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
         self.assertNotEqual(adm.executor_digest(root), before)
 
     def stage_work_executor(self):
-        relative = 'lib/ce_telegram_results.py'
+        relative = 'lib/om_telegram_results.py'
         earlier = '# Earlier work executor fixture\n'
         self.installed_commit = self.commit('Earlier executor', {'VERSION': '2.30.0\n', 'kit/' + relative: earlier})
         self.installed.update(source_commit=self.installed_commit, source_tree=self.rev('HEAD^{tree}'))
@@ -561,7 +561,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
 
     def replace_work_executor(self, root, path, release):
         before = adm.executor_digest(root)
-        material = git(self.checkout, 'show', release['source_commit'] + ':kit/lib/ce_telegram_results.py', home=self.tmp)
+        material = git(self.checkout, 'show', release['source_commit'] + ':kit/lib/om_telegram_results.py', home=self.tmp)
         path.write_bytes(material.stdout.encode())
         self.assertNotEqual(adm.executor_digest(root), before)
         self.assertNotEqual(self.installed['source_commit'], release['source_commit'])
@@ -593,7 +593,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
                                      'https://api.github.com/repos/j3w1/os'])
             self.assertEqual(request.get_method(), 'POST')
             self.assertEqual(request.full_url, 'https://api.github.com/repos/j3w1/os/issues/2/comments')
-            self.assertIn('<!-- ce-op:' + ident + ' -->', json.loads(request.data)['body'])
+            self.assertIn('<!-- om-op:' + ident + ' -->', json.loads(request.data)['body'])
             return FakeResponse(201, {'id': 77}, {})
 
         result = ex.run_step(step, lambda name: FAKE_GH.encode(), github)
@@ -618,7 +618,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
         run.assert_not_called()
 
     def test_an_install_without_a_commit_binds_githubs_main_and_starts_at_once(self):
-        sha = self.commit('Candidate', {'kit/lib/ce_demo.py': 'A = 9\n'})
+        sha = self.commit('Candidate', {'kit/lib/om_demo.py': 'A = 9\n'})
         reply = self.install()
         op = self.store.read(reply['op']['id'])
         self.assertEqual((op['state'], op['class'], reply['run']), ('running', 'M', 'detached'))
@@ -627,9 +627,9 @@ class InstallAdmissionTests(AdminCase, DevCase):
         self.assertEqual((op['source']['kind'], op['source']['update_id']), ('telegram', MESSAGE['update_id']))
         self.assertNotIn('notice', op, 'a change row with no consequence starts without a notice')
         (launch,) = [a for a in self.runner.argvs if a[0] == 'systemd-run']
-        self.assertIn('--unit=ce-govr-' + op['id'][3:] + '-1', launch)
+        self.assertIn('--unit=om-govr-' + op['id'][3:] + '-1', launch)
         self.assertIn('--no-block', launch)
-        payload = json.loads(cred.deliver('ce-govr-' + op['id'][3:] + '-1.service', 'step', self.store))
+        payload = json.loads(cred.deliver('om-govr-' + op['id'][3:] + '-1.service', 'step', self.store))
         self.assertEqual((payload['facts']['commit'], payload['args'], payload['owner_id']),
                          (sha, {}, OWNER['github_id']))
         again = self.install()
@@ -643,7 +643,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
         self.assertEqual(e.exception.code, 'commit_unreadable')
         self.assertEqual((self.store.list(), self.fetches), ([], [self.checkout]))
         # The release was merged on GitHub; the canonical checkout has not pulled it.
-        sha = self.upstream('Release 3.0.0', {'kit/lib/ce_demo.py': 'A = 30\n'})
+        sha = self.upstream('Release 3.0.0', {'kit/lib/om_demo.py': 'A = 30\n'})
         self.main = sha
         reply = self.install()
         op = self.store.read(reply['op']['id'])
@@ -683,7 +683,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
 class InstallStepTests(DevCase):
     def setUp(self):
         super().setUp()
-        self.sha = self.commit('Release 3.0.0', {'kit/lib/ce_demo.py': 'A = 3\n'})
+        self.sha = self.commit('Release 3.0.0', {'kit/lib/om_demo.py': 'A = 3\n'})
         self.facts = dev.plan_release_install({'sha': self.sha, 'plan_digest': dev.release_facts(self.sha)['plan_digest']}, {})
 
     def child(self, rc=0, status='complete', installs=True):
@@ -703,12 +703,12 @@ class InstallStepTests(DevCase):
         with patch.object(dev, '_run', commands):
             out = dev.release_install(self.step('dev.release.install', {'sha': self.sha, 'plan_digest': 'x'}, self.facts))
         (call,) = commands.calls
-        tree = pathlib.Path(call['env']['CE_KIT_SOURCE'])
+        tree = pathlib.Path(call['env']['OM_KIT_SOURCE'])
         self.assertEqual(call['argv'][:5], [dev.PYTHON, '-I', '-B', '-c', dev.APPLY])
         self.assertEqual(call['argv'][5:], [str(tree), 'INSTALL', 'host', 'update', 'apply', '--no-pull'])
         self.assertFalse(set(call['argv']) & set(FORBIDDEN))
-        self.assertEqual((tree / 'kit/lib/ce_demo.py').read_text(), 'A = 3\n')
-        self.assertEqual(ce_kit.protected_identity(tree)['commit'], self.sha)
+        self.assertEqual((tree / 'kit/lib/om_demo.py').read_text(), 'A = 3\n')
+        self.assertEqual(om_kit.protected_identity(tree)['commit'], self.sha)
         self.assertEqual(out['native']['release']['commit'], self.sha)
         self.assertEqual(out['native']['transaction']['status'], 'complete')
         self.assertTrue((tree.parent / 'install.log').is_file())
@@ -745,7 +745,7 @@ class InstallStepTests(DevCase):
             dev.release_install(self.step('dev.release.install', {'sha': self.sha, 'plan_digest': 'x'}, self.facts))
         self.assertEqual(e.exception.code, 'installed_changed')
         self.assertEqual(commands.calls, [])
-        self.assertFalse(ce_kit.PROTECTED.exists())
+        self.assertFalse(om_kit.PROTECTED.exists())
         with self.assertRaises(ex.StepError) as e:
             dev.release_install(self.step('dev.release.install', {'sha': 'b' * 40, 'plan_digest': 'x'}, self.facts))
         self.assertEqual(e.exception.code, 'facts')
@@ -755,15 +755,15 @@ class InstallStepTests(DevCase):
             dev.release_install(self.step('dev.release.install', {'sha': self.sha, 'plan_digest': 'x'}, self.facts))
         self.assertEqual(e.exception.code, 'install_failed')
         self.assertIn('reconcile-config', str(e.exception))
-        (folder,) = list(ce_kit.PROTECTED.iterdir())
+        (folder,) = list(om_kit.PROTECTED.iterdir())
         record = json.loads((folder / 'source.json').read_text())
         self.assertEqual(record['state'], 'failed')
         self.assertIn('transaction failed at reconcile-config', record['reason'])
-        self.assertTrue((folder / 'tree/kit/lib/ce_demo.py').is_file())
+        self.assertTrue((folder / 'tree/kit/lib/om_demo.py').is_file())
         self.assertIn('RELEASE UPDATE', (folder / 'install.log').read_text())
 
     def test_a_copy_that_fails_verification_is_never_run(self):
-        (self.checkout / 'kit/lib/ce_demo.py').write_text('A = 5\n')
+        (self.checkout / 'kit/lib/om_demo.py').write_text('A = 5\n')
         git(self.checkout, 'commit', '-qam', 'Stale manifest', home=self.tmp)
         sha = self.rev('HEAD')
         facts = dict(self.facts, commit=sha)
@@ -782,15 +782,15 @@ class InstallStepTests(DevCase):
         self.assertIn('system maintenance accepted', out['verdict'])
         self.assertNotIn('ret', out['verdict'])
         (call,) = commands.calls
-        self.assertEqual(call['argv'][5:7], [call['env']['CE_KIT_SOURCE'], 'PACKAGES'])
+        self.assertEqual(call['argv'][5:7], [call['env']['OM_KIT_SOURCE'], 'PACKAGES'])
         self.assertEqual(call['argv'][7:], ['host', 'update', 'apply', '--system', '--no-pull'])
         self.assertFalse(set(call['argv']) & set(FORBIDDEN))
-        self.assertEqual(ce_kit.protected_identity(call['env']['CE_KIT_SOURCE'])['commit'], self.installed_commit)
+        self.assertEqual(om_kit.protected_identity(call['env']['OM_KIT_SOURCE'])['commit'], self.installed_commit)
         self.assertEqual(out['native']['tools'], {'claude': '9.9.9'})
         with patch.object(dev, '_run', Maintains(self.var, accepted)) as again:
             out = dev.system_maintain(step)
         self.assertNotIn('ret', out['verdict'])
-        self.assertNotEqual(again.calls[0]['env']['CE_UPDATE_ATTEMPT'], call['env']['CE_UPDATE_ATTEMPT'],
+        self.assertNotEqual(again.calls[0]['env']['OM_UPDATE_ATTEMPT'], call['env']['OM_UPDATE_ATTEMPT'],
                             'each run is its own attempt')
         # PES #102 review F8: what the run reported but did not fail on survives the success readback.
         warned = {'phase': 'accepted', 'scope': 'system', 'only': ['pnpm'],
@@ -858,27 +858,27 @@ class PreanswerTests(unittest.TestCase):
         argv = dev.apply_argv('/x', ('PACKAGES',), ('--only', 'codex,claude'))
         self.assertEqual(argv[-4:], ['apply', '--only', 'codex,claude', '--no-pull'])
         dev.apply_argv('/x', ('PACKAGES',), ('--system', '--only', 'codex'))   # the 4.1.5 spelling still means the same
-        import ce_machine_update as mu
+        import om_machine_update as mu
         every = ','.join(mu.ONLY_TOOLS)                                        # 4.3.19: hermes too, all nine at once
         self.assertEqual(dev.apply_argv('/x', ('PACKAGES',), ('--only', every))[-2], every)
         self.assertEqual(dev.apply_argv('/x', ('PACKAGES',), ('--only', 'hermes'))[-2], 'hermes')
         for extra in (('--system', '--only', 'orca'), ('--system', '--only', 'codex;rm'), ('--system', '--only'),
-                      ('--only', 'ce-hermes'), ('--only', every + ',codex'),
+                      ('--only', 'om-hermes'), ('--only', every + ',codex'),
                       ('--only',), ('--only', 'codex', '--orca'), ('--system', '--only', 'codex', '--orca')):
             with self.subTest(extra), self.assertRaises(ex.StepError):
                 dev.apply_argv('/x', ('PACKAGES',), extra)
 
     def test_the_child_authorizes_exactly_the_words_it_is_given(self):
-        """The bootstrap really runs: real ce_manage, a stand-in entry point that reports."""
+        """The bootstrap really runs: real om_manage, a stand-in entry point that reports."""
         with tempfile.TemporaryDirectory() as d:
             lib = pathlib.Path(d) / 'kit/lib'
-            (lib / 'ce_dev').mkdir(parents=True)
-            for name in ('ce_core.py', 'ce_settings.py', 'ce_manage.py', 'ce_browser_instances.py'):
+            (lib / 'omctl').mkdir(parents=True)
+            for name in ('om_core.py', 'om_settings.py', 'om_manage.py', 'om_browser_instances.py'):
                 shutil.copy(ROOT / 'kit/lib' / name, lib / name)
-            (lib / 'ce_dev/__init__.py').write_text('')
-            (lib / 'ce_dev/cli.py').write_text('import json, ce_manage\n'
+            (lib / 'omctl/__init__.py').write_text('')
+            (lib / 'omctl/cli.py').write_text('import json, om_manage\n'
                                                    'def run(argv):\n'
-                                                   '    print(json.dumps([argv, sorted(ce_manage.AUTO)]))\n'
+                                                   '    print(json.dumps([argv, sorted(om_manage.AUTO)]))\n'
                                                    '    return 0\n')
             argv = dev.apply_argv(d, ('INSTALL',))
             p = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, timeout=60)
@@ -886,7 +886,7 @@ class PreanswerTests(unittest.TestCase):
             self.assertEqual(json.loads(p.stdout), [['host', 'update', 'apply', '--no-pull'], ['INSTALL']])
             bypass = argv[:6] + ['INSTALL,REPLACE'] + argv[7:]
             p = subprocess.run([sys.executable, *bypass[1:]], capture_output=True, text=True, timeout=60)
-            self.assertNotEqual(p.returncode, 0, 'ce_manage itself refuses REPLACE')
+            self.assertNotEqual(p.returncode, 0, 'om_manage itself refuses REPLACE')
             self.assertIn('Refusing to pre-authorize REPLACE', p.stderr)
 
     def test_every_command_runs_without_a_terminal_in_a_fixed_environment(self):
@@ -919,7 +919,7 @@ class ServiceStepTests(DevCase):
             with self.subTest(phase=phase), patch.object(dev, '_run', commands), \
                     patch.object(dev, '_hermes_journal', return_value={'phase': phase}), self.assertRaises(ex.StepError):
                 dev.hermes_restart(self.step('dev.hermes.restart', {}))
-        with patch.object(dev, '_run', Commands({'restart': (1, b'A Hermes chat is open (ce-hermes-chat-1)')})), \
+        with patch.object(dev, '_run', Commands({'restart': (1, b'A Hermes chat is open (om-hermes-chat-1)')})), \
                 self.assertRaises(ex.StepError) as e:
             dev.hermes_restart(self.step('dev.hermes.restart', {}))
         self.assertIn('chat is open', str(e.exception))
@@ -927,12 +927,12 @@ class ServiceStepTests(DevCase):
     def test_a_routine_unit_start_is_allowlisted_and_read_back(self):
         commands = Commands({'show': show(Result='success', ActiveState='inactive', ExecMainStatus=0)})
         with patch.object(dev, '_run', commands):
-            out = dev.unit_start(self.step('dev.unit.start', {'unit': 'ce-project-audit.service'}))
-        self.assertIn(['systemctl', 'start', 'ce-project-audit.service'], commands.argvs())
+            out = dev.unit_start(self.step('dev.unit.start', {'unit': 'om-project-audit.service'}))
+        self.assertIn(['systemctl', 'start', 'om-project-audit.service'], commands.argvs())
         self.assertEqual(out['native']['Result'], 'success')
         with patch.object(dev, '_run', Commands({'show': show(Result='exit-code', ExecMainStatus=1)})), \
                 self.assertRaises(ex.StepError):
-            dev.unit_start(self.step('dev.unit.start', {'unit': 'ce-project-audit.service'}))
+            dev.unit_start(self.step('dev.unit.start', {'unit': 'om-project-audit.service'}))
         with patch.object(dev, '_run', Commands()) as commands, self.assertRaises(ex.StepError):
             dev.unit_start(self.step('dev.unit.start', {'unit': 'orca-serve.service'}))
         self.assertEqual(commands.calls, [])
@@ -958,7 +958,7 @@ class ServiceStepTests(DevCase):
             dev.preview_down(self.step('dev.preview.down', {'id': '../x'}))
 
     def test_disabled_pin_publication_refuses_before_fetch_write_or_push(self):
-        from ce_dev.registry import PINS_UNAVAILABLE
+        from omctl.registry import PINS_UNAVAILABLE
 
         row = 'dev.pins.publish'
         self.assertEqual((caps.get(row).status, caps.get(row).audience), ('deferred', ()))
@@ -979,13 +979,13 @@ class ServiceStepTests(DevCase):
                 effect.assert_not_called()
 
     def test_journal_reads_an_allowlisted_unit_and_redacts(self):
-        line = '2026-10-03T14:00:00+0000 dev ce-hermes[1]: token ghp_' + 'A' * 36 + '\n'
+        line = '2026-10-03T14:00:00+0000 dev om-hermes[1]: token ghp_' + 'A' * 36 + '\n'
         commands = Commands({'/usr/bin/journalctl': (0, line.encode())})
         with patch.object(dev, '_run', commands):
-            out = dev.journal(self.step('dev.journal', {'unit': 'ce-hermes.service', 'lines': 50, 'since_hours': 2}))
+            out = dev.journal(self.step('dev.journal', {'unit': 'om-hermes.service', 'lines': 50, 'since_hours': 2}))
         (call,) = commands.calls
         self.assertEqual(call['argv'], ['/usr/bin/journalctl', '--no-pager', '--quiet', '--output=short-iso',
-                                        '--unit=ce-hermes.service', '--lines=50', '--since=-2h'])
+                                        '--unit=om-hermes.service', '--lines=50', '--since=-2h'])
         self.assertNotIn('A' * 36, out['data']['text'])
         self.assertTrue(out['native']['redacted'])
         with patch.object(dev, '_run', Commands()) as commands, self.assertRaises(ex.StepError):
@@ -998,7 +998,7 @@ class FetchOverrideTests(unittest.TestCase):
     or the owner's token is set on the command line, which git reads over every config file."""
 
     def test_the_helper_list_is_reset_before_gh_and_proxies_and_tls_are_pinned(self):
-        o = ce_kit.FETCH_OVERRIDES
+        o = om_kit.FETCH_OVERRIDES
         helper = o.index('credential.helper=!/usr/bin/gh auth git-credential')
         for reset in ('credential.helper=', 'credential.https://github.com.helper='):
             self.assertLess(o.index(reset), helper, 'a reset after the gh helper would clear it')
@@ -1007,8 +1007,8 @@ class FetchOverrideTests(unittest.TestCase):
                        'protocol.allow=never', 'protocol.https.allow=always', 'http.followRedirects=false',
                        'core.hooksPath=/dev/null', 'core.fsmonitor=false'):
             self.assertIn(pinned, o)
-        script = ce_kit.fetch_argv('/home/j3w1/dev/os', as_root=False)[-3]
-        self.assertIn(ce_kit.UPSTREAM + ' +refs/heads/main:refs/heads/main', script)
+        script = om_kit.fetch_argv('/home/j3w1/dev/os', as_root=False)[-3]
+        self.assertIn(om_kit.UPSTREAM + ' +refs/heads/main:refs/heads/main', script)
         for setting in o:                                 # every override reaches the fetch itself
             self.assertIn(setting.split('=')[0], script)
 
@@ -1027,7 +1027,7 @@ class CommitChecksTests(unittest.TestCase):
             calls.append(list(argv))
             out = runs if 'check-runs' in ' '.join(argv) else status
             return subprocess.CompletedProcess(argv, rc, out.encode(), b'')
-        with patch.object(dev, '_read', side_effect=read), patch.object(ce_kit, '_reader_root', return_value=True), \
+        with patch.object(dev, '_read', side_effect=read), patch.object(om_kit, '_reader_root', return_value=True), \
                 patch.object(c, 'as_owner', side_effect=AssertionError('a planner never becomes the owner itself')):
             return COMMIT_CHECKS('a' * 40), calls
 
@@ -1115,7 +1115,7 @@ class RebootTests(RebootCase):
         self.assertEqual(dev.plan_reboot({}, {}), {'boot_id': 'boot-a', 'reboot_pending': None})
 
     def test_work_a_reboot_cuts_short_needs_its_consequence_and_is_named_in_the_notice(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         store = st.Store(self.tmp / 'admin', self.tmp / 'anchor/instance')
         store.init()
         with patch.object(st, 'boot_id', return_value='boot-a'):
@@ -1137,7 +1137,7 @@ class RebootTests(RebootCase):
             self.assertIn(named, facts['notice'])
 
     def test_with_nothing_running_a_reboot_needs_no_consequence_and_adds_no_notice(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         store = st.Store(self.tmp / 'admin', self.tmp / 'anchor/instance')
         store.init()
         self.assertEqual(dev.plan_reboot({}, {'store': store}), {'boot_id': 'boot-a', 'reboot_pending': None})
@@ -1170,7 +1170,7 @@ class RebootTests(RebootCase):
         self.assertEqual(e.exception.code, 'reboot')
 
     def executor(self, step, run=None):
-        """ce-admin-exec's own entry point for one reboot step, with its dispatch file and result captured."""
+        """om-admin-exec's own entry point for one reboot step, with its dispatch file and result captured."""
         folder = self.tmp / ('state-' + str(len(list(self.tmp.glob('state-*')))))
         folder.mkdir()
         captured = {}
@@ -1199,7 +1199,7 @@ class RebootTests(RebootCase):
             self.assertEqual(dispatched['effect'], dev.REBOOT_EFFECT)
 
     def test_non_recovery_reboot_preserves_prior_contract_when_orca_is_busy_or_hung(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         hung = lambda *w: {'ok': False, 'code': 'orca_unavailable', 'message': 'Orca timed out'}
         with patch.object(om, 'broker_reader', return_value=hung), \
                 patch.object(om, 'owner_reader', return_value=hung), \
@@ -1215,7 +1215,7 @@ class RebootTests(RebootCase):
             self.assertEqual(cmds.argvs(), [['systemctl', 'reboot']])
 
     def test_recovery_reboot_fails_closed_on_busy_or_unproved_orca_at_plan_and_effect_time(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         busy_inv = {'complete': True, 'orca_complete': True, 'busy': ['the Pod coordinator tab: a turn is running'],
                     'unknown': [], 'waiting': [], 'idle': [], 'terminals': 1, 'automations': []}
         unproved_inv = {'complete': False, 'orca_complete': False, 'busy': [],
@@ -1242,7 +1242,7 @@ class RebootTests(RebootCase):
                     self.assertEqual(e2.exception.code, 'busy')
                 with self.subTest('effect-' + label), patch.object(om, 'inventory', return_value=inv), \
                         patch.object(dev, '_run', Commands()) as cmds, \
-                        patch('ce_admin_exec.dispatch') as disp:
+                        patch('om_admin_exec.dispatch') as disp:
                     with self.assertRaises(ex.StepError) as e:
                         dev.reboot(self.step('dev.reboot', {}, rec_facts))
                     self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1260,7 +1260,7 @@ class RebootTests(RebootCase):
                 with self.assertRaises(families.PlanError) as e:
                     dev.plan_reboot({}, rec_ctx)
                 self.assertEqual(e.exception.code, 'busy')
-                with patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
+                with patch.object(dev, '_run', Commands()) as cmds, patch('om_admin_exec.dispatch') as disp:
                     with self.assertRaises(ex.StepError) as e:
                         dev.reboot(self.step('dev.reboot', {}, rec_facts), read=hung_reader)
                     self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1272,7 +1272,7 @@ class RebootTests(RebootCase):
                 with self.assertRaises(families.PlanError) as e:
                     dev.plan_reboot({}, rec_ctx)
                 self.assertEqual(e.exception.code, 'busy')
-                with patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
+                with patch.object(dev, '_run', Commands()) as cmds, patch('om_admin_exec.dispatch') as disp:
                     with self.assertRaises(ex.StepError) as e:
                         dev.reboot(self.step('dev.reboot', {}, rec_facts))
                     self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1295,7 +1295,7 @@ class RebootTests(RebootCase):
                 with self.assertRaises(families.PlanError) as e:
                     dev.plan_reboot({'consequence': 'override'}, rec_ctx)
                 self.assertEqual(e.exception.code, 'busy')
-                with patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
+                with patch.object(dev, '_run', Commands()) as cmds, patch('om_admin_exec.dispatch') as disp:
                     with self.assertRaises(ex.StepError) as e:
                         dev.reboot(self.step('dev.reboot', {'consequence': 'override'}, rec_facts))
                     self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1308,7 +1308,7 @@ class RebootTests(RebootCase):
                 patch.object(dev, '_reboot_orca_idle_check',
                              return_value={'complete': True, 'busy': [], 'down': True, 'unknown': [], 'terminals': 0}):
             dev.PACMAN_LOCK.write_text('')
-            with patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
+            with patch.object(dev, '_run', Commands()) as cmds, patch('om_admin_exec.dispatch') as disp:
                 with self.assertRaises(ex.StepError) as e:
                     dev.reboot(self.step('dev.reboot', {}, rec_facts))
             self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1316,13 +1316,13 @@ class RebootTests(RebootCase):
             self.assertEqual(cmds.argvs(), [])
             dev.PACMAN_LOCK.unlink()
 
-            import ce_admin_store as st
+            import om_admin_store as st
             store = st.Store(self.tmp / 'admin-live', self.tmp / 'anchor/instance')
             store.init()
             with patch.object(c, 'boot_id', return_value='boot-a'):
                 self.running(store, 'github.issue.comment')
             with patch.object(dev, '_reboot_store', return_value=store), \
-                    patch.object(dev, '_run', Commands()) as cmds, patch('ce_admin_exec.dispatch') as disp:
+                    patch.object(dev, '_run', Commands()) as cmds, patch('om_admin_exec.dispatch') as disp:
                 with self.assertRaises(ex.StepError) as e:
                     dev.reboot(self.step('dev.reboot', {}, rec_facts))
             self.assertEqual((e.exception.code, e.exception.definite), ('busy', True))
@@ -1394,7 +1394,7 @@ class ReadbackTests(DevCase):
         record.write_text(json.dumps({'status': 'failed', 'source_sha': sha[:12],
                                       'started_at': (before - dt.timedelta(hours=1)).isoformat()}))
         self.assertIsNone(dev.readback_release_install(op), 'an older transaction proves nothing')
-        self.assertEqual(dev._var('release-update-status.json').name, ce_release.RECORD.name)
+        self.assertEqual(dev._var('release-update-status.json').name, om_release.RECORD.name)
 
     def test_maintenance_hermes_unit_and_preview_read_back_natively(self):
         import datetime as dt
@@ -1416,10 +1416,10 @@ class ReadbackTests(DevCase):
             self.assertEqual(dev.readback_hermes_restart(op), 'succeeded')
         stamp = '@' + str(int(c.iso_now().timestamp()))
         with patch.object(dev, '_run', Commands({'show': show(Result='success', ExecMainExitTimestamp=stamp)})):
-            self.assertEqual(dev.readback_unit_start(self.op({'unit': 'ce-project-audit.service'}, started=before)),
+            self.assertEqual(dev.readback_unit_start(self.op({'unit': 'om-project-audit.service'}, started=before)),
                              'succeeded')
         with patch.object(dev, '_run', Commands({'show': show(Result='success', ExecMainExitTimestamp='@1')})):
-            self.assertIsNone(dev.readback_unit_start(self.op({'unit': 'ce-project-audit.service'}, started=before)))
+            self.assertIsNone(dev.readback_unit_start(self.op({'unit': 'om-project-audit.service'}, started=before)))
         with patch.object(c, 'LOCAL_REG', self.tmp), \
                 patch.object(dev, '_run', Commands({'show': show(LoadState='not-found', ActiveState='inactive')})):
             self.assertEqual(dev.readback_preview_down(self.op({'id': 'gone'})), 'succeeded')
@@ -1492,7 +1492,7 @@ class HermesConfigureTests(unittest.TestCase):
 
     def setUp(self):
         import tempfile
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.settings = pathlib.Path(tmp.name) / 'hermes.json'
@@ -1501,12 +1501,12 @@ class HermesConfigureTests(unittest.TestCase):
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(hp, 'LOCK', str(self.settings.with_name('hermes.lock'))))
         stack.enter_context(patch.object(hp, 'JOURNAL', self.settings.parent / 'receipts'))
-        stack.enter_context(patch('ce_hermes_update.TRUSTED_UID', os.getuid()))
+        stack.enter_context(patch('om_hermes_update.TRUSTED_UID', os.getuid()))
         stack.enter_context(patch.object(hp, 'SETTINGS', self.settings))
         stack.enter_context(patch.object(hp, 'STAGED', pathlib.Path(tmp.name) / 'staged'))
         self.staged = pathlib.Path(tmp.name) / 'staged'
         self.journal = {'id': 'before', 'phase': 'accepted'}
-        stack.enter_context(patch('ce_core.config', return_value={'repos': ['os']}))
+        stack.enter_context(patch('om_core.config', return_value={'repos': ['os']}))
         self.events = []
 
     def configure(self, setting, value, chats=(), restart=None):
@@ -1521,7 +1521,7 @@ class HermesConfigureTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         import fcntl
         import threading
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
 
         blocked = threading.Event()
         flock = fcntl.flock
@@ -1549,7 +1549,7 @@ class HermesConfigureTests(unittest.TestCase):
             self.assertTrue(work.result(timeout=3)['native']['changed'])
 
     def test_initial_write_and_rollback_render_run_under_the_management_lock(self):
-        import ce_hermes_update as update
+        import om_hermes_update as update
         atomic = c.atomic
         publish = update.publish_settings
         writes = []
@@ -1581,7 +1581,7 @@ class HermesConfigureTests(unittest.TestCase):
         self.assertEqual(self.settings.read_bytes(), before)
 
     def test_failed_restart_preserves_a_later_settings_write(self):
-        import ce_hermes_update as update
+        import om_hermes_update as update
         later = dict(json.loads(self.settings.read_text()), scheduling=False)
 
         def failed(_step, **_kwargs):
@@ -1595,7 +1595,7 @@ class HermesConfigureTests(unittest.TestCase):
         self.assertNotIn('render', self.events)
 
     def test_failed_restart_keeps_an_atomic_replacement_even_with_identical_bytes(self):
-        import ce_hermes_update as update
+        import om_hermes_update as update
 
         for existed in (True, False):
             with self.subTest(existed=existed):
@@ -1620,7 +1620,7 @@ class HermesConfigureTests(unittest.TestCase):
                 self.assertNotIn('render', self.events)
 
     def test_unrelated_accepted_restart_cannot_claim_configures_settings(self):
-        import ce_hermes_update as update
+        import om_hermes_update as update
 
         before = self.settings.read_bytes()
         for reason in ('restart', 'configure'):
@@ -1644,7 +1644,7 @@ class HermesConfigureTests(unittest.TestCase):
 
     def test_later_restart_cannot_hide_configure_acceptance_or_trigger_rollback(self):
         import uuid
-        import ce_hermes_update as update
+        import om_hermes_update as update
 
         def failed(step, *, configure):
             key = f"omctl:hermes-configure:{step['op']}:{step['n']}"
@@ -1678,8 +1678,8 @@ class HermesConfigureTests(unittest.TestCase):
 
     def test_lock_contention_before_write_is_definite_and_after_write_is_uncertain(self):
         import fcntl
-        import ce_hermes_paths as hp
-        import ce_hermes_update as update
+        import om_hermes_paths as hp
+        import om_hermes_update as update
 
         before = self.settings.read_bytes()
         with open(hp.LOCK, 'a') as holder, patch.object(update, 'MANAGEMENT_TIMEOUT', 0.01):
@@ -1720,11 +1720,11 @@ class HermesConfigureTests(unittest.TestCase):
 
     def test_an_open_chat_or_a_failed_restart_leaves_the_setting_as_it_was(self):
         # Review (lifecycle M2): a refused restart left the setting written and the operation unknown.
-        import ce_hermes_update as update
+        import om_hermes_update as update
 
         before = self.settings.read_text()
         with self.assertRaises(ex.StepError) as e:
-            self.configure('memory_notifications', 'off', chats=['ce-hermes-chat-0123456789ab.service'])
+            self.configure('memory_notifications', 'off', chats=['om-hermes-chat-0123456789ab.service'])
         self.assertEqual((e.exception.code, e.exception.definite), ('chat_open', True))
         self.assertEqual(self.settings.read_text(), before)
 

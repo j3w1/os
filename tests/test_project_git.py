@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_core as c
-import ce_project_create as create
+import om_core as c
+import om_project_create as create
 
 
 class ProjectGitTests(unittest.TestCase):
@@ -78,14 +78,14 @@ class ProjectGitTests(unittest.TestCase):
                                             text=True, timeout=timeout)
                     return result.returncode, result.stdout.strip() or result.stderr.strip()
 
-                state = home / '.local/state/ce-dev'
+                state = home / '.local/state/om'
                 with patch.object(c, 'HOME', home), patch.object(c, 'STATE', state), \
                      patch.object(c, 'CONFIG', config), patch.object(c, 'ENTRY', entry), \
                      patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                      patch.object(c, 'require_owner'), patch.object(c, 'require_host'), \
                      patch.object(c, 'capture', side_effect=capture), \
-                     patch.object(create.ce_context, 'inspect', return_value={'no_new_privileges': 0}), \
-                     patch('ce_project_contract.inspect', return_value=[]):
+                     patch.object(create.om_context, 'inspect', return_value={'no_new_privileges': 0}), \
+                     patch('om_project_contract.inspect', return_value=[]):
                     result = create.execute('create', 'demo', 'private', initialize)
                 self.assertEqual(result['status'], 'complete', result)
                 self.assertEqual((home / 'dev/demo/README.md').exists(), initialize == 'readme')

@@ -12,11 +12,11 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_browser_agents as agents
-import ce_browser_instances as instances
-import ce_hermes_paths as hp
-from ce_browser_ctl import Config, files, policy
-from ce_browser_ctl.control import Refused
+import om_browser_agents as agents
+import om_browser_instances as instances
+import om_hermes_paths as hp
+from om_browser_ctl import Config, files, policy
+from om_browser_ctl.control import Refused
 from test_browser_controller import Harness, fast_engine, payload, refusal
 
 
@@ -107,7 +107,7 @@ class BrowserAccessTests(unittest.IsolatedAsyncioTestCase):
                 safe = folder / 'index.html'
                 safe.write_text('<title>Fixture file</title>')
                 secret_paths = [folder / '.env', folder / 'key.pem', folder / '.ssh' / 'config',
-                                h.home / '.local/state/ce-dev' / 'opaque',
+                                h.home / '.local/state/om' / 'opaque',
                                 h.home / '.infisical' / 'opaque', h.home / 'infisical-keyring' / 'opaque']
                 for index, secret in enumerate(secret_paths):
                     secret.parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +134,7 @@ class BrowserAccessPolicyTests(unittest.TestCase):
     def test_checked_copy_is_private_frozen_and_removed_with_its_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
-            config = Config(home=home, downloads=home / 'Downloads/ce-browser', state=home / 'state')
+            config = Config(home=home, downloads=home / 'Downloads/om-browser', state=home / 'state')
             original = home / 'dev/page.html'
             original.parent.mkdir()
             original.write_text('<title>Checked</title>')
@@ -161,11 +161,11 @@ class BrowserAccessPolicyTests(unittest.TestCase):
             self.assertFalse(list(staging.rglob('page.html')))
 
     def test_native_file_policy_keeps_originals_blocked_with_no_engine(self):
-        template = (ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text()
+        template = (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text()
         for instance in (instances.MAIN,):
             doc = json.loads(instances.browser_policy(template, instance))
             self.assertIn('file://*', doc['URLBlocklist'])
-            self.assertEqual(doc['URLAllowlist'], [instance.downloads.as_uri() + '/.ce-uploads/session-'])
+            self.assertEqual(doc['URLAllowlist'], [instance.downloads.as_uri() + '/.om-uploads/session-'])
 
     def test_file_alias_normalization_keeps_upload_exclusions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,7 +184,7 @@ class BrowserAccessPolicyTests(unittest.TestCase):
                                                   'id_ed25519', '.netrc', '.git-credentials')]
             denied += [folder / name / 'opaque' for name in ('.ssh', '.gnupg', '.aws', '.infisical',
                                                              'infisical-keyring', 'infisical')]
-            denied += [home / '.local/state/ce-dev' / 'opaque', home / '.local/share/ce-browser' / 'opaque']
+            denied += [home / '.local/state/om' / 'opaque', home / '.local/share/om-browser' / 'opaque']
             for i, secret in enumerate(denied):
                 secret.parent.mkdir(parents=True, exist_ok=True)
                 secret.write_text('fixture')
@@ -211,15 +211,15 @@ class BrowserAccessPolicyTests(unittest.TestCase):
         import yaml
         doc = yaml.safe_load(hp.managed_text(template, settings))
         expected = {'command': '/usr/bin/python3', 'timeout': 300,
-                    'args': ['-I', str(hp.BROWSER_MCP)], 'env': {'CE_BROWSER_SCOPE': 'full'}}
-        self.assertEqual(doc['mcp_servers'].get('CE-Browser'), expected)
+                    'args': ['-I', str(hp.BROWSER_MCP)], 'env': {'OM_BROWSER_SCOPE': 'full'}}
+        self.assertEqual(doc['mcp_servers'].get('om-browser'), expected)
         self.assertEqual(hp.managed_violations(doc), [])
         with tempfile.TemporaryDirectory() as tmp:
             managed = pathlib.Path(tmp) / 'managed.yaml'
             status_paths = {'claude_dir': pathlib.Path(tmp) / 'claude', 'codex_home': pathlib.Path(tmp) / 'codex'}
             managed.write_text(yaml.safe_dump(doc))
             self.assertEqual(agents.status(**status_paths, managed=managed, instance=instances.MAIN)['hermes'], 'managed')
-            doc['mcp_servers']['CE-Browser']['args'] = ['-I', '/usr/bin/other']
+            doc['mcp_servers']['om-browser']['args'] = ['-I', '/usr/bin/other']
             managed.write_text(yaml.safe_dump(doc))
             self.assertEqual(agents.status(**status_paths, managed=managed, instance=instances.MAIN)['hermes'], 'different')
             self.assertTrue(hp.managed_violations(doc))
@@ -232,7 +232,7 @@ class BrowserAccessPolicyTests(unittest.TestCase):
                 return original_import(name, *args, **kwargs)
             with patch('builtins.__import__', without_yaml):
                 self.assertEqual(agents.hermes_state(managed, instance=instances.MAIN), 'unreadable')
-        for name in ('ce-browser', 'CE-Browser'):
+        for name in ('om-browser', 'om-browser'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 hp.validate_mcp_servers({name: {'command': '/usr/bin/fixture-mcp'}})
 

@@ -14,8 +14,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_analysts_return_1304 as analysts  # noqa: E402
 import test_coordinators_return_1304 as coordinators  # noqa: E402
 import test_seats_return_1304 as seats  # noqa: E402
@@ -64,7 +64,7 @@ class RoleReplays(seats.OneRouteTests):
         """Dec 17 the leads ran under sudo, Dec 24 Claude had changed since they started: both times 0 of 5 captured.
 
         Either way the window's record had no row for the lead."""
-        import ce_orca_resume as resume
+        import om_orca_resume as resume
 
         self.bench('lead', 'pod')
         sleep_as_orca_said(self.orca, 'term_new')
@@ -79,10 +79,10 @@ class RoleReplays(seats.OneRouteTests):
         with patch.object(roles, 'recover_standing_roles',   # It looks at the bench's processes, not at this computer's.
                           side_effect=lambda *args, **named: recover(*args, **dict(named, proc=self.proc))), \
                 patch.object(coord, 'relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}), \
-                patch('ce_coordinator_launch.recover_restored_coordinators', return_value={'ok': True, 'state': 'ran', 'items': [], 'errors': []}), \
+                patch('om_coordinator_launch.recover_restored_coordinators', return_value={'ok': True, 'state': 'ran', 'items': [], 'errors': []}), \
                 patch.object(coord, 'scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}), \
                 patch.object(resume, '_check_stage_d_fence'), \
-                patch('ce_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'}):
+                patch('om_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'}):
             out = resume.resume_boot_owed(self.store, native=native, manifest_root=root, use_management_lock=False)
         self.assertEqual(([row['role'] for row in out.get('resumed') or ()], out.get('owed')), (['lead'], []), out)
 

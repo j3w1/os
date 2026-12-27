@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a guide teaches a command, syntax or name the current release rejects.
 
-Guides are part of the product: an agent reads /etc/ce-dev/AGENTS.md and the
+Guides are part of the product: an agent reads /etc/om/AGENTS.md and the
 docs before it acts, so a stale instruction is a stale machine. Two checks run:
 
   * FORBIDDEN syntax, in every tracked text file except CHANGELOG.md (history) and
@@ -9,7 +9,7 @@ docs before it acts, so a stale instruction is a stale machine. Two checks run:
     prove they are rejected.
   * RETIRED command names, in the prose people and agents read: README.md,
     AGENTS.md, docs/, site/ and the kit/templates guidance. A name that is part of a unit,
-    path or longer identifier (ce-agent-HEX.service, /etc/ce-preview-edge/) is
+    path or longer identifier (om-agent-HEX.service, /etc/om-preview-edge/) is
     not a command and is not flagged.
 
 Files come from `git ls-files`; outside a git checkout the tree is walked.
@@ -48,10 +48,10 @@ FORBIDDEN = {
 }
 
 #: Command names the kit no longer installs. `omctl` is the only command.
-RETIRED = ('ce-network', 'forge-doctor', 'ce-kit', 'ce-kit-status', 'ce-workspace',
-           'workspace-doctor', 'ce-worktree', 'ce-agent', 'ce-deploy', 'ce-preview-local',
-           'ce-preview-edge', 'ce-context', 'ce-orca', 'ce-resources', 'ce-database', 'ce-home',
-           'ce-dns', 'ce-access', 'ce-preflight', 'ce-dev-tls', 'ce-edge-route', 'ce-auth')
+RETIRED = ('om-network', 'forge-doctor', 'om-kit', 'om-kit-status', 'om-workspace',
+           'workspace-doctor', 'om-worktree', 'om-agent', 'om-deploy', 'om-preview-local',
+           'om-preview-edge', 'om-context', 'om-orca', 'om-resources', 'om-database', 'om-home',
+           'om-dns', 'om-access', 'om-preflight', 'om-tls', 'ce-edge-route', 'om-auth')
 RETIRED_NAME = re.compile(r'(?<![\w./-])(' + '|'.join(re.escape(n) for n in RETIRED) + r')(?![\w./-])')
 
 #: The one file that records history rather than prescribing behaviour.

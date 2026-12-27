@@ -1,7 +1,7 @@
 """Pinned UI assets, checkers, fixtures, and offline harness proofs.
 
 - R1 / L1: the site assets, fixtures, and carried checkers in tests/ui/ match their pinned
-  hashes. ce-font.css differs from v3.2.3-font.css solely in its served font url() path.
+  hashes. om-font.css differs from v3.2.3-font.css solely in its served font url() path.
 - R3: repo-native runner tests/ui/run-checkers.mjs runs the carried layout, alignment, and escape
   checkers offline against loopback servers using OM Browser's Playwright modules and system Chromium,
   with event waits and full L3 transport/redirect/WebSocket/worker guards:
@@ -40,13 +40,13 @@ KIT_EXPORTS = {'helpers': 101, 'engine': 45}
 #: Site asset and fixture SHA-256 pins from the approved design contracts.
 #: The live CSS and helpers include the ★98 overlay approved in #970.
 EXACT_PINS = {
-    'kit/browser/ui/static/ce-ui.css':
+    'kit/browser/ui/static/om-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
-    'kit/browser/ui/static/ce-ui.js':
+    'kit/browser/ui/static/om-ui.js':
         '0f2072e2c127817bfefaf9e5c1771f6caf7ef0bd975d5d2d398f37e7c0f36cc7',
-    'kit/browser/ui/static/ce-icons.svg':
+    'kit/browser/ui/static/om-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
-    'kit/browser/ui/static/ce-agent-map.js':
+    'kit/browser/ui/static/om-agent-map.js':
         'd2ca8d253b2ccc4b77ffcc10c9c9a8806a0a9d3317a6812fe2260513ba365e95',
     'kit/browser/ui/static/fonts/SourceCodeVF-Upright.ttf.woff2':
         'd95dc751b4d82141259f5c00c9838addaadd3b4eac30dd7db4a0da4921d77792',
@@ -88,8 +88,8 @@ ALIGN_CHECK_REPO_LOOP = (
 #: Repo-native JS modules executed inside the repository test harness.
 REPO_RUNNER_SCRIPTS = ('harness.mjs', 'run-checkers.mjs', 's0.mjs')
 
-#: L1 exception: ce-font.css may change only its url() from upstream v3.2.1-font.css.
-FONT_CSS_PATH = 'kit/browser/ui/static/ce-font.css'
+#: L1 exception: om-font.css may change only its url() from upstream v3.2.1-font.css.
+FONT_CSS_PATH = 'kit/browser/ui/static/om-font.css'
 FONT_CSS_UPSTREAM_SHA256 = '97f3ea358183fb40e7801acf9cd4bc6a4e9770b6b326b1611f4bdf7bb9d37949'
 FONT_CSS_REPO_SHA256 = '0a2e9258f0c48a3d1fdf0cc4ff6fa5e0cd186087cc1917dfd540181cf5e92efd'
 FONT_CSS_UPSTREAM_URL = b'url("SourceCodeVF-Upright.ttf.woff2")'
@@ -127,7 +127,7 @@ globalThis.window = {};
 globalThis.document = {
     querySelector: () => ({ content: JSON.stringify({ workstations: [name] }) }),
 };
-await import('./kit/browser/ui/static/ce-ui.js');
+await import('./kit/browser/ui/static/om-ui.js');
 const { latChip, latMeter, latStrip } = window.CEUI;
 for (const render of [latChip, latMeter, latStrip]) {
     const markup = render({ link: name });
@@ -139,7 +139,7 @@ for (const render of [latChip, latMeter, latStrip]) {
                                 cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_ce_font_css_keeps_narrow_l1_url_exception_only(self):
+    def test_om_font_css_keeps_narrow_l1_url_exception_only(self):
         raw = (ROOT / FONT_CSS_PATH).read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), FONT_CSS_REPO_SHA256)
         self.assertEqual(raw.count(FONT_CSS_REPO_URL), 1)
@@ -169,7 +169,7 @@ for (const render of [latChip, latMeter, latStrip]) {
                 self.assertNotRegex(text, r'''(?:~|/home/[^/]+|\$HOME|\$\{(?:process\.env\.HOME|homedir\(\))\})/dev/|(?:homedir\(\)|process\.env\.HOME)\s*,\s*['"]dev(?:/|['"]\s*,)''')
                 self.assertNotIn('/usr/bin/chromium', text)
                 self.assertNotIn('~/evidence', text)
-        self.assertIn('kit/browser/ui/static/ce-agent-map.js', EXACT_PINS)
+        self.assertIn('kit/browser/ui/static/om-agent-map.js', EXACT_PINS)
 
     def test_no_existing_site_page_loads_v3_assets_yet(self):
         references = ('v3.2.3-pages.js', 'v3.2.4-pages.js', 'v3.2.5-pages.js', 'v3.2.4.html', 'v3.2.6.html',
@@ -178,13 +178,13 @@ for (const render of [latChip, latMeter, latStrip]) {
                       'v3.2.14-pages.js', 'v3.2.14.html')
         for page in sorted(UI_PAGES.glob('*.html')):
             text = page.read_text()
-            for asset in ('ce-ui.css', 'ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'ce-agent-map.js', *references):
+            for asset in ('om-ui.css', 'om-font.css', 'om-ui.js', 'om-icons.svg', 'om-agent-map.js', *references):
                 self.assertNotIn(asset, text, f'{page.name} must not load {asset}')
         for page in sorted((UI_PAGES / 'renovation').glob('*.html')):
             text = page.read_text()
             for asset in references:
                 self.assertNotIn(asset, text, f'{page.name} must never load reference {asset}')
-        site_js = (UI_STATIC / 'ce-site.js').read_text()
+        site_js = (UI_STATIC / 'om-site.js').read_text()
         self.assertIn('C.useSink(nodes);', site_js)
         self.assertLess(site_js.index('C.useSink(nodes);'), site_js.index('C.kitOn(root);'))
 
@@ -200,7 +200,7 @@ const results = {};
 const spoofed = {
   'Host': 'dev-preview.local',
   'X-Forwarded-Host': 'preview.dev.example.com',
-  'X-CE-Preview': '1',
+  'X-OM-Preview': '1',
   'X-Fixture': 'v3.2.1',
 };
 const endpoints = [
@@ -214,8 +214,8 @@ const endpoints = [
 //    both WITH ?fixture=v3.2.1 + spoofed headers AND WITHOUT a query.
 for (const [label, mode] of [['unset', undefined], ['empty', ''], ['production', 'production'], ['preview', 'preview']]) {
   const env = { ...process.env };
-  if (mode === undefined) delete env.CE_UI_V3_FIXTURE_MODE;
-  else env.CE_UI_V3_FIXTURE_MODE = mode;
+  if (mode === undefined) delete env.OM_UI_V3_FIXTURE_MODE;
+  else env.OM_UI_V3_FIXTURE_MODE = mode;
   const srv = await startHarnessServer({ env });
   try {
     const withQuery = {};
@@ -239,7 +239,7 @@ for (const [label, mode] of [['unset', undefined], ['empty', ''], ['production',
 //    rejects missing query, legacy v3.1.2 (no compatibility shim), wrong version, and duplicate query,
 //    and serves only regular static files.
 for (const mode of ['test', 'dev-preview']) {
-  const env = { ...process.env, CE_UI_V3_FIXTURE_MODE: mode };
+  const env = { ...process.env, OM_UI_V3_FIXTURE_MODE: mode };
   const srv = await startHarnessServer({ env });
   try {
     const ok = {};
@@ -258,7 +258,7 @@ for (const mode of ['test', 'dev-preview']) {
     const body = await rOk.json();
     const rStaticDir = await fetch(srv.baseUrl + '/static/fonts');
     const rStaticRoot = await fetch(srv.baseUrl + '/static/');
-    const rStaticFile = await fetch(srv.baseUrl + '/static/ce-font.css');
+    const rStaticFile = await fetch(srv.baseUrl + '/static/om-font.css');
     results['allowed_' + mode] = {
       ok,
       missing,
@@ -337,7 +337,7 @@ class CheckerGuardrailTests(unittest.TestCase):
 
 
     def test_explicit_deck_mode_resolves_sidecars_from_deck_path_or_deck_root(self):
-        with tempfile.TemporaryDirectory(prefix='ce-ui-v3-deck-') as td:
+        with tempfile.TemporaryDirectory(prefix='om-ui-v3-deck-') as td:
             root = pathlib.Path(td)
             ver_dir = root / 'versions'
             ver_dir.mkdir()
@@ -457,7 +457,7 @@ const env = {
   HOME: process.env.HOME,
   MODULES: process.env.MODULES,
   CHROMIUM: process.env.CHROMIUM,
-  CE_UI_V3_FIXTURE_MODE: 'test',
+  OM_UI_V3_FIXTURE_MODE: 'test',
 };
 
 const makeStaticCopy = (name, files) => {
@@ -470,12 +470,12 @@ const makeStaticCopy = (name, files) => {
 };
 
 const writeLeakingHelpers = (dest) => {
-  const orig = readFileSync(join(STATIC_DIR, 'ce-ui.js'), 'utf8');
+  const orig = readFileSync(join(STATIC_DIR, 'om-ui.js'), 'utf8');
   const leaking = orig.replace(
     'const badge = (tone, label) => `<span class="badge p-${esc(tone)}">${sgPlain(tone)}<span>${esc(label)}</span></span>`;',
     'const badge = (tone, label) => `<span class="badge p-${esc(tone)}">${sgPlain(tone)}<span>${label}</span></span>`;',
   );
-  if (leaking === orig) throw new Error('expected ce-ui.js leak replacement to match');
+  if (leaking === orig) throw new Error('expected om-ui.js leak replacement to match');
   writeFileSync(dest, leaking);
   return dest;
 };
@@ -588,7 +588,7 @@ def _run_node_scenario(body: str) -> dict:
     """Run one independent offline Chromium UI v3.2.1 scenario inside the guarded 360-second ceiling."""
     modules_dir, reason = chromium_reason()
     assert modules_dir is not None, reason
-    with tempfile.TemporaryDirectory(prefix='ce-ui-v3-') as tmp_name:
+    with tempfile.TemporaryDirectory(prefix='om-ui-v3-') as tmp_name:
         proc = subprocess.run(
             ['node', '--input-type=module', '-'],
             input=_NODE_SCENARIO_PRELUDE + '\n' + body,
@@ -633,7 +633,7 @@ try {
     <span id="tip" role="tooltip" hidden>PASSWORD</span>
     <div class="utb-status"><span id="status-clipped" data-tip="41% of the week used · resets Mon 09:00">41% of the week used · resets Mon 09:00</span></div>
     <div class="utb-status"><span id="status-fit" data-tip="Short">Short</span></div>
-    <div class="mem-row" data-mem-row><span class="mn" id="service-clipped" data-tip="ce-monitor-collector.service">ce-monitor-collector.service</span></div>
+    <div class="mem-row" data-mem-row><span class="mn" id="service-clipped" data-tip="om-monitor-collector.service">om-monitor-collector.service</span></div>
     <div class="mem-row" data-mem-row><span class="mn" id="service-fit" data-tip="nginx">nginx</span></div>
     <button id="icon" title="Close" aria-label="Close"><span hidden>Close</span></button>
     <button id="different" title="Save changes">Save</button>
@@ -790,7 +790,7 @@ try {
         # Each fault is animated: measured at its start it would look like no fault.
         res = _run_node_scenario(r"""
 const staticDir = makeStaticCopy('moving-controls', readdirSync(STATIC_DIR));
-writeFileSync(join(staticDir, 'ce-ui.css'), readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + `
+writeFileSync(join(staticDir, 'om-ui.css'), readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + `
 .btn.pri, .btn.sm, .btn.ibtn { position: relative !important; left: 0; transition: left 5s !important; }
 .btn.pri:hover { left: 3px; }
 .btn.sm:active { left: 3px; }
@@ -811,7 +811,7 @@ try {
 
     def test_escape_check_passes_on_v321_and_rejects_unescaped_helper(self):
         report = _run_node_scenario(r"""
-const badHelpers = writeLeakingHelpers(join(tmpRoot, 'leaking-ce-ui.js'));
+const badHelpers = writeLeakingHelpers(join(tmpRoot, 'leaking-om-ui.js'));
 const escOk = await run('node', ['tests/ui/run-checkers.mjs', 'escape'], { env });
 const escBad = await run('node', ['tests/ui/run-checkers.mjs', 'escape', '--helpers', badHelpers], { env });
 console.log(JSON.stringify({
@@ -907,8 +907,8 @@ class ChromiumV3LayoutRegressionTests(unittest.TestCase):
 
     def test_layout_rejects_a_control_that_grows_on_touch(self):
         result = _run_node_scenario(r"""
-const touchStatic = makeStaticCopy('touch-static', ['ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'fonts']);
-writeFileSync(join(touchStatic, 'ce-ui.css'), readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + `
+const touchStatic = makeStaticCopy('touch-static', ['om-font.css', 'om-ui.js', 'om-icons.svg', 'fonts']);
+writeFileSync(join(touchStatic, 'om-ui.css'), readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + `
   .vp[data-touch] .ibtn[aria-label="Close"] { width: 32px !important; }
 `);
 const res = await runLayoutWithServer({ staticDir: touchStatic });
@@ -919,8 +919,8 @@ console.log(JSON.stringify({ code: res.code, stderr: res.stderr }));
 
     def test_v321_r3_rules_reject_oversized_tap_areas_r1_and_i11_regressions(self):
         result = _run_node_scenario(r"""
-const r3BadStatic = makeStaticCopy('r3-bad-static', ['ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'fonts']);
-writeFileSync(join(r3BadStatic, 'ce-ui.css'), readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + `
+const r3BadStatic = makeStaticCopy('r3-bad-static', ['om-font.css', 'om-ui.js', 'om-icons.svg', 'fonts']);
+writeFileSync(join(r3BadStatic, 'om-ui.css'), readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + `
   .vp[data-touch] .crumbs a::after { width: 300px !important; height: 300px !important; }
   .vp[data-touch] .code-row > .btn { height: 32px !important; margin-top: 8px !important; }
 `);
@@ -936,26 +936,26 @@ console.log(JSON.stringify({ code: rR3Bad.code, stderr: rR3Bad.stderr }));
 
     def test_v321_d83_removed_names_cannot_be_reintroduced(self):
         result = _run_node_scenario(r"""
-const d83BadStatic = makeStaticCopy('d83-bad-static', ['ce-font.css', 'ce-icons.svg', 'fonts']);
-writeFileSync(join(d83BadStatic, 'ce-ui.css'), readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + '\n.row-btn { height: 24px; }\n');
+const d83BadStatic = makeStaticCopy('d83-bad-static', ['om-font.css', 'om-icons.svg', 'fonts']);
+writeFileSync(join(d83BadStatic, 'om-ui.css'), readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + '\n.row-btn { height: 24px; }\n');
 writeFileSync(
-  join(d83BadStatic, 'ce-ui.js'),
-  readFileSync(join(STATIC_DIR, 'ce-ui.js'), 'utf8').replace('window.CEUI = { ', 'const hit = "data-hit-44"; window.CEUI = { hit, '),
+  join(d83BadStatic, 'om-ui.js'),
+  readFileSync(join(STATIC_DIR, 'om-ui.js'), 'utf8').replace('window.CEUI = { ', 'const hit = "data-hit-44"; window.CEUI = { hit, '),
 );
 const rD83Bad = await runLayoutWithServer({ staticDir: d83BadStatic });
 console.log(JSON.stringify({ code: rD83Bad.code, stderr: rD83Bad.stderr }));
 """)
         self.assertNotEqual(result['code'], 0)
-        self.assertIn('removed code is back in ce-ui.css: the class .row-btn', result['stderr'])
-        self.assertIn('removed code is back in ce-ui.js: the attribute data-hit-44', result['stderr'])
+        self.assertIn('removed code is back in om-ui.css: the class .row-btn', result['stderr'])
+        self.assertIn('removed code is back in om-ui.js: the attribute data-hit-44', result['stderr'])
         self.assertIn('the helpers export hit again', result['stderr'])
 
     def test_c20_rejects_italic_field_button_regression(self):
         result = _run_node_scenario(r"""
-const c20BadStatic = makeStaticCopy('c20-bad-static', ['ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'fonts']);
+const c20BadStatic = makeStaticCopy('c20-bad-static', ['om-font.css', 'om-ui.js', 'om-icons.svg', 'fonts']);
 writeFileSync(
-  join(c20BadStatic, 'ce-ui.css'),
-  readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + '\n.fld .btn { font-style: italic; }\n',
+  join(c20BadStatic, 'om-ui.css'),
+  readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + '\n.fld .btn { font-style: italic; }\n',
 );
 const rC20Bad = await runLayoutWithServer({ staticDir: c20BadStatic });
 console.log(JSON.stringify({ code: rC20Bad.code, stderr: rC20Bad.stderr }));
@@ -968,19 +968,19 @@ console.log(JSON.stringify({ code: rC20Bad.code, stderr: rC20Bad.stderr }));
 
     def test_v323_c7_open_calendar_stacking_catches_obscured_days_and_passes_baseline(self):
         report = _run_node_scenario(r"""
-const c7BadStatic = makeStaticCopy('c7-bad-static', ['ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'fonts']);
+const c7BadStatic = makeStaticCopy('c7-bad-static', ['om-font.css', 'om-ui.js', 'om-icons.svg', 'fonts']);
 writeFileSync(
-  join(c7BadStatic, 'ce-ui.css'),
-  readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + `
+  join(c7BadStatic, 'om-ui.css'),
+  readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + `
   .t-date { position: relative; }
   .t-date-cal { z-index: 0; }
   .t-date::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 400px; z-index: 10; }
 `,
 );
-const c7HiddenStatic = makeStaticCopy('c7-hidden-static', ['ce-font.css', 'ce-ui.js', 'ce-icons.svg', 'fonts']);
+const c7HiddenStatic = makeStaticCopy('c7-hidden-static', ['om-font.css', 'om-ui.js', 'om-icons.svg', 'fonts']);
 writeFileSync(
-  join(c7HiddenStatic, 'ce-ui.css'),
-  readFileSync(join(STATIC_DIR, 'ce-ui.css'), 'utf8') + '\n.t-date-cal { display: none !important; }\n',
+  join(c7HiddenStatic, 'om-ui.css'),
+  readFileSync(join(STATIC_DIR, 'om-ui.css'), 'utf8') + '\n.t-date-cal { display: none !important; }\n',
 );
 const [baseline, obscured, hidden] = await Promise.all([
   runLayoutWithServer({}),
@@ -1015,12 +1015,12 @@ console.log(JSON.stringify({
 
     def test_url_layout_escape_check_tests_served_bytes_and_rejects_tamper(self):
         report = _run_node_scenario(r"""
-const escBadStatic = makeStaticCopy('esc-bad-static', ['ce-font.css', 'ce-ui.css', 'ce-icons.svg', 'fonts']);
-writeLeakingHelpers(join(escBadStatic, 'ce-ui.js'));
-const badAgentMap = join(tmpRoot, 'leaking-ce-agent-map.js');
+const escBadStatic = makeStaticCopy('esc-bad-static', ['om-font.css', 'om-ui.css', 'om-icons.svg', 'fonts']);
+writeLeakingHelpers(join(escBadStatic, 'om-ui.js'));
+const badAgentMap = join(tmpRoot, 'leaking-om-agent-map.js');
 const origAgentMap = readFileSync(CARRIED_AGENT_MAP, 'utf8');
 const tamperedAgentMap = origAgentMap.replaceAll('<span>${esc(when)}</span>', '<span>${when}</span>');
-if (tamperedAgentMap === origAgentMap) throw new Error('expected ce-agent-map.js tamper replacement to match');
+if (tamperedAgentMap === origAgentMap) throw new Error('expected om-agent-map.js tamper replacement to match');
 writeFileSync(badAgentMap, tamperedAgentMap);
 const rEscHelpersBad = await runLayoutWithServer({ staticDir: escBadStatic });
 const rEscMapBad = await runLayoutWithServer({ carriedAgentMap: badAgentMap });
@@ -1214,8 +1214,8 @@ const srvRedir = await startHarnessServer({
 const srvSubresRedir = await startHarnessServer({
   env,
   redirectMap: {
-    '/static/ce-ui.css': '/static/ce-ui-hop2.css',
-    '/static/ce-ui-hop2.css': srvOtherPort.baseUrl + '/static/ce-ui.css',
+    '/static/om-ui.css': '/static/om-ui-hop2.css',
+    '/static/om-ui-hop2.css': srvOtherPort.baseUrl + '/static/om-ui.css',
   },
 });
 try {
@@ -1239,7 +1239,7 @@ try {
     otherServerRequests: srvOtherPort.requestCount,
     otherServerUpgrades: srvOtherPort.upgradeCount,
     hop2Hits: srvRedir.pathHits['/harness/chain-hop2'] || 0,
-    subresHop2Hits: srvSubresRedir.pathHits['/static/ce-ui-hop2.css'] || 0,
+    subresHop2Hits: srvSubresRedir.pathHits['/static/om-ui-hop2.css'] || 0,
   }));
 } finally {
   await srvSubresRedir.close();

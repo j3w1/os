@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import support  # noqa: F401
-import ce_pod_reads as r
+import om_pod_reads as r
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / 'fixtures/pod-022'
 
@@ -833,8 +833,8 @@ class MatchTests(unittest.TestCase):
 
 class NativeListReadTests(unittest.TestCase):
     def test_native_runs_the_list_read_as_j3w1_in_the_bounded_confined_observer(self):
-        import ce_admin_fam_pod as pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as pod
+        import om_hermes_broker as hb
         seen = []
 
         def run(argv, props, env, **kwargs):
@@ -919,8 +919,8 @@ class RouteReadTests(unittest.TestCase):
 
 class NativeRouteReadTests(unittest.TestCase):
     def test_native_reads_pod_config_json_as_j3w1_in_the_confined_observer_and_never_edits(self):
-        import ce_admin_fam_pod as pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as pod
+        import om_hermes_broker as hb
         seen = []
 
         def run(argv, props, env, **kwargs):
@@ -940,7 +940,7 @@ class NativeRouteReadTests(unittest.TestCase):
                 value = native.eligible_routes()
                 self.assertEqual(value, json.loads(answer[1]))      # the object as Pod printed it ...
                 self.assertIsNone(r.routes(value))                   # ... which is no route read
-        # A duplicated key is an unreadable answer (ce_pod_reads.loads), never last-key-wins: status "invalid" then
+        # A duplicated key is an unreadable answer (om_pod_reads.loads), never last-key-wins: status "invalid" then
         # "ok", or two Preferred routes, are no route read at all.
         live = capture('config.json').decode()
         twice = (live.replace('"status": "ok",', '"status": "invalid",\n  "status": "ok",', 1),
@@ -2136,7 +2136,7 @@ class ObjectiveDeliveryAndUnacceptedTests(unittest.TestCase):
                 self.assertEqual(res.evidence['a2'], r.AssignmentEvidence('absent', 'accepted'))
 
         # Native adapter pod_objective(..., local=True) returns JSON-serializable detail for 4,301-digit payload.
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         native = pod.Native('os', run=lambda *_a, **_k: (0, template, b''))
         native_detail = native.pod_objective('issue-590', local=True)
         self.assertIsInstance(native_detail, dict)
@@ -2351,7 +2351,7 @@ class FolderObjectiveBindingTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
 
-        self.enterContext(patch('ce_core.uidgid', return_value=(r.os.getuid(), r.os.getgid())))
+        self.enterContext(patch('om_core.uidgid', return_value=(r.os.getuid(), r.os.getgid())))
 
     @classmethod
     def _entry0(cls, objective, *, workspace_id, workspace_instance_id, run='run_folder1',
@@ -2388,7 +2388,7 @@ class FolderObjectiveBindingTests(unittest.TestCase):
         path.write_bytes(payload)
         return path
 
-    def test_folder_objective_uses_ce_owner_uid_under_root_projection(self):
+    def test_folder_objective_uses_om_owner_uid_under_root_projection(self):
         import tempfile
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -2405,7 +2405,7 @@ class FolderObjectiveBindingTests(unittest.TestCase):
                                                 (0, 0, False), (0, owner + 1, False)):
                 with self.subTest(caller=caller, log_owner=log_owner):
                     file_info = SimpleNamespace(st_mode=metadata.st_mode, st_size=metadata.st_size, st_uid=log_owner)
-                    with patch('ce_core.uidgid', return_value=(owner, owner)), \
+                    with patch('om_core.uidgid', return_value=(owner, owner)), \
                             patch.object(r.os, 'getuid', return_value=caller), \
                             patch.object(r.os, 'fstat', return_value=file_info):
                         def read():

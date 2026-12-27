@@ -2,10 +2,10 @@
 
 OM Hermes is one persistent assistant on this server: the upstream
 [NousResearch Hermes Agent](https://github.com/NousResearch/hermes-agent), pinned at release
-`v1.0.6` (Hermes Agent v1.0.6), with pinned CPython 3.14.8. It runs as its own `ce-hermes` account beside Orca. You reach
+`v1.0.6` (Hermes Agent v1.0.6), with pinned CPython 3.14.8. It runs as its own `om-hermes` account beside Orca. You reach
 it through Telegram or an owner-opened SSH chat. This page owns service installation,
 settings, transport, updates and preservation. The [role and decision contract](ROLES.md)
-owns the Concierge workflow; [ADMIN.md](../run/ADMIN.md) owns OS operation safety and caller APIs.
+owns the OM Hermes workflow; [ADMIN.md](../run/ADMIN.md) owns OS operation safety and caller APIs.
 
 ## Set it up
 
@@ -15,14 +15,14 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
 1. **Start it once**, so the settings file exists: `sudo omctl host hermes start apply`. If the
    state repository already holds a preservation, bring it back now with
    [`recover`](#on-a-rebuilt-machine-recover).
-2. **Settings.** Edit `/etc/ce-dev/hermes.json` with `sudo vim` (no secrets go in it), then
+2. **Settings.** Edit `/etc/om/hermes.json` with `sudo vim` (no secrets go in it), then
    apply it with `sudo omctl host hermes restart apply`:
 
    | Key | Meaning |
    |---|---|
    | `telegram_user_id` | Your numeric Telegram user ID, the only account Hermes answers (step 5) |
    | `telegram_enabled` | `true` once the bot token is stored (step 5) |
-   | `model_id`, `effort` | Concierge defaults are `gpt-6.2-sol` and `low`. Missing or blank settings take the defaults. OS preserves nonblank values, including earlier first-start settings, and verifies them in the effective managed configuration. |
+   | `model_id`, `effort` | OM Hermes defaults are `gpt-6.2-sol` and `low`. Missing or blank settings take the defaults. OS preserves nonblank values, including earlier first-start settings, and verifies them in the effective managed configuration. |
    | `task_network` | Compatibility setting for the installed confined task runner, `{"project": true}` for network |
    | `age_recipient` | The public half of your recovery identity (step 6) |
    | `lfs_cap_bytes` | The most LFS storage preservation may use (step 7) |
@@ -35,11 +35,11 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    `fallback_providers` stays empty, also when a second provider is signed in.
 4. **Talk:** `omctl host hermes chat`.
 5. **Telegram**, the one messaging transport (WhatsApp is not a channel); the administrator needs it.
-   1. Create a bot with @BotFather using the display name **OS OM** and copy its token. Leave
+   1. Create a bot with @BotFather using the display name **OS status** and copy its token. Leave
       the bot's inline mode off. Renaming the bot is performed by j3w1 in @BotFather (the relay
       blocks `setMyName`).
    2. Run `sudo omctl host hermes telegram apply` and paste the token at the hidden prompt. It is
-      stored only in `/etc/ce-dev/hermes/telegram.env`, root-only, and is never in the
+      stored only in `/etc/om/hermes/telegram.env`, root-only, and is never in the
       repository, the Hermes home or a preservation.
    3. Set your numeric user ID (from @userinfobot, for example) as `telegram_user_id`, set
       `telegram_enabled` to `true`, and run `sudo omctl host hermes restart apply` before
@@ -65,7 +65,7 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    Manager's backups are encrypted to it ([SECRETS.md](../secure/SECRETS.md#backups)). If dev is lost, j3w1 must be
    able to sign in to Infisical without OS's Password Manager.
 7. **State repository, when the owner requests preservation.** Set `state_repo` in
-   `/etc/ce-dev/hermes.json` to the private GitHub repository (`OWNER/REPO`) under the configured
+   `/etc/om/hermes.json` to the private GitHub repository (`OWNER/REPO`) under the configured
    GitHub account. The default branch is `main`. Confirm your GitHub LFS
    budget allows no overage, then set `lfs_cap_bytes` below it. The first
    `sudo omctl host hermes preserve apply` creates the root-only deploy key and prints the one
@@ -77,11 +77,11 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    token until then, so revoke it with @BotFather and store the new one with
    `sudo omctl host hermes telegram apply`.
 
-Optionally, `ssh ce-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
+Optionally, `ssh om-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
 port. In this example, replace `dev-server` with your `machine_name`:
 
 ```text
-Host ce-hermes
+Host om-hermes
   HostName dev-server
   User j3w1
   IdentityFile ~/.ssh/id_ed25519_dev_os
@@ -98,14 +98,14 @@ only supported way to drop stale turns, so the Director asks for it once at take
 | Entry | Reference |
 |---|---|
 | Work board and administration controls | [Board and controls contract](ROLES.md#stop-pause-and-resume) |
-| `/ce_status` | [Native status](../run/ADMIN.md#work-status-reports) |
-| `/ce_needs_you` | [Owner questions and delivery receipts](../run/ADMIN.md#ask-the-owner-from-an-orca-agent) |
-| `/ce_work` | [Work board](ROLES.md#work-board-and-honest-observations) |
-| `/ce_recover` | [Orca restart and reboot recovery](ROLES.md#orca-restart-and-reboot-recovery) |
+| `/os_status` | [Native status](../run/ADMIN.md#work-status-reports) |
+| `/os_needs_you` | [Owner questions and delivery receipts](../run/ADMIN.md#ask-the-owner-from-an-orca-agent) |
+| `/os_work` | [Work board](ROLES.md#work-board-and-honest-observations) |
+| `/os_recover` | [Orca restart and reboot recovery](ROLES.md#orca-restart-and-reboot-recovery) |
 | Cancel or supersede an exact request by its reference or bound thread | [Request disposition and recovery](../run/ADMIN.md#work-summaries-and-role-communication-w) |
 | Codes, secret input and Password Manager confirmation | [Protected-input operations](../run/ADMIN.md#typed-operations-and-admin_run) |
 
-Show the waiting-on-you list only in the pinned status message and in response to `/ce_needs_you`.
+Show the waiting-on-you list only in the pinned status message and in response to `/os_needs_you`.
 
 OS's Telegram cards and notices use the free Bot API's HTML formatting. Messages are copyable.
 Cards have a short bold title and a blank line between sections. When a subject is too long for the
@@ -148,15 +148,15 @@ already verified current bot identity (without refreshing `getMe`, so due retrie
 wait for accepted poll verification) and never retrying an ambiguous send or re-entering admission
 or custody. A queued text receipt saved by an older release also settles as the reaction.
 
-`/ce_work` reads the generated OS OM digest without a model or synchronous fleet probes.
+`/os_work` reads the generated OS status digest without a model or synchronous fleet probes.
 It reports missing or stale readings with their age (six-minute freshness tolerance). The existing monitor refreshes the full text
-at `/var/lib/ce-dev/monitor/om-status.txt` every five minutes while monitoring is active;
+at `/var/lib/om/monitor/om-status.txt` every five minutes while monitoring is active;
 the Director reads it with `omctl tasks status` when restarting fresh (no sudo: the same cached read as the Workboard at `/`).
 Open questions and pending decision cards
 supply steps for j3w1; a notice or an answered request does not become a new step.
-`/ce_status` retains operation/runtime diagnostics; open `/` for the full Workboard, and fresh
+`/os_status` retains operation/runtime diagnostics; open `/` for the full Workboard, and fresh
 top-level plain-text status or work questions default to the Director.
-`/ce_recover` is model-free, works while the Director is down, and opens one owner-only recovery card
+`/os_recover` is model-free, works while the Director is down, and opens one owner-only recovery card
 showing the read-only seat report first, a link to `/agents` on the configured `web_address`,
 and buttons for **Bring back the Director** (primary), **Restart Orca when idle**, **Drain and restart Orca**,
 and **Reboot**; each tap opens the existing 15-minute confirmation card bound to its operation plan digest.
@@ -166,9 +166,9 @@ The [Workboard](ROLES.md#the-workboard-and-j3w1s-steps) opens at
 `/` in the private Browser UI. It refreshes while visible and uses the Browser's normal owner login, session
 and CSRF checks.
 
-The OS digest runs at 09:00 and 21:00 China time in the existing **OS OM 09:00** job.
+The OS digest runs at 09:00 and 21:00 China time in the existing **Daily digest 09:00** job.
 Hermes runs the OS script with `no_agent=True` and keeps its output local. The installed OS
-shim at `/home/ce-hermes/.hermes/scripts/ce-om-digest.py` requests the digest from the existing broker.
+shim at `/home/om-hermes/.hermes/scripts/om-digest.py` requests the digest from the existing broker.
 The pinned gateway supplies neither message text nor recipient. The broker checks the configured
 job, derives the China slot and sends the generated HTML to j3w1 through the OS relay. The
 relay keeps the first payload and send receipt for a slot across restarts. The broker retries
@@ -192,7 +192,7 @@ targets 15 lines and gives exact counts with `+N more` links to the Workboard. T
 preview first and includes as many whole remaining rows as fit in one expandable block within
 Telegram's 4096 UTF-16 limit. Rows and headings appear once, and Workboard links count any further
 overflow. The job keeps only a delivery result in
-Hermes, so Telegram has no cron header or footer. `/ce_work` still answers from its existing cached
+Hermes, so Telegram has no cron header or footer. `/os_work` still answers from its existing cached
 read.
 
 After the release and restart, use `cron list` to identify the retained digest and the job to retire.
@@ -208,7 +208,7 @@ omctl host hermes chat -- cron list
 ```
 
 The readback should show one active digest job, `$DIGEST_JOB_ID`, with `no_agent` and the script
-`ce-om-digest.py`. The operator verifies the first scheduled Telegram message and its Workboard links.
+`om-digest.py`. The operator verifies the first scheduled Telegram message and its Workboard links.
 If a restore leaves the schedule inert, the operator checks for the retained job before resuming it.
 Each Hermes CLI command pauses the Telegram gateway for the seconds it runs.
 
@@ -227,7 +227,7 @@ to the original Telegram thread. Start a fresh top-level text with `dir:` to add
 or `dev:` to address the `os` lead. These openings ignore case.
 End the message at the colon or follow it with a space, tab or line break. The same `👍` receipt
 confirms delivery, including when the Director receives a request for an unregistered or parked lead.
-Protected password/code/Default/card prompts, `/ce_*` commands, external or thread replies,
+Protected password/code/Default/card prompts, `/om_*` commands, external or thread replies,
 slash commands/controls and addressed captions keep their existing paths.
 Ordinary eligible plain-text replies to OS bot messages (including quotes) follow
 [Records, questions and results](ROLES.md#records-questions-and-results). The
@@ -241,10 +241,10 @@ A fresh photo (including album photos and photos replying to j3w1's own message)
 note with no address opening, at top level or as a reply to a non-sensitive OS bot message
 (a card, receipt or notice) or j3w1's own message, also goes to the Director without a model: as
 its read-only inbox file (`Attached media (read-only inbox): PATH`) under j3w1's exact caption, or
-the path alone without a caption, never as a Concierge summary. Each album item gets its own path
+the path alone without a caption, never as a OM Hermes summary. Each album item gets its own path
 and the caption goes on the first. A voice note goes model-free to the Director inbox (audio file
 plus `Voice transcript (local STT): ...`) when a local offline transcriber is installed (no chat
-model); when no local transcriber is installed, voice notes continue to route to the Concierge as
+model); when no local transcriber is installed, voice notes continue to route to the OM Hermes as
 today so no speech-to-text capability is lost.
 Location, venue, contact and poll messages go to the Director as plain text without a model.
 A reply to a non-sensitive OS bot message adds the line `reply to card <message id>` naming the
@@ -256,7 +256,7 @@ image type list; the block while a sign-in or password prompt is open and the on
 those of addressed media. Inbox files are untrusted data: copy them to your own folder, never run or
 unpack them in place, and run Python with `-I`. Photos replying to a sensitive card keep today's
 guard. Only direct Hermes chat (when j3w1 talks to Hermes himself, such as `omctl host hermes chat`)
-uses the Hermes Concierge model (`sol/low`, with no backup model).
+uses the Hermes OM Hermes model (`sol/low`, with no backup model).
 OS routes text replies to OS bot messages under
 [Records, questions and results](ROLES.md#records-questions-and-results).
 A reply to a Director chat answer also carries the line
@@ -268,16 +268,16 @@ update and message IDs, and the original China time. The relay reacts with `👍
 proves it stored the message. The Director reads it after returning to that Run.
 The handover starts no provider and shows no typing indicator while parked. A failed delivery
 gets `👎`. OS checks an uncertain send by native readback only.
-An older Concierge request held for the Director keeps its exact words and goes to the standing
+An older OM Hermes request held for the Director keeps its exact words and goes to the standing
 Director once that seat is registered and running. A request recorded for the retired Hermes
 Director that was never sent follows the same queued path. Requests already sent or waiting on an
 earlier card stay as recorded. Direct Hermes chat (a message without exact words that does not
 take model-free Telegram routing, and is not a reply in a bound thread) goes to the Director as a
-Concierge summary.
+OM Hermes summary.
 Historical temporary assignments retain their expiry and source checks. A "Which project or task?"
-card sent before OS OM is no longer answerable: a tap answers "no longer open", a typed reply is an
+card sent before OS status is no longer answerable: a tap answers "no longer open", a typed reply is an
 ordinary new message, and its request stays held until it is cancelled or the cutover settlement closes it.
-The [Concierge intake contract](ROLES.md#concierge-intake-and-direct-routing) owns these rules.
+The [OM Hermes intake contract](ROLES.md#concierge-intake-and-direct-routing) owns these rules.
 
 The current work-result pickup sends already stored owner results before activity or board reads.
 When a verified Director or Lead records a result with `omctl tasks result`, the Telegram relay
@@ -371,7 +371,7 @@ Use the [owner-facing format](ROLES.md#owner-facing-format) for all messages to 
 | Chat answer | One threaded bubble: the outcome first, then the details. j3w1's text reply to it goes to the Director, with `reply to result <result id>`. |
 | Result, notice or operation notice | The outcome, why, and the next actor, in the card style. Threaded only under the message it answers; otherwise standalone. |
 | Release notice | Post-install release notice sent with `omctl tasks result ID TEXT --html --post-kind release_notice`. Follow [Release notice](#release-notice) (italic one-line summary under title, emoji-led section headings, `•` bullets with named issue after each change, optional `<blockquote expandable>` details, italic `Next:` line). |
-| Network alert | Generated monitor incident or recovery alert (`ce_monitor.py`). Follow [Network alert](#network-alert) (at most 8 lines; plain problem first, whether j3w1 must act, what OS is doing, named open list, italic IDs last). |
+| Network alert | Generated monitor incident or recovery alert (`om_monitor.py`). Follow [Network alert](#network-alert) (at most 8 lines; plain problem first, whether j3w1 must act, what OS is doing, named open list, italic IDs last). |
 | Plan so far | An Analyst's reply to a j3w1 prompt that changes a plan, posted unchanged by the Director as one threaded `--chat` reply, no buttons and no approval wording. Follow [Plan so far](#plan-so-far). |
 | Update or restart card | One short question card (`🔄 Update and restart dev?`, counts by kind, all sealed names in `<blockquote expandable>` or linked on the Workboard when over 4,096 UTF-16 units; never `part 1/2`, handles, digests, codes or commands). After the tap it edits in place silently to live progress (`🔄 Updating dev`). Follow [Update and restart messages](#update-and-restart-messages). |
 | Update or restart result | One new message with sound when recovery finishes (`✅ dev is updated` only when every pre-stop seat is proved back, otherwise `⚠️ dev is updated, N missing`), deleting the progress message only after saving the result message ID. Follow [Update and restart messages](#update-and-restart-messages). |
@@ -438,7 +438,7 @@ Also open: Telegram API, disk space on /.
 - **❓ Needs you** only if any open `❓` questions remain (options one per line, `★` on the recommended one; leave out a `❓` block when the Director already answered or carded it that turn).
 - **📍 This turn** (`➕` added, `✏️` was … → now …, including status changes as `✏️` lines, `➖` dropped; name the source channel when an idea came from another; active `🔨 Now` lines when building). Collapse unchanged `✔`/`★` decisions to one line naming the current lists kept in the Analyst's `DECISIONS.md` (for example `✔1–7 unchanged (DECISIONS.md)`), then print new or changed **You decided** (`✔n`) and **★ Decided for you (reply ★2 no to change)** (`★n`; numbers are stable and never reused) in full.
 - Omit empty sections; a real next-step line may stay, and a short “how it is shaping” line is optional and last. The stage strip counts queued, held and live parts. The full version names them individually (end with `Whole plan: ask "How is the plan so far?"`; temporary exception to "keep every fact" above until #675 (Long answers fold) ships).
-- Statuses are read from the records (GitHub issue, issue labels such as `on-hold:j3w1`, the lead's queue — latest lead comment and queue order — Pod objectives, and release notes), never guessed: `❓` needs decision, `🔨 building #686 (Stop fails safe)`, `🧪` in review, `⏳` queued, `⏸️` on hold, `✔ live (release)`. An open issue in the lead's queue shows `⏳ queued`. When records don't establish the status, use `❔ unknown` on the line and `N unknown` (or `❔N`) in the count. Never show a bare question mark. A status change alone keeps the version; a re-post shows fresh statuses.
+- Statuses are read from the records (GitHub issue, issue labels such as `on-hold:owner`, the lead's queue — latest lead comment and queue order — Pod objectives, and release notes), never guessed: `❓` needs decision, `🔨 building #686 (Stop fails safe)`, `🧪` in review, `⏳` queued, `⏸️` on hold, `✔ live (release)`. An open issue in the lead's queue shows `⏳ queued`. When records don't establish the status, use `❔ unknown` on the line and `N unknown` (or `❔N`) in the count. Never show a bare question mark. A status change alone keeps the version; a re-post shows fresh statuses.
 - A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready"). While j3w1 is still planning, the Plan so far is the only planning message (one message per plan per turn; when unclear which plan a prompt is for, the Director asks one short question; a question that changes nothing gets a short chat answer and keeps the version): send a card only when he says "plan ready" or "finalize", or for a real blocker (batch cards: os#653 (Batch cards)). With 2 or more plans open, a short answer starts with the plan's square and name. Never repeat lines, including inside a text mock. House style; the whole message stays within 3,500 characters.
 
 #### Update and restart messages
@@ -519,21 +519,21 @@ update; source and word-digest checks still run, and the answer lasts for that r
 Fresh ordinary eligible plain-text replies to OS bot messages (including quotes) follow
 [Records, questions and results](ROLES.md#records-questions-and-results).
 A later Director reply waits behind an earlier pending input to the same
-Telegram message, including media (bounded by the 300-second retry cutoff for Concierge-held inputs),
+Telegram message, including media (bounded by the 300-second retry cutoff for OM Hermes-held inputs),
 while unrelated inputs continue.
 
-For inputs that remain on the Concierge custody path (already-held Concierge updates and routes still
+For inputs that remain on the OM Hermes custody path (already-held OM Hermes updates and routes still
 covered outside the direct bot-reply rule), poll retries and the custody tick share one owner so a tick
-cannot hand an update to the Concierge while direct admission is in flight, a failed save keeps the
+cannot hand an update to the OM Hermes while direct admission is in flight, a failed save keeps the
 payload and retries without asking j3w1 to duplicate it, and once transferred or cancelled a late
 response cannot restart direct admission. If a lost admission receipt leaves a direct handover and a
-Concierge handover racing on the same update, the first publication owns the request and the later
+OM Hermes handover racing on the same update, the first publication owns the request and the later
 publication returns the existing request, including through a coalesced or archived source when its
 evidence is retained.
 
 The monitor asks relay status to check ordinary owner updates marked handled in the last 24 hours
 while their ingress records are retained. It checks for a recorded work request or owner decision,
-a saved Concierge payload, or confirmed delivery or cancellation. It reports update and message
+a saved OM Hermes payload, or confirmed delivery or cancellation. It reports update and message
 IDs that lack proof, and reports UNKNOWN when the evidence is unreadable or contradictory.
 
 Each offer has a new relay update number from a reserved range, saved before exposure and
@@ -548,7 +548,7 @@ keeps trying and explains `/stop`. When Hermes reports that its model quota is e
 the relay sends one plain-words notice naming the expected China
 reset time, holds the update without re-offering or posting "Messages waiting" or duplicate-id
 warnings until that time, and re-offers it once the window passes (`/stop` still cancels it, and
-model-free cards, buttons, `/ce_work` and notices remain unaffected).
+model-free cards, buttons, `/os_work` and notices remain unaffected).
 
 `/stop` and `/new` cancel every earlier covered input Hermes has not taken; later inputs continue.
 Other controls keep native immediate delivery: commands without their own stored turn (including
@@ -581,47 +581,47 @@ data: copy them into your own working folder, never run or unpack them in place,
 
 When j3w1 sends a file-sharing link (such as OneDrive, Google Drive, Dropbox, file.io or WeTransfer)
 with an instruction, the receiving seat dispatches a `scout` worker under the
-[browser scout routing and profile rules](../site/BROWSER.md#browser-scout-routing).
+[browser scout routing and profile rules](../browser/BROWSER.md#browser-scout-routing).
 No new service is used.
 
-- **Authorized profile and sign-in.** All share-link exports must use the provisioned, authorized `ce-browser` profile and its hard-capped `~/Downloads/ce-browser` staging, starting with
+- **Authorized profile and sign-in.** All share-link exports must use the provisioned, authorized `om-browser` profile and its hard-capped `~/Downloads/om-browser` staging, starting with
   `browser_guide`. Decline any link that requires a different profile — never switch to an unauthorized account and
   never send a share-link download to uncapped staging. If the link
-  requires sign-in on `ce-browser`, use `browser_login` only, never type a password into a page,
+  requires sign-in on `om-browser`, use `browser_login` only, never type a password into a page,
   and let only verification codes go to j3w1 through OS's protected Telegram code prompt. Report a
   missing or failed login without asking j3w1 for browser steps.
 - **Hard 2 GB (2,000,000,000 bytes) staging bound.** Main OM Browser's managed staging folder
-  (`~/Downloads/ce-browser`) is backed by a fixed-size, preallocated exactly 2,000,000,000-byte ext4
-  loop image mounted `rw,nodev,nosuid,noexec` by root (`home-j3w1-Downloads-ce\x2dbrowser.mount`),
-  with no fallback to uncapped `/home` ([download staging cap](../site/BROWSER.md#download-staging-cap)).
+  (`~/Downloads/om-browser`) is backed by a fixed-size, preallocated exactly 2,000,000,000-byte ext4
+  loop image mounted `rw,nodev,nosuid,noexec` by root (`home-j3w1-Downloads-om\x2dbrowser.mount`),
+  with no fallback to uncapped `/home` ([download staging cap](../browser/BROWSER.md#download-staging-cap)).
   The 2,000,000,000-byte bound is **aggregate staging**: ext4 metadata, existing files in
-  `~/Downloads/ce-browser` and controller upload staging (`.ce-uploads`) all consume headroom, so
+  `~/Downloads/om-browser` and controller upload staging (`.om-uploads`) all consume headroom, so
   usable space is strictly less than 2 GB.
   Before initiating a download, the scout must:
   1. Run `omctl host browser status --json` and verify **both** a positive cap readback and a
      running current main browser:
      - `download_cap.ok` is `true` (proving committed activation state, verified 2,000,000,000-byte
        ext4 loop mount, and no active pre-migration process), **and**
-     - active main-service proof: `units["ce-browser.service"].active == "active"`,
+     - active main-service proof: `units["om-browser.service"].active == "active"`,
        `profile.restart_needed` is `false`, and `controller_restarts.main.state` is `"current"` or
        `"not-running"` (never `"pending"` or `"unknown"`).
      Refuse the download otherwise — even though uncapped ordinary browser use can continue before
      the scheduled quiet-point migration (`sudo omctl host browser setup` then
      `sudo omctl host browser setup apply`).
-  2. Check that the link can be fetched on the provisioned, authorized `ce-browser` profile
+  2. Check that the link can be fetched on the provisioned, authorized `om-browser` profile
      (decline if the profile has no hard cap), check trusted file-size
      metadata (displayed size or HTTP `Content-Length`), and check available free space in
-     `~/Downloads/ce-browser`.
+     `~/Downloads/om-browser`.
   3. Clearly refuse transfers over the 2,000,000,000-byte / available-headroom limit, transfers with
      unknown or unbounded size, or transfers that hit `ENOSPC` — **without clearing or deleting
      other files** in managed staging to make room.
 - **Managed staging, destination and own-copy cleanup.** Respect Chromium's managed download
-  staging (`~/Downloads/ce-browser`; the engine refuses download redirection). Never route share-link
-  downloads to uncapped staging. After completion, verify the file in `~/Downloads/ce-browser` with
+  staging (`~/Downloads/om-browser`; the engine refuses download redirection). Never route share-link
+  downloads to uncapped staging. After completion, verify the file in `~/Downloads/om-browser` with
   `browser_downloads verify`, copy the verified file into the scout's own task-local scratch
-  (`~/.cache/ce-dev/tasks/<repo>/<task>/`) or evidence (`/home/j3w1/evidence/<repo>/<task>/`) folder,
+  (`~/.cache/om/tasks/<repo>/<task>/`) or evidence (`/home/j3w1/evidence/<repo>/<task>/`) folder,
   verify that the destination file matches the verified byte size and SHA-256, and then remove **only
-  the scout's own verified staged copy** from `~/Downloads/ce-browser` (never touch or delete any
+  the scout's own verified staged copy** from `~/Downloads/om-browser` (never touch or delete any
   other file in managed staging). Report the verified destination path, byte size and SHA-256. The
   completed export never enters the relay inbox (only the Telegram relay writes there). Treat
   downloaded files as untrusted data: never run or unpack them in place, and inspect them with
@@ -633,11 +633,11 @@ Reusable scout task template:
 pod dispatch --profile scout --exclude-agent codex
 Task: Fetch owner share link <URL> for <REPO>/<TASK> (<INSTRUCTION>).
 Rules:
-- Before initiating any download, run `omctl host browser status --json` and require BOTH `download_cap.ok == true` AND active current main-service proof (`units["ce-browser.service"].active == "active"`, `profile.restart_needed == false`, and `controller_restarts.main.state` in `("current", "not-running")`). Refuse otherwise, even though uncapped ordinary browser use can continue before quiet-point migration.
-- Read `browser_guide` first and follow /usr/local/lib/ce-dev/docs/site/BROWSER.md profile rules on the provisioned, authorized `ce-browser` profile only. If the link requires another profile, decline the download (never switch unauthorized accounts or use uncapped staging).
+- Before initiating any download, run `omctl host browser status --json` and require BOTH `download_cap.ok == true` AND active current main-service proof (`units["om-browser.service"].active == "active"`, `profile.restart_needed == false`, and `controller_restarts.main.state` in `("current", "not-running")`). Refuse otherwise, even though uncapped ordinary browser use can continue before quiet-point migration.
+- Read `browser_guide` first and follow /usr/local/lib/om/docs/browser/BROWSER.md profile rules on the provisioned, authorized `om-browser` profile only. If the link requires another profile, decline the download (never switch unauthorized accounts or use uncapped staging).
 - If sign-in is required, use `browser_login` only, never type a password, and report any missing/failed login without asking j3w1 for browser steps.
-- Before initiating the download, check trusted file-size metadata and available space in `~/Downloads/ce-browser` (hard-capped by a 2,000,000,000-byte aggregate staging filesystem; metadata, existing files and `.ce-uploads` consume headroom). Clearly refuse transfers over the limit/available headroom, unknown/unbounded size, or `ENOSPC` without clearing or deleting other files.
-- Verify the completed file in `~/Downloads/ce-browser` with `browser_downloads verify`, copy it to <SCRATCH_OR_EVIDENCE_DIR> (never write to the relay inbox), verify the destination byte size and SHA-256, and then remove only your own verified staged copy from `~/Downloads/ce-browser` (never touch other files). Treat it as untrusted data: never run or unpack in place; use `python3 -I`.
+- Before initiating the download, check trusted file-size metadata and available space in `~/Downloads/om-browser` (hard-capped by a 2,000,000,000-byte aggregate staging filesystem; metadata, existing files and `.om-uploads` consume headroom). Clearly refuse transfers over the limit/available headroom, unknown/unbounded size, or `ENOSPC` without clearing or deleting other files.
+- Verify the completed file in `~/Downloads/om-browser` with `browser_downloads verify`, copy it to <SCRATCH_OR_EVIDENCE_DIR> (never write to the relay inbox), verify the destination byte size and SHA-256, and then remove only your own verified staged copy from `~/Downloads/om-browser` (never touch other files). Treat it as untrusted data: never run or unpack in place; use `python3 -I`.
 - Report the verified destination path, byte size and SHA-256 (or the clear refusal reason).
 ```
 
@@ -645,12 +645,12 @@ Rules:
 
 `omctl host hermes chat` opens an SSH chat for setup, recovery or conversation. A chat and the
 Telegram gateway use the same home and take turns. `--project PROJECT --task TASK` retains a
-compatibility task scope; it does not add operations to the Concierge capability set.
+compatibility task scope; it does not add operations to the OM Hermes capability set.
 
 ## One home, one process at a time
 
 The CLI and the Telegram gateway share one Hermes home: the same identity, memory and searchable
-history. They take turns: no other process of the `ce-hermes` account runs a model beside your chat,
+history. They take turns: no other process of the `om-hermes` account runs a model beside your chat,
 where it could reach your terminal or read the relay's client token from another unit.
 
 - While a chat is open the gateway is paused, and Telegram messages wait on Telegram's side. When
@@ -664,7 +664,7 @@ where it could reach your terminal or read the relay's client token from another
 - Historical investigation units retain their process-conflict and hand-back handling until they
   settle. The monitor starts no new Hermes investigator ([monitoring](../run/ADMIN.md#monitoring-and-reports)).
 - If Hermes exits with an error, `chat` returns that status and clears the chat's failed unit; the
-  log stays in `journalctl -u ce-hermes-chat-HEX.service`. A chat whose SSH session dropped stays
+  log stays in `journalctl -u om-hermes-chat-HEX.service`. A chat whose SSH session dropped stays
   failed until you look at it.
 - `omctl host hermes chat -- ARGS` runs any native Hermes command the same way, such as
   `sessions list`, `skills` or `cron list`.
@@ -693,7 +693,7 @@ A failed or unavailable probe stays a failure, not a cleared condition. Retry wi
 the gateway using `sudo omctl host hermes probe apply`.
 
 The runtime is pristine upstream at the reviewed pin. Its native restart note and startup ordering
-apply; OS does not imitate the removed patch's behavior. `/ce_status` loses the patch's provider-phase
+apply; OS does not imitate the removed patch's behavior. `/os_status` loses the patch's provider-phase
 detail. Relay delay notices bind to the last input handed Hermes, or no input when none is known.
 The [admission and control contracts](../run/ADMIN.md#where-an-instruction-comes-from) still apply;
 restored queues confer no authority and native status/stop remain independent of the model.
@@ -708,8 +708,8 @@ Install the kit release first, with the patched gateway still running. New cover
 enter custody, and every legacy held `ask` entry migrates without losing its payload. The same
 upstream pin rebuilds under a new build recipe. The builder proves the checkout clean at that pin
 before writing Hermes's native external-install stamp and removing Git; the existing seal protects
-the resulting release. Its marker must name the current recipe, with no `ce_patch` key or
-`.ce-patches.json` file.
+the resulting release. Its marker must name the current recipe, with no `om_patch` key or
+`.om-patches.json` file.
 
 The managed activation checks every covered pre-upgrade ingress record received since the current
 gateway started. An old plain message needs at least one matching native row. An old edit or a
@@ -726,14 +726,14 @@ crashed activation's recorded hold as well.
 When it leaves the patched runtime, OS checks after stopping the old gateway, and on every pristine
 start after starting the new one, that the native `pending_messages/` spool has no files, without
 reading contents. Pristine Hermes keeps unknown keys when it rewrites `gateway_state.json`, so the
-patched gateway's `ce_delivery` key would survive into the new record. With the old gateway stopped
-and the spool empty, OS removes only that key, as `ce-hermes`, before the new release starts: the
-file must be a regular, single-link file owned by `ce-hermes` with no group or other write
+patched gateway's `om_delivery` key would survive into the new record. With the old gateway stopped
+and the spool empty, OS removes only that key, as `om-hermes`, before the new release starts: the
+file must be a regular, single-link file owned by `om-hermes` with no group or other write
 permission, which OS can reproduce byte for byte; it is replaced atomically with every other field
 unchanged, and only its size, mode, link count and key count are recorded. A refusal records only
 its fixed reason. Acceptance then joins the sealed current-recipe
 build, the actual running release and a fresh gateway record written by that process (its PID and
-start time), without `ce_delivery` and with Hermes's own `code_sha` equal to the reviewed pin,
+start time), without `om_delivery` and with Hermes's own `code_sha` equal to the reviewed pin,
 within the existing readiness wait; removing a key alone proves nothing. Known limit: Hermes reports
 `code_sha` from the install stamp, which OS's build writes only for a semantic-version tag, so a
 calendar-tagged pin cannot pass this proof and its activation holds. A failure first records the
@@ -746,15 +746,15 @@ separate from the mocked test suite.
 
 | File or metadata | Purpose | Updated by |
 |---|---|---|
-| [Concierge guide](../../kit/templates/hermes-seed/skills/ce-operator/SKILL.md) | Short entry point linking the role and operation homes | Reviewed release, mounted read-only |
-| `/usr/local/lib/ce-dev/docs/` | Release-bound copies of the authored role, operation and runtime homes | Copied from the three installer-input docs and integrity-checked with the kit |
-| `ce-operator-notes` | Learned notes, never authority | Hermes and owner |
+| [OM Hermes guide](../../kit/templates/hermes-seed/skills/om-operator/SKILL.md) | Short entry point linking the role and operation homes | Reviewed release, mounted read-only |
+| `/usr/local/lib/om/docs/` | Release-bound copies of the authored role, operation and runtime homes | Copied from the three installer-input docs and integrity-checked with the kit |
+| `om-operator-notes` | Learned notes, never authority | Hermes and owner |
 | `SOUL.md` | Persona, seeded when absent or still a stock text | Owner after seeding |
-| `/etc/ce-dev/AGENTS.md` | Machine paths and agent-facing instructions | Reviewed release |
+| `/etc/om/AGENTS.md` | Machine paths and agent-facing instructions | Reviewed release |
 | OS result `contract: {release, guide, catalog}` | Fresh installed-source identity, including refusals/unavailable broker | Installed code |
 
-The `ce-operator` skill key, `skills.auto_load` entry and mount at
-`~/.hermes/skills/ce-operator` remain compatibility names; the active content is Concierge.
+The `om-operator` skill key, `skills.auto_load` entry and mount at
+`~/.hermes/skills/om-operator` remain compatibility names; the active content is OM Hermes.
 The [Director](../../kit/templates/roles/director.md) and [lead](../../kit/templates/roles/lead.md)
 entry guides load for those roles only.
 
@@ -772,8 +772,8 @@ included in the existing release plan's Hermes restart guidance.
   clears both, through Hermes's own session store and with the history kept, for every
   conversation still holding an older guide, so its next turn is built from the current one.
 - The guide's folder in the Hermes home is an empty mount point. The one-time 4.1.0 migration of an
-  edited local guide copy into `ce-operator-notes` is no longer part of the kit; a copy it archived
-  stays in `~/.hermes/ce-retired/STAMP/ce-operator`. The persona is written only
+  edited local guide copy into `om-operator-notes` is no longer part of the kit; a copy it archived
+  stays in `~/.hermes/om-retired/STAMP/om-operator`. The persona is written only
   when it is absent, Hermes's own default or an earlier OS seed (recognised by digest, ignoring surrounding
   whitespace); an owner edit and a link in its place are kept.
 - The managed MCP server's key is `CE`; Hermes capitalises only the first letter of a key.
@@ -786,12 +786,12 @@ included in the existing release plan's Hermes restart guidance.
 
 ### A start refused by the effective-configuration check
 
-Before the gateway or a chat starts, `ce-assist-state effective` checks, as `ce-hermes`, that
+Before the gateway or a chat starts, `om-assist-state effective` checks, as `om-hermes`, that
 nothing in Hermes's home would run code inside Hermes, then loads the configuration the way Hermes
 will. If any managed setting would not be in effect, the start is refused: a gateway start is
 skipped, not retried (status shows it inactive), and a chat does not open. `restart apply` prints
-the reason, which names the file to fix; it is also in `journalctl -u ce-hermes.service`
-(`ce-hermes-effective: refused: ...`). Every file is under `/home/ce-hermes/.hermes`; edit it as
+the reason, which names the file to fix; it is also in `journalctl -u om-hermes.service`
+(`om-hermes-effective: refused: ...`). Every file is under `/home/om-hermes/.hermes`; edit it as
 root:
 
 | Reason | Fix |
@@ -804,13 +804,13 @@ root:
 | Another Bot API server | Remove `base_url`, `base_file_url`, `proxy_url`, `fallback_ips` or `local_mode` from `telegram:`. In relay mode `base_url` and `base_file_url` must be exactly OS's relay |
 | A route off the subscription | Remove the named `moa.presets` entry (every advisor and the aggregator must be `openai-codex`) or the named `auxiliary:` task's `provider` and `base_url` |
 | Env protection not in effect | The unit lacks a mount, usually after a unit change without a reload: `sudo systemctl daemon-reload` |
-| An MCP server or a `hooks:` block | Keep only the managed `CE` server and the servers you declared in `/etc/ce-dev/hermes.json` (`mcp_servers`: your own trusted code, run with the gateway's OS authority; the server program itself under `/usr` or `/opt`, never an interpreter, package runner, shell or wrapper such as `npx`, `node`, `python3`, `uvx`, `sh`, `env`, `sudo` or `timeout`, and no argument with a home, temporary or relative path, a `$` variable or `..`), exactly as managed (narrowing OS's tools with `hermes tools` adds a key), and an empty `hooks:`. A server added in Hermes's own `config.yaml` while it runs is picked up within a minute, and the next start refuses it |
+| An MCP server or a `hooks:` block | Keep only the managed `CE` server and the servers you declared in `/etc/om/hermes.json` (`mcp_servers`: your own trusted code, run with the gateway's OS authority; the server program itself under `/usr` or `/opt`, never an interpreter, package runner, shell or wrapper such as `npx`, `node`, `python3`, `uvx`, `sh`, `env`, `sudo` or `timeout`, and no argument with a home, temporary or relative path, a `$` variable or `..`), exactly as managed (narrowing OS's tools with `hermes tools` adds a key), and an empty `hooks:`. A server added in Hermes's own `config.yaml` while it runs is picked up within a minute, and the next start refuses it |
 | A preference not in effect | A setting in Hermes's own `config.yaml` overrides one of yours (`display.busy_input_mode`, `display.memory_notifications`, `agent.disabled_toolsets`, `cron.*`, `loops.*`, `goals.*`, …): remove it there, and change the preference in `hermes.json` instead |
 | A second profile | Remove `profiles/NAME`; OM Hermes runs one |
 
 Then run `sudo omctl host hermes restart apply`. The same home and `.env` checks run before
 every Hermes command OS runs itself (the planned-stop mark, the health check after a start,
-`hermes pause` after a restore); they log `ce-hermes-guarded: refused ...`, and the fix is the
+`hermes pause` after a restore); they log `om-hermes-guarded: refused ...`, and the fix is the
 same.
 
 ### Hold after a failed activation
@@ -818,15 +818,15 @@ same.
 If a new release fails and the previous one cannot start again either (the new release migrated
 the database forward), Hermes stays stopped and nothing personal changes.
 `sudo omctl host hermes status` names the journal. The databases from before the activation are
-in `/home/ce-hermes-preserve/rollback/ID/`: stop Hermes, copy them over `/home/ce-hermes/.hermes/`
-as `ce-hermes`, and run `sudo omctl host hermes restart apply`. Or restore a preserved
+in `/home/om-hermes-preserve/rollback/ID/`: stop Hermes, copy them over `/home/om-hermes/.hermes/`
+as `om-hermes`, and run `sudo omctl host hermes restart apply`. Or restore a preserved
 revision. The choice is yours.
 
 ## OM Browser integration
 
-The managed `CE-Browser` MCP server points to the installed `ce-browser-mcp` and the controller
+The managed `om-browser` MCP server points to the installed `om-browser-mcp` and the controller
 socket. The name avoids merging with Hermes's native browser toolset; that toolset is not
-installed. Connection and process wiring are unchanged. The [browser guide](../site/BROWSER.md) owns
+installed. Connection and process wiring are unchanged. The [browser guide](../browser/BROWSER.md) owns
 login, code, certificate and viewer behavior; [the role contract](ROLES.md#who-acts) assigns
 thinking work that needs a browser.
 
@@ -835,20 +835,20 @@ thinking work that needs a browser.
 Every control around OM Hermes has one purpose. A **boundary** protects the owner's identity,
 credentials, code or the release: it is not a setting, and a check fails closed when it is not in
 force. A **safeguard** keeps operations reliable and is part of how OS works. A **preference** is the
-owner's choice: request a change through OS (`dev.hermes.configure`), or edit `/etc/ce-dev/hermes.json`
+owner's choice: request a change through OS (`dev.hermes.configure`), or edit `/etc/om/hermes.json`
 and run `sudo omctl host hermes restart apply` (for `busy_messages`, also
-`sudo systemctl restart ce-telegram-relay.service`, since the relay reads it when it starts). **Not
+`sudo systemctl restart om-telegram-relay.service`, since the relay reads it when it starts). **Not
 in this build** marks a feature whose dependency is not installed: no rule keeps it off.
 
 [ADMIN.md](../run/ADMIN.md#this-machine-d) owns preference-change admission, rollback and restart.
 The generated table below inventories the installed runtime and retained compatibility runners;
-it is not a grant for the Concierge to use those runners. Role authority is defined only in
+it is not a grant for the OM Hermes to use those runners. Role authority is defined only in
 [ROLES.md](ROLES.md). Historical investigation handling is retained for recognition
 and settlement; current monitor routing is [here](../run/ADMIN.md#monitoring-and-reports).
 
 <!-- BEGIN GENERATED CONTROLS TABLE -->
 
-_Generated by `tools/render-capabilities.py` from `kit/lib/ce_hermes_paths.py`. Edit CONTROLS and PREFERENCES, not this block._
+_Generated by `tools/render-capabilities.py` from `kit/lib/om_hermes_paths.py`. Edit CONTROLS and PREFERENCES, not this block._
 
 | Control | Kind | Why |
 |---|---|---|
@@ -859,7 +859,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_hermes_paths.py`. 
 | No plugins, hooks or secrets helper in Hermes's home | boundary | Unreviewed code would run inside the process that holds the OS tools, before any check could judge it. |
 | MCP servers: OS's own and those the owner declares | boundary | A server starts with Hermes's identity, so only root-installed commands the owner named run. |
 | No runtime installs, self-update or workspace probe | boundary | What runs is the installed, verified release. |
-| The owner's home is hidden from Hermes (ProtectHome=tmpfs) | boundary | Hermes cannot read the owner's files wholesale (except what OM Browser's DevTools shows through desktop input; see docs/site/BROWSER.md Limits); owner.file.send delivers the ones asked for. |
+| The owner's home is hidden from Hermes (ProtectHome=tmpfs) | boundary | Hermes cannot read the owner's files wholesale (except what OM Browser's DevTools shows through desktop input; see docs/browser/BROWSER.md Limits); owner.file.send delivers the ones asked for. |
 | One profile with Telegram polling | boundary | One bot through the relay. On dev the Hermes service may have one IPv4 loopback TCP listener. |
 | One process on the Hermes home | boundary | A chat or an OS investigation pauses the Telegram gateway: no other process of the same account shares the owner's terminal or the relay token with a running model. |
 | OS's guide is read-only; Hermes keeps its own notes | boundary | The guide is the installed release's text; a note never grants authority or overrides an OS refusal. |
@@ -872,10 +872,10 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/ce_hermes_paths.py`. 
 | Orca drain gate | safeguard | Orca restarts only when nothing is busy, or when j3w1's verified drain card matches the exact live sessions at the stop. |
 | REPLACE for a hand-edited generated file | safeguard | An owner edit is never overwritten until the owner has read the difference. |
 | Locks, client_ref and unknown outcomes | safeguard | No action runs twice, and an uncertain one is checked before anything retries it. |
-| /ce_stop | safeguard | Stops OS administration without the model. |
+| /os_stop | safeguard | Stops OS administration without the model. |
 | Limits on acting on an older instruction | safeguard | A change cites the owner input OS last handed Hermes (within the hour), a named one at most a day old, an issue or pull request created at most a day ago, or a comment or review last edited at most a day ago; OS cannot tell a scheduled turn from a live one, so these limits are the bound. |
 | Resource slices and timeouts | safeguard | Hermes and its jobs cannot starve Orca or the coding agents. |
-| Browser tool | not in this build | Hermes's own browser toolset is not installed (it is not a security rule); Hermes uses the owner's OM Browser through OS's CE-Browser MCP server instead. |
+| Browser tool | not in this build | Hermes's own browser toolset is not installed (it is not a security rule); Hermes uses the owner's OM Browser through OS's om-browser MCP server instead. |
 
 | Preference (`hermes.json`) | Default | Values | What it does |
 |---|---|---|---|
@@ -897,7 +897,7 @@ Hermes saves everything locally as you use it. Only when the owner requests pres
 `preserve` publishes a recoverable version to
 the configured `state_repo` and `branch` (default `main`). Nothing schedules it, and updates never need it.
 
-Hermes, Browser and Password Manager require an explicit `state_repo` in `/etc/ce-dev/hermes.json`
+Hermes, Browser and Password Manager require an explicit `state_repo` in `/etc/om/hermes.json`
 before backup or restore, including transport key preparation. There is no fallback repository.
 When switching repositories, confirm that the deploy key belongs to the new destination.
 If the command cannot match a checkout or pending upload to this destination, it stops and
@@ -918,9 +918,9 @@ sudo omctl host hermes preserve apply
 | Hermes and OS skill files you never changed | Not copied: recorded by digest, rebuilt from the installed releases at restore |
 | Session database, messages, lineage, other history stores | One age-encrypted component each, in Git LFS |
 | Codex login, `.env`, `user.env`, any WhatsApp pairing, caches, logs, original media | Never preserved (listed in `manifest.json`) |
-| The Telegram bot token | Never in the Hermes home: root-only in `/etc/ce-dev/hermes/telegram.env`, or the relay's `/etc/ce-dev/telegram` once the administrator is set up |
+| The Telegram bot token | Never in the Hermes home: root-only in `/etc/om/hermes/telegram.env`, or the relay's `/etc/om/telegram` once the administrator is set up |
 | The running gateway's own bookkeeping (below) | Never preserved: Hermes rebuilds it on its next start |
-| OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
+| OS's guide, `skills/om-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
 before uploading. It scans every personal and edited readable file for credential-shaped text, with
@@ -935,8 +935,8 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
   in addition to the stored history. If there is insufficient headroom, the last published
   snapshot stays available. Existing snapshots open with the identities used to encrypt
   them. An unpublished retry without matching recipient proof is kept locally for inspection.
-- **First contact with GitHub.** The plan writes `/home/ce-hermes-preserve/known_hosts` itself
-  (root-only, 0600, exactly the reviewed key in `ce_hermes_paths.GITHUB_HOST_KEY`) before any remote
+- **First contact with GitHub.** The plan writes `/home/om-hermes-preserve/known_hosts` itself
+  (root-only, 0600, exactly the reviewed key in `om_hermes_paths.GITHUB_HOST_KEY`) before any remote
   command, with strict host checking. A symlink or a file not owned by root is refused; a different
   key is replaced and reported, never trusted. Nothing reads your `~/.ssh`.
 - **Runtime bookkeeping is not state.** The gateway rewrites these as it runs; preserving them would
@@ -955,8 +955,8 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
 
 - **Stock skills are rebuilt, not preserved.** A file under `skills/` is left out of the readable
   tree only when it is byte-for-byte a file an installed release ships at the same path: Hermes's
-  bundled skills (`/opt/ce-hermes/current/src/skills`), its official optional skills
-  (`.../src/optional-skills`), or OS's seed (`/usr/local/lib/ce-dev/templates/hermes-seed/skills`).
+  bundled skills (`/opt/om-hermes/current/src/skills`), its official optional skills
+  (`.../src/optional-skills`), or OS's seed (`/usr/local/lib/om/templates/hermes-seed/skills`).
   `manifest.json` lists each under `reconstructible` with its sha256 and source, and root checks
   every claim against the installed file before publishing. Such upstream files often show how to
   set an API key, which the scanner would flag, so they are not scanned as your state; an edited
@@ -966,7 +966,7 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
   proved stock, unchanged since, keeps that standing (`stock_earlier`): its bytes go into their own
   encrypted component, `skills-earlier`, checked against the published manifest. A file never
   proven, or changed since, is personal and scanned; a refusal names it.
-- `skills/.bundled_manifest` and `.ce-seed.json` are preserved as they are, so after a restore Hermes
+- `skills/.bundled_manifest` and `.om-seed.json` are preserved as they are, so after a restore Hermes
   and OS still know which skills are unmodified, changed or deleted.
 - Readable memories and skills can hold facts from conversations; that is intended. Raw transcripts
   and titles stay encrypted.
@@ -997,7 +997,7 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch        
 sudo omctl host hermes restore --import ~/hermes-export --target scratch apply      # 5. scratch import
 ```
 
-1. `--import-prepare` makes an ephemeral age key, root-only in `/var/lib/ce-dev/hermes/import/`,
+1. `--import-prepare` makes an ephemeral age key, root-only in `/var/lib/om/hermes/import/`,
    and prints only its public recipient. A new one replaces any earlier one. It expires after 24
    hours; an expired key is destroyed when next touched, never used.
 2. `Export-HermesRestore.ps1` plans by default; `-Apply` exports. It clones the revision fresh,
@@ -1013,7 +1013,7 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch apply  
    SHA-256; a unit that sees only that clone, with no network and no Hermes home, decrypts and runs
    the checks [below](#what-a-restore-proves-before-it-replaces-anything). Compare the
    `EXPORT.json` SHA-256 it prints with the exporting workstation's. The key stays.
-5. `--target scratch apply` imports into `/home/ce-hermes-preserve/scratch/ID/home`, in a unit that
+5. `--target scratch apply` imports into `/home/om-hermes-preserve/scratch/ID/home`, in a unit that
    sees only the clone and that folder: never the live home, no network, and Hermes keeps running.
    The checks run again on the result. The scratch home stays until the next scratch import.
 
@@ -1022,7 +1022,7 @@ next; a further import needs `--import-prepare` and a new export.
 
 **Replacing the live state:** prepare and export again, then
 `sudo omctl host hermes restore --import ~/hermes-export --target live apply`. It asks
-`RESTORE-HERMES` and keeps a rollback copy in `/home/ce-hermes-preserve/restore-rollback/ID`. It
+`RESTORE-HERMES` and keeps a rollback copy in `/home/om-hermes-preserve/restore-rollback/ID`. It
 rebuilds the unmodified skill files from the installed releases, lays your preserved files over
 them, and leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
 inside chat. Sign in and pair again if needed. A failure leaves Hermes stopped and disabled, and
@@ -1062,7 +1062,7 @@ A restored home never runs anything from before. `cron/jobs.json` and the cron d
 (`cron/deliveries.db`) move to `cron/restored-inert/N/`, a new N each restore, and `cron/jobs.json`
 is the empty store again. The restore prints how many jobs it kept; re-create deliberately what you
 still want. A restore never revives monitoring. The protected environment's mount points (`.env`,
-`.op.env`, `profiles/`) are recreated as `ce-hermes`. If the administrator is
+`.op.env`, `profiles/`) are recreated as `om-hermes`. If the administrator is
 set up, a live restore first moves its epoch, so no operation requested before the restore starts
 after it; if the epoch cannot move, nothing is restored.
 
@@ -1075,10 +1075,10 @@ next `preserve apply` continues from there. `main` never names an object GitHub 
 |---|---|---|
 | `checkout`, `capture`, `write` | Nothing committed; after `write`, the checkout is reset | Starts again |
 | `lfs-push`, `push` | The commit, kept locally; `main` unchanged | Retries publication only if the commit matches the configured recipient and fits the current LFS cap |
-| `readback`, `record` | `main` holds the commit, not yet read back (`/home/ce-hermes-preserve/publishing.json`) | Reads it back and records it first |
+| `readback`, `record` | `main` holds the commit, not yet read back (`/home/om-hermes-preserve/publishing.json`) | Reads it back and records it first |
 
 An LFS quota answer stops at `lfs-push` with `lfs-quota` in the message; nothing is bought or
-cleaned up. Each stop is a `result: stopped` row in `/var/lib/ce-dev/hermes/preservations.jsonl`
+cleaned up. Each stop is a `result: stopped` row in `/var/lib/om/hermes/preservations.jsonl`
 when the disk has room for it.
 If the pending commit lacks matching recipient proof, keep the checkout and any
 `publishing.json` together for inspection. Repeating the command cannot supply missing proof.
@@ -1088,24 +1088,24 @@ Keep the private recovery identity on the owner's workstation.
 
 GitHub keeps every LFS object that arrives, even when the commit naming it never lands, and never
 frees it; each changed history store adds a full new object. Preservation records every object
-before uploading it (`/home/ce-hermes-preserve/lfs-uploads.json`), and the cap check and the plan
+before uploading it (`/home/om-hermes-preserve/lfs-uploads.json`), and the cap check and the plan
 count those (`LFS not referenced`) as well as the ones history references. Uploads from another
 machine are not known here, so after a recovery the count can be low. The cap is a local guard,
 not proof of no overage: keep GitHub's own spending limit at zero.
 
 GitHub meters the repository's LFS as one, so the count covers every encrypted payload on every
-branch: `payload/*.age` on `main` and the OM Browser backups' `ce-browser/payload/*.age` alike.
+branch: `payload/*.age` on `main` and the OM Browser backups' `om-browser/payload/*.age` alike.
 
 ### OM Browser backups in the same repository
 
 `sudo omctl host browser backup apply` publishes encrypted OM Browser backups to this repository,
-on their own branch, `ce-browser` (`ce-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
+on their own branch, `om-browser` (`om-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
 record of numbers beside each), from their own root-only checkout,
-`/home/ce-hermes-preserve/browser-repo`. They use the same deploy key, pinned host key, LFS endpoint
+`/home/om-hermes-preserve/browser-repo`. They use the same deploy key, pinned host key, LFS endpoint
 and `lfs_cap_bytes`, and never touch `main`: Hermes's read-back and `Export-HermesRestore.ps1` fetch
 `main`'s objects only. Hermes keeps priority on the cap: a browser backup refuses when the repository
 would pass `lfs_cap_bytes` less twice Hermes's payload on `main` (256 MiB before Hermes has published),
-so a Hermes preservation still fits. [BROWSER.md](../site/BROWSER.md) covers the backup and its restore.
+so a Hermes preservation still fits. [BROWSER.md](../browser/BROWSER.md) covers the backup and its restore.
 
 ### On a rebuilt machine: `recover`
 
@@ -1141,22 +1141,22 @@ first.
 ## Administrator mode: protected environment and relay
 
 Both are off until `sudo omctl host admin setup apply` brings the administrator up
-([ADMIN.md](../run/ADMIN.md)), which records the state in `/var/lib/ce-dev/hermes/admin-mode.json`,
+([ADMIN.md](../run/ADMIN.md)), which records the state in `/var/lib/om/hermes/admin-mode.json`,
 root-only.
 
 **Protected environment.** Hermes reads `~/.hermes/.env` at every gateway turn and cron run, and
 can write it itself. With the protected environment active:
 
-- You, or your verified native caller, edit `/home/ce-hermes/.hermes/user.env` instead, without sudo.
-  `ce-hermes-env.path` notices each change, and `ce-hermes-env.service` (root, never imports Hermes)
-  renders the ordinary keys into `/var/lib/ce-dev/hermes/env/effective.env`, which every Hermes
+- You, or your verified native caller, edit `/home/om-hermes/.hermes/user.env` instead, without sudo.
+  `om-hermes-env.path` notices each change, and `om-hermes-env.service` (root, never imports Hermes)
+  renders the ordinary keys into `/var/lib/om/hermes/env/effective.env`, which every Hermes
   unit binds read-only over `.env`. The next turn sees the change; no restart is needed.
 - A protected name is never rendered. It is listed, without its value, in
-  `/var/lib/ce-dev/hermes/env/refused.json`, and a start prints it:
+  `/var/lib/om/hermes/env/refused.json`, and a start prints it:
 
   | Protected | Why |
   |---|---|
-  | `HERMES_*`, `GATEWAY_*`, `TELEGRAM_*`, `CE_*`, `MESSAGING_CWD` | Hermes's and OS's own controls, the gateway and its transport, the bot token included |
+  | `HERMES_*`, `GATEWAY_*`, `TELEGRAM_*`, `OM_*`, `MESSAGING_CWD` | Hermes's and OS's own controls, the gateway and its transport, the bot token included |
   | `PYTHON*`, `PYTEST_*`, `LD_*`, `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `VIRTUAL_ENV`, `NODE_OPTIONS`, `BASH_ENV` and similar | Which code and interpreter run |
   | `*_PROXY` (any case), `SSL_CERT_*`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` | Which network Hermes trusts |
   | `GH_*`, `GITHUB_*`, `COPILOT_*`, `SSH_*`, `GIT_*`, `XDG_*`, `AWS_*`, `*_CONFIG_DIR`, `CODEX_HOME`, `NETRC`, `GOOGLE_APPLICATION_CREDENTIALS` | Where credentials and tool configuration come from |
@@ -1170,7 +1170,7 @@ can write it itself. With the protected environment active:
 - `.op.env` is an empty read-only file, so `hermes config set`, `hermes setup` and `/sethome` cannot
   write `.env`; edit `user.env`.
 - Hermes's home and its `cron/` folder are bound onto themselves, so neither can be moved aside and
-  rebuilt. Every start creates a missing mount point as `ce-hermes` and renders `user.env` again;
+  rebuilt. Every start creates a missing mount point as `om-hermes` and renders `user.env` again;
   the start check refuses a protected unit that lacks a mount.
 - Setup copies the ordinary keys of the current `.env` into `user.env` and names the rest. The old
   `.env` stays on disk beneath the bind, unread.
@@ -1183,10 +1183,10 @@ address. The relay holds the real bot token.
 
 ## The retired Hermes Director
 
-Until OS OM (#403) the Director was a Hermes Agent session with its own profile
+Until OS status (#403) the Director was a Hermes Agent session with its own profile
 (`~/.hermes/profiles/director`). That profile is retired. The current Director uses the
 Claude session of role record `director` ([ROLES.md](ROLES.md#roles-and-fixed-routes)), and
-OM Hermes is the Concierge only.
+OM Hermes is the OM Hermes only.
 
 - `sudo omctl tasks roles director status --json` shows the stored record as it was retired. Nothing
   reads it natively, and every other action on it is refused: OS starts, resumes and creates no Hermes
@@ -1196,7 +1196,7 @@ OM Hermes is the Concierge only.
   `~/.hermes/profiles/director/memories/USER.md`, sign the profile out and remove `~/.hermes` yourself;
   until then `host check` lists it as an unexpected home entry.
 - OS's Hermes build still adds upstream's TUI bundle; nothing runs it.
-- OS redeems no banked Codex reset by itself: `/usage reset` in the Concierge chat stays yours, and
+- OS redeems no banked Codex reset by itself: `/usage reset` in the OM Hermes chat stays yours, and
   an agent on Codex that reaches its limit uses its own `/usage reset`.
 
 ## Automation
@@ -1225,16 +1225,16 @@ presence, scheduled jobs (yours, never a fault) and storage, and exits 1 on WARN
 the same rows.
 
 - **Gateway listener.** On dev the native gateway may have one TCP listener at `127.0.0.1` in the
-  exact `ce-hermes.service` socket cgroup. The check uses the kernel cgroup filter in `ss` to
+  exact `om-hermes.service` socket cgroup. The check uses the kernel cgroup filter in `ss` to
   confirm the same socket by inode and cookie. Additional Hermes listeners, UDP,
   other addresses and other cgroups fail the check. The check reports NOT_TESTED when it runs
   outside the host namespaces or cannot read the socket inventory.
-- **Cached status for chat.** The Concierge reads OS records. Operator diagnostics below are
+- **Cached status for chat.** The OM Hermes reads OS records. Operator diagnostics below are
   native lifecycle checks; [the contract](ROLES.md#records-questions-and-results) owns who
   requests a refresh, and [ADMIN.md](../run/ADMIN.md#monitoring-and-reports) owns the monitor.
 - **Telegram adapter.** With Telegram enabled, the installed release must carry
   `python-telegram-bot`; with sudo, Hermes's own requirement check and the adapter object are proven
-  too, as `ce-hermes` behind the home checks. A release without it is FAIL: run
+  too, as `om-hermes` behind the home checks. A release without it is FAIL: run
   `sudo omctl host update apply`, then `sudo omctl host hermes restart apply`. With
   Telegram off the row reads OFF.
 - **Who owns the Hermes home.** `hermes status`, `host check` and `host update status` share one
@@ -1253,18 +1253,18 @@ the same rows.
   | `conflict` | The gateway and a chat, or two chats, run on the home together | FAIL |
   | `unknown` | systemd could not be read | NOT_TESTED |
 
-  A chat counts only when systemd shows its unit's whole launch contract (the `ce-hermes` user and
+  A chat counts only when systemd shows its unit's whole launch contract (the `om-hermes` user and
   slice, the gateway conflict, the sealed Hermes program); a look-alike is named and reads at least
   WARN. During a chat the running release is the chat's: without root it is read from the process's
   command line, or from `current` when that link has not moved since the process started, and is
   otherwise left unnamed, with the reason.
 - **Boundary record.** `start apply` and `restart apply` record a boundary probe in
-  `/var/lib/ce-dev/hermes/boundary.json`: the service cannot see your home or change its managed
+  `/var/lib/om/hermes/boundary.json`: the service cannot see your home or change its managed
   configuration; a task unit cannot read your credentials, other projects, the canonical Git
   metadata or the network; neither can open the system bus socket, and an observation that reads
   systemd is refused unit management.
 - **Removal.** `sudo omctl host hermes stop apply` stops and disables Hermes (refused while a
   chat is open, whose end would start the gateway again); OS, Pod and Orca keep working. A release without the Hermes pin builds nothing.
 
-Resource limits (`ce-hermes.slice`: 3 GiB soft, 4 GiB hard, 1024 tasks, no CPU cap) come from an
+Resource limits (`om-hermes.slice`: 3 GiB soft, 4 GiB hard, 1024 tasks, no CPU cap) come from an
 idle measurement of about 210 MB and 14 tasks, to be re-measured with Telegram and real turns.

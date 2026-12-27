@@ -22,11 +22,11 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_browser_certs as certs
-import ce_browser_tls as T
-import ce_browser_viewer as V
-from ce_browser_ui import server as ui_server
-from ce_browser_ui import settings as ui_settings
+import om_browser_certs as certs
+import om_browser_tls as T
+import om_browser_viewer as V
+from om_browser_ui import server as ui_server
+from om_browser_ui import settings as ui_settings
 from test_browser_ui import HOST, LOGIN, PEER, SETTINGS, Harness
 
 NAME = ui_settings.PRIVATE_NAMES[0]
@@ -42,7 +42,7 @@ class NameEndToEndTests(Harness):
     async def asyncSetUp(self):
         self.enterContext(patch.object(ui_server, 'tailscale_addresses', return_value={SELF: 'this machine'}))
         await super().asyncSetUp()
-        self.pki = pathlib.Path(tempfile.mkdtemp(prefix='ce-name-'))
+        self.pki = pathlib.Path(tempfile.mkdtemp(prefix='om-name-'))
         self.addCleanup(shutil.rmtree, self.pki, True)
         store = self.store = self.pki / 'store'
         self.chains = {}
@@ -141,42 +141,42 @@ class NameEndToEndTests(Harness):
         self.assertIn('PROXY source is not a Tailscale address', self.warnings)
 
     async def test_the_probe_header_does_not_identify_the_controller_to_devices_or_wrong_hosts(self):
-        challenge = 'X-CE-Viewer-Probe: ' + '1' * 32
+        challenge = 'X-OM-Viewer-Probe: ' + '1' * 32
         for source, host, path, expected in (
                 (PEER, NAME, '/browser', 200), (SELF, HOST, '/browser', 403), (SELF, NAME, '/', 403)):
             with self.subTest(source=source, host=host, path=path):
                 status, headers, _ = await asyncio.to_thread(
                     self.device, NAME, self.get(host, path, extra=[challenge]), source=source)
                 self.assertEqual(status, expected)
-                self.assertNotIn('x-ce-viewer-probe', headers)
+                self.assertNotIn('x-om-viewer-probe', headers)
 
     async def test_the_probe_ignores_an_address_only_in_the_self_denylist(self):
-        challenge = 'X-CE-Viewer-Probe: ' + '2' * 32
+        challenge = 'X-OM-Viewer-Probe: ' + '2' * 32
         status, headers, _ = await asyncio.to_thread(
             self.device, NAME, self.get(NAME, '/browser', extra=[challenge]), source=DENIED)
         self.assertEqual(status, 403)
-        self.assertNotIn('x-ce-viewer-probe', headers)
+        self.assertNotIn('x-om-viewer-probe', headers)
         self.assertNotIn('set-cookie', headers)
 
     def post(self, host, path, cookie, csrf, *, origin=None, doc=None):
         body = json.dumps({} if doc is None else doc)
         return ('POST ' + path + ' HTTP/1.1\r\nHost: ' + host + '\r\nCookie: ' + cookie +
-                '\r\nOrigin: ' + (origin or 'https://' + host) + '\r\nX-CE-CSRF: ' + csrf +
+                '\r\nOrigin: ' + (origin or 'https://' + host) + '\r\nX-OM-CSRF: ' + csrf +
                 '\r\nContent-Type: application/json\r\nContent-Length: ' + str(len(body)) +
                 '\r\nConnection: close\r\n\r\n' + body).encode()
 
     async def test_current_node_proof_is_a_refusal_without_a_session(self):
         nonce = '3' * 32
-        challenge = 'X-CE-Viewer-Probe: ' + nonce
+        challenge = 'X-OM-Viewer-Probe: ' + nonce
         status, headers, _ = await asyncio.to_thread(
             self.device, NAME, self.get(NAME, '/browser', extra=[challenge]), source=SELF)
         self.assertEqual(status, 403)
-        self.assertEqual(headers['x-ce-viewer-probe'], [nonce + ':main'])
+        self.assertEqual(headers['x-om-viewer-probe'], [nonce + ':main'])
         self.assertNotIn('set-cookie', headers)
         status, headers, _ = await asyncio.to_thread(
             self.device, NAME, self.get(NAME, '/', extra=[challenge]), source=SELF)
         self.assertEqual(status, 403)
-        self.assertNotIn('x-ce-viewer-probe', headers)
+        self.assertNotIn('x-om-viewer-probe', headers)
 
     async def test_browser_cookie_origin_and_csrf_bind_the_owner_session(self):
         name = NAME
@@ -185,14 +185,14 @@ class NameEndToEndTests(Harness):
                                  local_addresses=lambda: [], whois=self.fake_whois)
         self.terminator.ui_socket = str(self.pki / 'main-ui')
         async with await asyncio.start_unix_server(main_app.connection, path=self.terminator.ui_socket):
-            host, address, cookie_name = name, self.address, '__Host-ce-browser'
+            host, address, cookie_name = name, self.address, '__Host-om-browser'
             status, headers, page = await asyncio.to_thread(self.device, name, self.get(host, '/browser'), address=address)
             self.assertEqual(status, 200)
             self.assertIn(b'<title>OM Browser', page)
-            self.assertIn(b'data-ce-mount="browser"', page)
+            self.assertIn(b'data-om-mount="browser"', page)
             cookie = headers['set-cookie'][0].split(';')[0]
             self.assertTrue(cookie.startswith(cookie_name + '='))
-            csrf = re.search(rb'name="ce-csrf" content="([^"]+)"', page)[1].decode()
+            csrf = re.search(rb'name="om-csrf" content="([^"]+)"', page)[1].decode()
             cookies = 'other=unrelated; ' + cookie
             calls_before = self.facade.calls.count('takeover')
             other_host = name + ':8443'

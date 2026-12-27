@@ -1,0 +1,57 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ display: TigerVNC Xvnc on @I_DISPLAY@ and openbox (managed by omctl)
+RequiresMountsFor=/home
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=j3w1
+Group=j3w1
+# @I_RUNTIME@ is root:@I_GROUP@ 2770: only units with this group can reach its sockets and the X cookie.
+SupplementaryGroups=@I_GROUP@
+Slice=@I_SLICE@
+WorkingDirectory=/
+Environment=LANG=C.UTF-8
+# Xvnc @I_DISPLAY@ (X on its folder socket only, cookie required; RFB on @I_RUNTIME@/vnc.sock, no TCP) and
+# openbox (Chromium maximized, dialogs managed). Exit 10-18 is a refusal: restarting cannot fix it.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch display@I_ARGV@
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=10 11 12 13 14 15 16 17 18
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivatePIDs=yes
+PrivateDevices=yes
+# No network at all: X and RFB are Unix sockets in @I_RUNTIME@, so even a TCP listener could not be reached.
+PrivateNetwork=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=@I_RUNTIME@
+# The X socket folder: shared with the browser and controller units through @I_RUNTIME@.
+BindPaths=@I_RUNTIME@/X11:/tmp/.X11-unix
+BindPaths=-@I_DATA@/session
+InaccessiblePaths=-/run/dbus
+
+[Install]
+WantedBy=multi-user.target

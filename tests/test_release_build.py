@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT, tool
-import ce_settings
+import om_settings
 import yaml
 
 build_release = tool('build-release')
@@ -338,7 +338,7 @@ class BuildArchiveTests(unittest.TestCase):
             (repo / 'site/pages/start.html').write_text('<h1>Start</h1>\n')
             (repo / 'site/package.json').write_text('{}\n')
             (repo / 'docs/site').mkdir(parents=True)
-            (repo / 'docs/site/BROWSER.md').write_text('# Browser\n')
+            (repo / 'docs/browser/BROWSER.md').write_text('# Browser\n')
             _git(repo, 'add', '-A')
             _git(repo, 'commit', '-q', '-m', 'Track both site sources and browser guides')
             commit = _git(repo, 'rev-parse', 'HEAD')
@@ -354,7 +354,7 @@ class BuildArchiveTests(unittest.TestCase):
                 sums = tar.extractfile('os-0.6.630/SHA256SUMS').read().decode('utf-8')
             listed = {line.split('  ', 1)[1] for line in sums.splitlines()}
             for paths in (members, listed):
-                self.assertIn('docs/site/BROWSER.md', paths)
+                self.assertIn('docs/browser/BROWSER.md', paths)
                 self.assertFalse([p for p in paths if p == 'site' or p.startswith('site/')])
 
     def test_builds_deterministic_archive_ignoring_dirty_and_untracked_files(self):
@@ -840,7 +840,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertFalse(build_release.pr_recovery_required({'README.md'}))
         self.assertTrue(build_release.pr_recovery_required(None))
         self.assertTrue(build_release.pr_recovery_required(set()))
-        for path in ('install.sh', 'settings.example.toml', 'kit/lib/ce_settings.py',
+        for path in ('install.sh', 'settings.example.toml', 'kit/lib/om_settings.py',
                      'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
             with self.subTest(path=path):
                 self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
@@ -1138,13 +1138,13 @@ class PublishAndPromoteTests(unittest.TestCase):
 
 class InstallerFilesAndPublishGateTests(unittest.TestCase):
     def test_installer_file_list_covers_inventory_install_sensitive(self):
-        import ce_inventory
+        import om_inventory
 
-        for pattern in ce_inventory.INSTALL_SENSITIVE:
+        for pattern in om_inventory.INSTALL_SENSITIVE:
             sample = pattern[:-3] + '/example.py' if pattern.endswith('/**') else pattern
             self.assertTrue(
                 build_release.is_installer_file(sample),
-                f'INSTALLER_FILE_PATTERNS must cover ce_inventory.INSTALL_SENSITIVE entry {pattern!r}',
+                f'INSTALLER_FILE_PATTERNS must cover om_inventory.INSTALL_SENSITIVE entry {pattern!r}',
             )
         for extra in ('tools/verify-release.py', 'tools/build-release.py', 'settings.example.toml', 'machines/windows/a.ps1'):
             self.assertTrue(build_release.is_installer_file(extra), f'Expected installer file: {extra}')
@@ -1156,12 +1156,12 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
         changed = build_release.detect_installer_changes(
             prev_tag='v0.6.630',
             selected_sha=SHA_B,
-            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/ce_install.py'],
+            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/om_install.py'],
         )
         self.assertTrue(changed['installer_files_changed'])
         self.assertTrue(changed['recovery_install_required'])
         self.assertEqual(changed['recovery_install_reason'], 'installer-files-changed')
-        self.assertEqual(changed['matched_files'], ['kit/lib/ce_install.py'])
+        self.assertEqual(changed['matched_files'], ['kit/lib/om_install.py'])
 
         # 2. Installer files not changed -> recovery install may skip.
         unchanged = build_release.detect_installer_changes(
@@ -1300,19 +1300,19 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 class RunTrialOrchestrationTests(unittest.TestCase):
     govx_output = json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
-                              'unit': 'ce-govx-0123456789ab-1.service', 'ok': True})
+                              'unit': 'om-govx-0123456789ab-1.service', 'ok': True})
 
     def setUp(self):
         self.trial_keyboards = {}
-        self.fixed = ce_settings.fallback_values()
+        self.fixed = om_settings.fallback_values()
         self.accounts = {self.fixed['linux_user']: (1000, self.fixed['home'])}
-        migrated = hasattr(ce_settings, 'check_not_invented')
+        migrated = hasattr(om_settings, 'check_not_invented')
         self.host = 'os-trial' if migrated else self.fixed['machine_name']
         self.domain = 'trial.invalid' if migrated else self.fixed['domain']
 
     def test_trial_seed_passes_the_real_settings_loader_for_both_archives(self):
         example = (ROOT / 'settings.example.toml').read_bytes()
-        self.assertEqual(example.decode(), ce_settings.render_example())
+        self.assertEqual(example.decode(), om_settings.render_example())
         with tempfile.TemporaryDirectory() as tmp:
             for version in ('0.6.630', '0.6.631'):
                 archive = pathlib.Path(tmp) / f'os-{version}.tar.gz'
@@ -1321,20 +1321,20 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 seed = pathlib.Path(tmp) / 'settings.toml'
                 seed.write_text(raw, encoding='utf-8')
                 seed.chmod(0o644)
-                data = ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                data = om_settings.load(seed, owner_uid=os.getuid(), check_account=True,
                                         machine={'user_info': self.accounts.get})
                 self.assertEqual(expected['owner'], data['linux_user'])
                 self.assertEqual(expected['home'], data['home'])
                 self.assertEqual(expected['dev_host'], data['machine_name'])
                 self.assertEqual(expected['domain'], data['domain'])
-                self.assertEqual(ce_settings.validate(tomllib.loads(raw)), data)
-                if hasattr(ce_settings, 'check_not_invented'):
-                    ce_settings.check_not_invented(data)
+                self.assertEqual(om_settings.validate(tomllib.loads(raw)), data)
+                if hasattr(om_settings, 'check_not_invented'):
+                    om_settings.check_not_invented(data)
                     self.assertTrue(data['gateway']['enabled'])
                 self.assertEqual(data['machine_name'], self.host)
                 self.assertEqual(data['domain'], self.domain)
-                with self.assertRaises(ce_settings.SettingsError):
-                    ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                with self.assertRaises(om_settings.SettingsError):
+                    om_settings.load(seed, owner_uid=os.getuid(), check_account=True,
                                      machine={'user_info': lambda _: (1000, '/wrong-home')})
                 with tarfile.open(archive) as tar:
                     self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
@@ -1383,7 +1383,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         return subprocess.CompletedProcess(
                             argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
                         )
-                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                    if inner == ['cat', '/usr/local/lib/om/VERSION']:
                         return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                     if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                         return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
@@ -1436,7 +1436,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
                         if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
                             return subprocess.CompletedProcess(argv, neg_rc, neg_out, '')
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                     return subprocess.CompletedProcess(argv, 0, '', '')
 
@@ -1467,10 +1467,10 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 keyboards = []
 
                 def fake_run(argv, **kwargs):
-                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
+                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/om/settings.toml'):
                         # docker cp reads a private temporary file. The container sets mode 0644.
                         data = tomllib.loads(pathlib.Path(argv[2]).read_text(encoding='utf-8'))
-                        config = ce_settings.validate(data, check_account=True,
+                        config = om_settings.validate(data, check_account=True,
                                                       machine={'user_info': self.accounts.get})
                         seeded.append(config['machine_name'])
                         keyboards.append(config['keyboard'])
@@ -1486,7 +1486,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         if inner == ['bash', '/opt/release-trial/new/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
                             installed_ver['v'] = '0.6.631'
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
                         if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                             return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
@@ -1603,12 +1603,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(
                                 argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
                             )
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                         if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                             if govx_rc != 0:
                                 return subprocess.CompletedProcess(
-                                    argv, govx_rc, '', 'ce-govx trial did not settle to succeeded\n'
+                                    argv, govx_rc, '', 'om-govx trial did not settle to succeeded\n'
                                 )
                             return subprocess.CompletedProcess(argv, 0, output, '')
                     return subprocess.CompletedProcess(argv, 0, '', '')
@@ -1619,12 +1619,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
             ok_result, ok_calls = run_case(govx_rc=0)
             self.assertEqual(ok_result['govx_trial']['state'], 'succeeded')
-            self.assertTrue(ok_result['govx_trial']['unit'].startswith('ce-govx-'))
+            self.assertTrue(ok_result['govx_trial']['unit'].startswith('om-govx-'))
             govx_cmds = [c for c in ok_calls if c[:2] == ['docker', 'exec'] and c[3:6] == ['/usr/bin/python3', '-I', '-c']]
             self.assertEqual(len(govx_cmds), 1)
             self.assertIn("'dev.journal'", govx_cmds[0][6])
 
-            with self.assertRaisesRegex(build_release.ReleaseError, 'ce-govx trial did not settle'):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'om-govx trial did not settle'):
                 run_case(govx_rc=2)
             for output in ('', '{}', self.govx_output.replace('succeeded', 'starting')):
                 with self.subTest(output=output), self.assertRaises(build_release.ReleaseError):

@@ -1,0 +1,14 @@
+[Unit]
+Wants=om-projection.timer om-projection.path om-projection-inputs.timer om-comms.service
+Description=CE monitor: the deterministic health sweep (managed by omctl; enabled only by activation)
+
+[Timer]
+# 3 minutes after boot, then every 5 minutes, each ± 30 s: every base is 30 s early and the
+# random delay adds 0 to 60 s. AccuracySec=1s keeps systemd from rounding that to a minute.
+OnBootSec=150s
+OnUnitActiveSec=270s
+RandomizedDelaySec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

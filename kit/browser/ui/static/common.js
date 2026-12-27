@@ -4,7 +4,7 @@
 // alert, a state is an ARIA attribute, and the text always says what a colour shows.
 
 // Read once from the page; a module loaded with no page (a node driver of the Workboard) has none.
-const csrfMeta = globalThis.document ? document.querySelector('meta[name="ce-csrf"]') : null;
+const csrfMeta = globalThis.document ? document.querySelector('meta[name="om-csrf"]') : null;
 export const csrf = csrfMeta ? csrfMeta.content : '';
 
 export class ApiError extends Error {
@@ -35,7 +35,7 @@ function apiRequestInit(method) {
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        headers: { 'X-CE-CSRF': csrf },
+        headers: { 'X-OM-CSRF': csrf },
     };
 }
 
@@ -263,7 +263,7 @@ export function textArea(label, attrs, help) {
 }
 
 export function selectField(label, options, value, { fieldClass = 'field', labelClass = 'field-label' } = {}) {
-    const id = 'ce-select-' + (++fieldCount);
+    const id = 'om-select-' + (++fieldCount);
     const kit = window.CEUI;
     const matched = options.findIndex(([key]) => key === value);
     let selected = matched < 0 ? 0 : matched;

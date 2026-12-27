@@ -9,20 +9,20 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-from ce_browser_ctl import policy
-from ce_browser_ctl.broker import Broker
-from ce_browser_ctl.control import PASSWORD_AWAY
+from om_browser_ctl import policy
+from om_browser_ctl.broker import Broker
+from om_browser_ctl.control import PASSWORD_AWAY
 from test_browser_controller import Clock, Harness, P, Session, fast_engine, payload, refusal
 from test_browser_login import A, PASSWORD, PAGES, FakeVault, Site
 
 SCANNED = (
-    'kit/lib/ce_browser_ctl',
-    'kit/lib/ce_browser.py',
+    'kit/lib/om_browser_ctl',
+    'kit/lib/om_browser.py',
     'kit/browser/guide.md',
     'kit/browser/extension/PROTOCOL.md',
     'kit/browser/engine/lib',
-    'docs/site/BROWSER.md',
-    'docs/site/BROWSER-UI.md',
+    'docs/browser/BROWSER.md',
+    'docs/browser/BROWSER-UI.md',
 )
 #: Guides scanned only in their browser section: the level-2 heading that names the browser, up to the next one.
 SCANNED_SECTIONS = ('docs/secure/SECURITY.md',)
@@ -227,7 +227,7 @@ class PasswordAccessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(h.calls('page.clear_passwords'))
                 state = payload(await agent.tool('browser_status'))['control']
                 self.assertFalse(set(state) & {'quarantines', 'credential_tabs', 'pages_unchecked'})
-                event_enum = next(t for t in policy.CE_TOOLS if t['name'] == 'browser_wait')['inputSchema']['properties']['events']['items']['enum']
+                event_enum = next(t for t in policy.OM_TOOLS if t['name'] == 'browser_wait')['inputSchema']['properties']['events']['items']['enum']
                 self.assertNotIn('quarantine', event_enum)
             finally:
                 await h.stop()

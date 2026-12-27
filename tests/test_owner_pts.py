@@ -10,17 +10,17 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import support
-import ce_owner_pts as pts
-import ce_policy
-import ce_agent
-import ce_protected_tree
-import ce_admin_fam_git
-import ce_hermes_update
-import ce_hermes_paths
+import om_owner_pts as pts
+import om_policy
+import om_agent
+import om_protected_tree
+import om_admin_fam_git
+import om_hermes_update
+import om_hermes_paths
 
 
 class OwnerPtsLifecycleTests(unittest.TestCase):
-    UNIT = 'ce-verify-boundary-synthetic.service'
+    UNIT = 'om-verify-boundary-synthetic.service'
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -112,7 +112,7 @@ class OwnerPtsLifecycleTests(unittest.TestCase):
         self.assertEqual(self.doc()['phase'], 'cleanup-failed')
 
     def test_unit_paths_commands_shell_text_and_unknown_verbs_are_refused(self):
-        for value in ('../orca-serve.service', '/dev/pts', 'ce-x.service;id', 'ce-x\n.service', '%n', 'sshd.service'):
+        for value in ('../orca-serve.service', '/dev/pts', 'om-x.service;id', 'om-x\n.service', '%n', 'sshd.service'):
             with self.subTest(value=value), self.assertRaises(ValueError): pts.prepare(value)
         self.mount.assert_not_called()
         self.assertFalse(self.base.exists())
@@ -145,7 +145,7 @@ class OwnerPtsLifecycleTests(unittest.TestCase):
         os.mkfifo(record, 0o600)
         with self.assertRaisesRegex(ValueError, 'Unsafe'): pts.cleanup(self.UNIT)
         record.unlink()
-        record.write_text(json.dumps({'unit': 'ce-another.service', 'phase': 'mounted', 'device': 73}))
+        record.write_text(json.dumps({'unit': 'om-another.service', 'phase': 'mounted', 'device': 73}))
         record.chmod(0o600)
         with self.assertRaisesRegex(ValueError, 'Mismatched'): pts.cleanup(self.UNIT)
         self.unmount.assert_not_called()
@@ -172,7 +172,7 @@ class OwnerPtsLifecycleTests(unittest.TestCase):
 class MountedDeviceTests(unittest.TestCase):
     """Reject host devpts, another filesystem, unsafe ptmx and stacked mounts."""
     def test_private_filesystem_and_ptmx_validation(self):
-        unit = 'ce-synthetic.service'
+        unit = 'om-synthetic.service'
         row = ('1 0 0:73 / ' + str(pts.BASE / unit) + ' rw,nosuid,noexec - devpts devpts rw').split()
         directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_dev=73, st_nlink=2)
         ptmx = SimpleNamespace(st_mode=stat.S_IFCHR | 0o666, st_dev=73, st_rdev=os.makedev(5, 2))
@@ -194,14 +194,14 @@ class MountedDeviceTests(unittest.TestCase):
 
 class OwnerPtsProfileTests(unittest.TestCase):
     def test_every_installed_owner_profile_gets_literal_private_pts_and_ptmx_binds(self):
-        unit = 'ce-worker-synthetic.service'
+        unit = 'om-worker-synthetic.service'
         cfg = {'repos': ['demo'], 'writable_profiles': ['.cache']}
-        reader = ce_protected_tree.reader_argv(pathlib.Path('/synthetic/repo'), as_root=True, unit=unit)
-        bundle = ce_admin_fam_git.bundle_argv('demo', 'a' * 40, 'b' * 40, as_root=True, unit=unit)
-        worker = ce_agent.unit_argv(unit, 'bash', 'demo', pathlib.Path('/synthetic/repo'),
+        reader = om_protected_tree.reader_argv(pathlib.Path('/synthetic/repo'), as_root=True, unit=unit)
+        bundle = om_admin_fam_git.bundle_argv('demo', 'a' * 40, 'b' * 40, as_root=True, unit=unit)
+        worker = om_agent.unit_argv(unit, 'bash', 'demo', pathlib.Path('/synthetic/repo'),
                                     admin=False, options=('--wait', '--pty'), cfg=cfg)
-        _, observe = ce_hermes_update.unit_argv('observe', 'j3w1', ce_policy.invariant_props(), {}, ['/bin/true'])
-        _, task = ce_hermes_update.unit_argv('task', 'j3w1', ce_hermes_paths.task_props(
+        _, observe = om_hermes_update.unit_argv('observe', 'j3w1', om_policy.invariant_props(), {}, ['/bin/true'])
+        _, task = om_hermes_update.unit_argv('task', 'j3w1', om_hermes_paths.task_props(
             pathlib.Path('/synthetic/canonical'), pathlib.Path('/synthetic/worktree'), pathlib.Path('/synthetic/cache')),
             {}, ['/bin/true'])
         for argv in (reader, bundle, worker, observe, task):
@@ -217,14 +217,14 @@ class OwnerPtsProfileTests(unittest.TestCase):
         for argv in (reader, bundle):
             self.assertIn('--pipe', argv)
             self.assertIn('--property=PrivateNetwork=yes', argv)
-        admin = ce_agent.unit_argv('ce-admin-synthetic', 'bash', None, pathlib.Path('/synthetic'),
+        admin = om_agent.unit_argv('om-admin-synthetic', 'bash', None, pathlib.Path('/synthetic'),
                                    admin=True, options=('--wait', '--pty'))
-        self.assertFalse(any('ce-owner-pts' in p for p in admin))
+        self.assertFalse(any('om-owner-pts' in p for p in admin))
 
     def test_trusted_orca_has_no_private_pts_and_confined_specifiers_still_resolve(self):
-        self.assertEqual(ce_policy.orca_dropins({'repos':['demo'],'writable_profiles':[]}),{})
+        self.assertEqual(om_policy.orca_dropins({'repos':['demo'],'writable_profiles':[]}),{})
         other='Description=keep %n verbatim'
-        self.assertEqual(pts.resolve_properties([other], 'ce-worker-synthetic'), [other])
+        self.assertEqual(pts.resolve_properties([other], 'om-worker-synthetic'), [other])
 
 
 if __name__ == '__main__':

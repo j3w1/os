@@ -25,10 +25,10 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_browser_tls as T
-import ce_browser_certs as certs
-import ce_browser_instances as instances
-from ce_browser_ui import settings
+import om_browser_tls as T
+import om_browser_certs as certs
+import om_browser_instances as instances
+from om_browser_ui import settings
 
 TAILNET_HOST = 'forge.tail0000.ts.net'
 VIEWER_HOST = instances.UNIFIED_VIEWER_NAME
@@ -137,7 +137,7 @@ class RetryTests(unittest.TestCase):
     def test_each_cause_logs_again_after_an_hour_with_a_mocked_clock(self):
         clock = Mock(return_value=0)
         warned = T.RateLimit(clock=clock)
-        with self.assertLogs('ce_browser_tls', level='WARNING') as logged:
+        with self.assertLogs('om_browser_tls', level='WARNING') as logged:
             warned.warn('peer refused')
             warned.warn('peer refused')
             warned.warn('certificate unavailable')
@@ -238,7 +238,7 @@ class ActivationTests(unittest.TestCase):
         source_on_main.close.assert_called_once_with()
 
     def test_main_socket_bytes_stay_fixed(self):
-        main = instances.render((ROOT / 'kit/templates/ce-browser-tls.socket').read_text(), instances.MAIN)
+        main = instances.render((ROOT / 'kit/templates/om-browser-tls.socket').read_text(), instances.MAIN)
         self.assertIn('ListenStream=127.0.0.1:443\nAccept=no\nNoDelay=yes\nFileDescriptorName=tls\n', main)
 
     def test_activation_is_required_and_validated_without_a_bind_fallback(self):
@@ -268,7 +268,7 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(T.main(), T.NOT_ROOT)
         with patch.object(T.os, 'geteuid', return_value=0), patch.dict(os.environ, {}, clear=True):
             self.assertEqual(T.main(), T.NO_SOCKET)
-        unit = (ROOT / 'kit/templates/ce-browser-tls.service').read_text()
+        unit = (ROOT / 'kit/templates/om-browser-tls.service').read_text()
         self.assertIn('RestartPreventExitStatus=' + str(T.NOT_ROOT) + ' ' + str(T.NO_SOCKET), unit)
 
     def test_sd_notify_uses_only_the_injected_notify_socket(self):
@@ -329,7 +329,7 @@ class RawSocketTests(unittest.IsolatedAsyncioTestCase):
             server = T.Terminator(doc(), lookup=Mock(side_effect=answer) if isinstance(answer, Exception)
                                   else Mock(return_value=answer))
             with self.subTest(answer=str(answer)), patch.object(T, 'read_proxy_header', new_callable=AsyncMock) as read, \
-                    self.assertLogs('ce_browser_tls', level='WARNING') as logs:
+                    self.assertLogs('om_browser_tls', level='WARNING') as logs:
                 for _ in range(2):
                     sock = Mock()
                     await server.connection(sock)
@@ -342,7 +342,7 @@ class RawSocketTests(unittest.IsolatedAsyncioTestCase):
             listener.bind(('127.0.0.1', 0))
             listener.listen()
             server = T.Terminator(doc(), lookup=Mock(side_effect=AssertionError('read beyond cap')), limit=0)
-            with patch.object(T, 'notify'), self.assertLogs('ce_browser_tls', level='WARNING'):
+            with patch.object(T, 'notify'), self.assertLogs('om_browser_tls', level='WARNING'):
                 task = asyncio.create_task(server.serve(listener))
                 try:
                     with socket.socket() as client:
@@ -781,7 +781,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
                 await writer.drain()
                 self.assertEqual(await asyncio.wait_for(reader.readexactly(4), .5), b'PING')
             self.assertEqual(len(started), T.LOOKUP_CONCURRENCY, 'no extra lookup worker was admitted')
-            self.assertEqual(names, {'ce-browser-tls-uid'}, 'the proofs run on their own pool')
+            self.assertEqual(names, {'om-browser-tls-uid'}, 'the proofs run on their own pool')
         finally:
             release.set()
             for raw in flood:
@@ -797,7 +797,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_refused_peer_flood_is_bounded()
 
     async def test_nonowner_idle_or_refused_connections_never_hold_the_owners_slots(self):
-        from ce_browser_ui import server as ui
+        from om_browser_ui import server as ui
         from test_browser_ui import OWNER_NODE, read_response, request_bytes
         tagged = '100.64.0.47'
         self.app = ui.App(Mock(), doc(), transport='proxy', local_addresses=lambda: [],
@@ -856,7 +856,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
                     await owner_ok()
 
     async def assert_dual_stack_kit_capacity(self, *, handshake):
-        from ce_browser_ui import server as ui
+        from om_browser_ui import server as ui
         from test_browser_ui import OWNER_NODE, read_response, request_bytes
         nodes = [(T.Proxy(socket.AF_INET, '100.64.0.' + str(n), PROXY4.destination, 43210, 443),
                   T.Proxy(socket.AF_INET6, 'fd7a:115c:a1e0::' + str(n), PROXY6.destination, 43211, 443))
@@ -976,15 +976,15 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
 
 class RestartMapTests(unittest.TestCase):
     """#390: every kit module the terminator can load, eagerly or through a per-connection lazy import, names
-    ce-browser-tls.service in the release restart map, so a release never leaves it mixing old and new code."""
+    om-browser-tls.service in the release restart map, so a release never leaves it mixing old and new code."""
 
     def test_every_module_the_terminator_can_load_restarts_it(self):
         import ast
-        import ce_release as rel
+        import om_release as rel
         lib = ROOT / 'kit/lib'
         kit = {p.stem for p in lib.glob('*.py')} | {p.name for p in lib.iterdir() if p.is_dir()}
         lazy = set()
-        for node in ast.walk(ast.parse((lib / 'ce_browser_tls.py').read_text())):
+        for node in ast.walk(ast.parse((lib / 'om_browser_tls.py').read_text())):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for inner in ast.walk(node):
                     if isinstance(inner, ast.Import):
@@ -992,11 +992,11 @@ class RestartMapTests(unittest.TestCase):
                     elif isinstance(inner, ast.ImportFrom) and inner.module and not inner.level \
                             and inner.module.split('.')[0] in kit:
                         lazy.add(inner.module)
-        self.assertFalse({'ce_browser_viewer'} & lazy, lazy)
+        self.assertFalse({'om_browser_viewer'} & lazy, lazy)
         # A clean interpreter sees the real graph: the entry point's eager imports plus every lazy import.
         code = '''import importlib, json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-for name in ['ce_browser_tls', *sys.argv[2:]]:
+for name in ['om_browser_tls', *sys.argv[2:]]:
     importlib.import_module(name)
 root = pathlib.Path(sys.argv[1]).resolve()
 print(json.dumps(sorted(str(pathlib.Path(m.__file__).resolve().relative_to(root)) for m in list(sys.modules.values())
@@ -1005,10 +1005,10 @@ print(json.dumps(sorted(str(pathlib.Path(m.__file__).resolve().relative_to(root)
         result = subprocess.run([sys.executable, '-I', '-c', code, str(lib), *sorted(lazy)],
                                 check=True, capture_output=True, text=True, env={})
         loaded = ['lib/' + path for path in json.loads(result.stdout)]
-        self.assertIn('lib/ce_browser_certs.py', loaded)
-        for path in ['bin/ce-browser-tls', 'templates/ce-browser-tls.service', *loaded]:
+        self.assertIn('lib/om_browser_certs.py', loaded)
+        for path in ['bin/om-browser-tls', 'templates/om-browser-tls.service', *loaded]:
             with self.subTest(path=path):
-                self.assertIn('ce-browser-tls.service', rel.browser_loaded([path]).get(path, ()))
+                self.assertIn('om-browser-tls.service', rel.browser_loaded([path]).get(path, ()))
 
 
 if __name__ == '__main__':

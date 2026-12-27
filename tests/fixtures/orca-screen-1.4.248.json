@@ -45,7 +45,7 @@
         "src/shared/terminal-composer-draft.ts:79-105",
         "src/main/runtime/__fixtures__/codex-fullscreen-custom-footer.txt:1"
       ],
-      "derivation": "Nonblank right-trimmed screen rows; CE-requested route/session item supplied as synthetic provider data, not an upstream UUID capture."
+      "derivation": "Nonblank right-trimmed screen rows; OM-requested route/session item supplied as synthetic provider data, not an upstream UUID capture."
     },
     "claude_hidden_empty": {
       "agent": "claude",
@@ -117,7 +117,7 @@
         "src/shared/terminal-composer-draft.ts:186-195",
         "src/main/runtime/terminal-projection.test.ts:14-84"
       ],
-      "derivation": "Complete labelled top border and bare prompt; hidden caret/focus state is not exported in the public frame. This is also the CE-managed suggestion-suppressed frame under per-invocation promptSuggestionEnabled:false."
+      "derivation": "Complete labelled top border and bare prompt; hidden caret/focus state is not exported in the public frame. This is also the OM-managed suggestion-suppressed frame under per-invocation promptSuggestionEnabled:false."
     },
     "claude_placeholder_empty": {
       "agent": "claude",
@@ -154,7 +154,7 @@
         "src/shared/terminal-composer-draft.ts:125-134,175-179,284-293"
       ],
       "derivation": "Unwrapped form of the stock Try suggestion example; detectTerminalComposerDraft returns null, so projection retains the visible placeholder and omits draft.",
-      "decision": "Lead decision: provably indistinguishable suggestions stay HELD; CE-managed launches suppress suggestions through #323."
+      "decision": "Lead decision: provably indistinguishable suggestions stay HELD; OM-managed launches suppress suggestions through #323."
     },
     "claude_hidden_draft": {
       "agent": "claude",

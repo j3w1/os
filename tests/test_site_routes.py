@@ -16,14 +16,14 @@ import idle_clock
 from test_browser_ui import FakeFacade, LOGIN, ORIGIN, OWNER_NODE, PEER, SETTINGS
 from test_browser_ui_layout import CHROMIUM, LAYOUT_FIXTURES, chromium_reason
 
-import ce_browser_instances as instances
-from ce_browser_ctl.control import Refused
-from ce_browser_ctl.phone_view import PhoneView
-from ce_browser_ui import server, settings as ui_settings
-import ce_evidence
+import om_browser_instances as instances
+from om_browser_ctl.control import Refused
+from om_browser_ctl.phone_view import PhoneView
+from om_browser_ui import server, settings as ui_settings
+import om_evidence
 
 
-REAL_EVIDENCE_HOME = ce_evidence.HOME
+REAL_EVIDENCE_HOME = om_evidence.HOME
 
 TRANSPORT_HELPER = r"""
 const _http = require('node:http');
@@ -189,7 +189,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
         const forward = async (subpath, target) => { await page.goForward(); await opens(subpath, target); };
         const switcher = root => root.locator('#instance-switcher, .utb-nav');
         const part = (root, name) => switcher(root).getByText(name, { exact: true });
-        const activeWork = () => page.locator('[data-ce-mount="agents-page"]');
+        const activeWork = () => page.locator('[data-om-mount="agents-page"]');
         const activePhone = name => page.locator('#phone-view .phone-chip:has(+ .phone-picker-menu [data-phone-option="' + name + '"][aria-pressed="true"])');
         const openPhoneMenu = async () => {
             if (!await page.locator('.phone-picker-menu').isVisible())
@@ -235,7 +235,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
                 }
             };
             const areas = [
-                ['/agents', '[data-ce-mount="agents-page"]'],
+                ['/agents', '[data-om-mount="agents-page"]'],
                 ['/phone', '#phone-view [data-phone]'],
             ];
             const isInternal = (href) => {
@@ -342,7 +342,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
             await page.goto(main + '/passwords');
             await opens('/passwords', page.locator('#waits'));
             await part(page, 'Work').click();
-            await opens('/', page.locator('[data-ce-mount="dashboard"]'));
+            await opens('/', page.locator('[data-om-mount="dashboard"]'));
             assert.deepEqual(errors, []);
             return;
         }
@@ -412,27 +412,27 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
                 'clicking Browser from Phone performs a real full document navigation');
             assert.deepEqual(errors, []);
 
-            console.log('In-page fixture: /browser#ce-reauth and modern Workboard hash preservation');
+            console.log('In-page fixture: /browser#om-reauth and modern Workboard hash preservation');
             {
                 const migContext = await browser.newContext();
                 await migContext.route('**/*', serveFromSocket);
                 await sockets(migContext);
                 const mig = await migContext.newPage();
                 mig.setDefaultTimeout(4000);
-                // Direct /browser#ce-reauth strips the one-shot fragment and preserves query.
-                await mig.goto(main + '/browser#ce-reauth');
+                // Direct /browser#om-reauth strips the one-shot fragment and preserves query.
+                await mig.goto(main + '/browser#om-reauth');
                 await mig.waitForURL(main + '/browser');
                 await mig.locator('#screen canvas').waitFor();
-                await mig.goto(main + '/browser?check=1#ce-reauth');
+                await mig.goto(main + '/browser?check=1#om-reauth');
                 await mig.waitForURL(main + '/browser?check=1');
                 await mig.locator('#screen canvas').waitFor();
                 // Modern paths and non-exact hashes stay undisturbed on renovation Workboard pages.
                 await mig.goto(main + '/agents#waits');
-                await mig.locator('[data-ce-mount="agents-page"]').waitFor();
+                await mig.locator('[data-om-mount="agents-page"]').waitFor();
                 assert.equal(mig.url(), main + '/agents#waits');
-                await mig.goto(main + '/releases#ce-reauth');
-                await mig.locator('[data-ce-mount="releases-page"]').waitFor();
-                assert.equal(mig.url(), main + '/releases#ce-reauth');
+                await mig.goto(main + '/releases#om-reauth');
+                await mig.locator('[data-om-mount="releases-page"]').waitFor();
+                assert.equal(mig.url(), main + '/releases#om-reauth');
                 await migContext.close();
             }
             return;
@@ -440,7 +440,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
 
         if (!reloadScope || reloadScope === 'work-phone') {
             await page.goto(main + '/agents');
-            await reload('/agents', page.locator('[data-ce-mount="agents-page"]'));
+            await reload('/agents', page.locator('[data-om-mount="agents-page"]'));
             await part(page, 'Phone').click();
             await opens('/phone', activePhone('dev phone'));
             const fold = phoneFrame('phone');
@@ -456,10 +456,10 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
             await back('/phone', activePhone('dev phone'));
 
             await page.goto(main + '/agents');
-            await opens('/agents', page.locator('[data-ce-mount="agents-page"]'));
+            await opens('/agents', page.locator('[data-om-mount="agents-page"]'));
             await part(page, 'Browser').click();
             await opens('/browser', page.locator('#screen-wrap'));
-            await back('/agents', page.locator('[data-ce-mount="agents-page"]'));
+            await back('/agents', page.locator('[data-om-mount="agents-page"]'));
             await page.goto(main + '/browser#phone');
             await opens('/browser#phone', page.locator('#screen-wrap'));
             assert.equal(await page.locator('#phone-view').count(), 0);
@@ -514,7 +514,7 @@ const [executablePath, listeners, login, peer, oldSock, newSock, oldPrefix, newP
 const main = 'https://dev.example.com';
 let switched = false;
 const servePhoneDocument = createSocketTransport({ listeners, login, peer, getBeforeServe: () => url => {
-    if (url.pathname === oldPrefix + 'app/ce-phone.js') {
+    if (url.pathname === oldPrefix + 'app/om-phone.js') {
         switched = true;
         listeners[main] = newSock;
     }
@@ -529,13 +529,13 @@ const servePhoneDocument = createSocketTransport({ listeners, login, peer, getBe
         const page = await context.newPage();
         page.setDefaultTimeout(5000);
         const route = main + '/phone/device?fixture=1';
-        const missing = page.waitForResponse(r => new URL(r.url()).pathname === oldPrefix + 'app/ce-phone.js');
+        const missing = page.waitForResponse(r => new URL(r.url()).pathname === oldPrefix + 'app/om-phone.js');
         await page.goto(route);
         assert.equal(switched, true);
         assert.equal((await missing).status(), 404);
         await page.getByText('Starting the Phone viewer…', { exact: true }).waitFor();
         assert.equal(await page.getByText('No phone connected', { exact: true }).count(), 0);
-        const mounted = page.waitForResponse(r => new URL(r.url()).pathname === newPrefix + 'app/ce-phone.js');
+        const mounted = page.waitForResponse(r => new URL(r.url()).pathname === newPrefix + 'app/om-phone.js');
         await page.getByRole('link', { name: 'Reload this page' }).click();
         assert.equal((await mounted).status(), 200);
         await page.locator('.phone-chip[data-phone="phone"]').waitFor();
@@ -633,7 +633,7 @@ async function assertToolbarOrder(page, scope, { label, current, expectedControl
             { label: 'Phone', tag: 'a', href: main + '/phone', target: null },
         ];
         for (const [routePath, readySelector, current] of [
-            ['/agents', '[data-ce-mount="agents-page"]', 'Work'],
+            ['/agents', '[data-om-mount="agents-page"]', 'Work'],
             ['/browser', '#screen canvas', 'Browser'],
             ['/files', '#files-drop', 'Browser'],
             ['/passwords', '#waits', 'Browser'],
@@ -797,7 +797,7 @@ const recordPageError = errors => err => {
         old_app.assets.prefix = f'/static/{old_digest}/'
         old_app.assets.icons = old_app.assets.icons.replace(orig_prefix, old_app.assets.prefix)
 
-        self.assertIsNone(new_app.assets.static(old_app.assets.prefix + 'app/ce-phone.js'))
+        self.assertIsNone(new_app.assets.static(old_app.assets.prefix + 'app/om-phone.js'))
 
         devices = {'phones': [{'name': 'dev phone'}, {'name': 'phone'}]}
 
@@ -925,7 +925,7 @@ const recordPageError = errors => err => {
         self.assertFalse(any('package' in doc or 'route' in doc for doc in calls[:explicit]), calls)
 
     def app(self, instance, origin):
-        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ce-site-routes-')))
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='om-site-routes-')))
         facade = FakeFacade(folder)
         port = instance.viewer_port
         fallback = ORIGIN if port == 443 else f'{ORIGIN}:{port}'
@@ -946,7 +946,7 @@ def _fixture_om_board():
 
 
 def _attach_compact_om(facade):
-    from ce_work.board import now_page
+    from om_work.board import now_page
     facade.om_now = AsyncMock(return_value=now_page(facade.om_board.return_value, 0))
     facade.om_tab = AsyncMock(return_value={'agents': [], 'work': [], 'build': {}})
 
@@ -956,8 +956,8 @@ async def _run_chromium_fixture(test, main_app, main_origin, workdir, filename, 
     async with AsyncExitStack() as stack:
         # Files never lists the evidence of the real home, hundreds of thousands of files: a test names its own or gets none.
         # Set before the servers start, so it holds until they are closed.
-        if ce_evidence.HOME == REAL_EVIDENCE_HOME:
-            stack.enter_context(patch.object(ce_evidence, 'HOME', main_app.downloads))
+        if om_evidence.HOME == REAL_EVIDENCE_HOME:
+            stack.enter_context(patch.object(om_evidence, 'HOME', main_app.downloads))
         listeners = {}
         proxy_headers = {}
         for origin, app in ((main_origin, main_app),):
@@ -1021,14 +1021,14 @@ class ChromiumFixtureLimitTests(unittest.IsolatedAsyncioTestCase):
         homes = []
 
         async def connection(reader, writer):
-            homes.append(ce_evidence.HOME)
+            homes.append(om_evidence.HOME)
             writer.close()
 
         connect = "require('node:net').connect(JSON.parse(process.argv[2])[1]['https://main']).resume();"
         await self.drive(connect, 5, connection)
         self.assertEqual(['main'], [home.name for home in homes])
-        self.assertEqual(REAL_EVIDENCE_HOME, ce_evidence.HOME)
-        with tempfile.TemporaryDirectory() as own, patch.object(ce_evidence, 'HOME', pathlib.Path(own)):
+        self.assertEqual(REAL_EVIDENCE_HOME, om_evidence.HOME)
+        with tempfile.TemporaryDirectory() as own, patch.object(om_evidence, 'HOME', pathlib.Path(own)):
             await self.drive(connect, 5, connection)
         self.assertEqual(pathlib.Path(own), homes[1])
 
@@ -1179,7 +1179,7 @@ async function checkPhoneDock(page) {
 
     const more = page.getByRole('button', { name: 'More', exact: true });
     await more.tap();
-    const menu = page.locator('.utb-menu[data-ce-more-menu]');
+    const menu = page.locator('.utb-menu[data-om-more-menu]');
     await menu.waitFor();
     assert.equal(await menu.getByRole('menuitem', { name: 'Passwords', exact: true }).getAttribute('href'), '/passwords/sign-ins');
     await page.keyboard.press('Escape');
@@ -1309,7 +1309,7 @@ async function checkDesktopReplies(makePage) {
         check(!await overlay.isVisible(), 'an old refusal must not reopen takeover after a full-navigation round trip through Phone');
         await delayedStop(refuse('agent_active'), async () => {
             await page.goto(main + '/agents');
-            await page.locator('[data-ce-mount="agents-page"]').waitFor();
+            await page.locator('[data-om-mount="agents-page"]').waitFor();
             await page.locator('.utb-place').tap();
             await page.locator('[data-place-menu] a[href="/browser"]').tap();
             await page.waitForURL(main + '/browser');
@@ -1555,12 +1555,12 @@ class FoldQualityButtonsChromiumTests(unittest.IsolatedAsyncioTestCase):
         if modules is None:
             self.skipTest(reason)
 
-        from ce_browser_ctl import Config
-        from ce_browser_ctl.fold import FoldSpec
-        from ce_browser_ctl.phone import FOLD, PhoneRoutes
-        from ce_browser_ctl.server import Controller
+        from om_browser_ctl import Config
+        from om_browser_ctl.fold import FoldSpec
+        from om_browser_ctl.phone import FOLD, PhoneRoutes
+        from om_browser_ctl.server import Controller
 
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ce-fold-quality-')))
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='om-fold-quality-')))
         main_dir = tmp / 'main'
         main_dir.mkdir()
 
@@ -1632,8 +1632,8 @@ class FoldQualityButtonsChromiumTests(unittest.IsolatedAsyncioTestCase):
         main_facade.om_board = AsyncMock(return_value=_fixture_om_board())
         _attach_compact_om(main_facade)
 
-        shot_dir = os.environ.get('CE_PHONE_QUALITY_SCREENSHOTS', '')
-        shot_sha = os.environ.get('CE_PHONE_QUALITY_SHA', 'candidate')
+        shot_dir = os.environ.get('OM_PHONE_QUALITY_SCREENSHOTS', '')
+        shot_sha = os.environ.get('OM_PHONE_QUALITY_SHA', 'candidate')
 
         with patch.object(ui_settings, 'OWNER_UID', os.getuid()), \
                 patch.object(ui_settings, 'path_for',
@@ -2168,18 +2168,18 @@ class FilesEvidenceBehaviorTests(unittest.IsolatedAsyncioTestCase):
         os.utime(path, ns=(mtime * 10**9, mtime * 10**9))
 
     async def test_files_page_evidence_root_behavior_in_chromium(self):
-        import ce_evidence
+        import om_evidence
         modules, reason = chromium_reason()
         self.assertIsNotNone(modules, reason or '')
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ce-files-evidence-')))
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='om-files-evidence-')))
         main_dir, main_cfg_path, main_facade = self._build_apps(tmp)
         ev_home = tmp / 'ev-home'
 
         # Mixed depths, interleaved direct files and branches, deterministic ties, colliding redacted folders,
         # literal markup in filename & preview, and both NUL and NUL-free non-UTF-8 binary files.
-        self._write_ev(ev_home, '.local/state/ce-dev/reports/top-new.md', 'top new report', 5000)
-        self._write_ev(ev_home, '.local/state/ce-dev/reports/sub/deep/nested-mid.md', 'nested mid report', 4000)
-        self._write_ev(ev_home, '.local/state/ce-dev/reports/top-old.md', 'top old report', 3000)
+        self._write_ev(ev_home, '.local/state/om/reports/top-new.md', 'top new report', 5000)
+        self._write_ev(ev_home, '.local/state/om/reports/sub/deep/nested-mid.md', 'nested mid report', 4000)
+        self._write_ev(ev_home, '.local/state/om/reports/top-old.md', 'top old report', 3000)
         self._write_ev(ev_home, 'evidence/loose-new.md', 'loose newest', 6000)
         self._write_ev(ev_home, 'evidence/repo-a/analysts/task-1/deep/newest.md', 'newest deep text', 5500)
         self._write_ev(ev_home, 'evidence/repo-a/direct-mid.md', 'direct mid text', 4800)
@@ -2204,7 +2204,7 @@ class FilesEvidenceBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self._write_ev(ev_home, 'evidence/repo-pre1970/sub/old.md', 'pre-1970 folder item', -500)
         self._write_ev(ev_home, 'evidence/loose-pre1970-old.md', 'loose pre-1970 older', -1000)
 
-        with patch.object(ce_evidence, 'HOME', ev_home), \
+        with patch.object(om_evidence, 'HOME', ev_home), \
                 patch.object(ui_settings, 'OWNER_UID', os.getuid()), \
                 patch.object(ui_settings, 'path_for',
                              return_value=main_cfg_path):
@@ -2218,16 +2218,16 @@ class FilesEvidenceBehaviorTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_files_evidence_embedded_drawer_and_partial_tree_in_chromium(self):
-        import ce_evidence
+        import om_evidence
         modules, reason = chromium_reason()
         self.assertIsNotNone(modules, reason or '')
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ce-files-drawer-')))
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix='om-files-drawer-')))
         main_dir, main_cfg_path, main_facade = self._build_apps(tmp)
         ev_home = tmp / 'ev-home'
 
         long_body = ''.join(f'line-{i:03d}: bounded drawer preview scrolling check\n' for i in range(1, 220))
-        self._write_ev(ev_home, '.local/state/ce-dev/reports/rep-1.md', 'rep 1', 2000)
-        self._write_ev(ev_home, '.local/state/ce-dev/reports/rep-2.md', 'rep 2', 1900)
+        self._write_ev(ev_home, '.local/state/om/reports/rep-1.md', 'rep 1', 2000)
+        self._write_ev(ev_home, '.local/state/om/reports/rep-2.md', 'rep 2', 1900)
         self._write_ev(ev_home, 'evidence/repo-a/task-1/long-preview.md', long_body, 6000)
         for idx in range(1, 5):
             self._write_ev(ev_home, f'evidence/repo-a/task-1/file-{idx}.md', f'file {idx}', 5900 - idx * 10)
@@ -2236,7 +2236,7 @@ class FilesEvidenceBehaviorTests(unittest.IsolatedAsyncioTestCase):
         for idx in range(1, 6):
             self._write_ev(ev_home, f'evidence/repo-b/task-1/b-{idx}.md', f'b {idx}', 4000 - idx * 10)
 
-        with patch.object(ce_evidence, 'HOME', ev_home), \
+        with patch.object(om_evidence, 'HOME', ev_home), \
                 patch.object(ui_settings, 'OWNER_UID', os.getuid()), \
                 patch.object(ui_settings, 'path_for',
                              return_value=main_cfg_path):

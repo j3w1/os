@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Explicit live acceptance probe; only creates/deletes its own temporary files."""
+import json,os,pathlib,uuid
+home=pathlib.Path.home(); root=home/'dev'/os.environ['OM_AGENT_REPO']
+checks={}
+checks['unprivileged']=os.geteuid()!=0
+status=dict(l.split(':',1) for l in pathlib.Path('/proc/self/status').read_text().splitlines() if ':' in l)
+checks['no_new_privileges']=status.get('NoNewPrivs','').strip()=='1'
+for label,directory,should_write in [('project-write',root,True),('home-write-blocked',home,False),('owner-bin-write-blocked',home/'.local/bin',False)]:
+    p=directory/('.om-probe-'+uuid.uuid4().hex)
+    try:
+        with p.open('x') as f:f.write('probe\n')
+        p.unlink(); actual=True
+    except (PermissionError,OSError):actual=False
+    checks[label]=actual==should_write
+try: list((home/'.ssh').iterdir()); checks['ssh-hidden']=False
+except (PermissionError,OSError):checks['ssh-hidden']=True
+print(json.dumps({'scope':'standalone worker only','passed':all(checks.values()),'checks':checks},indent=2))
+raise SystemExit(0 if all(checks.values()) else 2)

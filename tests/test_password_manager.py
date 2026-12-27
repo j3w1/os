@@ -1,5 +1,5 @@
-"""The Password Manager's Infisical layer (ce_password_manager): catalog schema 4, exact values, names, discovery and
-verified writes. The CLI is ce_pm_cli's (tests/test_pm_cli.py); the broker client both share is ce_pm_api.call.
+"""The Password Manager's Infisical layer (om_password_manager): catalog schema 4, exact values, names, discovery and
+verified writes. The CLI is om_pm_cli's (tests/test_pm_cli.py); the broker client both share is om_pm_api.call.
 
 Since PES #149 the broker serves pm.* from the local store (tests/test_pm_store.py). The 4.4 Infisical code stays for
 adoption, sync and Hermes's root rows, and is tested here as they call it: discover(), resolve_name() and
@@ -33,13 +33,13 @@ import urllib.parse
 import uuid
 from unittest.mock import Mock, patch
 
-import ce_context
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_cli as cli
-import ce_secrets as s
-import ce_secrets_broker as b
-import ce_secrets_setup as setup
+import om_context
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_cli as cli
+import om_secrets as s
+import om_secrets_broker as b
+import om_secrets_setup as setup
 from test_secrets_admission import DOMAINS, RECOVERY, live_shaped, v3
 from test_secrets import HYGIENE_SENTINEL, assert_clean_chain
 
@@ -275,7 +275,7 @@ class FakeInfisical:
 
 
 class FakeClient:
-    """Stands in for ce_secrets.Client: one login, then the fake service."""
+    """Stands in for om_secrets.Client: one login, then the fake service."""
     instances = []
 
     def __init__(self, server):
@@ -530,7 +530,7 @@ class ExistingAliasesUnchanged(unittest.TestCase):
 class Encoding(unittest.TestCase):
     def test_values_that_survive_the_vault_are_stored_verbatim(self):
         for value in ('simple', 'in ner spaces', 'quotes " and \'', 'back\\slash', 'line\ninterior',
-                      'emoji \U0001F600 non-BMP', 'zero\u200bwidth', '$ {not a reference}', 'ce-enc', 'x' * 4096):
+                      'emoji \U0001F600 non-BMP', 'zero\u200bwidth', '$ {not a reference}', 'om-enc', 'x' * 4096):
             with self.subTest(value=value[:20]):
                 self.assertEqual(pm.encode(value), value)
                 self.assertEqual(pm.decode(pm.encode(value)), value)
@@ -541,19 +541,19 @@ class Encoding(unittest.TestCase):
             for value in (char + 'x', 'x' + char, char):
                 with self.subTest(char=hex(ord(char)), value=repr(value)):
                     stored = pm.encode(value)
-                    self.assertTrue(stored.startswith('ce-enc:b64:'))
+                    self.assertTrue(stored.startswith('om-enc:b64:'))
                     self.assertEqual(pm.decode(stored), value)
                     self.assertEqual(server_transform(stored), stored)   # the vault keeps it exactly
-        for value in ('${REF}', 'a${b}c', 'ce-enc:literal', 'ce-enc:b64:aGk=', 'ce-enc:'):
+        for value in ('${REF}', 'a${b}c', 'om-enc:literal', 'om-enc:b64:aGk=', 'om-enc:'):
             with self.subTest(value=value):
-                self.assertTrue(pm.encode(value).startswith('ce-enc:b64:'))
+                self.assertTrue(pm.encode(value).startswith('om-enc:b64:'))
                 self.assertEqual(pm.decode(pm.encode(value)), value)
-        self.assertEqual(pm.encode(' a'), 'ce-enc:b64:' + base64.b64encode(b' a').decode())
+        self.assertEqual(pm.encode(' a'), 'om-enc:b64:' + base64.b64encode(b' a').decode())
 
     def test_malformed_encodings_are_refused_never_passed_through(self):
-        for stored in ('ce-enc:', 'ce-enc:b64:', 'ce-enc:b64:!!!!', 'ce-enc:b64:aGk', 'ce-enc:b64:aGk=\n',
-                       'ce-enc:hex:6869', 'ce-enc:B64:aGk=', 'ce-enc:b64:' + base64.b64encode(b'\xff\xfe').decode(),
-                       'ce-enc:b64:' + base64.b64encode(b'a\x00b').decode(), 'ce-enc:b64:aGk==', '', 'a\x00b'):
+        for stored in ('om-enc:', 'om-enc:b64:', 'om-enc:b64:!!!!', 'om-enc:b64:aGk', 'om-enc:b64:aGk=\n',
+                       'om-enc:hex:6869', 'om-enc:B64:aGk=', 'om-enc:b64:' + base64.b64encode(b'\xff\xfe').decode(),
+                       'om-enc:b64:' + base64.b64encode(b'a\x00b').decode(), 'om-enc:b64:aGk==', '', 'a\x00b'):
             with self.subTest(stored=stored), self.assertRaises(s.Coded) as caught:
                 pm.decode(stored)
             self.assertEqual(caught.exception.code, 'malformed')
@@ -738,7 +738,7 @@ class Discovery(Harness):
         record = self.server.account()
         self.server.account(('personal', 'copy', 'demo'), id=record['id'])                  # duplicate id
         self.server.put('prod', '/personal/broken/one', 'ACCOUNT', '{"schema_version": 1}')   # malformed
-        self.server.put('prod', '/personal/broken/two', 'ACCOUNT', 'ce-enc:b64:!!')           # malformed encoding
+        self.server.put('prod', '/personal/broken/two', 'ACCOUNT', 'om-enc:b64:!!')           # malformed encoding
         self.server.mkdir('prod', '/personal/empty/three')                                   # no ACCOUNT
         self.server.put('prod', '/personal/example/demo', 'OTHER_KEY', 'x')                  # foreign in an account
         self.server.put('prod', '/', 'ROOT_KEY', 'x')
@@ -788,10 +788,10 @@ class Discovery(Harness):
 
 class Classification(unittest.TestCase):
     """The OM Browser units' classification and the broker's peer facts for them. Which principal is served which
-    pm.* operation is ce_pm_api's table, tested in tests/test_pm_store.py (PES #149 changed the 4.4 mode table)."""
+    pm.* operation is om_pm_api's table, tested in tests/test_pm_store.py (PES #149 changed the 4.4 mode table)."""
 
     def test_peer_facts_serve_the_controller_and_never_the_browser(self):
-        def facts(mode, nnp, cgroup='0::/ce.slice/ce-browser.slice/ce-browser-controller.service'):
+        def facts(mode, nnp, cgroup='0::/om.slice/om-browser.slice/om-browser-controller.service'):
             with patch.object(b.pathlib.Path, 'read_text', side_effect=['Uid: 1000 1000 1000 1000\nNoNewPrivs: ' + str(nnp), cgroup]), \
                     patch.object(b, 'classify', return_value=mode), patch.object(b.pwd, 'getpwnam', return_value=Mock(pw_uid=1000)):
                 return b.facts(123, 1000)
@@ -805,21 +805,21 @@ class Classification(unittest.TestCase):
                 facts(mode, nnp)
 
     def test_classification_of_the_browser_units_is_anchored(self):
-        base = '0::/ce.slice/ce-browser.slice/'
-        self.assertEqual(ce_context.classify(base + 'ce-browser-controller.service', 1, 1000), CONTROLLER)
-        self.assertEqual(ce_context.classify(base + 'ce-browser-controller.service/child', 1, 1000), CONTROLLER)
-        self.assertEqual(ce_context.classify(base + 'ce-browser.service', 1, 1000), BROWSER)
-        self.assertEqual(ce_context.classify(base + 'ce-browser.service/app.scope', 1, 1000), BROWSER)
-        self.assertEqual(ce_context.classify('/ce.slice/ce-browser.slice/ce-browser-controller.service', 1, 1000), CONTROLLER)
-        self.assertEqual(ce_context.classify(base + 'ce-browser-controller.service', 0, 1000),
+        base = '0::/om.slice/om-browser.slice/'
+        self.assertEqual(om_context.classify(base + 'om-browser-controller.service', 1, 1000), CONTROLLER)
+        self.assertEqual(om_context.classify(base + 'om-browser-controller.service/child', 1, 1000), CONTROLLER)
+        self.assertEqual(om_context.classify(base + 'om-browser.service', 1, 1000), BROWSER)
+        self.assertEqual(om_context.classify(base + 'om-browser.service/app.scope', 1, 1000), BROWSER)
+        self.assertEqual(om_context.classify('/om.slice/om-browser.slice/om-browser-controller.service', 1, 1000), CONTROLLER)
+        self.assertEqual(om_context.classify(base + 'om-browser-controller.service', 0, 1000),
                          'CE BROWSER CONTROLLER — ISOLATION MISMATCH')
-        self.assertEqual(ce_context.classify(base + 'ce-browser.service', 0, 1000), 'CE BROWSER — ISOLATION MISMATCH')
-        for cgroup in ('0::/user.slice/ce.slice/ce-browser.slice/ce-browser-controller.service',
-                       '0::/system.slice/orca-serve.service/ce.slice/ce-browser.slice/ce-browser-controller.service',
-                       base + 'ce-browser-controllerx.service', base + 'ce-browser-display.service',
-                       '0::/ce.slice/ce-workloads.slice/ce-browser-controller.service'):
+        self.assertEqual(om_context.classify(base + 'om-browser.service', 0, 1000), 'CE BROWSER — ISOLATION MISMATCH')
+        for cgroup in ('0::/user.slice/om.slice/om-browser.slice/om-browser-controller.service',
+                       '0::/system.slice/orca-serve.service/om.slice/om-browser.slice/om-browser-controller.service',
+                       base + 'om-browser-controllerx.service', base + 'om-browser-display.service',
+                       '0::/om.slice/om-workloads.slice/om-browser-controller.service'):
             with self.subTest(cgroup=cgroup):
-                self.assertNotIn('CE BROWSER', ce_context.classify(cgroup, 1, 1000))
+                self.assertNotIn('CE BROWSER', om_context.classify(cgroup, 1, 1000))
 
 
 
@@ -839,15 +839,15 @@ class Values(Harness):
         self.server.account()
         values = [' leading space', 'trailing space ', '\ttab', 'newline\n', 'crlf\r\n', '\n', ' ', '\u00a0nbsp',
                   '\ufeffbom', 'ls\u2028', 'ps\u2029', 'ideographic\u3000', 'quotes "\' ', 'back\\slash',
-                  'multi\nline\ninterior', 'emoji \U0001F600 \U0001F9EA', '${REFERENCE}', 'a${b}c', 'ce-enc:literal',
-                  'ce-enc:b64:aGk=', 'plain', 'x' * 4096, '\u00e9' * 2048]
+                  'multi\nline\ninterior', 'emoji \U0001F600 \U0001F9EA', '${REFERENCE}', 'a${b}c', 'om-enc:literal',
+                  'om-enc:b64:aGk=', 'plain', 'x' * 4096, '\u00e9' * 2048]
         for value in values:
             with self.subTest(value=repr(value[:24])):
                 self.put_value('PASSWORD', value)
                 self.assertEqual(self.get('EXAMPLE_DEMO_PASSWORD'), value)
                 stored = self.server.stored('/personal/example/demo', 'PASSWORD')
-                needs = value != js_trim(value) or '${' in value or value.startswith('ce-enc:') or value[0] in '\x1c\x85'
-                self.assertEqual(stored.startswith('ce-enc:b64:'), needs)
+                needs = value != js_trim(value) or '${' in value or value.startswith('om-enc:') or value[0] in '\x1c\x85'
+                self.assertEqual(stored.startswith('om-enc:b64:'), needs)
 
     def test_values_cross_the_socket_as_base64(self):
         for bad in ('not base64!', 'eA', base64.b64encode(b'\xff').decode(), base64.b64encode(b'').decode(),
@@ -863,7 +863,7 @@ class Values(Harness):
         self.assertEqual(self.get('EXAMPLE_DEMO_USERNAME'), 'demo-user')
         self.assertEqual(self.get('PERSONAL_EXAMPLE_DEMO_TOTP_SEED'), 'JBSWY3DPEHPK3PXP')
         self.assertEqual(json.loads(self.get('EXAMPLE_DEMO_ACCOUNT')), record)
-        self.server.put('prod', '/personal/example/demo', 'PASSWORD', 'ce-enc:b64:' + SENTINEL)
+        self.server.put('prod', '/personal/example/demo', 'PASSWORD', 'om-enc:b64:' + SENTINEL)
         error = self.refused({'operation': 'pm.get', 'alias': 'password-manager', 'name': 'EXAMPLE_DEMO_PASSWORD'},
                              code='malformed')
         self.assertNotIn(SENTINEL, str(error))
@@ -1280,7 +1280,7 @@ class Transport(unittest.TestCase):
         return b.receive(conn, self.peer())
 
     def test_client_call_maps_the_answer(self):
-        # The broker client is ce_pm_api.call (the CLI's, the controller's and Hermes's rows'): ported from the 4.4
+        # The broker client is om_pm_api.call (the CLI's, the controller's and Hermes's rows'): ported from the 4.4
         # CLI half's pm.call, which it replaced.
         with patch.object(s, 'exchange', return_value=b'{"ok":true,"result":{"value":"x"}}') as exchange:
             self.assertEqual(api.call({'operation': 'pm.get', 'alias': 'password-manager', 'name': 'A_B_PASSWORD'}),
@@ -1342,18 +1342,18 @@ class Transport(unittest.TestCase):
                          ('PATCH', 'https://app.infisical.com/api/v4/secrets/X', 'Bearer synthetic-session'))
 
     def test_the_unit_keeps_its_confinement_and_gains_only_a_private_state_folder(self):
-        unit = (ROOT / 'kit/templates/ce-secrets-broker@.service').read_text()
+        unit = (ROOT / 'kit/templates/om-secrets-broker@.service').read_text()
         for line in ('User=root', 'CapabilityBoundingSet=', 'NoNewPrivileges=yes', 'ProtectSystem=strict',
                      'ProtectHome=yes', 'PrivateTmp=yes', 'PrivateDevices=yes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
                      'RestrictSUIDSGID=yes', 'RestrictNamespaces=yes', 'LockPersonality=yes', 'LimitCORE=0', 'UMask=0077',
                      'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root', 'RuntimeMaxSec=90',
-                     'StateDirectory=ce-secrets-broker', 'StateDirectoryMode=0700'):
+                     'StateDirectory=om-secrets-broker', 'StateDirectoryMode=0700'):
             self.assertIn('\n' + line + '\n', unit)
         # R12 c (PES #149 PR B, a deliberate change): besides its state folder, only the certificate window's folder.
         self.assertEqual([line for line in unit.splitlines() if line.startswith('ReadWritePaths')],
-                         ['ReadWritePaths=-/etc/ce-dev/browser-policies'])
-        self.assertEqual(pm.CERT_WINDOW.parent, pathlib.Path('/etc/ce-dev/browser-policies'))
-        self.assertEqual(pm.STATE, pathlib.Path('/var/lib/ce-secrets-broker'))
+                         ['ReadWritePaths=-/etc/om/browser-policies'])
+        self.assertEqual(pm.CERT_WINDOW.parent, pathlib.Path('/etc/om/browser-policies'))
+        self.assertEqual(pm.STATE, pathlib.Path('/var/lib/om-secrets-broker'))
 
 
 class ExceptionHygiene(unittest.TestCase):
@@ -1400,7 +1400,7 @@ class ExceptionHygiene(unittest.TestCase):
                        b'\xff{"ok":true,"result":{"value":"' + HYGIENE_SENTINEL.encode() + b'"}}'):
             with self.subTest(answer=answer[:8]), patch.object(s, 'exchange', return_value=answer):
                 self.refusal(api.call, {'operation': 'pm.get', 'alias': 'password-manager', 'name': 'A_B_PASSWORD'})
-        # The CLI's value input is ce_pm_cli.read_value now (ported from the 4.4 pm.read_value): not UTF-8 is an
+        # The CLI's value input is om_pm_cli.read_value now (ported from the 4.4 pm.read_value): not UTF-8 is an
         # explained refusal, raised outside the except that saw the input.
         stdin = io.TextIOWrapper(io.BytesIO(b'\xff' + HYGIENE_SENTINEL.encode()))
         with patch('sys.stdin', stdin):
@@ -1516,11 +1516,11 @@ class Binding(unittest.TestCase):
             self.assertFalse((p / '.configure.pending').exists())
             # Both sockets enabled and checked, then the new binding's adoption (PES #149).
             self.assertEqual([c.args[0] for c in run.call_args_list],
-                             [['systemctl', 'enable', '--now', 'ce-secrets-broker.socket'],
-                              ['systemctl', 'is-active', '--quiet', 'ce-secrets-broker.socket'],
-                              ['systemctl', 'enable', '--now', 'ce-secrets-relay.socket'],
-                              ['systemctl', 'is-active', '--quiet', 'ce-secrets-relay.socket'],
-                              ['systemctl', 'start', 'ce-pm-adopt.service']])
+                             [['systemctl', 'enable', '--now', 'om-secrets-broker.socket'],
+                              ['systemctl', 'is-active', '--quiet', 'om-secrets-broker.socket'],
+                              ['systemctl', 'enable', '--now', 'om-secrets-relay.socket'],
+                              ['systemctl', 'is-active', '--quiet', 'om-secrets-relay.socket'],
+                              ['systemctl', 'start', 'om-pm-adopt.service']])
 
 
 if __name__ == '__main__':

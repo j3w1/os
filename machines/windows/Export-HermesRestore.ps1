@@ -71,7 +71,7 @@ function Invoke-Reencrypt([string]$Source,[string]$Target) {
     if ($E.ExitCode -ne 0) {throw "age could not encrypt to the transport recipient: $($EErr.Result.Trim())"}
 }
 
-$Work=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-export-'+[guid]::NewGuid().ToString('N'))
+$Work=Join-Path ([IO.Path]::GetTempPath()) ('om-hermes-export-'+[guid]::NewGuid().ToString('N'))
 $Clone=Join-Path $Work 'c'
 $CreatedOut=-not (Test-Path -LiteralPath $OutFull)
 $Done=$false
@@ -109,7 +109,7 @@ try {
             bytes=(Get-Item -LiteralPath $Target).Length}
         Write-Host "  re-encrypted $Rel"
     }
-    $Export=[ordered]@{kind='ce-hermes-restore-export';schema=1;repo=$Repository;revision=$Revision;
+    $Export=[ordered]@{kind='om-hermes-restore-export';schema=1;repo=$Repository;revision=$Revision;
         recipient=$Recipient;manifest_sha256=$ManifestSha;files=$Files;
         exported_at=(Get-Date).ToUniversalTime().ToString('o')}
     $ExportPath=Join-Path $OutFull 'EXPORT.json'

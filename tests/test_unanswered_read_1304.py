@@ -21,13 +21,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin_fam_pod as pod  # noqa: E402
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_core  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_admin_fam_pod as pod  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_core  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_seats_return_1304 as seats  # noqa: E402
 from test_coordinator_recovery_1166 import OLD, RUN, SESSION, CoordinatorDesk  # noqa: E402
 
@@ -95,16 +95,16 @@ class NotedReadTests(unittest.TestCase):
                          '/w/seat', SESSION, proc=proc)}
             for name, read in scans.items():
                 with self.subTest(name), patch.object(pod, 'LauncherScan', Late), \
-                        patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
+                        patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
                     self.assertEqual(set(self.noted(read)), {'process scan'})
 
     def test_a_command(self):
         late = patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('x', 1))
         with late:
-            self.assertEqual(self.noted(lambda: ce_core.capture(['systemctl', 'show'])), ['systemctl'])
+            self.assertEqual(self.noted(lambda: om_core.capture(['systemctl', 'show'])), ['systemctl'])
             self.assertEqual(self.noted(lambda: cl._run_pod_raw(['config'], cwd='/')), ['pod config'])
         with patch.object(subprocess, 'run', side_effect=FileNotFoundError('x')):
-            self.assertEqual(self.noted(lambda: ce_core.capture(['systemctl', 'show'])), [])
+            self.assertEqual(self.noted(lambda: om_core.capture(['systemctl', 'show'])), [])
 
     def test_the_agy_check_of_a_coordinator_start(self):
         seat = dict.fromkeys(('config_dir', 'target_dir', 'mcp_config_file', 'agent_name', 'settings_json'), 'x')

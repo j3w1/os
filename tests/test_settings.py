@@ -1,4 +1,4 @@
-"""Settings table, generated example file, fail-closed loader, standalone check and ce_core binding."""
+"""Settings table, generated example file, fail-closed loader, standalone check and om_core binding."""
 import copy
 import importlib
 import io
@@ -11,8 +11,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_core
-import ce_settings as s
+import om_core
+import om_settings as s
 
 
 def _example_data() -> dict:
@@ -108,7 +108,7 @@ class FileSafetyTests(unittest.TestCase):
 
     def test_unreadable_file_refused_without_fallback(self):
         path = _write_toml(self.dir, 'unreadable.toml', _example_data())
-        with patch('ce_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
+        with patch('om_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
             with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
                 s.load(path, allow_missing=True, owner_uid=os.getuid())
 
@@ -149,7 +149,7 @@ class FileSafetyTests(unittest.TestCase):
             return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, fake_uid, st.st_gid,
                                    st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
 
-        with patch('ce_settings.os.fstat', side_effect=fake_fstat):
+        with patch('om_settings.os.fstat', side_effect=fake_fstat):
             with self.assertRaisesRegex(s.SettingsError, 'must be owned by root'):
                 s.load(path, allow_missing=True, owner_uid=0)
 
@@ -165,7 +165,7 @@ class FileSafetyTests(unittest.TestCase):
 
     def test_no_env_var_redirects_load_core(self):
         alt = _write_toml(self.dir, 'alt.toml', _example_data())
-        with patch.dict(os.environ, {'CE_SETTINGS': str(alt), 'CE_SETTINGS_PATH': str(alt), 'OM_SETTINGS': str(alt)}):
+        with patch.dict(os.environ, {'CE_SETTINGS': str(alt), 'OM_SETTINGS_PATH': str(alt), 'OM_SETTINGS': str(alt)}):
             with patch.object(s, 'SETTINGS_PATH', self.dir / 'nonexistent.toml'):
                 self.assertEqual(s.load_core(), s.fallback_values())
 
@@ -319,11 +319,11 @@ class ValidationTests(unittest.TestCase):
 
 class DigestSettingsTests(unittest.TestCase):
     def test_broker_ignores_empty_and_invented_job_ids(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         for value in ('', '000000000001', '000000000002', 'abcdef012345'):
             for key in ('digest_job', 'previous_digest_job'):
-                with self.subTest(key=key, value=value), patch.dict(ce_core._DEPLOY['telegram'], {key: value}):
+                with self.subTest(key=key, value=value), patch.dict(om_core._DEPLOY['telegram'], {key: value}):
                     self.assertEqual(broker._digest_id(key), value if value == 'abcdef012345' else '')
         with patch.object(broker, 'OM_DIGEST_JOB', ''), patch.object(broker, '_read_om_digest_jobs') as read:
             self.assertEqual(broker.om_digest_slot([], 0), ('disabled', None))
@@ -440,16 +440,16 @@ class CoreIntegrationTests(unittest.TestCase):
 
     def _restore_core(self, orig_local_reg: pathlib.Path, absent: pathlib.Path):
         with patch.object(s, 'SETTINGS_PATH', absent):
-            importlib.reload(ce_core)
-        ce_core.LOCAL_REG = orig_local_reg
-        support.restore_edge_preview_lock(ce_core)
+            importlib.reload(om_core)
+        om_core.LOCAL_REG = orig_local_reg
+        support.restore_edge_preview_lock(om_core)
 
     def test_load_core_enforces_account_checks_and_allows_confined_services(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = s.fallback_values()
             data['disk']['home_device'] = '/dev/sdb'
             path = _write_toml(pathlib.Path(tmp), 'settings.toml', data, mode=0o644)
-            with patch.object(s, 'SETTINGS_PATH', path), patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
+            with patch.object(s, 'SETTINGS_PATH', path), patch('om_settings.os.fstat', side_effect=self._root_fstat()):
                 with patch.object(s, '_default_machine', return_value=self._machine_for('other', '/home/other')):
                     with self.assertRaisesRegex(s.SettingsError, 'does not exist on this machine'):
                         s.load_core()
@@ -466,7 +466,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 with patch.object(s, '_default_machine', return_value=confined):
                     self.assertEqual(s.load_core()['linux_user'], 'j3w1')
                 # A service that cannot read settings.toml must stop with the reason, never fall back.
-                with patch('ce_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
+                with patch('om_settings.os.open', side_effect=PermissionError(13, 'Permission denied')):
                     with self.assertRaisesRegex(s.SettingsError, 'cannot be read'):
                         s.load_core()
 
@@ -487,7 +487,7 @@ class CoreIntegrationTests(unittest.TestCase):
         data['gateway'].update(host='edge-2', lan='192.0.2.12')
         data['tailscale']['login'] = 'alex@github'
         data['telegram'].update(digest_job='abcdef012345', previous_digest_job='123456789abc')
-        with tempfile.TemporaryDirectory() as tmp, patch('ce_settings.os.fstat', side_effect=self._root_fstat()):
+        with tempfile.TemporaryDirectory() as tmp, patch('om_settings.os.fstat', side_effect=self._root_fstat()):
             path = _write_toml(pathlib.Path(tmp), 'settings.toml', data)
             machine = self._machine_for(data['linux_user'], data['home'])
             with patch.object(s, 'SETTINGS_PATH', path), patch.object(s, '_default_machine', return_value=machine):
@@ -509,32 +509,32 @@ class CoreIntegrationTests(unittest.TestCase):
                         self.assertEqual(s.main(['check', str(path), '--machine']), 1)
                     self.assertIn(expected, err.getvalue())
 
-    def test_ce_core_fallback_keeps_existing_values_when_file_missing(self):
-        orig_local_reg = ce_core.LOCAL_REG
+    def test_om_core_fallback_keeps_existing_values_when_file_missing(self):
+        orig_local_reg = om_core.LOCAL_REG
         with tempfile.TemporaryDirectory() as tmp:
             absent = pathlib.Path(tmp) / 'absent.toml'
             try:
                 with patch.object(s, 'SETTINGS_PATH', absent):
-                    importlib.reload(ce_core)
-                self.assertEqual(ce_core.OWNER, 'j3w1')
-                self.assertEqual(ce_core.HOME, pathlib.Path('/home/j3w1'))
-                self.assertEqual(ce_core.DEV_HOST, 'forge')
-                self.assertEqual(ce_core.EDGE_HOST, 'ce-edge')
-                self.assertEqual(ce_core.DOMAIN, 'example.com')
-                self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
-                self.assertEqual(ce_core.WORKSTATIONS, ('laptop-1', 'laptop-2'))
-                self.assertEqual(ce_core.DEV_LAN, '192.0.2.66')
-                self.assertEqual(ce_core.EDGE_LAN, '192.0.2.63')
-                self.assertEqual(ce_core.ESXI_LAN, '192.0.2.65')
-                self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.53')
-                self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
-                self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
-                self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
-                self.assertEqual(ce_core.DEV_VCPU, 24)
+                    importlib.reload(om_core)
+                self.assertEqual(om_core.OWNER, 'j3w1')
+                self.assertEqual(om_core.HOME, pathlib.Path('/home/j3w1'))
+                self.assertEqual(om_core.DEV_HOST, 'forge')
+                self.assertEqual(om_core.EDGE_HOST, 'ce-edge')
+                self.assertEqual(om_core.DOMAIN, 'example.com')
+                self.assertEqual(om_core.VIEWER_NAME, 'dev.example.com')
+                self.assertEqual(om_core.WORKSTATIONS, ('laptop-1', 'laptop-2'))
+                self.assertEqual(om_core.DEV_LAN, '192.0.2.66')
+                self.assertEqual(om_core.EDGE_LAN, '192.0.2.63')
+                self.assertEqual(om_core.ESXI_LAN, '192.0.2.65')
+                self.assertEqual(om_core.PUBLIC_IPV4, '198.51.100.53')
+                self.assertEqual(om_core.TAILSCALE_UDP, 41641)
+                self.assertEqual(om_core.PREVIEW_PORTS, (20000, 20999))
+                self.assertEqual(om_core.PREVIEW_MAX_TTL, 10080)
+                self.assertEqual(om_core.DEV_VCPU, 24)
             finally:
                 self._restore_core(orig_local_reg, absent)
 
-    def test_ce_core_loads_two_different_settings_files_with_and_without_gateway(self):
+    def test_om_core_loads_two_different_settings_files_with_and_without_gateway(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
             absent = folder / 'absent.toml'
@@ -562,7 +562,7 @@ class CoreIntegrationTests(unittest.TestCase):
             second['gateway']['lan'] = '192.0.2.12'
             p2 = _write_toml(folder, 'two.toml', second, mode=0o644)
 
-            orig_local_reg = ce_core.LOCAL_REG
+            orig_local_reg = om_core.LOCAL_REG
             try:
                 # load() without the step-1 host guard reads both files cleanly (with and without a gateway).
                 loaded_one = s.load(p1, owner_uid=os.getuid())
@@ -571,36 +571,36 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertTrue(loaded_two['gateway']['enabled'])
 
                 with patch.object(s, 'load_core', return_value=loaded_one):
-                    importlib.reload(ce_core)
-                self.assertEqual(ce_core.OWNER, 'alex')
-                self.assertEqual(ce_core.HOME, pathlib.Path('/home/alex'))
-                self.assertEqual(ce_core.DEV_HOST, 'forge')
-                self.assertTrue(ce_core.HOST.fullmatch('demo.dev.example.com'))
-                self.assertEqual(ce_core.VIEWER_NAME, '')
+                    importlib.reload(om_core)
+                self.assertEqual(om_core.OWNER, 'alex')
+                self.assertEqual(om_core.HOME, pathlib.Path('/home/alex'))
+                self.assertEqual(om_core.DEV_HOST, 'forge')
+                self.assertTrue(om_core.HOST.fullmatch('demo.dev.example.com'))
+                self.assertEqual(om_core.VIEWER_NAME, '')
                 with self.assertRaisesRegex(ValueError, 'Invalid name'):
-                    ce_core.close_preview(self.fail, ce_core.VIEWER_NAME)
+                    om_core.close_preview(self.fail, om_core.VIEWER_NAME)
 
                 with patch.object(s, 'load_core', return_value=loaded_two):
-                    importlib.reload(ce_core)
-                support.restore_edge_preview_lock(ce_core)
-                self.assertEqual(ce_core.OWNER, 'sam')
-                self.assertEqual(ce_core.HOME, pathlib.Path('/home/sam'))
-                self.assertEqual(ce_core.DEV_HOST, 'anvil')
-                self.assertEqual(ce_core.EDGE_HOST, 'edge-2')
-                self.assertEqual(ce_core.DOMAIN, 'other.test')
-                self.assertEqual(ce_core.VIEWER_NAME, 'viewer.other.test')
-                self.assertEqual(ce_core.WORKSTATIONS, ('desk-1',))
-                self.assertEqual(ce_core.DEV_LAN, '192.0.2.10')
-                self.assertEqual(ce_core.EDGE_LAN, '192.0.2.12')
-                self.assertEqual(ce_core.ESXI_LAN, '192.0.2.11')
-                self.assertEqual(ce_core.PUBLIC_IPV4, '198.51.100.20')
-                self.assertEqual(ce_core.TAILSCALE_UDP, 41641)
-                self.assertEqual(ce_core.PREVIEW_PORTS, (20000, 20999))
-                self.assertEqual(ce_core.PREVIEW_MAX_TTL, 10080)
-                self.assertEqual(ce_core.DEV_VCPU, 16)
-                self.assertEqual(ce_core.PROFILE['dev']['hostname'], 'anvil')
-                self.assertTrue(ce_core.HOST.fullmatch('demo.dev.other.test'))
-                self.assertIsNone(ce_core.HOST.fullmatch('demo.dev.example.com'))
+                    importlib.reload(om_core)
+                support.restore_edge_preview_lock(om_core)
+                self.assertEqual(om_core.OWNER, 'sam')
+                self.assertEqual(om_core.HOME, pathlib.Path('/home/sam'))
+                self.assertEqual(om_core.DEV_HOST, 'anvil')
+                self.assertEqual(om_core.EDGE_HOST, 'edge-2')
+                self.assertEqual(om_core.DOMAIN, 'other.test')
+                self.assertEqual(om_core.VIEWER_NAME, 'viewer.other.test')
+                self.assertEqual(om_core.WORKSTATIONS, ('desk-1',))
+                self.assertEqual(om_core.DEV_LAN, '192.0.2.10')
+                self.assertEqual(om_core.EDGE_LAN, '192.0.2.12')
+                self.assertEqual(om_core.ESXI_LAN, '192.0.2.11')
+                self.assertEqual(om_core.PUBLIC_IPV4, '198.51.100.20')
+                self.assertEqual(om_core.TAILSCALE_UDP, 41641)
+                self.assertEqual(om_core.PREVIEW_PORTS, (20000, 20999))
+                self.assertEqual(om_core.PREVIEW_MAX_TTL, 10080)
+                self.assertEqual(om_core.DEV_VCPU, 16)
+                self.assertEqual(om_core.PROFILE['dev']['hostname'], 'anvil')
+                self.assertTrue(om_core.HOST.fullmatch('demo.dev.other.test'))
+                self.assertIsNone(om_core.HOST.fullmatch('demo.dev.example.com'))
 
                 # A live preview written under the previous preview.address can still be closed by exact name.
                 old_row = {
@@ -624,64 +624,64 @@ class CoreIntegrationTests(unittest.TestCase):
                                 'undo': 'route.undo', 'after': None}
                     raise AssertionError(f'unexpected gateway op {op}')
 
-                self.assertTrue(ce_core.close_preview(gateway_call, 'demo.dev.example.com'))
+                self.assertTrue(om_core.close_preview(gateway_call, 'demo.dev.example.com'))
                 self.assertTrue(closed)
                 with self.assertRaisesRegex(ValueError, 'Invalid name'):
-                    ce_core.close_preview(gateway_call, ce_core.VIEWER_NAME)
+                    om_core.close_preview(gateway_call, om_core.VIEWER_NAME)
             finally:
                 self._restore_core(orig_local_reg, absent)
 
-    def test_govx_sandbox_binds_only_settings_file_and_tracks_ce_settings_digest(self):
-        import ce_admin
-        import ce_admin_capabilities as caps
+    def test_govx_sandbox_binds_only_settings_file_and_tracks_om_settings_digest(self):
+        import om_admin
+        import om_admin_capabilities as caps
 
         cap = caps.get('github.issue.comment')
-        props = ce_admin.govx_props('op_deadbeef1234', 1, cap, args={})
+        props = om_admin.govx_props('op_deadbeef1234', 1, cap, args={})
         self.assertIn(
-            'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+            'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/om',
             props,
         )
-        self.assertNotIn('/etc/ce-dev', next(p for p in props if p.startswith('InaccessiblePaths=')))
-        self.assertIn('TemporaryFileSystem=/etc/ce-dev:ro', props)
+        self.assertNotIn('/etc/om', next(p for p in props if p.startswith('InaccessiblePaths=')))
+        self.assertIn('TemporaryFileSystem=/etc/om:ro', props)
         binds = [p for p in props if p.startswith('BindReadOnlyPaths=') or p.startswith('BindPaths=')]
-        self.assertEqual(binds, ['BindReadOnlyPaths=-/etc/ce-dev/settings.toml'])
+        self.assertEqual(binds, ['BindReadOnlyPaths=-/etc/om/settings.toml'])
         for fence in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
                       'PrivateDevices=yes', 'ProcSubset=pid', 'CapabilityBoundingSet=', 'AmbientCapabilities='):
             self.assertIn(fence, props)
-        self.assertIn('lib/ce_settings.py', ce_admin.EXECUTOR_FILES)
+        self.assertIn('lib/om_settings.py', om_admin.EXECUTOR_FILES)
 
     def test_host_checks_use_dev_host_constant(self):
-        import ce_kit
-        import ce_orca_update
-        import ce_preview
+        import om_kit
+        import om_orca_update
+        import om_preview
 
-        with patch.object(ce_preview, 'DEV_HOST', 'anvil'), \
-                patch.object(ce_preview, 'require_host', side_effect=RuntimeError('checked')) as req:
+        with patch.object(om_preview, 'DEV_HOST', 'anvil'), \
+                patch.object(om_preview, 'require_host', side_effect=RuntimeError('checked')) as req:
             with self.assertRaisesRegex(RuntimeError, 'checked'):
-                ce_preview.local_main(['list'])
+                om_preview.local_main(['list'])
             req.assert_called_once_with('anvil')
 
-        with patch.object(ce_orca_update, 'DEV_HOST', 'anvil'), \
-                patch.object(ce_orca_update, 'require_host', side_effect=RuntimeError('checked')) as req:
+        with patch.object(om_orca_update, 'DEV_HOST', 'anvil'), \
+                patch.object(om_orca_update, 'require_host', side_effect=RuntimeError('checked')) as req:
             with self.assertRaisesRegex(RuntimeError, 'checked'):
-                ce_orca_update.owner_admin()
+                om_orca_update.owner_admin()
             req.assert_called_once_with('anvil')
             req.reset_mock()
             with self.assertRaisesRegex(RuntimeError, 'checked'):
-                ce_orca_update.governed_admin()
+                om_orca_update.governed_admin()
             req.assert_called_once_with('anvil')
 
-        import ce_dev.cli as cli
-        import ce_stage_d
+        import omctl.cli as cli
+        import om_hold
         with patch.object(cli, 'detect_role', return_value='dev'), \
-                patch.object(ce_stage_d, 'assert_no_hold'), patch('ce_install.settings_preflight'), \
-                patch.object(ce_core, 'DEV_HOST', 'anvil'), \
-                patch.object(ce_core, 'require_host', side_effect=RuntimeError('checked')) as req:
+                patch.object(om_hold, 'assert_no_hold'), patch('om_install.settings_preflight'), \
+                patch.object(om_core, 'DEV_HOST', 'anvil'), \
+                patch.object(om_core, 'require_host', side_effect=RuntimeError('checked')) as req:
             with self.assertRaisesRegex(RuntimeError, 'checked'):
-                ce_kit.update_main(['apply', '--only', 'codex'], here=ce_kit.INSTALLED)
+                om_kit.update_main(['apply', '--only', 'codex'], here=om_kit.INSTALLED)
             req.assert_called_once_with('anvil')
 
-    def test_ce_core_uses_configured_viewer_identity(self):
+    def test_om_core_uses_configured_viewer_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp)
             absent = folder / 'absent.toml'
@@ -689,14 +689,14 @@ class CoreIntegrationTests(unittest.TestCase):
             split['web_address'] = 'dev.other.test'
             p_split = _write_toml(folder, 'split.toml', split, mode=0o644)
 
-            orig_local_reg = ce_core.LOCAL_REG
+            orig_local_reg = om_core.LOCAL_REG
             try:
                 with patch.object(s, 'SETTINGS_PATH', p_split), \
-                        patch('ce_settings.os.fstat', side_effect=self._root_fstat()), \
+                        patch('om_settings.os.fstat', side_effect=self._root_fstat()), \
                         patch.object(s, '_default_machine', return_value=self._machine_for('j3w1', '/home/j3w1')):
-                    importlib.reload(ce_core)
-                    self.assertEqual(ce_core.VIEWER_NAME, 'dev.other.test')
-                    self.assertEqual(ce_core.PREVIEW_DOMAIN, 'dev.example.com')
+                    importlib.reload(om_core)
+                    self.assertEqual(om_core.VIEWER_NAME, 'dev.other.test')
+                    self.assertEqual(om_core.PREVIEW_DOMAIN, 'dev.example.com')
             finally:
                 self._restore_core(orig_local_reg, absent)
 

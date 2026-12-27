@@ -14,10 +14,10 @@ from unittest.mock import MagicMock, patch
 
 import support
 from support import ROOT
-import ce_core as c
-import ce_firewall as fw
-import ce_network as n
-import ce_tailnet as tailnet
+import om_core as c
+import om_firewall as fw
+import om_network as n
+import om_tailnet as tailnet
 
 
 class NetworkTests(unittest.TestCase):
@@ -122,7 +122,7 @@ class FirewallTests(unittest.TestCase):
         return d
     def test_dev_expected_pass(self):self.assertEqual(fw.violations(self.make('dev'),'dev'),[])
     def test_unconditional_accept_refused(self):
-        d=self.make('dev');d['nftables'].append({'rule':{'table':'ce_dev','chain':'input','expr':[{'accept':None}]}});self.assertTrue(fw.violations(d,'dev'))
+        d=self.make('dev');d['nftables'].append({'rule':{'table':'om_dev','chain':'input','expr':[{'accept':None}]}});self.assertTrue(fw.violations(d,'dev'))
     def test_bad_forward_policy(self):
         d=self.make('dev');d['nftables'][1]['chain']['policy']='accept';self.assertTrue(fw.violations(d,'dev'))
     def test_missing_orca_tailscale_rule(self):

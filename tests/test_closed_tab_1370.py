@@ -12,10 +12,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_pod_reads  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-from ce_admin_store import canonical  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_pod_reads  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+from om_admin_store import canonical  # noqa: E402
 import test_analysts_return_1304 as analysts  # noqa: E402
 import test_codex_gemini_analysts_1305 as analysts1305  # noqa: E402
 import test_coordinator_launch as launches  # noqa: E402
@@ -70,7 +70,7 @@ UNCLEAR_ANSWERS = {
 
 
 class ClosedTabRuleTests(unittest.TestCase):
-    """One shared proof in ce_roles_thin: Orca 1.4.322 replay, unclear answers, missing facts, live/unreadable procs."""
+    """One shared proof in om_roles_thin: Orca 1.4.322 replay, unclear answers, missing facts, live/unreadable procs."""
 
     PANE = dict(
         handle='term_a', incarnationId='inc-a', worktreeId='wt-1', worktreePath='/lab',
@@ -93,7 +93,7 @@ class ClosedTabRuleTests(unittest.TestCase):
         (path / 'stat').write_text(
             f'{pid} (proc) S 1 {pid} {pid} 0 {pid}' + ' 0' * 11 + ' 1 0 550'
         )
-        (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+        (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
         (path / 'cwd').symlink_to(cwd, target_is_directory=True)
         (path / 'exe').symlink_to(exe)
         (path / 'cmdline').write_bytes(b'\0'.join(os.fsencode(a) for a in cmdline) + b'\0')
@@ -395,14 +395,14 @@ class CloseAnalystClosedTabTests(unittest.TestCase):
                 fake_proc.mkdir()
 
             with contextlib.ExitStack() as stack:
-                stack.enter_context(patch('ce_core.HOME', h['home']))
+                stack.enter_context(patch('om_core.HOME', h['home']))
                 stack.enter_context(patch.object(roles, 'CLAUDE_STATUS_DIR', h['status_dir']))
-                stack.enter_context(patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())))
+                stack.enter_context(patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())))
                 stack.enter_context(patch.object(coord, '_is_registered_repo', return_value=True))
                 stack.enter_context(patch.object(coord, '_verified_director_caller'))
                 stack.enter_context(patch.object(coord, '_recorded_process_state', return_value=process))
                 used = stack.enter_context(patch.object(roles, 'prove_tab_unused', side_effect=census))
-                stack.enter_context(patch.object(ce_pod_reads, 'read_folder_objective_binding',
+                stack.enter_context(patch.object(om_pod_reads, 'read_folder_objective_binding',
                                                  side_effect=h['read_binding']))
                 if scan_mutator is not None:
                     stack.enter_context(patch.object(coord, 'scan_folder_analyst_records', side_effect=scanned))

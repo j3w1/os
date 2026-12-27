@@ -15,12 +15,12 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_core as c
-import ce_install as inst
-import ce_kit
-import ce_machine_update
-import ce_release as rel
-import ce_toolchain as tc
+import om_core as c
+import om_install as inst
+import om_kit
+import om_machine_update
+import om_release as rel
+import om_toolchain as tc
 
 
 class ReleaseFixture:
@@ -40,8 +40,8 @@ class ReleaseFixture:
         self.addCleanup(self.stack.close)
         # The record must be root-owned on the machine; the fixture owns its own temp tree,
         # and test_the_shipped_installed_owner_is_root pins the shipped constant.
-        self.stack.enter_context(patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid()))
-        self.stack.enter_context(patch.object(ce_kit, 'INSTALLED', self.installed))
+        self.stack.enter_context(patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()))
+        self.stack.enter_context(patch.object(om_kit, 'INSTALLED', self.installed))
         self.stack.enter_context(patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())))
 
     def git(self, root, *args):
@@ -51,7 +51,7 @@ class ReleaseFixture:
         """A checkout-shaped tree: VERSION, SHA256SUMS and kit/templates/toolchain.json."""
         (root / 'kit/templates').mkdir(parents=True, exist_ok=True)
         (root / 'kit/lib').mkdir(exist_ok=True)
-        (root / 'kit/lib/ce_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+        (root / 'kit/lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         (root / 'docs').mkdir(exist_ok=True)
         for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             (root / 'docs' / name).parent.mkdir(parents=True, exist_ok=True)
@@ -91,22 +91,22 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
     def test_a_malformed_release_record_refuses_to_be_read(self):
         self.install(self.installed, '2.16.2')
         (self.installed / 'release.json').write_text('{not json\n')
-        self.assertEqual(ce_kit.installed_release(self.installed)['state'], 'malformed')
+        self.assertEqual(om_kit.installed_release(self.installed)['state'], 'malformed')
         (self.installed / 'release.json').write_text('{"schema_version": 1}\n')
-        record = ce_kit.installed_release(self.installed)
+        record = om_kit.installed_release(self.installed)
         self.assertEqual(record['state'], 'malformed')
         self.assertIsNone(record['version'])
 
     def test_a_writable_or_foreign_owned_record_is_not_evidence(self):
         self.install(self.installed, '2.16.2')
         (self.installed / 'release.json').chmod(0o666)
-        self.assertEqual(ce_kit.installed_release(self.installed)['state'], 'unsafe')
+        self.assertEqual(om_kit.installed_release(self.installed)['state'], 'unsafe')
         (self.installed / 'release.json').chmod(0o644)
-        with patch.object(ce_kit, 'INSTALLED_OWNER', os.getuid() + 1):
-            self.assertEqual(ce_kit.installed_release(self.installed)['state'], 'unsafe')
+        with patch.object(om_kit, 'INSTALLED_OWNER', os.getuid() + 1):
+            self.assertEqual(om_kit.installed_release(self.installed)['state'], 'unsafe')
         link = self.installed / 'release.json'
         link.unlink(); link.symlink_to(self.home / 'elsewhere.json')
-        self.assertEqual(ce_kit.installed_release(self.installed)['state'], 'unsafe')
+        self.assertEqual(om_kit.installed_release(self.installed)['state'], 'unsafe')
 
     def test_an_unreadable_release_record_path_degrades_instead_of_raising(self):
         """A probe that cannot run must not take the dashboard down with it.
@@ -119,14 +119,14 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
         for probe in ('stat', 'is_symlink', 'is_file'):
             with self.subTest(probe):
                 with patch.object(pathlib.Path, probe, side_effect=OSError('injected failure')):
-                    record = ce_kit.installed_release(self.installed)
+                    record = om_kit.installed_release(self.installed)
                 self.assertEqual(record['state'], 'unsafe')
                 self.assertIn('cannot inspect', record['detail'])
 
     def test_a_missing_record_names_the_path_it_looked_at(self):
         self.install(self.installed, '2.16.2')
         (self.installed / 'release.json').unlink()
-        record = ce_kit.installed_release(self.installed)
+        record = om_kit.installed_release(self.installed)
         self.assertEqual(record['state'], 'missing')
         self.assertIsNone(record['version'])
         self.assertIn(str(self.installed / 'release.json'), record['detail'])
@@ -134,12 +134,12 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
     def test_the_shipped_installed_owner_is_root(self):
         # The fixture points INSTALLED_OWNER at the test account, so read the shipped value.
         import ast
-        tree = ast.parse((ROOT / 'kit/lib/ce_kit.py').read_text())
+        tree = ast.parse((ROOT / 'kit/lib/om_kit.py').read_text())
         shipped = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
                    for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
         self.assertEqual(shipped['INSTALLED_OWNER'], 0)
         self.assertEqual(c.RELEASE_FILE, 'release.json')
-        self.assertIs(ce_kit.RELEASE_FILE, c.RELEASE_FILE)
+        self.assertIs(om_kit.RELEASE_FILE, c.RELEASE_FILE)
         self.assertIs(inst.RELEASE_FILE, c.RELEASE_FILE)
 
     # ---------- what the install writes ----------
@@ -185,10 +185,10 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
         self.assertIn('release.json', manifest)
         for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
             self.assertEqual(manifest['docs/' + name], hashlib.sha256((checkout / 'docs' / name).read_bytes()).hexdigest())
-        with patch.object(ce_kit, 'INSTALL_FILES', self.home / 'absent.json'):
-            self.assertEqual(ce_kit.integrity(installed), ([], False))
+        with patch.object(om_kit, 'INSTALL_FILES', self.home / 'absent.json'):
+            self.assertEqual(om_kit.integrity(installed), ([], False))
             (installed / 'release.json').write_text('{"version": "9.9.9"}\n')
-            failures, _ = ce_kit.integrity(installed)
+            failures, _ = om_kit.integrity(installed)
         self.assertTrue(any('release.json' in f for f in failures), failures)
 
     def test_an_installed_only_file_is_not_reported_as_a_deletion(self):
@@ -197,11 +197,11 @@ class ReleaseRecordTests(ReleaseFixture, unittest.TestCase):
         Reading them as files the release deleted would make every plan after this one
         propose removing them, and `update status` would never report a matching source.
         """
-        manifest = {'lib/ce_core.py': 'x', 'source-manifest.json': 'y', 'release.json': 'z',
+        manifest = {'lib/om_core.py': 'x', 'source-manifest.json': 'y', 'release.json': 'z',
                     'VERSION': 'v'}
         kit = self.home / 'kit'
         (kit / 'lib').mkdir(parents=True)
-        (kit / 'lib/ce_core.py').write_text('x\n')
+        (kit / 'lib/om_core.py').write_text('x\n')
         self.assertEqual(inst.changed_paths(kit=kit, manifest=manifest)['removed'], [])
 
 
@@ -224,8 +224,8 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         for mod, name, value in ((inst, 'KIT', self.source / 'kit'), (inst, 'DEST', self.installed),
                                  (inst, 'ROLLBACK', self.home / 'rollback'), (inst, 'BINDIR', self.home / 'bin'),
                                  (rel, 'KIT', self.source / 'kit'), (rel, 'RECORD', self.home / 'transaction.json'),
-                                 (ce_kit, 'INSTALL_FILES', self.home / 'absent.json'),
-                                 (ce_machine_update, 'STATE', self.home / 'maintenance.json')):
+                                 (om_kit, 'INSTALL_FILES', self.home / 'absent.json'),
+                                 (om_machine_update, 'STATE', self.home / 'maintenance.json')):
             self.stack.enter_context(patch.object(mod, name, value))
         self.stack.enter_context(patch.object(inst, 'confirm'))
         self.stack.enter_context(patch.object(inst, 'owner_and_mount'))
@@ -234,19 +234,19 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.stack.enter_context(patch.object(rel, 'config_changes', return_value=[]))
         self.stack.enter_context(patch.object(rel, 'reconcile_config', return_value=None))
         self.stack.enter_context(patch.object(rel, '_service_facts', return_value={}))
-        self.stack.enter_context(patch.object(ce_machine_update, 'missing_components', return_value={
+        self.stack.enter_context(patch.object(om_machine_update, 'missing_components', return_value={
             'packages': [], 'targets': [], 'tools': [], 'conflicts': [], 'not_inspectable': []}))
-        self.stack.enter_context(patch.object(ce_machine_update, 'release_pending', return_value=False))
-        self.stack.enter_context(patch.object(ce_machine_update, 'note_release'))
-        self.stack.enter_context(patch.object(ce_machine_update, 'candidate_state', return_value=None))
-        self.stack.enter_context(patch.object(ce_machine_update, 'lock_status', return_value={'status': 'CURRENT'}))
+        self.stack.enter_context(patch.object(om_machine_update, 'release_pending', return_value=False))
+        self.stack.enter_context(patch.object(om_machine_update, 'note_release'))
+        self.stack.enter_context(patch.object(om_machine_update, 'candidate_state', return_value=None))
+        self.stack.enter_context(patch.object(om_machine_update, 'lock_status', return_value={'status': 'CURRENT'}))
         self.isolate_dev_host()
         # changed_paths' default KIT was bound at import, before the fixture existed.
         changed_paths = inst.changed_paths
         self.stack.enter_context(patch.object(inst, 'changed_paths',
             side_effect=lambda kit=None, manifest=None: changed_paths(kit or self.source / 'kit', manifest)))
         inst.sync_source('dev')
-        self.before = ce_kit.installed_release()
+        self.before = om_kit.installed_release()
 
     def isolate_dev_host(self):
         # Keep Git, source comparison, promotion, the transaction journal and kit pin comparison real.
@@ -258,24 +258,24 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
             return capture(argv, **kwargs)
 
         for target, value in (
-            ('ce_orca_update.management', contextlib.nullcontext()),
-            ('ce_orca_update.lifecycle_guard', None), ('ce_orca_update.incomplete', False),
-            ('ce_stage_d.assert_no_hold', None), ('ce_install.dev_config_document', {}),
-            ('ce_install.dropins_drifted', False), ('ce_orca.policy_state', {'state': 'STOPPED'}),
-            ('ce_project_contract.inspect', []), ('ce_orca.pending_view', None),
-            ('ce_machine_update.browser_engine_state', {'state': 'absent'}),
-            ('ce_toolchain.observations', {}), ('ce_core.reboot_pending', False),
-            ('ce_retention.status', {}), ('ce_release.hermes_summary', None),
-            ('ce_release.hermes_changes', []), ('ce_release.retired_preflight', None),
-            ('ce_release._relay_preflight', {}), ('ce_release.migrate_admin', ('skipped', '')),
-            ('ce_release.migrate_password_manager', None), ('ce_release.migrate_cert_window_guard', None),
-            ('ce_release.installed_pod_capacity_drift', ''),
-            ('ce_release.restart_relay', {'state': 'not-running', 'detail': 'inactive'}),
-            ('ce_release.restart_om_comms', None), ('ce_release.stage_hermes', {'state': 'current'}),
-            ('ce_release.install_browser_engine', {'state': 'absent'}),
-            ('ce_release.browser_controller_restarts', {}), ('ce_release.reconcile_orca_lock', None),
-            ('ce_release.reconcile_pod_lock', None), ('ce_release._check_release_seats', None),
-            ('ce_release.record_rollback_retention', None),
+            ('om_orca_update.management', contextlib.nullcontext()),
+            ('om_orca_update.lifecycle_guard', None), ('om_orca_update.incomplete', False),
+            ('om_hold.assert_no_hold', None), ('om_install.dev_config_document', {}),
+            ('om_install.dropins_drifted', False), ('om_orca.policy_state', {'state': 'STOPPED'}),
+            ('om_project_contract.inspect', []), ('om_orca.pending_view', None),
+            ('om_machine_update.browser_engine_state', {'state': 'absent'}),
+            ('om_toolchain.observations', {}), ('om_core.reboot_pending', False),
+            ('om_retention.status', {}), ('om_release.hermes_summary', None),
+            ('om_release.hermes_changes', []), ('om_release.retired_preflight', None),
+            ('om_release._relay_preflight', {}), ('om_release.migrate_admin', ('skipped', '')),
+            ('om_release.migrate_password_manager', None), ('om_release.migrate_cert_window_guard', None),
+            ('om_release.installed_pod_capacity_drift', ''),
+            ('om_release.restart_relay', {'state': 'not-running', 'detail': 'inactive'}),
+            ('om_release.restart_om_comms', None), ('om_release.stage_hermes', {'state': 'current'}),
+            ('om_release.install_browser_engine', {'state': 'absent'}),
+            ('om_release.browser_controller_restarts', {}), ('om_release.reconcile_orca_lock', None),
+            ('om_release.reconcile_pod_lock', None), ('om_release._check_release_seats', None),
+            ('om_release.record_rollback_retention', None),
         ):
             self.stack.enter_context(patch(target, return_value=value))
         self.stack.enter_context(patch.object(rel, 'capture', side_effect=local_capture))
@@ -305,12 +305,12 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
 
     def assert_identity(self):
         expected = inst.release_document()
-        actual = ce_kit.installed_release()
+        actual = om_kit.installed_release()
         self.assertEqual(actual['state'], 'ok')
         for key, value in expected.items():
             self.assertEqual(actual[key], value, key)
         self.assertEqual((self.installed / 'VERSION').read_text(), expected['version'] + '\n')
-        self.assertEqual(ce_kit.integrity(), ([], False))
+        self.assertEqual(om_kit.integrity(), ([], False))
         status = rel.status_model(self.source / 'kit', role='dev')
         self.assertEqual(status['release']['installed'], expected['version'])
         self.assertEqual(status['release']['installed_commit'], expected['source_commit'])
@@ -323,13 +323,13 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.assertEqual(plan.changes, [])
 
     def test_installed_os_status_requires_public_commit_evidence_even_when_version_matches(self):
-        installed = ce_kit.installed_release()
+        installed = om_kit.installed_release()
         installed['version'] = '0.6.631'
         release = dict(version=installed['version'], commit=installed['source_commit'])
-        with patch.object(ce_kit, 'installed_release', return_value=installed), \
-                patch.object(ce_kit, 'source_root', side_effect=AssertionError('unexpected checkout')), \
-                patch.object(ce_kit, 'source_state', side_effect=AssertionError('unexpected local comparison')), \
-                patch.object(ce_kit, '_select_github_release', return_value=release) as select:
+        with patch.object(om_kit, 'installed_release', return_value=installed), \
+                patch.object(om_kit, 'source_root', side_effect=AssertionError('unexpected checkout')), \
+                patch.object(om_kit, 'source_state', side_effect=AssertionError('unexpected local comparison')), \
+                patch.object(om_kit, '_select_github_release', return_value=release) as select:
             def read():
                 return rel.status_model(self.installed, role='dev')['release']
             self.assertEqual(read()['source_state'], 'CURRENT')
@@ -361,20 +361,20 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.assertLessEqual({pathlib.Path('docs', n) for n in inst._inventory.RUNTIME_POLICY_DOCUMENTS}, set(inodes))
         self.assertEqual({p: (self.installed / p).stat().st_ino for p in inodes}, inodes)
         old = next(inst.ROLLBACK.iterdir())
-        self.assertEqual(ce_kit.installed_release(old), {**self.before, 'path': str(old / 'release.json')})
-        self.assertEqual(ce_kit.integrity(old), ([], False))
+        self.assertEqual(om_kit.installed_release(old), {**self.before, 'path': str(old / 'release.json')})
+        self.assertEqual(om_kit.integrity(old), ([], False))
         self.assertEqual(self.transaction()['phases'][1]['status'], 'done')
 
     def test_same_version_and_same_tree_merge_identity_both_advance(self):
         self.next_release(version=self.before['version'])
         self.assertEqual(self.apply(), 0)
         self.assert_identity()
-        old = ce_kit.installed_release()
+        old = om_kit.installed_release()
         self.git(self.source, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t',
                  'commit', '--allow-empty', '-qm', 'same-tree merge identity')
         self.assertEqual(self.apply(), 0)
         self.assert_identity()
-        current = ce_kit.installed_release()
+        current = om_kit.installed_release()
         self.assertEqual(current['source_tree'], old['source_tree'])
         self.assertEqual(current['manifest_digest'], old['manifest_digest'])
         self.assertNotEqual(current['source_commit'], old['source_commit'])
@@ -392,13 +392,13 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.next_release()
         rename = pathlib.Path.rename
         def fail_promotion(path, target):
-            if path.name.startswith('.ce-dev-stage-') and target == self.installed:
+            if path.name.startswith('.om-stage-') and target == self.installed:
                 raise OSError('injected identity promotion failure')
             return rename(path, target)
         with patch.object(pathlib.Path, 'rename', fail_promotion), self.assertRaisesRegex(OSError, 'injected'):
             self.apply()
-        self.assertEqual(ce_kit.installed_release(), self.before)
-        self.assertEqual(ce_kit.integrity(), ([], False))
+        self.assertEqual(om_kit.installed_release(), self.before)
+        self.assertEqual(om_kit.integrity(), ([], False))
         failed = self.transaction()
         self.assertEqual((failed['status'], failed['phase']), ('failed', 'promote-source'))
         self.assertEqual(self.apply(), 0)
@@ -414,7 +414,7 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
                 installed.write_text('unexpected installed bytes\n')
                 with self.assertRaisesRegex(ValueError, 'integrity'):
                     self.apply()
-                self.assertEqual(ce_kit.installed_release(), self.before)
+                self.assertEqual(om_kit.installed_release(), self.before)
                 self.assertEqual(self.transaction()['phase'], 'promote-source')
                 self.assertEqual(self.transaction()['status'], 'failed')
                 installed.write_bytes(good)
@@ -425,10 +425,10 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         alias = self.installed.parent / 'policy-alias'
         docs.rename(alias)
         docs.symlink_to(alias, target_is_directory=True)
-        self.assertEqual(ce_kit.integrity(), ([], False))
+        self.assertEqual(om_kit.integrity(), ([], False))
         with self.assertRaisesRegex(ValueError, 'Installed source must not contain symlinks'):
             self.apply()
-        self.assertEqual(ce_kit.installed_release(), self.before)
+        self.assertEqual(om_kit.installed_release(), self.before)
         self.assertTrue(docs.is_symlink())
         self.assertEqual(self.transaction()['status'], 'failed')
 
@@ -436,8 +436,8 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         (self.source / 'VERSION').write_text('  \n')
         with self.assertRaisesRegex(ValueError, 'empty VERSION'):
             self.apply()
-        self.assertEqual(ce_kit.installed_release(), self.before)
-        self.assertEqual(ce_kit.integrity(), ([], False))
+        self.assertEqual(om_kit.installed_release(), self.before)
+        self.assertEqual(om_kit.integrity(), ([], False))
         self.assertEqual(self.transaction()['status'], 'failed')
 
     def test_real_source_change_still_copies_new_source(self):
@@ -463,13 +463,13 @@ class SourceRelationTests(ReleaseFixture, unittest.TestCase):
     """
 
     def stands(self, installed_root, source_root):
-        return ce_kit.relation(ce_kit.installed_release(installed_root),
-                               ce_kit.source_state(source_root))
+        return om_kit.relation(om_kit.installed_release(installed_root),
+                               om_kit.source_state(source_root))
 
     def test_the_same_tree_reports_as_matching(self):
         document = self.install(self.installed, '2.16.2')
         shutil.copytree(self.installed.parent / 'installed-src', self.source)
-        state = ce_kit.source_state(self.source)
+        state = om_kit.source_state(self.source)
         self.assertEqual(state['tree'], document['source_tree'])
         self.assertEqual(self.stands(self.installed, self.source), 'matches')
 
@@ -486,8 +486,8 @@ class SourceRelationTests(ReleaseFixture, unittest.TestCase):
         self.git(self.source, 'add', '-A')
         self.git(self.source, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t',
                  'commit', '-qm', 'same version, different tree')
-        installed = ce_kit.installed_release(self.installed)
-        state = ce_kit.source_state(self.source)
+        installed = om_kit.installed_release(self.installed)
+        state = om_kit.source_state(self.source)
         self.assertEqual(installed['version'], state['version'])
         self.assertNotEqual(installed['source_tree'], state['tree'])
         self.assertNotEqual(self.stands(self.installed, self.source), 'matches')
@@ -508,7 +508,7 @@ class SourceRelationTests(ReleaseFixture, unittest.TestCase):
         installed_newer = {'state': 'ok', 'source_commit': head, 'source_tree': newer_tree,
                            'manifest_digest': None}
         self.git(self.source, 'checkout', '-q', older)
-        self.assertEqual(ce_kit.relation(installed_newer, ce_kit.source_state(self.source)), 'behind')
+        self.assertEqual(om_kit.relation(installed_newer, om_kit.source_state(self.source)), 'behind')
 
     def test_an_unanswerable_cleanliness_probe_is_not_reported_as_clean(self):
         """Reporting an unanswered probe as a clean tree is how an unverified worktree
@@ -518,11 +518,11 @@ class SourceRelationTests(ReleaseFixture, unittest.TestCase):
         def mute(argv, timeout=20):
             return (127, 'git: command not found') if 'status' in argv else real(argv, timeout)
         with patch.object(c, 'capture', side_effect=mute):
-            state = ce_kit.source_state(self.source)
+            state = om_kit.source_state(self.source)
         self.assertIsNone(state['clean'])
         record = {'state': 'ok', 'source_tree': state['tree'], 'source_commit': state['head'],
                   'manifest_digest': state['manifest_digest']}
-        self.assertEqual(ce_kit.relation(record, state), 'matches-worktree-unverified')
+        self.assertEqual(om_kit.relation(record, state), 'matches-worktree-unverified')
 
     def test_an_unanswerable_ancestry_probe_is_not_reported_as_divergent(self):
         installed = {'state': 'ok', 'source_tree': 'a' * 40, 'source_commit': 'b' * 40,
@@ -530,16 +530,16 @@ class SourceRelationTests(ReleaseFixture, unittest.TestCase):
         source = {'state': 'ok', 'tree': 'c' * 40, 'head': 'd' * 40, 'clean': True,
                   'manifest_digest': None, 'path': str(self.source)}
         with patch.object(c, 'capture', return_value=(128, 'fatal: not a valid object name')):
-            self.assertEqual(ce_kit.relation(installed, source), 'unknown')
+            self.assertEqual(om_kit.relation(installed, source), 'unknown')
         with patch.object(c, 'capture', return_value=(1, '')):
-            self.assertEqual(ce_kit.relation(installed, source), 'divergent')
+            self.assertEqual(om_kit.relation(installed, source), 'divergent')
 
     def test_an_unidentifiable_side_leaves_the_relation_unknown(self):
         self.install(self.installed, '2.16.2')
         (self.installed / 'release.json').unlink()
         self.make_release(self.source, '2.16.2')
         self.assertEqual(self.stands(self.installed, self.source), 'unknown')
-        self.assertEqual(ce_kit.source_state(self.home / 'no-such-checkout')['state'], 'missing')
+        self.assertEqual(om_kit.source_state(self.home / 'no-such-checkout')['state'], 'missing')
 
 
 class InstalledPinTests(ReleaseFixture, unittest.TestCase):
@@ -562,15 +562,15 @@ class EnvelopeVersionTests(ReleaseFixture, unittest.TestCase):
 
     def test_the_installed_binary_stamps_envelopes_with_the_release_record(self):
         tree = self.home / 'envelope-root/envelope'
-        (tree / 'lib/ce_dev').mkdir(parents=True)
+        (tree / 'lib/omctl').mkdir(parents=True)
         # A blank VERSION one level up stands for /usr/local, where the checkout lookup
         # lands from the installed layout: present, unhelpful, and silently swallowed.
         (self.home / 'envelope-root/VERSION').write_text('   \n')
-        shutil.copy(ROOT / 'kit/lib/ce_dev/model.py', tree / 'lib/ce_dev/model.py')
+        shutil.copy(ROOT / 'kit/lib/omctl/model.py', tree / 'lib/omctl/model.py')
         (tree / 'release.json').write_text(json.dumps({'schema_version': 1, 'version': '2.16.2'}) + '\n')
-        probe = ('import sys; sys.path.insert(0, %r); import ce_dev.model as m; '
+        probe = ('import sys; sys.path.insert(0, %r); import omctl.model as m; '
                  'print(m.kit_version())' % str(tree / 'lib'))
-        # A clean environment: an inherited PYTHONPATH would let a different ce_dev win,
+        # A clean environment: an inherited PYTHONPATH would let a different omctl win,
         # and this test is about which tree answers, so it must not depend on the caller's.
         env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
         def version_reported():
@@ -585,7 +585,7 @@ class EnvelopeVersionTests(ReleaseFixture, unittest.TestCase):
         self.assertEqual(version_reported(), 'unknown')
 
     def test_a_checkout_still_answers_from_its_own_version_file(self):
-        from ce_dev import model
+        from omctl import model
         self.assertEqual(model.kit_version(), (ROOT / 'VERSION').read_text().strip())
 
 
@@ -606,8 +606,8 @@ class ReleaseNoteTests(ReleaseFixture, unittest.TestCase):
         """
         self.install(self.installed, '2.16.1')
         path = self.lock({'kit': '2.15.1', 'codex': '0.155.1'})
-        with patch.object(ce_machine_update, 'LOCK', path):
-            self.assertTrue(ce_machine_update.note_release())
+        with patch.object(om_machine_update, 'LOCK', path):
+            self.assertTrue(om_machine_update.note_release())
         self.assertEqual(json.loads(path.read_text())['versions'],
                          {'kit': '2.16.1', 'codex': '0.155.1'})
 
@@ -615,8 +615,8 @@ class ReleaseNoteTests(ReleaseFixture, unittest.TestCase):
         self.install(self.installed, '2.16.2')
         (self.installed / 'release.json').unlink()
         path = self.lock({'kit': '2.15.1'})
-        with patch.object(ce_machine_update, 'LOCK', path):
-            self.assertFalse(ce_machine_update.note_release())
+        with patch.object(om_machine_update, 'LOCK', path):
+            self.assertFalse(om_machine_update.note_release())
         self.assertEqual(json.loads(path.read_text())['versions']['kit'], '2.15.1')
 
     def test_a_lock_that_records_no_versions_is_not_given_one(self):
@@ -624,11 +624,11 @@ class ReleaseNoteTests(ReleaseFixture, unittest.TestCase):
         and a machine with no lock has never had maintenance to assert."""
         self.install(self.installed, '2.16.2')
         path = self.lock({})
-        with patch.object(ce_machine_update, 'LOCK', path):
-            self.assertFalse(ce_machine_update.note_release())
+        with patch.object(om_machine_update, 'LOCK', path):
+            self.assertFalse(om_machine_update.note_release())
         self.assertEqual(json.loads(path.read_text())['versions'], {})
-        with patch.object(ce_machine_update, 'LOCK', self.home / 'no-lock.json'):
-            self.assertFalse(ce_machine_update.note_release())
+        with patch.object(om_machine_update, 'LOCK', self.home / 'no-lock.json'):
+            self.assertFalse(om_machine_update.note_release())
         self.assertFalse((self.home / 'no-lock.json').exists())
 
 

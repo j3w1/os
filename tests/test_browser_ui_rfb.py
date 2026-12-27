@@ -1,4 +1,4 @@
-"""The private UI's RFB proxy (ce_browser_ui.rfb) after control ends, mocked: a stand-in WebSocket and a socket pair
+"""The private UI's RFB proxy (om_browser_ui.rfb) after control ends, mocked: a stand-in WebSocket and a socket pair
 for the desktop, no browser, no network.
 
 What must hold (DELTAB-7, FINALB-18): once the owner's control ends, the only input of a viewer still forwarded is
@@ -6,7 +6,7 @@ the release of a key that viewer pressed while it had control, each once. An aut
 still holds is a press: it is dropped, so the owner's held key never keeps typing into an agent's session, and its
 release still goes through afterwards.
 
-LiveClipboardGateTests (CE_LIVE_TESTS=1) runs a scratch Xvnc instead: without control no viewer gets an agent's
+LiveClipboardGateTests (OM_LIVE_TESTS=1) runs a scratch Xvnc instead: without control no viewer gets an agent's
 copy, whatever it negotiates (DELTA12A-2).
 """
 import asyncio
@@ -23,9 +23,9 @@ import unittest
 import zlib
 
 import support  # noqa: F401  (kit/lib on the path)
-import ce_browser_launch
+import om_browser_launch
 from celive import requires_live
-from ce_browser_ui import rfb
+from om_browser_ui import rfb
 
 HANDSHAKE = b'RFB 003.008\n' + b'\x01' + b'\x00'
 CTRL, A = 0xffe3, 0x61
@@ -237,8 +237,8 @@ class ViewerWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_browser_resizes(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
-        import ce_browser_instances as instances
-        from ce_browser_ui import server
+        import om_browser_instances as instances
+        from om_browser_ui import server
         settings = {'schema_version': 1, 'owner_login': 'owner@example.com', 'origin': 'https://dev.example.ts.net',
                     'port': 443, 'frame_ancestors': [], 'self_addresses': ['127.0.0.1'], 'refused_peers': {}}
         for instance, doc, resize in ((instances.MAIN, settings, True),):
@@ -276,9 +276,9 @@ class LiveClipboardGateTests(unittest.TestCase):
     def exchange(self, encodings, caps_limit=None, control=False, copy_first=False, caps_actions=None):
         """What reaches the viewer of the agent's copy: a list of (kind, text) for each clipboard message. encodings None
         sends no SetEncodings (Raw, the default); copy_first puts the copy on the desktop before the viewer connects."""
-        switches = [a for a in ce_browser_launch.xvnc_argv() if a in ('-AcceptCutText', '-SendCutText')
+        switches = [a for a in om_browser_launch.xvnc_argv() if a in ('-AcceptCutText', '-SendCutText')
                     or a.startswith('-SendPrimary')]
-        with tempfile.TemporaryDirectory(prefix='ce-clip-', dir='/tmp') as d:   # a Unix socket path is short
+        with tempfile.TemporaryDirectory(prefix='om-clip-', dir='/tmp') as d:   # a Unix socket path is short
             sock_path = os.path.join(d, 'vnc.sock')
             rd, wr = os.pipe()
             xvnc = subprocess.Popen(['Xvnc', '-displayfd', str(wr), '-nolisten', 'tcp', '-rfbport', '-1', '-rfbunixpath',
@@ -410,8 +410,8 @@ class LiveDesktopSizeTests(unittest.TestCase):
     applied, and Desktop.restore_size gives the agents 1600x1000 back. Not the live desktop: no Chromium, no openbox."""
 
     def test_a_viewer_resizes_only_after_extended_desktop_size_and_the_agents_get_1600x1000_back(self):
-        from ce_browser_ctl import Config, desktop
-        with tempfile.TemporaryDirectory(prefix='ce-size-', dir='/tmp') as d:   # a Unix socket path is short
+        from om_browser_ctl import Config, desktop
+        with tempfile.TemporaryDirectory(prefix='om-size-', dir='/tmp') as d:   # a Unix socket path is short
             sock_path = os.path.join(d, 'vnc.sock')
             rd, wr = os.pipe()
             xvnc = subprocess.Popen(['Xvnc', '-displayfd', str(wr), '-nolisten', 'tcp', '-rfbport', '-1', '-rfbunixpath',

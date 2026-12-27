@@ -2,7 +2,7 @@
 first where it is needed, JSON shapes, the public status view, setup, stop and resume, resolving an
 unknown outcome and the boundary probe.
 
-A temporary store stands in for /var/lib/ce-dev/admin. The real admission core decides,
+A temporary store stands in for /var/lib/om/admin. The real admission core decides,
 with the boot id, policy file, relay and runner replaced; nothing touches this machine, starts
 a unit or reaches the network (the runner only records the systemd-run it would have called)."""
 import datetime
@@ -16,20 +16,20 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_admin
-import ce_admin_capabilities as caps
-import ce_admin_cli as acli
-import ce_admin_setup
-import ce_admin_store as st
-import ce_manage
-import ce_hermes_paths as hp
-from ce_dev import cli, model, registry
-from ce_dev.model import Refused, Usage
+import om_admin
+import om_admin_capabilities as caps
+import om_admin_cli as acli
+import om_admin_setup
+import om_admin_store as st
+import om_manage
+import om_hermes_paths as hp
+from omctl import cli, model, registry
+from omctl.model import Refused, Usage
 import test_admin as admin_tests
 
 POLICY = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242}}
 SETUP = {'release': '4.0.0', 'at': '2026-10-03T12:00:00+00:00', 'by': 'owner-ssh session 7'}
-HERMES = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'ce-hermes.service', 'scope': None}
+HERMES = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
 OWNER = {'kind': 'owner', 'peer': 'owner', 'session': '7', 'tty': '/dev/pts/1'}
 TELEGRAM = {'kind': 'telegram'}
 COMMENT = {'repo': 'j3w1/os', 'number': 62, 'body': 'x' * 300}
@@ -52,11 +52,11 @@ class Fixture(unittest.TestCase):
         self.made = 0
         self.update_id = 900
         for p in (patch.object(st, 'boot_id', return_value='b' * 32),
-                  patch.object(ce_admin, 'POLICY', self.dir / 'admin.json'),
-                  patch.object(ce_admin, 'PACMAN_LOCK', self.dir / 'db.lck'),     # this machine's, never read
+                  patch.object(om_admin, 'POLICY', self.dir / 'admin.json'),
+                  patch.object(om_admin, 'PACMAN_LOCK', self.dir / 'db.lck'),     # this machine's, never read
                   patch.object(acli, '_store', side_effect=lambda: self.store),
                   patch.object(acli, '_admin', side_effect=self.admin),
-                  patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator'),
+                  patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator'),
                   patch('os.geteuid', return_value=0)):
             p.start()
             self.addCleanup(p.stop)
@@ -81,14 +81,14 @@ class Fixture(unittest.TestCase):
 
     def admin(self):
         self.made += 1
-        return ce_admin.Admin(store=self.store, registered=['os', 'example.com'], relay=self.relay,
+        return om_admin.Admin(store=self.store, registered=['os', 'example.com'], relay=self.relay,
                               runner=self.runner, now_ns=lambda: 10 ** 12)
 
     def request(self, capability, args, who=None, source=TELEGRAM):
         """Root's CLI record fixture, keeping real source checks and named actions.
 
         Use the established installed-root actor, not a forged native caller.
-        Explicit Concierge refusals still pass HERMES.
+        Explicit OM Hermes refusals still pass HERMES.
         """
         who = admin_tests.AdminCase.integration(self) if who is None else who
         req = {'v': 3, 'capability': capability, 'args': args, **({'source': source} if source else {})}
@@ -96,7 +96,7 @@ class Fixture(unittest.TestCase):
             # Each call acts on the owner's next message (the relay answers a new update each time):
             # a new action, so it takes its own name.
             req['client_ref'] = 'cli-test-' + str(self.update_id + 1)
-        return ce_admin.Admin(store=self.store, registered=['os', 'example.com'], relay=self.relay,
+        return om_admin.Admin(store=self.store, registered=['os', 'example.com'], relay=self.relay,
                               runner=self.runner, now_ns=lambda: 10 ** 12).request(req, who)['op']['id']
 
     def unknown(self, ident):
@@ -129,7 +129,7 @@ class RequestSourceTests(Fixture):
                               ({'via_bot': True}, 'source_forwarded'),
                               ({'explanation_only': True}, 'source'), (None, 'source')):
             with self.subTest(message=message), patch.object(self, 'relay', return_value={'ok': True, 'message': message}):
-                with self.assertRaises(ce_admin.Refusal) as caught:
+                with self.assertRaises(om_admin.Refusal) as caught:
                     self.request('github.issue.comment', COMMENT)
                 self.assertEqual(caught.exception.code, code)
         self.assertEqual(self.snapshot(), before)
@@ -140,7 +140,7 @@ class RequestSourceTests(Fixture):
         before = self.snapshot()
         for capability, args in (('github.issue.comment', COMMENT), ('github.identity', {})):
             with self.subTest(capability=capability):
-                with self.assertRaises(ce_admin.Refusal) as caught:
+                with self.assertRaises(om_admin.Refusal) as caught:
                     self.request(capability, args, who=HERMES)
                 self.assertEqual(caught.exception.code, 'concierge_only')
         self.assertEqual(self.snapshot(), before)
@@ -167,11 +167,11 @@ class ArgumentTests(Fixture):
 
     def test_root_records_and_every_change_need_sudo_and_arguments_are_checked_first(self):
         with patch('os.geteuid', return_value=1000), \
-                patch.object(ce_admin, 'owner_principal', side_effect=AssertionError('principal asked without root')), \
-                patch.object(ce_admin_setup, 'run', side_effect=AssertionError('setup ran without root')), \
+                patch.object(om_admin, 'owner_principal', side_effect=AssertionError('principal asked without root')), \
+                patch.object(om_admin_setup, 'run', side_effect=AssertionError('setup ran without root')), \
                 patch.object(acli, '_store', side_effect=AssertionError('root records read without sudo')), \
                 patch.object(acli, '_admin', side_effect=AssertionError('administrator built without sudo')), \
-                patch('ce_admin_probe.probe', side_effect=AssertionError('boundary probe ran without root')):
+                patch('om_admin_probe.probe', side_effect=AssertionError('boundary probe ran without root')):
             for argv in (['ops'], ['show', 'op-0123456789ab'], ['setup'], ['setup', 'apply'], ['stop'], ['stop', 'apply'],
                          ['resume'], ['resume', 'apply'], ['resolve', 'op-0123456789ab', 'failed', 'apply'],
                          ['reconcile'], ['probe'], ['monitor']):
@@ -273,11 +273,11 @@ class StatusTests(Fixture):
         self.assertEqual(json.loads(out)['ready'], False)
 
     def test_a_stopped_administrator_names_the_way_back(self):
-        self.store.set_mode('stopped', by='telegram-owner', reason='/ce_stop')
+        self.store.set_mode('stopped', by='telegram-owner', reason='/os_stop')
         rc, text = self.run_cli('status')
         self.assertIn('Mode                 stopped (epoch 2)', text)
         self.assertIn("sudo omctl host admin resume apply from the owner's SSH session", text)
-        self.assertNotIn('/ce_resume', text)
+        self.assertNotIn('/om_resume', text)
         m = json.loads(self.run_cli('status', '--json')[1])
         self.assertEqual([(h['from'], h['to'], h['by']) for h in m['history']], [('normal', 'stopped', 'telegram-owner')])
 
@@ -358,36 +358,36 @@ class SetupTests(Fixture):
     set_up = False
 
     def test_a_plan_asks_no_principal_and_hands_the_plan_to_setup(self):
-        with patch.object(ce_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')), \
-                patch.object(ce_admin_setup, 'run', return_value=0) as run:
+        with patch.object(om_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')), \
+                patch.object(om_admin_setup, 'run', return_value=0) as run:
             self.assertEqual(self.run_cli('setup')[0], 0)
         run.assert_called_once()
         self.assertIs(run.call_args.args[0], False)
 
     def test_apply_asks_the_principal_first_and_names_the_session(self):
         calls = []
-        with patch.object(ce_admin, 'owner_principal', side_effect=lambda: calls.append('principal') or OWNER), \
-                patch.object(ce_admin_setup, 'run', side_effect=lambda *a, **k: calls.append(('run', a, k)) or 0), \
-                patch.object(ce_manage, 'confirm', side_effect=AssertionError('setup asked a phrase')):
+        with patch.object(om_admin, 'owner_principal', side_effect=lambda: calls.append('principal') or OWNER), \
+                patch.object(om_admin_setup, 'run', side_effect=lambda *a, **k: calls.append(('run', a, k)) or 0), \
+                patch.object(om_manage, 'confirm', side_effect=AssertionError('setup asked a phrase')):
             self.assertEqual(self.run_cli('setup', 'apply')[0], 0)
         self.assertEqual(calls, ['principal', ('run', (True,), {'by': 'owner-ssh session 7'})])
 
     def test_a_refused_principal_sets_nothing_up(self):
         before = self.snapshot()
-        for error in (ce_admin.Refusal('principal', 'This comes from the owner\'s active SSH session.'), OSError('no /proc')):
-            with self.subTest(error=error), patch.object(ce_admin, 'owner_principal', side_effect=error), \
-                    patch.object(ce_admin_setup, 'run', side_effect=AssertionError('setup ran after a refusal')), \
+        for error in (om_admin.Refusal('principal', 'This comes from the owner\'s active SSH session.'), OSError('no /proc')):
+            with self.subTest(error=error), patch.object(om_admin, 'owner_principal', side_effect=error), \
+                    patch.object(om_admin_setup, 'run', side_effect=AssertionError('setup ran after a refusal')), \
                     self.assertRaises(Refused):
                 self.run_cli('setup', 'apply')
         self.assertEqual(self.snapshot(), before)
 
     def test_setup_is_needed_before_any_request(self):
-        with self.assertRaises(ce_admin.Refusal) as e:
+        with self.assertRaises(om_admin.Refusal) as e:
             self.request('github.issue.comment', COMMENT)
         self.assertEqual(e.exception.code, 'not_set_up')
         self.store.update_state(lambda s: s.update(setup=dict(SETUP)))
         (self.dir / 'admin.json').write_text(json.dumps({'schema_version': 1}))
-        with self.assertRaises(ce_admin.Refusal) as e:          # setup recorded, but no owner bound
+        with self.assertRaises(om_admin.Refusal) as e:          # setup recorded, but no owner bound
             self.request('github.issue.comment', COMMENT)
         self.assertEqual(e.exception.code, 'not_set_up')
         self.assertEqual(self.store.list(), [])
@@ -402,8 +402,8 @@ class StopTests(Fixture):
         self.assertEqual(self.store.read(waiting)['state'], 'planned')
         self.assertEqual(self.store.read(waiting)['waiting_on'], [running])
         launched = len(self.started)
-        with patch.object(ce_admin, 'owner_principal', side_effect=ce_admin.Refusal('principal', 'console')) as who, \
-                patch.object(ce_manage, 'confirm', side_effect=AssertionError('stopping asked a phrase')):
+        with patch.object(om_admin, 'owner_principal', side_effect=om_admin.Refusal('principal', 'console')) as who, \
+                patch.object(om_manage, 'confirm', side_effect=AssertionError('stopping asked a phrase')):
             rc, text = self.run_cli('stop', 'apply')
         self.assertEqual(rc, 0)
         who.assert_not_called()
@@ -414,14 +414,14 @@ class StopTests(Fixture):
         self.assertEqual(self.store.read(running)['state'], 'cancel-requested')
         self.assertEqual(len(self.started), launched, 'stopping started something')
         self.assertIn("From the owner's SSH session, run sudo omctl host admin resume apply", text)
-        self.assertNotIn('/ce_resume', text)
-        with self.assertRaises(ce_admin.Refusal) as e:
+        self.assertNotIn('/om_resume', text)
+        with self.assertRaises(om_admin.Refusal) as e:
             self.request('github.issue.comment', dict(COMMENT, number=64))
         self.assertEqual(e.exception.code, 'stopped')
 
     def test_the_stop_names_a_command_a_package_transaction_keeps_running(self):
         op = self.store.create({'capability': 'owner.exec', 'class': 'D', 'args': {}, 'state': 'requested',
-                                'steps': [{'n': 1, 'unit': 'ce-admin-0123456789ab.service', 'state': 'running'}]})
+                                'steps': [{'n': 1, 'unit': 'om-admin-0123456789ab.service', 'state': 'running'}]})
         for s in ('planned', 'starting', 'running'):
             self.store.update(op['id'], lambda o, s=s: o.update(state=s))
         (self.dir / 'db.lck').write_text('')
@@ -430,7 +430,7 @@ class StopTests(Fixture):
         self.assertIn('Left running: ' + op['id'], text)
 
     def test_stop_apply_stops_the_unit_before_reading_unavailable_control_state(self):
-        unit = 'ce-admin-0123456789ab.service'
+        unit = 'om-admin-0123456789ab.service'
         self.store.create({'capability': 'owner.exec', 'state': 'running',
                            'steps': [{'n': 1, 'unit': unit, 'state': 'running'}]})
         state = self.store.state_path.read_bytes()
@@ -461,11 +461,11 @@ class StopTests(Fixture):
 class ResumeTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.store.set_mode('stopped', by='telegram-owner', reason='/ce_stop')
+        self.store.set_mode('stopped', by='telegram-owner', reason='/os_stop')
 
     def test_resume_needs_the_principal_and_no_phrase(self):
-        with patch.object(ce_admin, 'owner_principal', return_value=OWNER), \
-                patch.object(ce_manage, 'confirm', side_effect=AssertionError('resuming asked a phrase')):
+        with patch.object(om_admin, 'owner_principal', return_value=OWNER), \
+                patch.object(om_manage, 'confirm', side_effect=AssertionError('resuming asked a phrase')):
             rc, text = self.run_cli('resume', 'apply')
         self.assertEqual(rc, 0)
         state = self.store.state()
@@ -475,8 +475,8 @@ class ResumeTests(Fixture):
 
     def test_a_refused_principal_keeps_it_stopped(self):
         before = self.snapshot()
-        for error in (ce_admin.Refusal('principal', 'This comes from the owner\'s active SSH session.'), OSError('no /proc')):
-            with self.subTest(error=error), patch.object(ce_admin, 'owner_principal', side_effect=error), \
+        for error in (om_admin.Refusal('principal', 'This comes from the owner\'s active SSH session.'), OSError('no /proc')):
+            with self.subTest(error=error), patch.object(om_admin, 'owner_principal', side_effect=error), \
                     self.assertRaises(Refused):
                 self.run_cli('resume', 'apply')
         self.assertEqual(self.store.state()['mode'], 'stopped')
@@ -484,14 +484,14 @@ class ResumeTests(Fixture):
 
     def test_a_plan_and_a_running_administrator_change_nothing(self):
         before = self.snapshot()
-        with patch.object(ce_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')):
+        with patch.object(om_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')):
             rc, text = self.run_cli('resume')
         self.assertIn('To resume: sudo omctl host admin resume apply', text)
         self.assertEqual(self.snapshot(), before)
-        with patch.object(ce_admin, 'owner_principal', return_value=OWNER):
+        with patch.object(om_admin, 'owner_principal', return_value=OWNER):
             self.run_cli('resume', 'apply')
         before = self.snapshot()
-        with patch.object(ce_admin, 'owner_principal', side_effect=AssertionError('asked while running')):
+        with patch.object(om_admin, 'owner_principal', side_effect=AssertionError('asked while running')):
             rc, text = self.run_cli('resume', 'apply')
         self.assertIn('Already running', text)
         self.assertEqual(self.snapshot(), before)
@@ -501,19 +501,19 @@ class ResolveTests(Fixture):
     def test_resolve_settles_only_an_unknown_outcome_with_the_principal_and_no_phrase(self):
         ident = self.request('github.issue.comment', COMMENT)
         launched = len(self.started)
-        with patch.object(ce_admin, 'owner_principal', return_value=OWNER):
+        with patch.object(om_admin, 'owner_principal', return_value=OWNER):
             rc, text = self.run_cli('resolve', ident, 'failed', 'apply')       # running: nothing to resolve
         self.assertEqual(rc, 3)
         self.assertIn('settlement_state_not_unknown', text)
         self.unknown(ident)
         made = self.made
-        with patch.object(ce_admin, 'owner_principal', side_effect=ce_admin.Refusal('principal', 'no')), \
+        with patch.object(om_admin, 'owner_principal', side_effect=om_admin.Refusal('principal', 'no')), \
                 self.assertRaises(Refused):
             self.run_cli('resolve', ident, 'failed', 'apply')
         self.assertEqual(self.made, made, 'the administrator was built before the principal was known')
         self.assertEqual(self.store.read(ident)['state'], 'unknown')
-        with patch.object(ce_admin, 'owner_principal', return_value=OWNER), \
-                patch.object(ce_manage, 'confirm', side_effect=AssertionError('resolving asked a phrase')):
+        with patch.object(om_admin, 'owner_principal', return_value=OWNER), \
+                patch.object(om_manage, 'confirm', side_effect=AssertionError('resolving asked a phrase')):
             rc, text = self.run_cli('resolve', ident, 'failed', 'apply')
         self.assertEqual(rc, 0)
         op = self.store.read(ident)
@@ -526,7 +526,7 @@ class ResolveTests(Fixture):
         ident = self.request('github.issue.comment', COMMENT)
         self.unknown(ident)
         before = self.snapshot()
-        with patch.object(ce_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')):
+        with patch.object(om_admin, 'owner_principal', side_effect=AssertionError('no principal for a plan')):
             rc, text = self.run_cli('resolve', ident, 'succeeded')
         self.assertEqual(rc, 0)
         self.assertIn('Check the native state first', text)
@@ -538,7 +538,7 @@ class ResolveTests(Fixture):
         self.unknown(ident)
         waiting = self.request('github.issue.comment', dict(COMMENT, number=63))
         self.assertEqual(self.store.read(waiting)['waiting_on'], [ident])
-        with patch.object(ce_admin, 'owner_principal', return_value=OWNER):
+        with patch.object(om_admin, 'owner_principal', return_value=OWNER):
             self.run_cli('resolve', ident, 'succeeded', 'apply')
         self.assertEqual(self.store.read(ident)['state'], 'succeeded')
         self.assertEqual(self.store.read(waiting)['state'], 'running')
@@ -547,7 +547,7 @@ class ResolveTests(Fixture):
 class ReconcileTests(Fixture):
     def test_the_plan_lists_open_operations_and_only_apply_reconciles(self):
         ident = self.request('github.issue.comment', COMMENT)
-        with patch.object(ce_admin.Admin, 'reconcile', return_value=[]) as rec:
+        with patch.object(om_admin.Admin, 'reconcile', return_value=[]) as rec:
             rc, text = self.run_cli('reconcile')
             self.assertIn(ident, text)
             self.assertIn('start admitted waiting operations whose blockers are clear', text)
@@ -567,15 +567,15 @@ class ReconcileTests(Fixture):
 
 
 class ProbeTests(Fixture):
-    RESULT = {'schema': 'ce-admin-probe/v1', 'boot_id': 'b' * 32, 'unit': 'ce-govx-probe-1.service',
+    RESULT = {'schema': 'ce-admin-probe/v1', 'boot_id': 'b' * 32, 'unit': 'om-govx-probe-1.service',
               'executor': 'sha256:' + 'e' * 64,
               'checks': [{'check': 'target-dynamic-uid', 'level': 'PASS', 'detail': 'uid 61234'},
                          {'check': 'hermes-cannot-read-environ', 'level': 'PASS', 'detail': 'EACCES'}],
               'verdict': 'PASS'}
 
     def probe(self, **change):
-        import ce_admin_probe
-        return patch.object(ce_admin_probe, 'probe', return_value=dict(self.RESULT, **change))
+        import om_admin_probe
+        return patch.object(om_admin_probe, 'probe', return_value=dict(self.RESULT, **change))
 
     def test_one_line_per_check_and_only_pass_exits_zero(self):
         with self.probe():
@@ -613,11 +613,11 @@ class ProbeTests(Fixture):
 class ContractTests(Fixture):
     def setUp(self):
         super().setUp()
-        import ce_admin_probe
-        import ce_monitor
-        for p in (patch.object(ce_admin_probe, 'probe', return_value=dict(ProbeTests.RESULT)),
-                  patch.object(ce_monitor, 'ROOT', self.dir / 'monitor'),
-                  patch.object(ce_monitor.st, 'Store', return_value=self.store)):
+        import om_admin_probe
+        import om_monitor
+        for p in (patch.object(om_admin_probe, 'probe', return_value=dict(ProbeTests.RESULT)),
+                  patch.object(om_monitor, 'ROOT', self.dir / 'monitor'),
+                  patch.object(om_monitor.st, 'Store', return_value=self.store)):
             p.start()
             self.addCleanup(p.stop)
         self.ident = self.request('github.issue.comment', COMMENT)
@@ -648,46 +648,46 @@ class ContractTests(Fixture):
                 self.assertEqual(text.splitlines().count(last), 1)
 
     def test_monitor_keeps_its_output_order_exit_code_and_json_keys(self):
-        import ce_monitor
+        import om_monitor
 
         def monitor(argv):
             print(json.dumps({'view': None, 'incidents': []}) if '--json' in argv else 'First line\nLast line')
             return 7
 
-        with patch.object(ce_monitor, 'main', side_effect=monitor) as run:
+        with patch.object(om_monitor, 'main', side_effect=monitor) as run:
             rc, out = self.run_cli('monitor', '--json')
             run.assert_called_once_with(['status', '--json'])
             self.assertEqual(rc, 7)
             self.assertEqual(json.loads(out), {'view': None, 'incidents': [], 'contract': caps.contract()})
-        with patch.object(ce_monitor, 'main', side_effect=monitor) as run:
+        with patch.object(om_monitor, 'main', side_effect=monitor) as run:
             rc, text = self.run_cli('monitor')
             run.assert_called_once_with(['status'])
             self.assertEqual(rc, 7)
             self.assertEqual(text.splitlines()[:-1], ['First line', 'Last line'])
 
     def test_monitor_json_preserves_a_failure_code_without_a_readable_stdout_result(self):
-        import ce_monitor
+        import om_monitor
         for output in ('', 'not JSON', '{unfinished'):
             with self.subTest(output=output):
                 def monitor(argv):
                     print(output, end='')
                     return 3
-                with patch.object(ce_monitor, 'main', side_effect=monitor):
+                with patch.object(om_monitor, 'main', side_effect=monitor):
                     rc, out = self.run_cli('monitor', '--json')
                 self.assertEqual((rc, out), (3, ''))
 
     def test_a_successful_monitor_with_unreadable_stdout_still_exposes_its_invalid_result(self):
-        import ce_monitor
-        with patch.object(ce_monitor, 'main', return_value=0), self.assertRaises(json.JSONDecodeError):
+        import om_monitor
+        with patch.object(om_monitor, 'main', return_value=0), self.assertRaises(json.JSONDecodeError):
             self.run_cli('monitor', '--json')
 
     def test_nonzero_status_and_probe_results_still_carry_contract(self):
-        import ce_admin_probe
+        import om_admin_probe
         self.unknown(self.ident)
         for action in ('status', 'probe'):
             for as_json in (False, True):
                 with self.subTest(action=action, as_json=as_json), \
-                        patch.object(ce_admin_probe, 'probe', return_value=dict(ProbeTests.RESULT, verdict='FAIL')):
+                        patch.object(om_admin_probe, 'probe', return_value=dict(ProbeTests.RESULT, verdict='FAIL')):
                     rc, out = self.run_cli(action, *(['--json'] if as_json else []))
                 self.assertEqual(rc, 1)
                 if as_json:
@@ -699,7 +699,7 @@ class ContractTests(Fixture):
         root = self.dir / 'release'
         root.mkdir()
         version, guide = root / 'VERSION', root / 'SKILL.md'
-        with patch.object(model, '__file__', str(root / 'kit/lib/ce_dev/model.py')), \
+        with patch.object(model, '__file__', str(root / 'kit/lib/omctl/model.py')), \
                 patch.object(hp, 'GUIDE_SOURCE', root):
             for action in acli.JSON:
                 for as_json in (False, True):
@@ -737,7 +737,7 @@ class RegistryTests(unittest.TestCase):
                     self.assertEqual(dispatch.call_args.args[1], words)
 
     def test_the_command_delegates_here_with_every_action(self):
-        self.assertEqual(self.spec.delegate.target, 'ce_admin_cli')
+        self.assertEqual(self.spec.delegate.target, 'om_admin_cli')
         self.assertEqual((self.spec.root, self.spec.json, self.spec.apply), (None, True, True))
         action = next(a for a in self.spec.args if a.label == 'ACTION')
         self.assertEqual(action.choices, acli.ACTIONS)
@@ -767,9 +767,9 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(registry.positional_words(['probe', '--evidence', 'apply']), ['probe'])
 
     def test_the_help_and_the_module_ask_no_typed_phrase(self):
-        source = (ROOT / 'kit/lib/ce_admin_cli.py').read_text()
+        source = (ROOT / 'kit/lib/om_admin_cli.py').read_text()
         notes = ' '.join(registry.ACTION_NOTES[self.spec.path].values())
-        self.assertNotIn('ce_manage', source)
+        self.assertNotIn('om_manage', source)
         for phrase in ('APPROVE-', 'GRANT-', 'DENY', 'REVOKE-GRANT', 'ADMIN-NORMAL', 'RESOLVE-', 'ACTIVATE-ADMIN',
                        'DEACTIVATE-ADMIN'):
             with self.subTest(phrase):
@@ -790,10 +790,10 @@ class GuideTests(unittest.TestCase):
         for words in ('owner.exec', 'not_set_up', 'synthetic values only'):
             self.assertIn(words, text)
         self.assertIn('(../agents/ROLES.md#stop-pause-and-resume)', text)
-        self.assertNotIn('/ce_resume', text, 'the removed Telegram command is not an active operation control')
+        self.assertNotIn('/om_resume', text, 'the removed Telegram command is not an active operation control')
         contract = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         self.assertEqual(contract.count('## Stop, pause and resume'), 1, 'control meaning has one contract home')
-        for words in ('## Stop, pause and resume', '/ce_stop', '`/ce_resume` is removed',
+        for words in ('## Stop, pause and resume', '/os_stop', '`/om_resume` is removed',
                       'sudo omctl host admin stop apply', 'sudo omctl host admin resume apply', 'owner-SSH'):
             self.assertIn(words, contract)
 
@@ -802,7 +802,7 @@ class GuideTests(unittest.TestCase):
         self.assertIn("  'render-capabilities.py --check'", checks.splitlines())
 
     def test_the_hermes_controls_table_is_current_and_names_every_preference(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         text = (ROOT / 'docs/agents/HERMES.md').read_text()
         for key in hp.PREFERENCES:
             self.assertIn('`' + key + '`', text)
@@ -813,20 +813,20 @@ class PhraseTests(unittest.TestCase):
     """The administrator has no typed phrases left; REPLACE alone may never be pre-answered."""
 
     def test_authorize_refuses_replace_only(self):
-        self.assertEqual(ce_manage.NEVER_AUTO, {'REPLACE'})
+        self.assertEqual(om_manage.NEVER_AUTO, {'REPLACE'})
         with self.assertRaises(ValueError):
-            ce_manage.authorize('REPLACE')
+            om_manage.authorize('REPLACE')
         for phrase in ('APPROVE-1a2b3c4d', 'GRANT-1a2b3c4d', 'RESOLVE-1a2b3c4d', 'DENY', 'REVOKE-GRANT', 'ADMIN-NORMAL',
                        'ACTIVATE-ADMIN', 'DEACTIVATE-ADMIN'):
             with self.subTest(phrase):
-                self.assertFalse(ce_manage.never_auto(phrase))
-        self.assertFalse({p for p in ce_manage.AUTO if ce_manage.never_auto(p)})
+                self.assertFalse(om_manage.never_auto(phrase))
+        self.assertFalse({p for p in om_manage.AUTO if om_manage.never_auto(p)})
 
     def test_a_planted_replace_is_still_asked_for(self):
-        with patch.object(ce_manage, 'AUTO', {'REPLACE'}), patch('sys.stdin.isatty', return_value=False), \
+        with patch.object(om_manage, 'AUTO', {'REPLACE'}), patch('sys.stdin.isatty', return_value=False), \
                 patch('builtins.print'):
             with self.assertRaises(ValueError):
-                ce_manage.confirm('Replace?', 'REPLACE')
+                om_manage.confirm('Replace?', 'REPLACE')
 
     def test_the_removed_actions_are_rejected_by_the_parser(self):
         for action in RETIRED:
