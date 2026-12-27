@@ -1,6 +1,6 @@
 """Optional native DEV databases: explicit initialization; no cloud or production changes."""
 import argparse,os,socket
-from ce_core import OWNER,STATE,atomic,capture,require_host,run,uidgid,user_dir,take_apply
+from ce_core import DEV_HOST, OWNER,STATE,atomic,capture,require_host,run,uidgid,user_dir,take_apply
 from ce_dev.style import echo
 from ce_manage import managed_write,confirm
 BASE=STATE
@@ -31,7 +31,7 @@ WantedBy=multi-user.target
 
 def main(argv=None):
     p=argparse.ArgumentParser(prog='omctl host db',description=__doc__);p.add_argument('engine',choices=['postgresql','mariadb']);p.add_argument('action',choices=['setup','status']);argv,applied=take_apply(argv);a=p.parse_args(argv);a.apply=applied
-    require_host('forge',root=a.apply)
+    require_host(DEV_HOST,root=a.apply)
     d=BASE/a.engine;service='ce-'+a.engine+'-dev.service';port=5432 if a.engine=='postgresql' else 3306
     if a.action=='status':
         rc,out=capture(['systemctl','show',service,'-p','LoadState','-p','ActiveState','-p','MainPID']);echo(out);echo('Data: '+str(d));return 0 if rc==0 else 1

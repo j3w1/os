@@ -1393,7 +1393,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
   if (entry.kind === 'card') {
     const c = entry.data;
     const focusPrefix = stableFocusKey('card', c.proof ? c.proof.slice(0, 16) : (c.workId || String(c.openedAtMs)));
-    const rowAttr = c.workId ? ` data-dashboard-row="${C.esc(c.workId)}" tabindex="-1"` : '';
+    const rowAttr = c.workId ? ` data-dashboard-row="${C.esc(c.workId)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1"` : '';
     const expiresAttr = c.expiresAtMs ? ` data-card-expires="${c.expiresAtMs}"` : '';
     const time = chinaWhen(c.openedAtMs, nowMs);
     if (c.isSignin) {
@@ -1440,7 +1440,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
     const partsHtml = s.parts.length
       ? `<div class="part-list wait-card-parts">${stepParts(s.parts, { focusPrefix, disarmed })}</div>`
       : '';
-    return `<article class="wait-card" data-wait-kind="step" data-dashboard-row="owner:${C.esc(s.id)}" tabindex="-1">
+    return `<article class="wait-card" data-wait-kind="step" data-dashboard-row="owner:${C.esc(s.id)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1">
       <div class="wait-card-top">${C.kindInline('steps', 'Owner step')}<span>${C.esc(time)}${isOldest ? ' · oldest' : ''}</span></div>
       <div class="wait-card-title">${C.iss(s.title)}</div>
       ${metaBits ? `<div class="wait-card-meta">${C.rmR(C.raw(C.esc(metaBits)))}</div>` : ''}
@@ -1450,7 +1450,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
   }
   const w = entry.data;
   const focusPrefix = stableFocusKey('work', w.id);
-  const rowAttr = w.id ? ` data-dashboard-row="${C.esc(w.id)}" tabindex="-1"` : '';
+  const rowAttr = w.id ? ` data-dashboard-row="${C.esc(w.id)}" data-focus-id="${C.esc(focusPrefix)}" tabindex="-1"` : '';
   const time = Number.isFinite(w.openedAtMs) ? chinaWhen(w.openedAtMs, nowMs) : '';
   const openBtn = w.href
     ? `<a class="wait-act" data-focus-id="${C.esc(focusPrefix)}:open" href="${C.url(w.href)}" target="_blank" rel="noopener noreferrer">${C.ic('ext', 'ic-sm')}<span>Open item</span></a>`
@@ -1483,7 +1483,7 @@ function renderWaitingPanel(model, uiState) {
         <h2 class="hd-l" id="wait-panel-title">${C.sg(tone)}<span>Waiting on j3w1</span></h2>
         <span class="hd-r"><span>unavailable</span></span>
       </header>
-      <div class="empty inline" data-wait-empty><span class="eg t-${tone}">${C.sg(tone)}</span><b>${C.esc(heading)}</b><span>${C.esc(waiting.notice)}</span></div>
+      <div class="empty inline" data-wait-empty data-focus-id="wait-scroll" tabindex="-1"><span class="eg t-${tone}">${C.sg(tone)}</span><b>${C.esc(heading)}</b><span>${C.esc(waiting.notice)}</span></div>
       <details class="disc recent-ans" data-recent-answers>
         <summary data-focus-id="recent-answers-summary"><span>Recent answers</span><span class="sum-r">unavailable</span></summary>
         <div data-scroll-key="ans-scroll"><p class="dash-quiet-line">${C.esc(waiting.recentAnswers.notice)}</p></div>
@@ -1508,7 +1508,7 @@ function renderWaitingPanel(model, uiState) {
     : (waiting.complete ? 'No open card or step awaits your answer.' : 'Current owner cards could not be fully verified in this read.');
   const body = count > 0
     ? `<div class="${cardLayout}" data-focus-id="wait-scroll" data-scroll-key="wait-scroll" tabindex="0" role="region" aria-label="${C.esc(heading)}">${waiting.items.map((item, i) => renderWaitingCard(item, i, waiting, nowMs, actionsDisarmed)).join('')}</div>`
-    : `<div class="empty inline" data-wait-empty><span class="eg t-${emptyTone}">${C.sg(emptyTone)}</span><b>${C.esc(emptyHeading)}</b><span>${C.esc(emptyDetail)}</span></div>`;
+    : `<div class="empty inline" data-wait-empty data-focus-id="wait-scroll" tabindex="-1"><span class="eg t-${emptyTone}">${C.sg(emptyTone)}</span><b>${C.esc(emptyHeading)}</b><span>${C.esc(emptyDetail)}</span></div>`;
 
   const ans = waiting.recentAnswers;
   const ansSummary = `Recent answers · ${ans.rows.length} of ${ans.total}`;

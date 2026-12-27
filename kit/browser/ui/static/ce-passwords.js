@@ -2341,7 +2341,7 @@ export function mountPasswords(target, props = {}) {
             .map((a) => [a.id, a.label + ' — ' + a.path])), r.idp_account || '');
         idp.input.name = 'idp_account';
         const origins = textAreaField('Sites it fills on, one origin per line', { name: 'origins', rows: '3' },
-            'https://HOST, or http:// for a private LAN host such as http://192.0.2.57 or http://nas.lan');
+            `https://HOST, or http:// for a private LAN host such as http://${C.deployment.lanExample} or http://nas.lan`);
         origins.input.value = (r.origins || []).join('\n');
         const totp = checkboxField('Enter the TOTP code automatically', Boolean(r.totp && r.totp.auto), { name: 'totp_auto' });
         return [

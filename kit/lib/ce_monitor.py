@@ -409,7 +409,7 @@ KEY = re.compile(r'[a-z][a-z0-9-]{0,31}/[a-z0-9][A-Za-z0-9._:@+/\\-]{0,150}\Z')
 INC = re.compile(r'inc-[0-9a-f]{8}\Z')
 
 #: Resources in the order people read them, with their names.
-RESOURCES = {'dev': 'forge', 'hermes': 'Hermes', 'relay': 'Telegram relay', 'orca': 'Orca',
+RESOURCES = {'dev': c.DEV_HOST, 'hermes': 'Hermes', 'relay': 'Telegram relay', 'orca': 'Orca',
              'edge': 'ce-edge', 'tailnet': 'Tailscale', 'secrets': 'Secrets',
              'admin': 'OS administrator', 'monitor': 'OS monitor'}
 #: Keep the original automatic escalation exclusions, including blind spots.

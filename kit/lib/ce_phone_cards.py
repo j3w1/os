@@ -2,6 +2,45 @@
 
 import datetime
 import re
+from zoneinfo import ZoneInfo
+
+import ce_settings
+
+
+def phone_record(phones):
+    """Read the single device record from a list or mapping."""
+    if phones == [] or phones == {}:
+        return None
+    if isinstance(phones, dict):
+        phones = [phones] if 'id' in phones else list(phones.values())
+    if not isinstance(phones, list) or len(phones) != 1 or not isinstance(phones[0], dict):
+        raise ValueError('Configure at most one phone record.')
+    row = phones[0]
+    ident = row.get('id')
+    if not isinstance(ident, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', ident):
+        raise ValueError('The phone id must be a short lowercase word.')
+    # These names already hold the dev phone lease and the shared app routes.
+    if ident in ('dev', 'routes'):
+        raise ValueError('The phone id conflicts with an existing state file.')
+    return row
+
+
+def configured_phone_id():
+    """Share one startup identity across admission, the relay and the controller."""
+    try:
+        settings = ce_settings.protected_json_file(ce_settings.BROWSER_SETTINGS_PATH, private=False,
+                                                   refusal=ValueError, unique=None)
+        if isinstance(settings, dict):
+            row = phone_record(settings.get('phones', []))
+            if row is not None:
+                return row['id']
+    except (OSError, ValueError):
+        # The controller separately validates the full record before enabling the phone.
+        pass
+    return 'phone'
+
+
+PHONE_ID = configured_phone_id()
 
 # Skip an IPv4 address but capture the port after its colon. Keep signs on
 # standalone numbers so a negative port fails validation instead of changing value.
@@ -9,8 +48,7 @@ FOLD_REPLY_NUMBERS = re.compile(
     r'(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])'
     r'|(?<![\w.+\-−])([+\-−]?[0-9]+)(?!\w|\.[0-9])'
 )
-#: Asia/Shanghai, which has no daylight saving time: the zone j3w1 reads times in.
-CHINA_TIME = datetime.timezone(datetime.timedelta(hours=8))
+DISPLAY_ZONE = ZoneInfo(ce_settings.display_time_zone())
 FOLD_SETUP_EXPIRY_S = 300
 FOLD_PORT_HINT_TTL_S = 900
 FOLD_READY_PORT = re.compile(
@@ -22,7 +60,7 @@ FOLD_READY_PORT = re.compile(
     r'(.*)$',
     re.DOTALL,
 )
-FOLD_START_REFERENCE = 'phone-start-phone'
+FOLD_START_REFERENCE = f'phone-start-{PHONE_ID}'
 FOLD_VNC_START_PROMPT = 'Start droidVNC-NG on phone.'
 FOLD_ADB_START_PROMPT = (
     'On phone, connect to Wi-Fi, then turn on Wireless debugging in Settings → Developer options. '
@@ -84,9 +122,9 @@ FOLD_PORT_TIMEOUT_TEXT = (
 
 
 def china_expiry_words(created: float, expires: float) -> str:
-    """`Expires 19:02.` in China time; the weekday is added when it crosses midnight."""
-    made = datetime.datetime.fromtimestamp(created, CHINA_TIME)
-    ends = datetime.datetime.fromtimestamp(expires, CHINA_TIME)
+    """`Expires 19:02.` in local time; the weekday is added when it crosses midnight."""
+    made = datetime.datetime.fromtimestamp(created, DISPLAY_ZONE)
+    ends = datetime.datetime.fromtimestamp(expires, DISPLAY_ZONE)
     day = '' if ends.date() == made.date() else ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[ends.weekday()] + ' '
     return f'Expires {day}{ends.hour:02d}:{ends.minute:02d}.'
 

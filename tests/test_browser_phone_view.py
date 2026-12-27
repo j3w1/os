@@ -3057,11 +3057,14 @@ class PhoneProducerLifecycleTests(Harness):
         adb = SimpleNamespace(shell=AsyncMock(return_value=PNG), interrupt=Mock())
         phone = Phone(Config(state=self.tmp), adb=adb, ready=ready)
         routes = PhoneRoutes(self.tmp / 'phone-routes.json')
+        package = 'com.example.metaapp'
+        routes.save(package, phone.name, 'adb')
+        version = routes.version(package)
         self.facade.ctl = SimpleNamespace(phone=phone, phones={phone.name: phone}, phone_routes=routes, journal=Mock())
         cookie_a, csrf_a = await self.session()
         cookie_b, csrf_b = await self.session()
         tab = '6' * 32
-        scope_a = {'phone': phone.name, 'view': tab, 'lifetime': 1, 'package': 'com.example.metaapp', 'route_version': 0}
+        scope_a = {'phone': phone.name, 'view': tab, 'lifetime': 1, 'package': package, 'route_version': version}
 
         status, _, shown = await self.api('POST', '/api/phone', {**scope_a, 'action': 'frame', 'stream': True, 'refresh': True},
                                           cookie=cookie_a, csrf=csrf_a)
@@ -3075,7 +3078,7 @@ class PhoneProducerLifecycleTests(Harness):
         tokens = []
         for idx in range(10):
             tok = shown['frame']['epoch'] + idx + 1
-            ident = (phone.control.epoch, phone.generation(), (360, 640), 0, ('com.example.metaapp', 0))
+            ident = (phone.control.epoch, phone.generation(), (360, 640), 0, (package, version))
             stream.publish(phone.generation(), tok, None, identity=ident)
             stamp = stream.capture_stamp(writer, attachment)
             self.assertTrue(view.record_retirement(stamp, 'service_generation_changed', 'offline'))
@@ -4396,6 +4399,10 @@ class PhoneProducerLifecycleTests(Harness):
         fold.connect_route = AsyncMock(return_value=True)
         fold.route = 'vnc'
         routes = PhoneRoutes(self.tmp / 'phone-routes.json')
+        meta = 'com.example.metaapp'
+        routes.save(meta, dev.name, 'adb')
+        original_version = routes.version(meta)
+        changed_version = original_version + 1
         self.facade.ctl = SimpleNamespace(
             phone=dev, phones={dev.name: dev, fold.name: fold}, phone_routes=routes, journal=Mock(),
         )
@@ -4405,7 +4412,6 @@ class PhoneProducerLifecycleTests(Harness):
         async def post(doc, *, auth=(cookie_a, csrf_a)):
             return await self.api('POST', '/api/phone', doc, cookie=auth[0], csrf=auth[1])
 
-        meta = 'com.example.metaapp'
         other_pkg = 'org.example.other'
         tab_affected = 'a' * 31 + '1'
         tab_unscoped = 'a' * 31 + '2'
@@ -4413,17 +4419,17 @@ class PhoneProducerLifecycleTests(Harness):
         tab_orphan_proof = 'a' * 31 + '4'
         tab_retired_ledger = 'a' * 31 + '5'
 
-        # Enroll affected scope (dev phone, meta v0), an independent affected tab whose ledger survives retire_frame,
+        # Enroll affected scope (dev phone, original meta route), an independent affected tab whose ledger survives retire_frame,
         # an unscoped dev tab, an other-package phone tab, and a live phone tab that will hold an orphan phone preset
-        # proof with the obsolete meta v0 scope.
+        # proof with the obsolete meta route scope.
         status, _, shown_affected = await post({
             'action': 'frame', 'phone': dev.name, 'view': tab_affected, 'lifetime': 1,
-            'package': meta, 'route_version': 0, 'stream': True, 'refresh': True,
+            'package': meta, 'route_version': original_version, 'stream': True, 'refresh': True,
         })
         self.assertEqual(status, 200)
         status, _, _ = await post({
             'action': 'frame', 'phone': dev.name, 'view': tab_retired_ledger, 'lifetime': 1,
-            'package': meta, 'route_version': 0, 'stream': True, 'refresh': True,
+            'package': meta, 'route_version': original_version, 'stream': True, 'refresh': True,
         })
         self.assertEqual(status, 200)
         status, _, shown_unscoped = await post({
@@ -4483,7 +4489,7 @@ class PhoneProducerLifecycleTests(Harness):
         self.assertTrue(view.record_retirement(other_stream.capture_stamp(writer, attachment),
                                                'service_generation_changed', 'offline'))
         view.preset_retired[(fold.name, tab_orphan_proof)] = (
-            'old-orphan', (tab_orphan_proof, 1), session_a, (meta, 0), 1,
+            'old-orphan', (tab_orphan_proof, 1), session_a, (meta, original_version), 1,
         )
         view.preset_retired[(fold.name, tab_other)] = (
             'old-other', (tab_other, 1), session_a, (other_pkg, 0), 1,
@@ -4494,13 +4500,13 @@ class PhoneProducerLifecycleTests(Harness):
 
         # Active in-scope operation on dev phone should be cancelled on changed save, not on no-op/refused.
         active_task = Mock()
-        view.active[dev.name] = ((meta, 0), shown_affected['frame']['epoch'], active_task)
+        view.active[dev.name] = ((meta, original_version), shown_affected['frame']['epoch'], active_task)
 
         # 1. No-op set_route save is inert.
         status, _, noop_body = await post({
-            'action': 'set_route', 'package': meta, 'phone': dev.name, 'route': 'adb', 'route_version': 0,
+            'action': 'set_route', 'package': meta, 'phone': dev.name, 'route': 'adb', 'route_version': original_version,
         })
-        self.assertEqual((status, noop_body['route_version']), (200, 0))
+        self.assertEqual((status, noop_body['route_version']), (200, original_version))
         self.assertIn((dev.name, tab_affected), view.streams)
         self.assertIn(tab_affected, view.retirements)
         self.assertIn(tab_retired_ledger, view.retirements)
@@ -4520,11 +4526,11 @@ class PhoneProducerLifecycleTests(Harness):
 
         # 3. Changed set_route save retires obsolete stream, ledgers, orphan proof, and active task.
         status, _, saved = await post({
-            'action': 'set_route', 'package': meta, 'phone': fold.name, 'route': 'vnc', 'route_version': 0,
+            'action': 'set_route', 'package': meta, 'phone': fold.name, 'route': 'vnc', 'route_version': original_version,
         })
         self.assertEqual(status, 200)
         self.assertEqual((saved['package'], saved['phone'], saved['route'], saved['route_version']),
-                         (meta, fold.name, 'vnc', 1))
+                         (meta, fold.name, 'vnc', changed_version))
         self.assertNotIn((dev.name, tab_affected), view.streams)
         affected_stream.stop.assert_called_once()
         self.assertNotIn(tab_affected, view.retirements)
@@ -4541,7 +4547,7 @@ class PhoneProducerLifecycleTests(Harness):
         self.assertIs(view.enrollments[tab_affected][2], session_a)
         status, _, hijacked = await post({
             'action': 'frame', 'phone': fold.name, 'view': tab_affected, 'lifetime': 2,
-            'package': meta, 'route_version': 1, 'refresh': True,
+            'package': meta, 'route_version': changed_version, 'refresh': True,
         }, auth=(cookie_b, csrf_b))
         self.assertEqual((status, hijacked['code']), (409, 'stale_view'))
         self.assertEqual(self.last_journal_detail(), f'phone={fold.name} phase=frame reason=session_mismatch')
@@ -4559,14 +4565,14 @@ class PhoneProducerLifecycleTests(Harness):
         # 4. Old route version is still refused with stale_route.
         status, _, old_paint = await post({
             'action': 'paint', 'phone': dev.name, 'view': tab_affected, 'lifetime': 1,
-            'package': meta, 'route_version': 0, 'epoch': shown_affected['frame']['epoch'],
+            'package': meta, 'route_version': original_version, 'epoch': shown_affected['frame']['epoch'],
         })
         self.assertEqual((status, old_paint['code']), (409, 'stale_route'))
 
         # 5. Live fresh scope recovery on phone VNC streams and paints cleanly.
         status, _, recovered = await post({
             'action': 'frame', 'phone': fold.name, 'view': tab_affected, 'lifetime': 2,
-            'package': meta, 'route_version': 1, 'stream': True, 'refresh': True, 'select_route': True,
+            'package': meta, 'route_version': changed_version, 'stream': True, 'refresh': True, 'select_route': True,
         })
         self.assertEqual((status, recovered['status'], recovered['route']), (200, 'ready', 'vnc'))
         new_token = recovered['frame']['epoch']
@@ -4577,7 +4583,7 @@ class PhoneProducerLifecycleTests(Harness):
             self.assertTrue(pic.endswith(f"phone:{recovered['frame']['stream_id']}:{new_token}".encode()))
             paint_status, _, paint_body = await post({
                 'action': 'paint', 'phone': fold.name, 'view': tab_affected, 'lifetime': 2,
-                'package': meta, 'route_version': 1, 'epoch': new_token,
+                'package': meta, 'route_version': changed_version, 'epoch': new_token,
             })
             self.assertEqual((paint_status, paint_body), (200, {'ok': True, 'done': True}))
             self.assertEqual(view.streams[(fold.name, tab_affected)].acknowledged, new_token)

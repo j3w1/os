@@ -1277,6 +1277,13 @@ class ExportScriptTests(unittest.TestCase):
 
     script = (support.ROOT / 'machines/windows/Export-BrowserRestore.ps1').read_text()
 
+    def test_printed_export_command_names_the_configured_repository(self):
+        command = next(line for line in P.export_steps(repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn('-Repository j3w1/restore-fixture', command)
+        for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
+            self.assertIn(option, command)
+
+
     def test_plan_by_default_and_the_plaintext_stays_in_a_pipe(self):
         self.assertIn('#requires -Version 7.2', self.script)
         self.assertLess(self.script.index("if (-not $Apply) {Write-Host 'No changes made."), self.script.index('Invoke-Reencrypt'

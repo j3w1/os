@@ -1,5 +1,5 @@
 #requires -Version 7.2
-<# Export one preserved OM Hermes revision for `restore --import` on forge (#62 §0.7).
+<# Export one preserved OM Hermes revision for `restore --import` on the server (#62 §0.7).
    Your recovery identity stays here: each encrypted component is decrypted with it in memory and
    re-encrypted at once to the transport recipient dev printed (restore --import-prepare). Nothing
    decrypted is written to disk. EXPORT.json records every file's SHA-256; its own SHA-256 is printed
@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][string]$Recipient,
     [Parameter(Mandatory)][string]$Identity,
     [Parameter(Mandatory)][string]$Out,
-    [string]$Repository='j3w1/private-state',
+    [Parameter(Mandatory)][string]$Repository,
     [string]$Url='',
     [switch]$Apply
 )
@@ -117,7 +117,7 @@ try {
     $Digest=(Get-FileHash -LiteralPath $ExportPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $Done=$true
     Write-Host "EXPORT SHA-256: $Digest"
-    Write-Host "Copy $OutFull to forge (scp -r `"$OutFull`" forge:hermes-export), then run there:"
+    Write-Host "Copy $OutFull to the server (scp -r `"$OutFull`" <server>:hermes-export), then run there:"
     Write-Host '  sudo omctl host hermes restore --import ~/hermes-export --target scratch apply'
     Write-Host 'It prints the same SHA-256 before it imports; compare them.'
 }

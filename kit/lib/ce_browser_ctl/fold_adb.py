@@ -11,6 +11,8 @@ import stat
 import subprocess
 import tempfile
 
+from ce_phone_cards import PHONE_ID
+
 from .control import Refused
 from .phone import OUTPUT_CAP, SHELL_STDERR_CAP, Adb, annotate_adb_failure, request
 from .tailnet import TailnetDialTimeout, TailnetTargetRefused, ping_tailnet
@@ -66,7 +68,7 @@ class FoldAdb(Adb):
         self.address, self.dial, self.ping_peer = address, dial, ping
         self.adb, self.popen = adb, popen
         self.runtime = config.instance.runtime
-        self.home = config.state / 'phone-adb'
+        self.home = config.state / f'{PHONE_ID}-adb'
         self.port_file = self.home / 'debugging-port.json'
         fold = getattr(config, 'fold', None)
         self.vnc_port = fold.port if fold is not None else 5900

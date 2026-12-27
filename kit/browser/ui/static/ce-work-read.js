@@ -275,12 +275,18 @@ export function safeLocalHref(value) {
   }
 }
 
+// Match ce_core.os_version_key, including the legacy series before renumbering.
+function osVersionKey(value) {
+  if (typeof value !== 'string' || !/^v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}$/.test(value)) return [];
+  const [major, minor, patch] = value.replace(/^v/, '').split('.').map(Number);
+  return [major === 5 && minor === 0 ? 0 : 1, major, minor, patch];
+}
+
 export function versionCmp(a, b) {
-  const pa = String(a).split(/[.+-]/).map(n => Number.parseInt(n, 10));
-  const pb = String(b).split(/[.+-]/).map(n => Number.parseInt(n, 10));
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (Number.isFinite(pa[i]) ? pa[i] : 0) - (Number.isFinite(pb[i]) ? pb[i] : 0);
-    if (d) return Math.sign(d);
+  const pa = osVersionKey(a), pb = osVersionKey(b);
+  if (pa.length !== pb.length) return Math.sign(pa.length - pb.length);
+  for (let i = 0; i < pa.length; i++) {
+    if (pa[i] !== pb[i]) return Math.sign(pa[i] - pb[i]);
   }
   return 0;
 }

@@ -6,15 +6,15 @@ what being on the tailnet does not grant, is in [SECURITY.md](../secure/SECURITY
 
 ## Workstation enrollment
 
-Use your workstation (laptop-1 or laptop-2; any registered workstation), never a machine-specific
+Use any registered workstation, never a machine-specific
 administration route. Check the registered names in `ce_core.WORKSTATIONS`.
 Verify each workstation and destination separately. Registration alone grants no access.
 
 | Workstation | Owner destinations | Identity on each destination |
 |---|---|---|
-| laptop-1 | `forge` | `j3w1` with its own key |
-| laptop-2 | `forge` | `j3w1` with a separate key |
-| Additional registered workstation | `forge` | `j3w1` with a separate key |
+| First workstation | `machine_name` | `j3w1` with its own key |
+| Second workstation | `machine_name` | `j3w1` with a separate key |
+| Additional registered workstation | `machine_name` | `j3w1` with a separate key |
 
 1. Keep existing key pairs and aliases. Create a dedicated Ed25519 pair on the originating
    workstation only when that destination has none; never copy another workstation's private
@@ -62,7 +62,7 @@ with the authorised keys, SSH configs, agents and provider registrations.
 The generic names describe their jobs: `Configure-WorkstationSSHClient.ps1` configures one
 Windows client destination and `Enable-WorkstationSSHServer.ps1` configures incoming Windows SSH.
 Use the generic entrypoint for each destination. Keep existing keys, aliases and files.
-Each workstation uses its own key for each destination. Never copy laptop-1's private keys to laptop-2.
+Each workstation uses its own key for each destination. Never copy a workstation's private keys to another workstation.
 For the migration, retain private keys on their originating machines and store their actual values
 in the existing `owner-recovery` SSH-key environment under `/ssh/`, using an authorized owner
 identity without broadening machine grants. No additional age encryption or recovery tooling is
@@ -97,7 +97,7 @@ In the unpacked reviewed release folder, still in **PowerShell 7**:
 $Client = @{
     WorkstationName = $env:COMPUTERNAME       # the registered workstation, for example laptop-1 or laptop-2
     WindowsUserName = $env:USERNAME          # the current local Windows account
-    Destination = 'forge'
+    Destination = 'YOUR_MACHINE_NAME'
     DestinationUser = 'j3w1'
     VerifiedTailnetIp = $DevTs
     IdentityFile = (Read-Host 'Existing dedicated private-key path for this destination')
@@ -107,8 +107,8 @@ $Client = @{
 }
 & .\machines\windows\Configure-WorkstationSSHClient.ps1 @Client          # review
 & .\machines\windows\Configure-WorkstationSSHClient.ps1 @Client -Apply   # apply
-ssh -F $Client.ConfigPath -G forge
-ssh -F $Client.ConfigPath -o BatchMode=yes forge 'hostname; id'
+ssh -F $Client.ConfigPath -G YOUR_MACHINE_NAME
+ssh -F $Client.ConfigPath -o BatchMode=yes YOUR_MACHINE_NAME 'hostname; id'
 ```
 
 Run once per destination with its own alias, verified address, user, key and fingerprint.
@@ -236,7 +236,7 @@ Windows OpenSSH has no client connection sharing: do not add `ControlMaster`, `C
 or `ControlPath` ([Win32 OpenSSH scope](https://github.com/PowerShell/Win32-OpenSSH/wiki/Project-Scope)).
 The timeouts retry failures and end dead sessions; they do not select a Tailscale path.
 
-**The tailnet path to dev.** Forward WAN UDP `41641` only to `192.0.2.66:41641`, where
+**The tailnet path to dev.** Forward WAN UDP `41641` only to `<dev_lan>:41641`, where
 tailscaled listens and the OS firewall lets it in. `omctl link status --probe` tests the direct
 path on demand. Never forward TCP 22, turn on Tailscale SSH, advertise routes or an exit node, or
 add a VPN exception for 41641.
@@ -255,8 +255,8 @@ The connection carries a single JSON request and response. A general interactive
 fallback. The operator handles account enrollment, route grants and server maintenance.
 ## Create dev → workstation access
 
-Use the existing laptop-1 → dev and dev → laptop-1 identities unchanged. For laptop-2 use a separate dev → laptop-2
-identity. Preserve it in the existing `owner-recovery/ssh` location through the authorized owner
+Keep each existing workstation-to-dev and dev-to-workstation identity. Give each additional workstation
+its own identity. Preserve it in the existing `owner-recovery/ssh` location through the authorized owner
 identity; vault readiness does not gate SSH setup or testing. Trusted-owner Orca may use configured
 owner identities; explicitly confined workers still have `~/.ssh` hidden. Tailscale SSH stays off.
 
@@ -287,7 +287,7 @@ $Server = @{
     WorkstationName = $env:COMPUTERNAME       # the registered workstation
     WindowsUserName = $env:USERNAME         # verify the intended local administrator
     VerifiedTailnetIp = (Read-Host 'Verified workstation tailnet IPv4')
-    VerifiedSourceTailnetIp = (Read-Host 'Verified forge tailnet IPv4')
+    VerifiedSourceTailnetIp = (Read-Host 'Verified development host tailnet IPv4')
     PublicKey = (Read-Host 'Existing dev-to-this-workstation Ed25519 PUBLIC key line')
     SshdConfigPath = (Join-Path $env:ProgramData 'ssh\sshd_config')
     AuthorizedKeysPath = (Join-Path $env:ProgramData 'ssh\administrators_authorized_keys')
@@ -308,7 +308,7 @@ filters are verified before starting sshd and on reapply. This preserves Tailsca
 allows and unrelated services: [explicit blocks take precedence over ordinary allows](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules).
 An overlapping authenticated bypass allow (or unknown override state) refuses before mutation;
 such rules can [override blocks](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule#-overrideblockrules).
-Existing broad built-in OpenSSH/legacy laptop-1 rules are disabled; other ordinary allows remain
+Existing broad built-in OpenSSH/legacy workstation rules are disabled; other ordinary allows remain
 unchanged behind the required source block. Both owned rules participate in rollback, and a
 malformed existing owned rule refuses rather than being overwritten.
 Both owned rules also require scalar unrestricted `DynamicTransport` (`Any`/`0` in the effective port
@@ -337,10 +337,11 @@ ssh-keygen -lf (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub') -E sh
 On dev, collect a candidate with `ssh-keyscan -t ed25519 WORKSTATION_TAILNET_IP`, verify its
 fingerprint against that independent reading, and only then place its line in `~/.ssh/known_hosts`.
 Never add an unverified key or accept a changed one merely because the address is in the tailnet.
-Add a separate dev alias, retaining the existing `laptop-1` entry:
+Add a separate dev alias for the new workstation and keep the existing aliases. In this example, use
+the workstation’s configured name in place of `WORKSTATION_NAME`:
 
 ```sshconfig
-Host laptop-2
+Host WORKSTATION_NAME
     HostName WORKSTATION_TAILNET_IP
     User VERIFIED_WINDOWS_USER
     IdentityFile ~/.ssh/id_ed25519_example_client
@@ -361,9 +362,9 @@ Linux/static and mocked PowerShell checks do not establish Windows ACL behavior,
 firewall/SCM integration, either SSH direction or post-reboot access. On **each** workstation retain
 native evidence of effective `ssh -G`, key fingerprints (never private keys), `sshd -T -C`, the exact
 active firewall filters, listener owner/address, dependencies and recovery, successful second apply,
-and successful workstation → dev and dev → workstation commands. `ssh laptop-2 'hostname'` must return
-laptop-2 and `ssh laptop-1 'hostname'` must still return laptop-1. Reboot laptop-2 only when authorized, then repeat
-those checks after reconnecting without any manual service start. Keep existing laptop-1 access open
+and successful workstation → dev and dev → workstation commands. For each workstation, `ssh WORKSTATION_NAME 'hostname'`
+must report its configured name. Reboot the workstation only when authorized, then repeat those checks
+after reconnecting without any manual service start. Keep access to the other workstations open
 until that succeeds. A powered-off/asleep or disconnected laptop is unreachable; never weaken
 host pins or authentication to diagnose it.
 
