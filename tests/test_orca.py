@@ -519,6 +519,106 @@ class OrcaReposTests(unittest.TestCase):
             ce_orca.repos_plan()
 
 
+class RepositoryTrustTests(unittest.TestCase):
+    def setUp(self):
+        import ce_project_create as projects
+
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.checkout = self.home / 'dev/demo'
+        self.git = self.checkout / '.git'
+        (self.git / 'objects').mkdir(parents=True)
+        (self.git / 'HEAD').write_text('ref: refs/heads/main\n')
+        self.remote = projects.remote_name('demo')
+        (self.git / 'config').write_text('[remote "origin"]\n\turl = git@github.com:' + self.remote + '.git\n')
+        self.codex = self.home / '.local/state/codex/config.toml'
+        self.managed = self.home / '.config/orca/codex-runtime-home/home/config.toml'
+        self.claude = self.home / '.local/state/claude/.claude.json'
+        for path in (self.codex, self.managed, self.claude):
+            path.parent.mkdir(parents=True)
+        self.enterContext(patch.object(orca, 'HOME', self.home))
+        self.enterContext(patch.object(orca.os, 'geteuid', return_value=os.getuid() or 1000))
+        self.enterContext(patch.object(orca, 'config', return_value={'repos': ['demo']}))
+        self.enterContext(patch.object(orca, '_orca_json', return_value={}))
+        self.github = self.enterContext(patch.object(projects, '_gh', return_value=(
+            0, json.dumps({'nameWithOwner': self.remote}))))
+
+    def test_real_apply_is_additive_and_repeatable(self):
+        import tomllib
+
+        key = str(self.checkout)
+        original = b'# keep\r\n[tools]\r\nmode = "local"  # unchanged\r\n'
+        self.codex.write_bytes(original)
+        self.managed.write_bytes(b'# runtime\n')
+        before = ('{\r\n  "note": "projects }", "projects" : {' + json.dumps(key) +
+                  ' : { "cost": 1.00, "tools": ["a"] } }, "extra":true\r\n}').encode()
+        self.claude.write_bytes(before)
+        paths = (self.codex, self.managed, self.claude)
+        orca.repos_plan()
+        self.github.assert_not_called()
+        orca.repos_apply()
+        self.assertTrue(self.codex.read_bytes().startswith(original))
+        for path in paths[:2]:
+            self.assertEqual(tomllib.loads(path.read_text())['projects'], {key: {'trust_level': 'trusted'}})
+        updated = self.claude.read_bytes()
+        self.assertEqual(json.loads(updated)['projects'][key]['hasTrustDialogAccepted'], True)
+        self.assertEqual(updated.replace(b'"hasTrustDialogAccepted":true,', b''), before)
+        first = [(p.read_bytes(), p.stat().st_ino) for p in paths]
+        orca.repos_apply()
+        self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in paths], first)
+
+    def test_explicit_refusals_stay_even_when_runtime_is_missing(self):
+        key = json.dumps(str(self.checkout))
+        self.codex.write_text(f"[projects.{key}]\ntrust_level = 'untrusted'\n")
+        self.claude.write_text('{"projects":{' + key + ':{"hasTrustDialogAccepted":false}}}')
+        before = [p.read_bytes() for p in (self.codex, self.claude)]
+        orca.repos_apply()
+        self.assertEqual([p.read_bytes() for p in (self.codex, self.claude)], before)
+        self.assertFalse(self.managed.exists())
+
+    def test_registration_alone_or_an_unproved_owner_never_grants_trust(self):
+        for response in ((1, ''), (0, '{}'), (0, '{"nameWithOwner":"other/demo"}')):
+            self.github.return_value = response
+            orca.repos_apply()
+        self.github.return_value = 0, json.dumps({'nameWithOwner': self.remote})
+        config = self.git / 'config'
+        original = config.read_bytes()
+        config.write_text('[remote "origin"]\nurl = https://github.com/other/demo.git\n')
+        orca.repos_apply()
+        config.unlink()
+        orca.repos_apply()
+        config.write_bytes(original)
+        outside = self.home / 'Downloads'
+        self.checkout.rename(outside)
+        self.checkout.symlink_to(outside)
+        orca.repos_apply()
+        with patch.object(orca, 'config', return_value={'repos': ['..', str(outside), '../Downloads']}):
+            orca.repos_apply()
+        self.checkout.unlink()
+        (self.home / 'dev').rmdir()
+        outside.rename(self.home / 'elsewhere')
+        (self.home / 'dev').symlink_to(self.home)
+        (self.home / 'elsewhere').rename(self.home / 'demo')
+        orca.repos_apply()
+        self.github.assert_called()
+        for path in (self.codex, self.managed, self.claude):
+            self.assertFalse(path.exists())
+
+    def test_claude_lock_keeps_a_concurrent_save_and_retry_uses_the_new_bytes(self):
+        busy = self.claude.with_name('.claude.json.lock')
+        busy.mkdir()
+        self.claude.write_bytes(b'{"old":true}')
+        with self.assertRaises((OSError, ValueError)):
+            orca.repos_apply()
+        self.assertTrue(busy.is_dir())
+        self.assertEqual(self.claude.read_bytes(), b'{"old":true}')
+        self.claude.write_bytes(b'{"saved":  123.00}')
+        busy.rmdir()
+        orca.repos_apply()
+        self.assertIn(b'"saved":  123.00', self.claude.read_bytes())
+        self.assertTrue(json.loads(self.claude.read_bytes())['projects'][str(self.checkout)]['hasTrustDialogAccepted'])
+        self.assertFalse(busy.exists())
+
+
 class UnknownMarkerAndIndexTests(unittest.TestCase):
     """#322/#323 completion-12 (A12-05, A12-08): an unreadable marker or index is unknown, never absent."""
 
