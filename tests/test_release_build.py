@@ -32,7 +32,7 @@ TREE_B = '2' * 40
 def _full_jobs():
     return [
         {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-        *[{'name': f'Tests {i} of 8', 'status': 'completed', 'conclusion': 'success'} for i in range(1, 9)],
+        *[{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in tool('ci-groups').GROUPS],
         {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
     ]
 
@@ -58,6 +58,20 @@ def _git(repo: pathlib.Path, *args: str) -> str:
 
 
 class SelectGreenCommitTests(unittest.TestCase):
+    def test_cut_needs_each_named_job_once_and_green(self):
+        names = ['static', 'Layout & theme', 'Pages & panels', 'Dashboard & system', 'Phone & viewer',
+                 'Browser engine & routes', 'Watch, seats & host', 'Telegram, cards & settings',
+                 'Install, Windows & tools', 'Check the full test inventory']
+        jobs = [dict(name=name, status='completed', conclusion='success') for name in names]
+        self.assertTrue(build_release.is_full_green_run(jobs))
+        for i, name in enumerate(names):
+            with self.subTest(job=name):
+                rest = jobs[:i] + jobs[i + 1:]
+                self.assertFalse(build_release.is_full_green_run(rest))
+                self.assertFalse(build_release.is_full_green_run(jobs + [jobs[i]]))
+                self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='failure')]))
+                self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], name='Affected modules')]))
+
     def test_selects_newest_green_main_commit_starting_at_630(self):
         runs = [
             {
@@ -126,7 +140,7 @@ class SelectGreenCommitTests(unittest.TestCase):
         # Run 203 is missing 'Check the full test inventory' (partial run).
         partial_jobs = [
             {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 1 of 1', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Affected modules', 'status': 'completed', 'conclusion': 'success'},
         ]
         with self.assertRaisesRegex(build_release.ReleaseError, 'No main commit'):
             build_release.select_green_commit(
@@ -184,8 +198,8 @@ class SelectGreenCommitTests(unittest.TestCase):
         # Incomplete shard set (only 2 of 8 shards) must not qualify as a full green run.
         incomplete_jobs = [
             {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 1 of 8', 'status': 'completed', 'conclusion': 'success'},
-            {'name': 'Tests 2 of 8', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Layout & theme', 'status': 'completed', 'conclusion': 'success'},
+            {'name': 'Pages & panels', 'status': 'completed', 'conclusion': 'success'},
             {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
         ]
         self.assertFalse(build_release.is_full_green_run(incomplete_jobs))
