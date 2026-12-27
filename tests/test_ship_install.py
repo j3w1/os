@@ -99,6 +99,7 @@ class ShipInstallCase(card_fixtures.CardCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(adm.time, 'time', lambda: self.now))
+        stack.enter_context(patch.object(ce_kit, 'installed_release', lambda: dict(state='ok', version=self.installed['version'])))
         stack.enter_context(patch.object(ce_kit, 'source_root', lambda: self.repo))
         stack.enter_context(patch.object(ce_kit, '_reader_root', lambda: False))
         stack.enter_context(patch.object(ce_kit, 'github_main', lambda: self.main_sha))
