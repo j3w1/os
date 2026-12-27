@@ -65,6 +65,7 @@ class ProtectedCase(unittest.TestCase):
     def release_repo(self, root):
         root.mkdir(parents=True)
         files = {'VERSION': '3.0.0\n', 'kit/lib/ce_demo.py': 'A = 1\n', 'docs/README.md': 'docs\n',
+                 'AGENTS.md': 'rules\n', 'CLAUDE.md': '@AGENTS.md\n',
                  'kit/lib/ce_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
                  'kit/bin/omctl': '#!/usr/bin/env python3\nprint("protected")\n',
                  'tools/verify-release.py': (ROOT / 'tools/verify-release.py').read_text()}
