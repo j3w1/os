@@ -11768,6 +11768,39 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         }
         return oq.parse_rate_limits(payload, now=ts)
 
+    def test_coordinator_namespace_skips_only_the_incompatible_step(self):
+        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+
+        for tier, (neon, codex, opus) in COORDINATOR_ROUTES_BY_TIER.items():
+            for paused, used, expected in (((), 20, codex), (('codex',), 20, opus), ((), 100, opus)):
+                with self.subTest(tier=tier, paused=paused, used=used):
+                    options = dict(now=self._now(), pod_config_reader=lambda: self._holds(paused=paused),
+                                   quota_reader=lambda: self._quota_snap(codex_used=used))
+                    fresh = launch.select_coordinator_launch_route(tier=tier, **options)
+                    resumed = launch.select_coordinator_recovery_route(neon, **options)
+                    for selection in (fresh, resumed):
+                        self.assertEqual(selection['selected'], expected)
+                        self.assertEqual(selection['step_index'], 2 if expected == codex else 3)
+                        self.assertEqual(selection['skips'][0]['route'], neon)
+                        reason = launch._format_selection_skips(selection['skips'][:1])
+                        for word in ('namespace', 'root', 'git push', 'omctl'):
+                            self.assertIn(word, reason)
+
+    def test_explicit_coordinator_namespace_refused_before_launch(self):
+        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+
+        neon = COORDINATOR_DEFAULT_ROUTES[0]
+        with self.assertRaises(launch.Refused) as switch:
+            launch._verify_explicit_route_eligible(
+                neon, raw_pod_config=self._holds(), now=self._now(), quota_reader=self._quota_snap,
+            )
+        with patch.object(launch, '_local_call') as native, self.assertRaises(launch.Refused) as start:
+            launch._launch_coordinator_pane('/worktrees/os/task', neon, executable='/bin/agy')
+        native.assert_not_called()
+        for failure in (switch, start):
+            self.assertEqual(failure.exception.code, 'coordinator_no_eligible_route')
+            self.assertIn('namespace', failure.exception.detail)
+
     def test_expired_codex_cache_is_refreshed_once_before_route_selection(self):
         import ce_orca_quota as oq
 
