@@ -2492,7 +2492,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                     if '=' in val:
                         cfg_keys.add(val.partition('=')[0])
             if not cfg_keys <= {'model', 'model_reasoning_effort', 'tui.status_line'}:
-                observed_inv, _ = _rebind_invocation(record['role'], agent, argv, worktree=pane['worktreePath'])
+                observed_inv, _ = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
         if observed_inv is not None and observed_inv != session:
             raise _rebind_hold('session_mismatch', 'The live provider session differs from the retained role session.')
 
@@ -2560,7 +2560,7 @@ def _rebind_provider_route(adapter, runtime, pane, argv, process, record, route,
                                'The live pane does not positively prove the retained role session.')
         return identity['session']
 
-    observed, options = _rebind_invocation(record['role'], agent, argv, worktree=pane['worktreePath'])
+    observed, options = _rebind_invocation(record['role'], agent, argv, worktree=pane.get('worktreePath'))
     sample = None
     if agent == 'claude':
         sample = _rebind_claude_status(record, options.get('--settings'), process)
@@ -8772,7 +8772,7 @@ def _standing_launch_drifted(record, pane, argv, *, proc):
     if role == 'director' and director_catalog_gaps(record, argv):
         return True
     try:
-        _rebind_invocation(role, route['agent'], argv, worktree=pane['worktreePath'])
+        _rebind_invocation(role, route['agent'], argv, worktree=pane.get('worktreePath'))
         _reopened_provider(pane, role=role, proc=proc)
     except RoleProblem as problem:
         if problem.code == 'rebind_launch_unverified':

@@ -179,6 +179,8 @@ class CodexFolderTrustTests(unittest.TestCase):
         self.assertFalse(launch.allowed_argv(argv, worktree=self.lead))
         self.assertTrue(launch.allowed_argv(argv[:-2]))
         lead = self.standing(self.lead, resume=True)
+        with self.assertRaises(self.roles.RoleProblem):
+            self.roles._rebind_invocation('lead', 'codex', lead)
         for args in (lead, lead[:-2]):
             session, _ = self.roles._rebind_invocation('lead', 'codex', args, worktree=str(self.lead))
             self.assertEqual(session, lead[2])

@@ -134,7 +134,8 @@ def owned_project_folder(repo, folder):
             return False
         # Parse only the captured file. No checkout commands, hooks or includes.
         parsed = subprocess.run(['/usr/bin/git', 'config', '--file', '-', '--no-includes', '--null', '--list'],
-                                input=raw, capture_output=True, cwd='/', timeout=5, env={})
+                                input=raw, capture_output=True, cwd=c.HOME, timeout=5,
+                                env={'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'})
         if parsed.returncode:
             return False
         entries = [line.partition('\n') for line in parsed.stdout.decode().split('\0') if line]
