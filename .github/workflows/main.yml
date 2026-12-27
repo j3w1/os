@@ -95,24 +95,6 @@ jobs:
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
           sys.exit(runner.main([*selection, '--jobs', '4', '--timings-out', report]))
           PY
-      - name: Repeat the Workboard tabs browser test (temporary)
-        if: ${{ matrix.part == 2 }}
-        env:
-          CE_BROWSER_ENGINE_REQUIRED: '1'
-          CE_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
-          PYTHONPATH: tests
-        run: |
-          set -euo pipefail
-          for attempt in {1..10}; do
-            echo "Workboard tabs repeat $attempt of 10"
-            result=$(python3 -m unittest -v \
-              test_browser_ui_s0.ChromiumProofTests.test_workboard_tabs_match_one_snapshot_on_all_routes 2>&1) || {
-              printf '%s\n' "$result"
-              exit 1
-            }
-            printf '%s\n' "$result"
-            grep -qx 'OK' <<<"$result"
-          done
       - name: Save test IDs, times, skips and failures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
