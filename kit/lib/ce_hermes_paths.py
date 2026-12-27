@@ -9,6 +9,7 @@ editing it would announce an Orca policy activation for drop-ins that did not ch
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import re
@@ -231,6 +232,11 @@ def classic_age_keygen(executable: str = 'age-keygen', *, env: dict | None = Non
     if re.search(rb'(?m)^[ \t]+-pq(?:=false)?[ \t]', help_text):
         return [executable, '-pq=false']
     return [executable]
+
+
+def recipient_sha256(recipient: str) -> str:
+    """Identify the public recovery recipient used to encrypt a preservation."""
+    return hashlib.sha256(recipient.encode('ascii')).hexdigest()
 
 
 def validate_settings(data, repos=None) -> dict:
