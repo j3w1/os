@@ -217,6 +217,7 @@ class UpdateHandoverTests(unittest.TestCase):
         """Derived from the parser itself: a flag added without teaching the relaunch
         about it would otherwise be dropped silently, installing something else."""
         values = {'--commit': 'c' * 40, '--only': 'codex'}       # options that take a value: a valid one
+        values['--tag'] = 'v0.6.630'
         for action in ce_kit.update_parser()._actions:
             flag = action.option_strings[0] if action.option_strings else ''
             # Detached launch options are consumed by the installed entry before any relaunch.
@@ -431,6 +432,14 @@ class UpdateCommandTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 with self.assertRaises(SystemExit), patch('sys.stderr', new_callable=io.StringIO):
                     ce_kit.update_parser().parse_args(argv)
+
+    def test_release_tag_is_advertised_only_for_check_only(self):
+        path = ('host', 'update', 'apply')
+        operations = cli.help_data(path, registry.by_path(path), DEV)['operations']
+        flags = {op['when']['--check-only']: {o['name'].split()[0] for o in op['options']} for op in operations}
+        self.assertEqual(flags['present'], {'--check-only', '--tag'})
+        self.assertTrue({'--check-only', '--tag'}.isdisjoint(flags['omitted']))
+        self.assertIn('--commit', flags['omitted'])
 
     def test_update_apply_is_declared_mutating_without_a_gate(self):
         spec = registry.by_path(('host', 'update', 'apply'))

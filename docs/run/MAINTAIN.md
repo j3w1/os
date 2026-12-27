@@ -80,6 +80,53 @@ before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
 
+### Check an OS release
+
+Use the OS command from an owner SSH session. The first command checks the newest
+published release, including pre-releases. The second checks a particular tag.
+
+```bash
+omctl host update apply --check-only
+omctl host update apply --check-only --tag v0.6.630
+```
+
+The check prints the tag, commit, Git tree and both SHA-256 digests. It deletes its
+temporary copy. It never installs a release or prepares a persistent copy for installation.
+A tag on its own cannot install a release.
+
+### First switch and manual upgrades
+
+For the supervised switch and later manual upgrades, use a separately verified archive.
+Before executing anything in it, verify its digest and GitHub build proof for the reviewed
+tag and exact commit. Have the operator prepare the root-owned copy and record described
+below. Never use a writable checkout or run a plain installed updater for this switch.
+
+Use `NEW` below as a placeholder for the absolute path
+`/var/lib/ce-dev/release-src/<first 12 commit digits>-<numeric suffix>/tree`.
+Root must own the protected base, containing folder, tree and sibling `source.json`.
+None may be writable by group or others. The existing record uses these fields.
+
+- `schema_version` is 1. `commit` is the full reviewed commit. `source_tree` is the full
+  Git tree ID from the verified archive. They must match `commit` and `tree` in `RELEASE.json`.
+- `path` names that exact absolute tree directory. Keep `subject`, `origin`, `checkout`
+  and `files` from the protected copy preparation, with `state` set to `verified` and
+  `reason` set to null after verification.
+- The release version comes from `VERSION` and must match `RELEASE.json`. Do not add
+  a version field to `source.json`.
+
+From the owner's SSH login, substitute the protected tree path for `NEW` in this command.
+
+```bash
+sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull
+```
+
+This local handover needs no Git fetch or GitHub download. Use a fresh protected copy
+and its own record for each version, including an upgrade from 0.6.630 to 0.6.631.
+Afterward, check `sudo omctl host update integrity` and confirm the installed
+`release.json` names the intended version, commit, tree and manifest digest.
+
+### Checkout-based updates
+
 From an SSH login as `j3w1`, not from an Orca terminal:
 
 ```bash
@@ -940,6 +987,12 @@ NoNewPrivileges and exact cgroup and pins the process. The neighbour cannot clai
 the owner's UI, read passwords for display, change Defaults or open certificate windows.
 
 ## Release verification
+
+Run **Cut release** on `main` after its full checks pass. Publication stops if the newest green
+commit differs from the commit on which Cut started. A dry run can still try that green commit.
+Cut builds one versioned archive, runs the required container trials, and publishes a pre-release
+with GitHub build provenance. **Ship** promotes the selected pre-release to Latest with release
+notes. Neither operation installs anything on the development host.
 
 Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).
