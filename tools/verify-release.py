@@ -15,35 +15,65 @@ depends on what the release is:
 A checkout whose Git cannot be run is a FAIL, not an archive: its .git folder would
 otherwise be judged as unexpected release content, or its tracked set go unchecked.
 """
+from contextlib import ExitStack
 import hashlib
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'SHA256SUMS'
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 LINK_HASH = hashlib.sha256(b'symlink\0AGENTS.md').hexdigest()
 
 
-def rules_link(path):
+def rules_link(root):
     try:
-        return path == ROOT / 'CLAUDE.md' and os.readlink(path) == 'AGENTS.md'
+        return os.readlink('CLAUDE.md', dir_fd=root) == 'AGENTS.md'
     except OSError:
         return False
 
 
+def regular_bytes(root, name):
+    """Resolve each component from an open parent and read only a regular file."""
+    with ExitStack() as stack:
+        parent = root
+        for part in name.parts[:-1]:
+            parent = os.open(part, DIR_FLAGS, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(name.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        stack.callback(os.close, fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('not a regular file: ' + str(name))
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            return stream.read()
+
+
 def main() -> int:
+    try:
+        with ExitStack() as stack:
+            root = os.open(ROOT, DIR_FLAGS)
+            stack.callback(os.close, root)
+            return run(root)
+    except OSError as exc:
+        print('FAIL release manifest: ' + str(exc))
+        return 1
+
+
+def run(root) -> int:
     if MANIFEST.is_symlink() or (ROOT / '.git').is_symlink():
         print('FAIL release manifest: SHA256SUMS and .git must not be symlinks.')
         return 1
-    if not MANIFEST.is_file():
-        print('FAIL release manifest: SHA256SUMS is missing. Maintainers: python3 tools/make-manifest.py after the tests pass.')
-        return 1
+    linked = False
     listed, errors = set(), []
     try:
-        lines = MANIFEST.read_text().splitlines()
+        lines = regular_bytes(root, pathlib.PurePath(MANIFEST.name)).decode('utf-8').splitlines()
+    except FileNotFoundError:
+        print('FAIL release manifest: SHA256SUMS is missing. Maintainers: python3 tools/make-manifest.py after the tests pass.')
+        return 1
     except (OSError, UnicodeDecodeError) as e:
         print('FAIL release manifest: SHA256SUMS cannot be read (' + type(e).__name__ + ').')
         return 1
@@ -53,23 +83,21 @@ def main() -> int:
             errors.append('line ' + str(n) + ' of SHA256SUMS (malformed)')
             continue
         name = pathlib.PurePosixPath(rel)
-        if name.is_absolute() or '..' in name.parts or name.as_posix() != rel or rel in listed:
+        if (not name.parts or '\0' in rel or name.is_absolute() or '..' in name.parts
+                or name.as_posix() != rel or rel in listed):
             errors.append(rel + ' (unsafe path)')
             continue
         listed.add(rel)
-        path = ROOT / name
         try:
-            if any((ROOT / p).is_symlink() for p in reversed(name.parents)):
-                ok = False
-            elif rel == 'CLAUDE.md' and digest == LINK_HASH:
-                ok = rules_link(path)
+            if rel == 'CLAUDE.md' and digest == LINK_HASH:
+                linked = ok = rules_link(root)
             else:
-                ok = not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+                ok = hashlib.sha256(regular_bytes(root, name)).hexdigest() == digest
         except OSError:
             ok = False
         if not ok:
             errors.append(rel)
-    if 'CLAUDE.md' in listed and (ROOT / 'CLAUDE.md').is_symlink() and 'AGENTS.md' not in listed:
+    if linked and 'AGENTS.md' not in listed:
         errors.append('AGENTS.md (missing link target)')
     if errors:
         say('FAIL release manifest: these files do not match SHA256SUMS: ' + ', '.join(errors))
@@ -82,11 +110,12 @@ def main() -> int:
         # Cut omits the link from its regular-file manifest. Require the link
         # itself in that case, even if the directory walk would find nothing.
         if {'VERSION', 'RELEASE.json'} <= listed and 'CLAUDE.md' not in listed:
-            if 'AGENTS.md' not in listed or not rules_link(ROOT / 'CLAUDE.md'):
+            if 'AGENTS.md' not in listed or not rules_link(root):
                 say('FAIL release manifest: expected CLAUDE.md -> AGENTS.md in the release archive.')
                 return 1
             listed.add('CLAUDE.md')
-        extra = unlisted_files(listed)
+            linked = True
+        extra = unlisted_files(root, listed, linked)
         if extra:
             say('FAIL release manifest: the unpacked release holds files SHA256SUMS does not list: '
                   + ', '.join(extra[:20]) + (' and ' + str(len(extra) - 20) + ' more' if len(extra) > 20 else '')
@@ -157,48 +186,42 @@ def checkout_mode():
 PYC = re.compile(r'(?P<stem>[^.]+)\.[A-Za-z0-9_-]+(?:\.opt-[12])?\.pyc\Z')
 
 
-def bytecode_cache(folder, listed):
-    """Whether `folder` is only the bytecode Python wrote for listed sources beside it.
+def unlisted_files(root, listed, linked):
+    """Inspect each folder through its open descriptor, including bytecode caches."""
+    extra, seen = [], set()
 
-    Running the kit from this tree writes __pycache__ before the tree is verified again, and
-    such caches are never installed. But Python prefers a cached .pyc to the source it checks,
-    so nothing else may hide in one: a real folder, no subfolders, and only regular files
-    named STEM.TAG[.opt-N].pyc for a listed STEM.py next to it."""
-    if folder.is_symlink() or not folder.is_dir():
-        return False
-    parent = folder.parent.relative_to(ROOT).as_posix()
-    try:
-        entries = list(os.scandir(folder))
-    except OSError:
-        return False
-    for entry in entries:
-        m = PYC.match(entry.name)
-        if not m or not entry.is_file(follow_symlinks=False):
-            return False
-        source = (parent + '/' if parent != '.' else '') + m['stem'] + '.py'
-        if source not in listed:
-            return False
-    return True
+    def walk(folder, prefix, cache=False):
+        for name in os.listdir(folder):
+            rel = prefix + name
+            try:
+                info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                if cache:
+                    # Only bytecode for a listed source beside this cache may be ignored.
+                    match = PYC.fullmatch(name)
+                    source = prefix.removesuffix('__pycache__/') + match['stem'] + '.py' if match else None
+                    if not stat.S_ISREG(info.st_mode) or source not in listed:
+                        extra.append(rel)
+                elif stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, DIR_FLAGS, dir_fd=folder)
+                    try:
+                        walk(child, rel + '/', name == '__pycache__')
+                        if not os.path.samestat(os.fstat(child), os.lstat(name, dir_fd=folder)):
+                            extra.append(rel)
+                    finally:
+                        os.close(child)
+                elif linked and rel == 'CLAUDE.md':
+                    if rules_link(root):
+                        seen.add(rel)
+                elif stat.S_ISREG(info.st_mode) and (rel == 'SHA256SUMS' or rel in listed):
+                    seen.add(rel)
+                else:
+                    extra.append(rel)
+            except OSError:
+                extra.append(rel + ' (unreadable)')
 
+    walk(root, '')
+    return sorted(set(extra) | ((listed | {'SHA256SUMS'}) - seen))
 
-def unlisted_files(listed):
-    """Every file or symlink under ROOT that the manifest does not list, as sorted paths.
-
-    A folder that cannot be read counts as unlisted: what it holds would otherwise go unseen."""
-    extra = []
-    unreadable = lambda error: extra.append(pathlib.Path(error.filename).relative_to(ROOT).as_posix()
-                                            + ' (unreadable)')
-    for dirpath, dirnames, filenames in os.walk(ROOT, onerror=unreadable):
-        here = pathlib.Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not (d == '__pycache__' and bytecode_cache(here / d, listed))]
-        for name in dirnames + filenames:
-            path = here / name
-            if not path.is_symlink() and path.is_dir():
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if rel != 'SHA256SUMS' and (rel not in listed or (path.is_symlink() and not rules_link(path))):
-                extra.append(rel)
-    return sorted(extra)
 
 if __name__ == '__main__':
     sys.exit(main())
