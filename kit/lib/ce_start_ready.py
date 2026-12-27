@@ -84,7 +84,6 @@ ORCA_CALLER_ENV_KEYS = frozenset({
 })
 MAX_STATE_FILES = 2048
 MAX_STATE_FILE_BYTES = 64 * 1024
-_CALLING_SEAT = object()
 
 ISSUE_OBJECTIVE_RE = re.compile(r'issue-([1-9][0-9]{0,6})\Z')
 ISSUE_DISPLAY_RE = re.compile(r'^#([1-9][0-9]{0,6})(?=\s|$)|\s#([1-9][0-9]{0,6})$')
@@ -2446,13 +2445,6 @@ def run_start_issue(issue_number: int, *, env: StartReadyEnv | None = None) -> t
     return _run_start_issue(issue_number, env if env is not None else StartReadyEnv())
 
 
-def reserve_watch_issue(issue_number: int, lead_run: str, *,
-                        env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any]]:
-    """Reserve one issue in Watch's owner unit using the Run supplied by the monitor."""
-    env = env if env is not None else StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
-    return _run_start_issue(issue_number, env, reservation_lead=lead_run)
-
-
 def prepare_watch_start(lead_run: str, *, env: StartReadyEnv | None = None, external_handoff_hops=None,
                         include_queue_state: bool = False, seen=(), skip=()):
     """Reserve and prepare at most one coordinator launch for the selected tier without submitting its goal.
@@ -3005,7 +2997,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
 
 
 def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
-                     reservation_lead=_CALLING_SEAT, prepare=False,
+                     reservation_lead=None, prepare=False,
                      external_handoff_hops=None,
                      include_queue_state: bool = False, seen=(), skip=()) -> tuple[int, dict[str, Any]]:
     import ce_coordinator_launch as launch
@@ -3023,8 +3015,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
         if not prepare and (type(issue_number) is not int or not (1 <= issue_number <= 9_999_999)):
             raise StartReadyRefused('invalid_issue', f'Invalid GitHub issue number: {issue_number!r}.')
 
-        reserve_only = reservation_lead is not _CALLING_SEAT
-        if reserve_only:
+        if prepare:
             if env.effective_uid() != env.expected_owner_uid():
                 raise StartReadyRefused('owner_required', 'Watch must reserve the issue as the repository owner.')
             if not isinstance(reservation_lead, str) or not pod_reads.RUN.fullmatch(reservation_lead):
@@ -3033,7 +3024,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
         else:
             lead_run = _verify_dev_os_lead(env)
 
-        source = 'watch_start' if reserve_only else 'manual_start'
+        source = 'watch_start' if prepare else 'manual_start'
         with _admission_attempt(env, source, issue_number if not prepare else None,
                                 attempt_box=attempt_box) as (state_dir_fd, attempt):
             open_issues = _list_open_github_issues(env)
@@ -3287,13 +3278,9 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 'incarnation_id': None,
                 'lead_run': lead_run,
             }
-            if reserve_only:
+            if prepare:
                 record['source'] = 'watch'
             _write_state_record(state_dir_fd, issue_number, record)
-
-            if reserve_only and not prepare:
-                attempt.admitted = True
-                return 0, {'ok': True, 'issue': issue_number, 'state': 'reserved', 'lead_run': lead_run}
 
             import ce_orca_names as metadata
 

@@ -1574,23 +1574,15 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher2.assert_not_called()
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls2))
 
-    def test_watch_reserves_through_the_same_lock_and_stops_before_worktree_creation(self):
-        env, calls, launcher = self._build_env(verify_lead=MagicMock(side_effect=AssertionError('no calling seat')))
-        code, result = start_ready.reserve_watch_issue(896, self.lead_run, env=env)
-        self.assertEqual(code, 0)
-        self.assertEqual(result, {'ok': True, 'issue': 896, 'state': 'reserved', 'lead_run': self.lead_run})
-        self.assertFalse(self.worktrees_root.exists())
+    def test_explicit_start_refuses_a_reserved_record(self):
+        path = self._write_record(896, state='reserved', inc=None)
+        record = json.loads(path.read_text(encoding='utf-8'))
+        record.update(source='watch', terminal_handle=None)
+        path.write_text(json.dumps(record) + '\n', encoding='utf-8')
+        env, calls, launcher = self._build_env()
+        self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'duplicate_issue_start')
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
         launcher.assert_not_called()
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['state'], 'reserved')
-        self.assertEqual(saved['lead_run'], self.lead_run)
-        self.assertEqual(saved['source'], 'watch')
-        self.assertIsNone(saved['terminal_handle'])
-
-        lead_env, _, lead_launcher = self._build_env()
-        self.assertEqual(start_ready.run_start_issue(896, env=lead_env)[1]['code'], 'duplicate_issue_start')
-        lead_launcher.assert_not_called()
 
     def test_watch_prepares_one_fresh_issue_without_sending_a_prompt(self):
         env, _, launcher = self._build_env(
@@ -2200,7 +2192,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                             ('a_code_without_a_hint', 'a_code_without_a_hint')):
             with self.subTest(code=code), \
                     patch.object(launch, 'select_coordinator_launch_route', side_effect=launch.Refused(code)):
-                rc, result = start_ready.reserve_watch_issue(896, self.lead_run, env=self._build_env()[0])
+                rc, result = start_ready.prepare_watch_start(self.lead_run, env=self._build_env()[0])
             self.assertEqual((rc, result['code']), (3, code), result)
             self.assertIn(words, json.dumps(result))
 
@@ -2209,9 +2201,6 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ({'euid': 0}, self.lead_run, 'root_forbidden'),
             ({'euid': self.uid + 1}, self.lead_run, 'owner_required'),
             ({}, '', 'lead_run_unknown'),
-            ({'gh_issues': []}, self.lead_run, 'issue_not_open'),
-            ({'gh_issues': [_gh_issue(896, 'Unready', [])]}, self.lead_run, 'issue_not_ready'),
-            ({'gh_issues': [_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])]}, self.lead_run, 'issue_held'),
             ({'pod_config_rc': 1}, self.lead_run, 'pod_config_unreadable'),
             ({'pod_config': _pod_config(paused=['codex', 'antigravity', 'claude'])},
              self.lead_run, 'coordinator_no_eligible_route'),
@@ -2222,12 +2211,28 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ({'memory_reading': (11 * 1024**3, None)}, self.lead_run, 'host_memory_low'),
         )
         for kwargs, lead_run, failure in cases:
-            with self.subTest(failure=failure):
+            with self.subTest(failure=failure), patch.object(start_ready, '_add_watch_worktree') as add:
                 env, calls, launcher = self._build_env(**kwargs)
-                code, result = start_ready.reserve_watch_issue(896, lead_run, env=env)
+                code, result = start_ready.prepare_watch_start(lead_run, env=env)
                 self.assertEqual((code, result['code']), (3, failure))
                 self.assertFalse((self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
+                add.assert_not_called()
+                launcher.assert_not_called()
+        for issues, failure in (
+            ([], 'issue_not_open'),
+            ([_gh_issue(896, 'Unready', [])], 'issue_not_ready'),
+            ([_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])], 'issue_held'),
+        ):
+            with self.subTest(failure=failure), patch.object(start_ready, '_add_watch_worktree') as add:
+                env, calls, launcher = self._build_env(gh_issues=issues)
+                code, result = start_ready.run_start_issue(896, env=env)
+                self.assertEqual((code, result['code']), (3, failure))
+                self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
+                                 (0, {'ok': True, 'state': 'none'}))
+                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
+                add.assert_not_called()
                 launcher.assert_not_called()
 
     def test_watch_owner_unit_resolves_pod_and_orca_without_exposing_mutating_commands(self):
@@ -2246,22 +2251,25 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     self.assertEqual(env.exec(command)[0], 126)
             run.assert_not_called()
 
-    def test_watch_reservation_refuses_locked_state_and_existing_worktree(self):
+    def test_watch_prepare_refuses_locked_state_and_skips_existing_worktree(self):
         self.state_dir.mkdir(mode=0o700)
         lock_path = self.state_dir / 'start-ready.lock'
         with lock_path.open('w') as lock_file:
             lock_path.chmod(0o600)
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env, calls, launcher = self._build_env()
-            self.assertEqual(start_ready.reserve_watch_issue(896, self.lead_run, env=env)[1]['code'],
+            self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env)[1]['code'],
                              'start_ready_busy')
             self.assertEqual(calls, [])
             launcher.assert_not_called()
         worktree = self.worktrees_root / 'os' / 'issue-896'
         worktree.mkdir(parents=True)
         env, _, launcher = self._build_env()
-        self.assertEqual(start_ready.reserve_watch_issue(896, self.lead_run, env=env)[1]['code'],
-                         'worktree_exists')
+        with patch.object(start_ready, '_add_watch_worktree') as add:
+            self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
+                             (0, {'ok': True, 'state': 'none'}))
+            add.assert_not_called()
+        self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'worktree_exists')
         self.assertFalse((self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
@@ -2346,11 +2354,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     'displayName': display, 'linkedIssue': link, 'agents': agents,
                 }], runs=runs)
                 expected = f'{reason} (legacy-endpoints)'
-                for start in (lambda: start_ready.run_start_issue(896, env=env),
-                              lambda: start_ready.reserve_watch_issue(896, self.lead_run, env=env)):
-                    code, result = start()
-                    self.assertEqual((code, result['code']), (3, 'issue_already_seated'))
-                    self.assertIn(expected, result['message'])
+                code, result = start_ready.run_start_issue(896, env=env)
+                self.assertEqual((code, result['code']), (3, 'issue_already_seated'))
+                self.assertIn(expected, result['message'])
                 code, preview = start_ready.run_dry_run(env=env)
                 self.assertEqual(code, 0)
                 self.assertEqual(preview['eligible'], [])
