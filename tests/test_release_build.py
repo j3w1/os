@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
@@ -748,6 +749,193 @@ class ShipReleaseTextTests(unittest.TestCase):
         self.assertIn('## New\n\n- Add a feature (#13)\n\n## Fixes', notes)
         self.assertIn('- Fix a crash (#14)', notes)
         self.assertIn('## Pull requests\n\n- Rename tests by @alex in #12', notes)
+
+
+class ShipSiteReminderTests(unittest.TestCase):
+    def _footer_html(self, *commits: str) -> str:
+        blocks = [
+            f'<footer class="docs-footer"><div class="docs-footer-meta"><span>Commit {sha}</span>'
+            '<button class="docs-footer-top">Back to top</button></div></footer>'
+            for sha in commits
+        ]
+        return '<!doctype html><html><body>' + ''.join(blocks) + '</body></html>'
+
+    def _minimal_sources(self) -> str:
+        return json.dumps({
+            'start': {'Intro': ['README.md']},
+            'fix': {'Flow': ['docs/agents/ROLES.md']},
+            'turn': {'Turn': ['docs/run/ADMIN.md']},
+            'reach': {'Preview': ['docs/run/PREVIEWS.md']},
+            'server': {'Release': ['docs/run/MAINTAIN.md']},
+            'parts': {'Parts': ['docs/reference/COMMANDS.md']},
+        })
+
+    def test_affected_pages_named_in_canonical_order(self):
+        real_sources = (ROOT / 'site/sources.json').read_text(encoding='utf-8')
+        line = build_release.site_pages_reminder(
+            repo='j3w1/os',
+            commit=SHA_B,
+            fetch_site=lambda url: (
+                self.assertEqual(url, 'https://j3w1.github.io/os/')
+                or self._footer_html(SHA_A, SHA_A)
+            ),
+            read_sources=lambda commit: real_sources if commit == SHA_B else None,
+            changed_files_fn=lambda old, new: (
+                ['docs/run/PREVIEWS.md', 'README.md', 'unrelated/file.txt']
+                if (old, new) == (SHA_A, SHA_B) else None
+            ),
+        )
+        self.assertEqual(line, 'site: check start, reach, parts')
+
+    def test_nothing_to_check_when_no_listed_guides_changed_or_same_commit(self):
+        sources = self._minimal_sources()
+        unrelated = build_release.site_pages_reminder(
+            repo='j3w1/os',
+            commit=SHA_B,
+            fetch_site=lambda _url: self._footer_html(SHA_A),
+            read_sources=lambda _commit: sources,
+            changed_files_fn=lambda _old, _new: ['kit/lib/unrelated.py'],
+        )
+        self.assertEqual(unrelated, 'site: nothing to check')
+
+        def _should_not_diff(_old, _new):
+            raise AssertionError('diff should not run when published commit equals release commit')
+
+        same = build_release.site_pages_reminder(
+            repo='j3w1/os',
+            commit=SHA_B,
+            fetch_site=lambda _url: self._footer_html(SHA_B),
+            read_sources=lambda _commit: sources,
+            changed_files_fn=_should_not_diff,
+        )
+        self.assertEqual(same, 'site: nothing to check')
+
+    def test_unavailable_cases_list_all_six_pages_on_one_line_with_reason(self):
+        sources = self._minimal_sources()
+        prefix = 'site: check start, fix, turn, reach, server, parts ('
+
+        def _http_404(url):
+            raise urllib.error.HTTPError(url, 404, 'Not Found', hdrs=None, fp=None)
+
+        def _multiline_err(_url):
+            raise OSError('dns\nlookup failed')
+
+        cases = [
+            (
+                dict(fetch_site=_http_404, read_sources=lambda _c: sources, changed_files_fn=lambda _a, _b: []),
+                'HTTP 404',
+            ),
+            (
+                dict(fetch_site=_multiline_err, read_sources=lambda _c: sources, changed_files_fn=lambda _a, _b: []),
+                'dns lookup failed',
+            ),
+            (
+                dict(fetch_site=lambda _u: '<html>no footer</html>', read_sources=lambda _c: sources,
+                     changed_files_fn=lambda _a, _b: []),
+                'published commit footer not found',
+            ),
+            (
+                dict(fetch_site=lambda _u: self._footer_html(SHA_A, SHA_C), read_sources=lambda _c: sources,
+                     changed_files_fn=lambda _a, _b: []),
+                'published commit footers disagree',
+            ),
+            (
+                dict(fetch_site=lambda _u: self._footer_html(SHA_A), read_sources=lambda _c: None,
+                     changed_files_fn=lambda _a, _b: []),
+                'site/sources.json unavailable',
+            ),
+            (
+                dict(fetch_site=lambda _u: self._footer_html(SHA_A), read_sources=lambda _c: '{}',
+                     changed_files_fn=lambda _a, _b: []),
+                'site/sources.json invalid',
+            ),
+            (
+                dict(fetch_site=lambda _u: self._footer_html(SHA_A), read_sources=lambda _c: sources,
+                     changed_files_fn=lambda _a, _b: None),
+                'could not diff published commit',
+            ),
+        ]
+        for kwargs, expected_reason in cases:
+            line = build_release.site_pages_reminder(repo='j3w1/os', commit=SHA_B, **kwargs)
+            self.assertNotIn('\n', line)
+            self.assertNotIn('\r', line)
+            self.assertTrue(line.startswith(prefix), line)
+            self.assertTrue(line.endswith(')'), line)
+            self.assertIn(expected_reason, line)
+
+        bad_scheme = build_release.site_pages_reminder(
+            repo='j3w1/os',
+            commit=SHA_B,
+            site_url='http://j3w1.github.io/os/',
+            read_sources=lambda _c: sources,
+            changed_files_fn=lambda _a, _b: [],
+        )
+        self.assertTrue(bad_scheme.startswith(prefix), bad_scheme)
+        self.assertIn('https', bad_scheme)
+
+    def test_extract_published_site_commit_matches_site_build_footer(self):
+        html = self._footer_html(*([SHA_A] * 6))
+        self.assertEqual(build_release.extract_published_site_commit(html), (SHA_A, ''))
+
+    def test_render_notes_cli_prints_one_nonblocking_line_and_never_fails_ship(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'site').mkdir()
+            (repo / 'site/sources.json').write_text(self._minimal_sources(), encoding='utf-8')
+            (repo / 'README.md').write_text('v1\n', encoding='utf-8')
+            (repo / 'other.txt').write_text('v1\n', encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'initial')
+            commit1 = _git(repo, 'rev-parse', 'HEAD')
+
+            (repo / 'README.md').write_text('v2\n', encoding='utf-8')
+            _git(repo, 'add', 'README.md')
+            _git(repo, 'commit', '-m', 'update readme')
+            commit2 = _git(repo, 'rev-parse', 'HEAD')
+
+            prs = root / 'prs.json'
+            prs.write_text(json.dumps([{'number': 12, 'title': 'Update docs', 'author': 'alex'}]), encoding='utf-8')
+
+            for label, fake_fetch, check_line in (
+                (
+                    'affected',
+                    lambda _url: self._footer_html(commit1),
+                    lambda s: self.assertEqual(s, 'site: check start'),
+                ),
+                (
+                    'unchanged',
+                    lambda _url: self._footer_html(commit2),
+                    lambda s: self.assertEqual(s, 'site: nothing to check'),
+                ),
+                (
+                    'unavailable',
+                    lambda _url: (_ for _ in ()).throw(OSError('offline')),
+                    lambda s: (
+                        self.assertTrue(s.startswith('site: check start, fix, turn, reach, server, parts ('), s),
+                        self.assertIn('offline', s),
+                    ),
+                ),
+            ):
+                notes_path = root / f'notes-{label}.md'
+                gh_out = root / f'out-{label}'
+                stdout = io.StringIO()
+                with patch.object(build_release, '_fetch_published_site', side_effect=fake_fetch):
+                    with redirect_stdout(stdout):
+                        status = build_release.main([
+                            'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--prev-tag', 'v0.6.630',
+                            '--commit', commit2, '--git-dir', str(repo), '--prs-json', str(prs),
+                            '--out', str(notes_path), '--github-output', str(gh_out),
+                        ])
+                self.assertEqual(status, 0, label)
+                lines = stdout.getvalue().splitlines()
+                self.assertEqual(len(lines), 1, (label, lines))
+                check_line(lines[0])
+                self.assertTrue(notes_path.is_file(), label)
+                expected_sha = hashlib.sha256(notes_path.read_bytes()).hexdigest()
+                self.assertEqual(gh_out.read_text(encoding='utf-8').strip(), f'notes_sha256={expected_sha}')
 
 
 class ReleaseWorkflowPolicyTests(unittest.TestCase):
