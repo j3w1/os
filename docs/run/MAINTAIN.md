@@ -999,6 +999,15 @@ Missing or malformed entries grant no access. The broker checks the peer's UID,
 NoNewPrivileges and exact cgroup and pins the process. The neighbour cannot claim
 the owner's UI, read passwords for display, change Defaults or open certificate windows.
 
+For the [one-tap reboot window](../agents/ROLES.md#director-maintenance), install the OS
+version that understands `restart_socket` **before** adding this optional field to the list.
+Use the absolute path of the listed controller's Unix stream socket. Older readers reject the
+extra field and block logins, so remove it before rolling back. A list without this field
+still permits logins on the new version but blocks one-tap restarts. The controller must
+answer `{"v":1,"op":"restart_check"}` within 15 seconds with one JSON line of at most
+4096 bytes. Only `{"restart_ok":true,"reasons":[]}` allows a restart. To block it,
+return `false` for `restart_ok` and explain why in the `reasons` array of strings.
+
 ## Release verification
 
 For changes matching `INSTALLER_FILE_PATTERNS` in `tools/build-release.py`, PR checks build

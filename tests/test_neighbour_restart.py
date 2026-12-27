@@ -55,7 +55,8 @@ class Restart(unittest.TestCase):
                 line = self.rfile.readline(128)
                 if line:
                     requests.append(line)
-                    self.wfile.write(answers[len(requests) - 1])
+                    answer = answers[len(requests) - 1]
+                    self.wfile.write(answer() if callable(answer) else answer)
 
         server = self.enterContext(socketserver.UnixStreamServer(self.entry['restart_socket'], Controller))
         thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
@@ -104,6 +105,18 @@ class Restart(unittest.TestCase):
         self.serve(b'')
         self.refused('no answer')
 
+    def test_idle_reply_at_deadline_is_too_late(self):
+        with patch('ce_neighbour_restart.time') as clock:
+            clock.monotonic.return_value = 50
+
+            def late_reply():
+                clock.monotonic.return_value = 65
+                return IDLE
+
+            self.serve(late_reply)
+            self.refused('15 seconds')
+            self.assertEqual(self.requests, [QUESTION])
+
     def test_missing_connection_and_legacy_list(self):
         self.refused('connect')
         self.entry.pop('restart_socket')
@@ -144,23 +157,39 @@ class Restart(unittest.TestCase):
                   {'run': 'run_one', 'label': 'Director', 'handle': 'term_one'}]),
               patch.object(window, 'send_window_mail') as self.mail,
               patch.object(window, '_check_never_cut', return_value=None),
-              patch.object(window, 'drain_census', return_value=self.binding),
+              patch.object(window, 'drain_census', return_value=self.binding) as self.census,
               patch.object(window, 'release_holds', return_value=[]) as self.release,
               patch('ce_admin_exec.dispatch') as self.dispatch,
               patch.object(dev, '_run', return_value=Mock(returncode=0)) as self.run_command):
             return dev.system_maintain(step)
 
     def test_running_after_save_releases_seats_and_prevents_dispatch(self):
-        self.serve(IDLE, BUSY)
+        before_reply = []
+
+        def after_save():
+            before_reply.append((self.mail.call_args.args[2], self.census.called))
+            return BUSY
+
+        self.serve(IDLE, after_save)
         self.assertTrue(self.preflight()['ok'])
         with self.assertRaisesRegex(dev.StepError, 'sending an order'):
             self.maintain()
         self.assertEqual(self.requests, [QUESTION, QUESTION])
+        self.assertEqual(before_reply, [('save_now', True)])
         self.dispatch.assert_not_called()
         self.run_command.assert_not_called()
         self.release.assert_called_once()
         self.assertNotIn('one_tap_window', self.state)
         self.assertEqual([call.args[2] for call in self.mail.call_args_list], ['save_now', 'free_go_on'])
+
+    def test_recheck_reads_the_current_list(self):
+        self.serve(IDLE)
+        self.assertTrue(self.preflight()['ok'])
+        self.entry.pop('restart_socket')
+        with self.assertRaisesRegex(dev.StepError, 'restart_socket'):
+            self.maintain()
+        self.dispatch.assert_not_called()
+        self.release.assert_called_once()
 
     def test_idle_at_both_checks(self):
         self.serve(IDLE, IDLE)

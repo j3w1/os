@@ -184,6 +184,7 @@ def _check_hermes_blocked(plan=None) -> str | None:
 def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None) -> dict:
     """R1 pre-card check: existing holds, implement hold, Hermes, /model drift and read-only seat startability."""
     import ce_seat_report
+    from ce_neighbour_restart import restart_blocker
     now_s, blockers, notices = (time.time() if now is None else float(now)), [], []
     try:
         paused, drained = _pod_holds()
@@ -204,6 +205,8 @@ def preflight_drain_window(store, *, read=None, plan=None, native=None, now=None
             blockers.append({'code': 'seat_check_error', 'detail': 'Seat startability check could not be confirmed.'})
         notices.extend({'code': 'model_drifted', 'seat': i.get('seat'), 'detail': f"{i.get('seat')}: {i.get('detail') or i.get('reason')}"} for i in sr.get('model_drifted') or ())
     except Exception as e: blockers.append({'code': 'seat_check_unavailable', 'detail': _clean(str(e), 160)})
+    if not blockers and (reason := restart_blocker()):
+        blockers.append({'code': 'neighbour', 'detail': reason})
     return {'ok': not blockers, 'blockers': blockers, 'notices': notices}
 
 def check_one_tap_continuation(store, op_id: str, *, started_at: float, boot_id: str, now: float | None = None, current_boot: str | None = None) -> str | None:
@@ -340,6 +343,9 @@ def begin_one_tap_reboot_window(store, *, op_id: str, boot_id: str, started_at: 
     binding = drain_binding or {'down': False, 'runtime': live.get('runtime') if not live.get('down') else None, 'rows': sealed_rows}
     if err := drain_census_mismatch(binding, live, require_reboot_lineage=True): return abort('drain_sessions_changed', err)
     if blocker := nc_fn(): return abort('never_cut', f'Waiting for {blocker}; nothing was rebooted.')
+    from ce_neighbour_restart import restart_blocker
+    if reason := restart_blocker():
+        return abort('neighbour', reason)
     return {'ok': True, 'save_s': save_res['seconds'], 'unanswered_save_seats': save_res['unanswered'], 'saved_runs': save_res['saved_runs']}
 
 

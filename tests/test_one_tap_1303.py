@@ -36,6 +36,11 @@ BOOT_B = '66666666-7777-8888-9999-aaaaaaaaaaaa'
 START_INV = 'a' * 32
 
 
+def setUpModule():
+    directory = unittest.enterModuleContext(tempfile.TemporaryDirectory())
+    unittest.enterModuleContext(patch('ce_neighbour.LIST', pathlib.Path(directory) / 'neighbour.json'))
+
+
 def _row(handle, *, incarnation='inc-1', agent='claude', worktree='/home/j3w1/dev/os',
          conversation='conv-1', sleeping=False):
     return {
