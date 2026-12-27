@@ -83,8 +83,13 @@ SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 #: A tool `--system --only` can update on its own (ce_machine_update.ONLY_TOOLS).
 ONLY_TOOL = re.compile(r'(claude|junie|agy|pnpm|codex|vercel|neonctl|oh-my-zsh|hermes)\Z')
-#: Names git itself accepts too: no '..' anywhere and no '.lock' ending.
-BRANCH = re.compile(r'(?:hermes|orca|agent)/(?!.*\.\.)(?!.*\.lock\Z)[a-z0-9](?:[a-z0-9._-]{0,78}[a-z0-9])?\Z')
+#: Shared by protected push and PR admission and execution.
+PROTECTED_BRANCH_PREFIXES = ('om/', 'hermes/', 'orca/', 'agent/')
+BRANCH = re.compile(
+    r'(?!(?:main|orca/ce-lead|orca/ce-director)\Z|os/)'
+    r'(?:' + '|'.join(map(re.escape, PROTECTED_BRANCH_PREFIXES)) + r')'
+    r'(?!.*\.\.)(?!.*\.lock\Z)[a-z0-9](?:[a-z0-9._-]{0,78}[a-z0-9])?\Z'
+)
 OP = re.compile(r'op-[0-9a-f]{12}\Z')
 CLIENT_REF = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z')
 PREVIEW = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
@@ -423,11 +428,6 @@ def _github_checks(cap, args, ctx):
                 raise Invalid('protected_label', 'OS workflow labels are protected.')
 
 
-def _git_checks(cap, args, ctx):
-    if cap.id == 'git.push' and not args['branch'].startswith(('hermes/', 'orca/', 'agent/')):
-        raise Invalid('branch', 'Only hermes/, orca/ and agent/ branches are pushed by OS.')
-
-
 #: Inputs a row stopped taking, and where they went (a documented change, PES #149 R16): refused by name.
 MOVED = {('secrets.pm.account.add', 'note'): 'Notes are values (4.5.0, R5) and never enter an operation record: set '
                                              'it with secrets.pm.note, the note in `ephemeral`.',
@@ -543,8 +543,7 @@ def _role_checks(cap, args, ctx):
     check_args(cap, args, ctx)
 
 
-FAMILY_CHECKS = {'G': _github_checks, 'git': _git_checks, 'X': _owner_checks, 'D': _dev_checks,
-                 'R': _role_checks}
+FAMILY_CHECKS = {'G': _github_checks, 'X': _owner_checks, 'D': _dev_checks, 'R': _role_checks}
 
 
 # ---------- the table ----------
@@ -733,7 +732,7 @@ CAPABILITIES = (
                negative=(({'repo': 'j3w1/os', 'number': 62}, 'shape'),
                          ({'repo': 'j3w1/os', 'number': 62, 'state': 'locked'}, 'choice')),
                implemented='M2'),
-    Capability('git.push', 'git', 'Push one exact commit to a hermes/, orca/ or agent/ branch, fast-forward only.', 'M',
+    Capability('git.push', 'git', 'Push one exact commit to a protected task branch, fast-forward only.', 'M',
                'required', {'project': _PROJECT, 'branch': F('regex', pattern=BRANCH), 'sha': _SHA,
                             'consequence': F('line', required=False, max=300)},
                'registered projects\' GitHub repositories; never main, never a force push', 'govx', 'a thin bundle made in an owner-confined unit is verified (commit and tree against the plan digest, '
