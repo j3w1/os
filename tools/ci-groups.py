@@ -51,7 +51,7 @@ GROUPS = {
         test_orca_sidebar test_orca_update test_orca_window test_owner_pts test_pod_reads test_project_contract
         test_project_create test_project_git test_project_migrate test_projects test_restart_replays_1304
         test_restart_window_1222 test_restart_window_freeze test_restart_window_plan
-        test_restart_window_preflight test_resume_stopped test_roles_thin test_seat_recovery_663
+        test_restart_window_preflight test_resume_stopped test_return_after_reboot_152 test_roles_thin test_seat_recovery_663
         test_seat_report test_seats_return_1304 test_second_orca_start_1304 test_start_ready test_trusted_orca
         test_unanswered_read_1304 test_worktree test_wp31_host_mcp_quota
     """.split(),
