@@ -1037,6 +1037,101 @@ class OfflineCutTests(ProtectedCase):
         self.net.assert_not_called()
 
 
+class CheckoutDowngradeGuardTests(ProtectedCase):
+    """An older checkout is refused unless named by --commit or resuming an interrupted transaction (#110)."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = self.tmp / 'installed'
+        self.dest.mkdir()
+        self.enterContext(patch.multiple(ce_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
+        self.enterContext(patch('ce_core.as_owner', side_effect=lambda argv: argv))
+        self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
+        self.enterContext(patch('ce_stage_d.assert_no_hold'))
+        self.enterContext(patch.object(inst, 'verified_source', return_value=True))
+        self.enterContext(patch.object(ce_release.Transaction, 'load', return_value=None))
+
+    def _set_installed(self, version):
+        (self.dest / 'release.json').write_text(json.dumps({
+            'schema_version': 1, 'version': version, 'source_commit': 'a' * 40,
+        }))
+
+    def _set_checkout_version(self, version):
+        (self.checkout / 'VERSION').write_text(version + '\n')
+        return self.commit('VERSION', version + '\n', f'Set VERSION {version}')
+
+    def _run_apply(self, *extra):
+        return ce_kit.update_main(['apply', '--no-pull', *extra], here=self.checkout / 'kit')
+
+    def test_older_checkout_refused_without_commit_and_names_offline_command(self):
+        self._set_installed('0.6.632')
+        old_commit = self._set_checkout_version('0.6.631')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        msg = str(err.exception)
+        self.assertIn('Refusing to install older release 0.6.631 over installed 0.6.632', msg)
+        self.assertIn(f'sudo {self.checkout / "kit/bin/omctl"} host update apply --no-pull --commit {old_commit}', msg)
+        self.assertNotIn('--tag', msg)
+
+    def test_older_checkout_goes_on_with_matching_commit_and_refuses_wrong_commit(self):
+        self._set_installed('0.6.632')
+        old_commit = self._set_checkout_version('0.6.631')
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply('--commit', old_commit), 0)
+            apply.assert_called_once()
+        self.assertIn(f'Going back from 0.6.632 to older release 0.6.631 ({old_commit[:12]}) as requested.', buf.getvalue())
+
+        wrong_commit = 'f' * 40
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply('--commit', wrong_commit)
+            apply.assert_not_called()
+        self.assertIn(old_commit, str(err.exception))
+        self.assertIn(wrong_commit, str(err.exception))
+
+    def test_resuming_interrupted_transaction_is_never_refused_in_either_direction(self):
+        self._set_installed('0.6.632')
+        self._set_checkout_version('0.6.631')
+        for status in ('failed', 'running'):
+            tx = ce_release.Transaction('tx-110', 'dev', '2026-12-27T00:00:00+00:00',
+                                        status=status, from_version='0.6.632', to_version='0.6.631')
+            with self.subTest(status=status), \
+                    patch.object(ce_release.Transaction, 'load', return_value=tx), \
+                    patch.object(ce_release, 'apply', return_value=0) as apply:
+                self.assertEqual(self._run_apply(), 0)
+                apply.assert_called_once()
+
+    def test_newer_and_uncomparable_versions_behave_fail_closed(self):
+        self._set_installed('0.6.631')
+        self._set_checkout_version('0.6.632')
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply(), 0)
+            apply.assert_called_once()
+        self.assertNotIn('Going back', buf.getvalue())
+
+        # Uncomparable version: never guess; require matching --commit.
+        self._set_installed('0.6.632')
+        weird_commit = self._set_checkout_version('custom-snapshot')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        self.assertIn('Cannot compare', str(err.exception))
+        self.assertIn(f'--no-pull --commit {weird_commit}', str(err.exception))
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', io.StringIO()):
+            self.assertEqual(self._run_apply('--commit', weird_commit), 0)
+            apply.assert_called_once()
+
+    def test_install_sh_hint_names_verified_release_commit_flag(self):
+        reply = subprocess.run(['bash', str(ROOT / 'install.sh')], capture_output=True, text=True)
+        self.assertEqual(reply.returncode, 2)
+        self.assertIn('sudo omctl host update apply --commit FULL_COMMIT', reply.stdout)
+
+
 class ArchivePolicyTests(unittest.TestCase):
     def test_all_entries_and_limits_are_checked_before_any_output(self):
         for name, kind in (('root', tarfile.DIRTYPE), ('root/../outside', tarfile.REGTYPE),
