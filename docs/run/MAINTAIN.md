@@ -1005,7 +1005,8 @@ Use the absolute path of the listed controller's Unix stream socket. Older reade
 extra field and block logins, so remove it before rolling back. A list without this field
 still permits logins on the new version but blocks one-tap restarts. The controller must
 answer `{"v":1,"op":"restart_check"}` within 15 seconds with one JSON line of at most
-4096 bytes. Only `{"restart_ok":true,"reasons":[]}` allows a restart. To block it,
+4096 bytes. The newline ends the reply. OS rejects extra lines in the same read and
+does not wait for the connection to close. Only `{"restart_ok":true,"reasons":[]}` allows a restart. To block it,
 return `false` for `restart_ok` and explain why in the `reasons` array of strings.
 
 ## Release verification

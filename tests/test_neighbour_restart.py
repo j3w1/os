@@ -4,6 +4,7 @@ import support  # noqa: F401
 import contextlib
 import json
 from pathlib import Path
+import socket
 import socketserver
 import tempfile
 import threading
@@ -104,6 +105,21 @@ class Restart(unittest.TestCase):
     def test_no_answer_before_card(self):
         self.serve(b'')
         self.refused('no answer')
+
+    def test_newline_ends_reply_without_eof(self):
+        import ce_neighbour_restart as restart
+        import ce_peer
+
+        reader, controller = socket.socketpair()
+        with reader, controller:
+            reader.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            with contextlib.closing(ce_peer.Peer(reader, broker.facts)) as peer:
+                exchange = restart._Exchange(reader, restart.time.monotonic() + 2)
+                controller.sendall(IDLE)
+                self.assertEqual(ce_peer.receive(exchange, peer, restart.MAX_REPLY), IDLE)
+                controller.sendall(IDLE + b'{')
+                with self.assertRaises(ce_peer.Refusal):
+                    ce_peer.receive(exchange, peer, restart.MAX_REPLY)
 
     def test_idle_reply_at_deadline_is_too_late(self):
         with patch('ce_neighbour_restart.time') as clock:

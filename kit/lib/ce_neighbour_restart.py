@@ -28,7 +28,11 @@ class _Exchange:
 
     def recvmsg(self, size, ancillary):
         self.set_timeout()
-        return self.conn.recvmsg(size, ancillary)
+        message = self.conn.recvmsg(size, ancillary)
+        # The first newline ends the reply. Never wait for a second line or EOF.
+        if b'\n' in message[0][:-1]:
+            raise ce_peer.Refusal('request', 'Extra data after the restart answer.')
+        return message
 
 
 def _answer(raw):
@@ -36,7 +40,7 @@ def _answer(raw):
 
     if not raw:
         return 'No answer from the neighbour. Restart blocked.'
-    if not raw.endswith(b'\n') or raw.count(b'\n') != 1:
+    if not raw.endswith(b'\n'):
         return UNCLEAR
     try:
         reply = json.loads(raw.decode('utf-8'), object_pairs_hook=ce_peer.no_duplicates)
