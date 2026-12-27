@@ -1483,7 +1483,7 @@ function renderWaitingPanel(model, uiState) {
         <h2 class="hd-l" id="wait-panel-title">${C.sg(tone)}<span>Waiting on j3w1</span></h2>
         <span class="hd-r"><span>unavailable</span></span>
       </header>
-      <div class="empty inline" data-wait-empty><span class="eg t-${tone}">${C.sg(tone)}</span><b>${C.esc(heading)}</b><span>${C.esc(waiting.notice)}</span></div>
+      <div class="empty inline" data-wait-empty data-focus-id="wait-scroll" tabindex="-1"><span class="eg t-${tone}">${C.sg(tone)}</span><b>${C.esc(heading)}</b><span>${C.esc(waiting.notice)}</span></div>
       <details class="disc recent-ans" data-recent-answers>
         <summary data-focus-id="recent-answers-summary"><span>Recent answers</span><span class="sum-r">unavailable</span></summary>
         <div data-scroll-key="ans-scroll"><p class="dash-quiet-line">${C.esc(waiting.recentAnswers.notice)}</p></div>
@@ -1508,7 +1508,7 @@ function renderWaitingPanel(model, uiState) {
     : (waiting.complete ? 'No open card or step awaits your answer.' : 'Current owner cards could not be fully verified in this read.');
   const body = count > 0
     ? `<div class="${cardLayout}" data-focus-id="wait-scroll" data-scroll-key="wait-scroll" tabindex="0" role="region" aria-label="${C.esc(heading)}">${waiting.items.map((item, i) => renderWaitingCard(item, i, waiting, nowMs, actionsDisarmed)).join('')}</div>`
-    : `<div class="empty inline" data-wait-empty><span class="eg t-${emptyTone}">${C.sg(emptyTone)}</span><b>${C.esc(emptyHeading)}</b><span>${C.esc(emptyDetail)}</span></div>`;
+    : `<div class="empty inline" data-wait-empty data-focus-id="wait-scroll" tabindex="-1"><span class="eg t-${emptyTone}">${C.sg(emptyTone)}</span><b>${C.esc(emptyHeading)}</b><span>${C.esc(emptyDetail)}</span></div>`;
 
   const ans = waiting.recentAnswers;
   const ansSummary = `Recent answers · ${ans.rows.length} of ${ans.total}`;

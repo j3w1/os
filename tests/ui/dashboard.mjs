@@ -697,6 +697,31 @@ async function checkRowLinks(browser) {
         'wait-scroll',
         'removing a focused waiting article must fall back to wait-scroll',
       );
+
+      // Removing the final focused waiting card must also fall back to the empty wait-scroll target instead of document.body
+      const stepArticle = page.locator('[data-wait-kind="step"][data-dashboard-row="owner:wait-focus-step"]');
+      await stepArticle.focus();
+      assert.equal(await stepArticle.evaluate(n => document.activeElement === n), true);
+      boardRead = {
+        ...boardRead,
+        steps: [],
+        build: [{
+          ...boardRead.build[0],
+          needs_you: {
+            ...boardRead.build[0].needs_you,
+            cards: [],
+          },
+        }],
+      };
+      await page.clock.fastForward(30000);
+      await page.waitForFunction(() => document.querySelectorAll('[data-wait-panel] .wait-card').length === 0
+        && document.querySelector('[data-wait-panel] [data-wait-empty]') !== null
+        && /updated/.test(document.querySelector('.utb-status')?.textContent ?? ''));
+      assert.equal(
+        await page.locator('[data-wait-panel] [data-wait-empty][data-focus-id="wait-scroll"]').evaluate(n => document.activeElement === n),
+        true,
+        'removing the final focused waiting article must fall back to empty wait-scroll target',
+      );
       assert.deepEqual(diagnostics.all(), []);
     } finally {
       await context.close();
