@@ -2,12 +2,14 @@
 import support
 
 from collections import Counter
+import copy
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -323,6 +325,313 @@ class SettingsInstallTests(unittest.TestCase):
             # Includes every tracked text file in tools/ and machines/ as well as the kit and guides.
             found.update((name, match.group()) for match in pattern.finditer(raw.decode('utf-8', errors='replace')))
         self.assertEqual(found, expected)
+
+
+class InstallerRefusalByMistakeKindTests(unittest.TestCase):
+    """os#2 c4: every kind of settings mistake stops first install and update before any host change."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.folder / 'settings.toml'
+        self.enterContext(patch.object(install, 'ETC', self.folder))
+        self.enterContext(patch.object(release, 'ETC', self.folder))
+        self.enterContext(patch.object(release, 'visible_memory_gib', return_value=64))
+        self.enterContext(patch.object(settings, 'SETTINGS_PATH', self.path))
+
+    def _valid_settings(self) -> dict:
+        data = copy.deepcopy(settings.fallback_values())
+        data.update(
+            machine_name='anvil',
+            domain='project.test',
+            web_address='ui.project.test',
+            dev_lan='192.0.2.20',
+            esxi_lan='',
+            public_ipv4='',
+            workstations=['desk-7'],
+        )
+        data['preview']['address'] = 'previews.project.test'
+        data['gateway'].update(enabled=True, host='gateway-7', lan='192.0.2.21')
+        data['tailscale']['login'] = ''
+        data['secrets']['main_project'] = 'vault-main'
+        data['accounts']['doctl_context'] = 'ops'
+        return data
+
+    def _valid_machine(self, data: dict) -> dict:
+        return {
+            'user_info': lambda _: (1000, data['home']),
+            'is_dir': lambda _: True,
+            'is_block': lambda _: True,
+            'active_swaps': lambda: [],
+            'catalog_domains': lambda: frozenset(settings.vault_domains(data)),
+        }
+
+    def _write_valid(self, data: dict | None = None, *, mode: int = 0o644) -> dict:
+        payload = self._valid_settings() if data is None else data
+        _write_toml(self.folder, self.path.name, payload, mode=mode)
+        return payload
+
+    def _fstat_with(self, *, uid: int = 0, mode: int | None = None):
+        real_fstat = os.fstat
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            st_mode = st.st_mode if mode is None else (stat.S_IFMT(st.st_mode) | mode)
+            return os.stat_result((
+                st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, st.st_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+
+        return patch.object(settings.os, 'fstat', side_effect=fake_fstat)
+
+    def _snapshot_dir(self) -> list[tuple[str, str, bytes | str]]:
+        entries: list[tuple[str, str, bytes | str]] = []
+        for entry in sorted(self.folder.rglob('*')):
+            rel = str(entry.relative_to(self.folder))
+            if entry.is_symlink():
+                entries.append((rel, 'symlink', os.readlink(entry)))
+            elif entry.is_dir():
+                entries.append((rel, 'dir', ''))
+            else:
+                entries.append((rel, 'file', entry.read_bytes()))
+        return entries
+
+    def _assert_refused_before_host_change(
+        self,
+        reason: str,
+        *,
+        machine: dict | None = None,
+        uid: int = 0,
+        mode: int | None = None,
+    ):
+        probe = self._valid_machine(self._valid_settings()) if machine is None else machine
+        for label, action in (
+            ('first-install', lambda: install.main(['dev'])),
+            ('update', lambda: release.apply('dev')),
+        ):
+            before = self._snapshot_dir()
+            with self.subTest(action=label, reason=reason), \
+                    self._fstat_with(uid=uid, mode=mode), \
+                    patch.object(settings, '_default_machine', return_value=probe), \
+                    patch.object(ce_core, 'require_host') as host, \
+                    patch.object(install, 'run') as run, \
+                    patch.object(install, 'sync_source') as sync, \
+                    patch.object(release, 'transaction_lock') as lock:
+                with self.assertRaisesRegex(settings.SettingsError, reason):
+                    action()
+                host.assert_not_called()
+                run.assert_not_called()
+                sync.assert_not_called()
+                lock.assert_not_called()
+                self.assertEqual(self._snapshot_dir(), before)
+
+    def test_refuses_missing_settings_file_before_host_change(self):
+        self._assert_refused_before_host_change('file not found')
+
+    def test_refuses_symlink_settings_file_before_host_change(self):
+        target = _write_toml(self.folder, 'real.toml', self._valid_settings())
+        self.path.symlink_to(target)
+        self._assert_refused_before_host_change('must not be a symlink')
+
+    def test_refuses_directory_settings_path_before_host_change(self):
+        self.path.mkdir()
+        self._assert_refused_before_host_change('must be a regular file')
+
+    def test_refuses_oversized_settings_file_before_host_change(self):
+        self.path.write_text('# ' + ('a' * settings.MAX_BYTES) + '\n', encoding='utf-8')
+        os.chmod(self.path, 0o644)
+        self._assert_refused_before_host_change(f'exceeds maximum size of {settings.MAX_BYTES} bytes')
+
+    def test_refuses_non_root_owner_before_host_change(self):
+        self._write_valid()
+        self._assert_refused_before_host_change('must be owned by root', uid=1000)
+
+    def test_refuses_writable_or_private_permissions_before_host_change(self):
+        self._write_valid()
+        for bad_mode, reason in (
+            (0o664, 'must not be writable by group or others'),
+            (0o646, 'must not be writable by group or others'),
+            (0o600, 'must be readable by owner, group and others'),
+            (0o640, 'must be readable by owner, group and others'),
+        ):
+            self._assert_refused_before_host_change(reason, mode=bad_mode)
+
+    def test_refuses_invalid_utf8_before_host_change(self):
+        self.path.write_bytes(b'\xff\xfeinvalid')
+        os.chmod(self.path, 0o644)
+        self._assert_refused_before_host_change('invalid UTF-8')
+
+    def test_refuses_broken_toml_before_host_change(self):
+        self.path.write_text('[gateway\n', encoding='utf-8')
+        os.chmod(self.path, 0o644)
+        self._assert_refused_before_host_change('invalid TOML')
+
+    def test_refuses_unknown_key_or_section_key_before_host_change(self):
+        top = self._valid_settings()
+        top['extra_top_key'] = 'bad'
+        self._write_valid(top)
+        self._assert_refused_before_host_change('Unknown settings: extra_top_key')
+
+        nested = self._valid_settings()
+        nested['gateway']['extra_nested'] = 'bad'
+        self._write_valid(nested)
+        self._assert_refused_before_host_change(r'Unknown settings in \[gateway\]: extra_nested')
+
+    def test_refuses_missing_key_or_section_before_host_change(self):
+        missing_top = self._valid_settings()
+        del missing_top['machine_name']
+        self._write_valid(missing_top)
+        self._assert_refused_before_host_change('Missing setting: machine_name')
+
+        missing_section = self._valid_settings()
+        del missing_section['gateway']
+        self._write_valid(missing_section)
+        self._assert_refused_before_host_change(r'Missing section: \[gateway\]')
+
+        non_table_section = self._valid_settings()
+        non_table_section['gateway'] = 'yes'
+        self._write_valid(non_table_section)
+        self._assert_refused_before_host_change(r'\[gateway\]: expected a table')
+
+        missing_nested = self._valid_settings()
+        del missing_nested['gateway']['lan']
+        self._write_valid(missing_nested)
+        self._assert_refused_before_host_change('Missing setting: gateway.lan')
+
+    def test_refuses_wrong_value_types_before_host_change(self):
+        for mutator, reason in (
+            (lambda d: d.__setitem__('dev_vcpu', '24'), 'dev_vcpu: expected integer'),
+            (lambda d: d['gateway'].__setitem__('enabled', 'true'), 'gateway.enabled: expected boolean'),
+            (lambda d: d.__setitem__('workstations', 'desk-7'), 'workstations: expected list of strings'),
+            (lambda d: d.__setitem__('machine_name', 42), 'machine_name: expected string'),
+        ):
+            data = self._valid_settings()
+            mutator(data)
+            self._write_valid(data)
+            self._assert_refused_before_host_change(reason)
+
+    def test_refuses_wrong_value_forms_before_host_change(self):
+        for mutator, reason in (
+            (lambda d: d.__setitem__('machine_name', ''), 'machine_name: must not be empty'),
+            (lambda d: d.__setitem__('dev_vcpu', 0), 'dev_vcpu: must be >= 1'),
+            (lambda d: d['passwords'].__setitem__('environment', 'qa'), 'passwords.environment: must be one of'),
+            (lambda d: d.__setitem__('home', 'relative/home'), 'home: must be an absolute path'),
+            (lambda d: d.__setitem__('dev_lan', '999.0.0.1'), 'dev_lan: must be a valid IPv4 address'),
+            (lambda d: d.__setitem__('domain', 'not a domain'), 'domain: invalid form'),
+            (lambda d: d.__setitem__('time_zone', 'Mars/Olympus'), 'time_zone: unknown IANA time zone'),
+            (lambda d: d['backups'].__setitem__('branch', 'release.lock'), 'backups.branch: invalid git branch name'),
+            (lambda d: d.__setitem__('workstations', ['desk-7', 'desk-7']), 'workstations: contains duplicate entries'),
+            (lambda d: d['disk'].__setitem__('swap', True), 'disk.swap: OS requires swap to be false'),
+            (lambda d: d.__setitem__('linux_user', 'root'), 'linux_user: must not be root'),
+            (lambda d: d.__setitem__('home', '/root'), 'home: must not be /root'),
+        ):
+            data = self._valid_settings()
+            mutator(data)
+            self._write_valid(data)
+            self._assert_refused_before_host_change(reason)
+
+    def test_refuses_cross_field_and_reserved_name_mistakes_before_host_change(self):
+        for mutator, reason in (
+            (lambda d: d['secrets'].__setitem__('main_project', 'providers'), 'secrets.main_project: name is reserved'),
+            (lambda d: d.__setitem__('machine_name', 'dev'), 'machine_name: duplicate or reserved name'),
+            (lambda d: d['gateway'].__setitem__('host', 'anvil'), 'gateway.host: duplicate or reserved name'),
+            (lambda d: d['gateway'].__setitem__('host', ''), 'gateway.host: required when gateway.enabled is true'),
+            (lambda d: d['gateway'].__setitem__('lan', ''), 'gateway.lan: required when gateway.enabled is true'),
+        ):
+            data = self._valid_settings()
+            mutator(data)
+            self._write_valid(data)
+            self._assert_refused_before_host_change(reason)
+
+    def test_refuses_machine_account_and_home_mismatches_before_host_change(self):
+        data = self._write_valid()
+        base = self._valid_machine(data)
+        for override, reason in (
+            ({'user_info': lambda _: None}, 'does not exist on this machine'),
+            ({'user_info': lambda _: (0, data['home'])}, 'has UID 0'),
+            ({'user_info': lambda _: (1000, '/home/other')}, 'does not match'),
+            ({'is_dir': lambda _: False}, 'directory .* does not exist on this machine'),
+        ):
+            self._assert_refused_before_host_change(reason, machine={**base, **override})
+
+    def test_refuses_machine_disk_and_swap_mismatches_before_host_change(self):
+        with_dev = self._valid_settings()
+        with_dev['disk']['home_device'] = '/dev/sdb'
+        self._write_valid(with_dev)
+        base = self._valid_machine(with_dev)
+        self._assert_refused_before_host_change(
+            'is not a block device on this machine',
+            machine={**base, 'is_block': lambda _: False},
+        )
+
+        self._assert_refused_before_host_change(
+            'swap is false but active swap exists',
+            machine={**base, 'active_swaps': lambda: ['/dev/zram0']},
+        )
+        self._assert_refused_before_host_change(
+            'cannot read /proc/swaps on this machine',
+            machine={**base, 'active_swaps': lambda: None},
+        )
+
+    def test_refuses_secrets_catalog_mismatch_or_unreadable_catalog_before_host_change(self):
+        data = self._write_valid()
+        base = self._valid_machine(data)
+        self._assert_refused_before_host_change(
+            'configured domains do not match the secrets catalog',
+            machine={**base, 'catalog_domains': lambda: frozenset({'other-project'})},
+        )
+
+        def fail_catalog():
+            raise OSError('unreadable catalog')
+
+        self._assert_refused_before_host_change(
+            'catalog domains not checked because the catalog could not be read',
+            machine={**base, 'catalog_domains': fail_catalog},
+        )
+
+    def test_refuses_incompatible_step1_values_before_host_change(self):
+        for mutator, reason in (
+            (lambda d: d['gateway'].__setitem__('enabled', False), 'gateway.enabled differs from the built-in value'),
+            (lambda d: d.__setitem__('linux_user', 'alex'), 'linux_user differs from the built-in value'),
+        ):
+            data = self._valid_settings()
+            mutator(data)
+            self._write_valid(data)
+            self._assert_refused_before_host_change(reason, machine=self._valid_machine(data))
+
+    def test_refuses_invented_example_values_before_host_change(self):
+        for mutator, reason in (
+            (lambda d: d.__setitem__('machine_name', 'forge'), 'machine_name: replace the invented example value'),
+            (lambda d: d['preview'].__setitem__('address', 'dev.example.com'),
+             'preview.address: replace the invented example value'),
+            (lambda d: d.__setitem__('workstations', ['laptop-1']), 'workstations: replace the invented example value'),
+        ):
+            data = self._valid_settings()
+            mutator(data)
+            self._write_valid(data)
+            self._assert_refused_before_host_change(reason, machine=self._valid_machine(data))
+
+    def test_installed_machine_with_valid_settings_passes_preflight_for_install_and_update(self):
+        data = self._write_valid()
+        machine = self._valid_machine(data)
+
+        class _PreflightPassed(RuntimeError):
+            pass
+
+        for label, action in (
+            ('first-install', lambda: install.main(['dev'])),
+            ('update', lambda: release.apply('dev')),
+        ):
+            with self.subTest(action=label), \
+                    self._fstat_with(uid=0, mode=0o644), \
+                    patch.object(settings, '_default_machine', return_value=machine), \
+                    patch.object(ce_core, 'require_host', side_effect=_PreflightPassed) as host, \
+                    patch.object(install, 'run') as run, \
+                    patch.object(release, 'transaction_lock') as lock:
+                with self.assertRaises(_PreflightPassed):
+                    action()
+                host.assert_called_once_with(install.HOSTS['dev'])
+                run.assert_not_called()
+                lock.assert_not_called()
 
 
 
