@@ -351,6 +351,76 @@ class RecoveryRepoCase(PreserveRepoCase):
 class PlainTests(RecoveryRepoCase):
     """validate_plain and validate_readable: the decrypted state is exactly what the manifest recorded."""
 
+    def test_a_recipient_change_reencrypts_unchanged_components_and_keeps_history(self):
+        before = self.fetched(self.published())
+        previous = json.loads((before / 'manifest.json').read_text())
+        other, recipient = keypair(self.base, 'other.key')
+        self.settings = dict(self.settings, age_recipient=recipient)
+        (self.home / 'sessions/saved/a.json').write_text('{"title": "updated"}')
+        self.assertEqual(self.preserve(), 0)
+        revision = self.remote('rev-parse', 'main').strip()
+        after = pr.fetch_revision('j3w1/private-state', revision)
+        manifest = json.loads((after / 'manifest.json').read_text())
+        self.assertNotEqual(manifest['components']['sessions']['digest'], previous['components']['sessions']['digest'])
+        self.assertEqual(manifest['components']['db-state.db']['digest'], previous['components']['db-state.db']['digest'])
+        self.assertEqual(st.restore_check(after, other)['decrypted'], sorted(manifest['components']))
+        # These schema 2 reader paths also run in 80b0d030 and v0.6.630.
+        self.assertIsNone(pr.manifest_problem(manifest))
+        self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(previous['components']))
+        self.assertEqual(self.remote('rev-parse', 'main^').strip(), self.published())
+
+    def test_a_legacy_manifest_restores_and_then_every_component_is_refreshed_once(self):
+        before = self.fetched(self.published())
+        path = before / 'manifest.json'
+        legacy = json.loads(path.read_text())
+        legacy.pop('recipient_sha256', None)
+        path.write_text(json.dumps(legacy))
+        self.assertIsNone(pr.manifest_problem(legacy))
+        self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(legacy['components']))
+        with patch.object(pr, 'previous_manifest', return_value=legacy):
+            self.assertEqual(self.preserve(), 0)
+        revision = self.remote('rev-parse', 'main').strip()
+        self.assertNotEqual(revision, self.published())
+        refreshed = pr.fetch_revision('j3w1/private-state', revision)
+        for entry in legacy['components'].values():
+            self.assertNotEqual((refreshed / entry['file']).read_bytes(), (before / entry['file']).read_bytes())
+        self.assertEqual(self.preserve(), 0)
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), revision)
+        self.assertEqual(self.records()[-1]['result'], 'no-change')
+
+    def test_a_recipient_change_over_budget_keeps_the_previous_snapshot(self):
+        _, recipient = keypair(self.base, 'other.key')
+        before = self.fetched(self.published())
+        manifest = json.loads((before / 'manifest.json').read_text())
+        objects = sorted(p.relative_to(self.bare) for p in (self.bare / 'lfs/objects').rglob('*') if p.is_file())
+        self.settings = dict(self.settings, age_recipient=recipient,
+                             lfs_cap_bytes=sum(entry['bytes'] for entry in manifest['components'].values()) + 1)
+        with self.assertRaisesRegex(pr.Refused, 'over lfs_cap_bytes'):
+            self.preserve()
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
+        self.assertEqual(sorted(p.relative_to(self.bare) for p in (self.bare / 'lfs/objects').rglob('*')
+                                if p.is_file()), objects)
+
+    def test_a_pending_snapshot_for_another_recipient_is_kept_without_pushing(self):
+        import ce_hermes_update as upd
+        # Leave a valid local commit at the exact boundary before upload.
+        (self.home / 'sessions/saved/a.json').write_text('{"title": "pending"}')
+        with patch.object(pr, 'push', side_effect=pr.Refused('push interrupted')):
+            with self.assertRaisesRegex(pr.Refused, 'push interrupted'):
+                self.preserve()
+        marker = pr.pending_path().read_bytes()
+        _, recipient = keypair(self.base, 'other.key')
+        self.settings = dict(self.settings, age_recipient=recipient)
+        with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
+             patch.object(upd, 'chats', return_value=[]), \
+             patch.object(pr, 'capture', side_effect=AssertionError('a pending refusal must precede capture')):
+            with self.assertRaisesRegex(pr.Refused, 'recovery recipient'):
+                pr.apply(self.settings, {'remote_head': self.published()})
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
+        self.assertEqual(pr.pending_path().read_bytes(), marker)
+        self.assertEqual(pr.git('j3w1/private-state', pr.REPO_DIR, 'rev-parse', 'main').stdout.strip(),
+                         json.loads(marker)['commit'])
+
     def test_a_real_preservation_decrypts_validates_and_answers_the_probe(self):
         clone = self.fetched(self.published())
         check = st.restore_check(clone, self.owner)
