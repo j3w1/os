@@ -11923,13 +11923,17 @@ def _is_valid_switch_clause(text, route, *, worktree, objective=None,
         norm = norm.rstrip('.!').strip()
     if not norm:
         return False
-    prefix = (
-        r'(?:(?:should|can)\s+we\s+|(?:ok|okay)\s+to\s+|(?:approve|confirm)\s+)?'
-        if allow_question_opener else
-        r'(?:(?:j3w1|owner)\s+(?:approved|confirmed|authorized)\s+|'
-        r'I\s+authorize\s+|'
-        r'(?:yes|yep|yeah|ok|okay|approve|approved|confirm|confirmed|authorize|authorized|go\s+ahead|proceed)[,:\s]+)?'
-    )
+    if allow_question_opener:
+        prefix = r'(?:(?:should|can)\s+we\s+|(?:ok|okay)\s+to\s+|(?:approve|confirm)\s+)?'
+    else:
+        import om_settings
+        owner_name = str(om_settings.core_snapshot()['owner_name']).strip()
+        owner_pat = f'{re.escape(owner_name)}|owner' if owner_name else 'owner'
+        prefix = (
+            rf'(?:(?:{owner_pat})\s+(?:approved|confirmed|authorized)\s+|'
+            r'I\s+authorize\s+|'
+            r'(?:yes|yep|yeah|ok|okay|approve|approved|confirm|confirmed|authorize|authorized|go\s+ahead|proceed)[,:\s]+)?'
+        )
     dest_route = (
         rf'(?P<dest1>{_ROUTE_PHRASE_PAT})(?:\s+or\s+(?P<dest2>{_ROUTE_PHRASE_PAT}))?'
         if (allow_question_opener and allow_multiple_routes)
