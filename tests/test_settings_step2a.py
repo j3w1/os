@@ -989,6 +989,33 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                     settings.render_shell_template('HOME=@HOME@\n', settings=bad_snap)
         with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
             settings.render_shell_template('DEFAULT_USER=@LINUX_USER@\nX=@UNKNOWN@\n')
+        with self.assertRaisesRegex(ValueError, r'Unreplaced template mark\(s\): @OWNER_NAME@'):
+            settings.render_shell_template('OWNER=@OWNER_NAME@\n')
+
+        # All 7 policy and role guides render via render_policy_identity() with another owner/home,
+        # leaving zero /home/j3w1 and only the exact allowlisted theme/label/anchor occurrences.
+        kept_j3w1 = {
+            'AGENTS.md': [],
+            'PROFILES.md': ['j3w1 Theme'],
+            'roles/analyst.md': ['waiting-on-j3w1', 'j3w1 Theme'],
+            'roles/coordinator.md': [],
+            'roles/director.md': ['j3w1 Theme', 'j3w1 theme', '#the-workboard-and-j3w1s-steps'],
+            'roles/lead.md': ['j3w1 Theme', 'j3w1 theme'],
+            'roles/worker.md': [],
+        }
+        with patch.object(settings, 'core_snapshot', return_value=alt):
+            for rel, expected_kept in kept_j3w1.items():
+                with self.subTest(policy_guide=rel):
+                    rendered = install.render_policy_identity((templates_dir / rel).read_text(encoding='utf-8'))
+                    self.assertNotIn('/home/j3w1', rendered)
+                    self.assertIn('Alex', rendered)
+                    if rel == 'AGENTS.md':
+                        self.assertIn('/srv/alex/', rendered)
+                    scrubbed = rendered
+                    for token in expected_kept:
+                        self.assertIn(token, scrubbed)
+                        scrubbed = scrubbed.replace(token, '', 1)
+                    self.assertNotIn('j3w1', scrubbed)
 
         # Live zshrc callers: configure_shell() refuses before any dir/file write, and generated_documents renders identically.
         shell_actions = []

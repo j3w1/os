@@ -556,8 +556,9 @@ def render_shell_template(
     settings: dict[str, Any] | None = None,
     allow_remaining: frozenset[str] = frozenset(),
 ) -> str:
-    """Render deployment identity marks in a shell template (e.g. zshrc), refusing shell metachars."""
-    return _substitute_marks(text, _template_values(settings, unsafe_re=_SHELL_UNSAFE_RE), allow_remaining)
+    """Render deployment identity marks in a shell template (e.g. zshrc), refusing shell metachars and @OWNER_NAME@."""
+    values = {k: v for k, v in _template_values(settings, unsafe_re=_SHELL_UNSAFE_RE).items() if k != '@OWNER_NAME@'}
+    return _substitute_marks(text, values, allow_remaining)
 
 
 def render_json_template(
