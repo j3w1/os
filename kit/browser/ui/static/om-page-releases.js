@@ -3,7 +3,7 @@
 // Zero banned HTML sinks; all HTML reaches the page only through CESite.nodes().
 
 import {
-  DAY_MS,
+  calendarTime,
   MAX_ROWS,
   MAX_TEXT,
   REFRESH_MS,
@@ -31,6 +31,7 @@ import {
   replaceWithCssom,
   stableFocusKey,
   versionCmp,
+  zoneLabel,
 } from './om-work-read.js';
 
 import {
@@ -293,7 +294,7 @@ export function buildReleasesModel(boardPayload, answersPayload = null, nowMs = 
       const whenLabel = Number.isFinite(fact.atMs)
         ? `installed ${chinaWhen(fact.atMs, nowMs)}`
         : fact.date
-          ? `installed ${fact.date === todayKey ? 'today' : fmtShortDate.format(new Date(fact.date + 'T12:00:00+08:00'))}`
+          ? `installed ${fact.date === todayKey ? 'today' : fmtShortDate.format(calendarTime(fact.date))}`
           : 'verified install';
       return { tone: isEdge && behind > 0 ? 'info' : 'ok', label: whenLabel };
     }
@@ -327,7 +328,7 @@ export function buildReleasesModel(boardPayload, answersPayload = null, nowMs = 
       || (Number.isFinite(atMs)
         ? chinaWhen(atMs, nowMs)
         : date
-          ? (date === todayKey ? 'today' : fmtShortDate.format(new Date(date + 'T12:00:00+08:00')))
+          ? (date === todayKey ? 'today' : fmtShortDate.format(calendarTime(date)))
           : '');
     const ceRow = isCeRow(raw);
     const title = cleanText(raw.title, MAX_TEXT);
@@ -764,7 +765,7 @@ export function renderReleasesShell(model, filterState = {}) {
     <div data-rel-stale-slot${staleNoticeHtml ? '' : ' hidden'}>${staleNoticeHtml}</div>
     <section class="panel" aria-label="Release status"><div class="panel-body rel-train-body" data-rel-train-slot>${renderTrainBody(model)}</div></section>
     <section class="panel" aria-label="Releases and installs per day" data-rel-chart><div class="panel-hd"><span class="hd-l">Releases and installs per day <span class="hd-n">last 14 days</span></span><span class="hd-r" data-releases-chart-total data-ship-summary>${C.esc(renderChartHeaderTotal(model))}</span></div><div class="panel-body" data-rel-chart-slot>${renderChartBody(model)}</div></section>
-    <section class="panel" aria-label="What shipped"><div class="panel-hd"><span class="hd-l">What shipped <span class="hd-n">China time</span></span><span class="hd-r">${searchHtml}${selectHtml}${dateHtml}</span></div><div data-rel-catalog-slot${catalogNoticeHtml ? '' : ' hidden'}>${catalogNoticeHtml}</div><div class="data-list" data-rel-list-slot>${renderReleaseList(model, filterState)}</div></section>
+    <section class="panel" aria-label="What shipped"><div class="panel-hd"><span class="hd-l">What shipped <span class="hd-n">${C.esc(zoneLabel)} time</span></span><span class="hd-r">${searchHtml}${selectHtml}${dateHtml}</span></div><div data-rel-catalog-slot${catalogNoticeHtml ? '' : ' hidden'}>${catalogNoticeHtml}</div><div class="data-list" data-rel-list-slot>${renderReleaseList(model, filterState)}</div></section>
     <details id="evidence" class="disc fold-box" data-releases-evidence><summary><span>Machine evidence</span><span class="sum-r" data-rel-evidence-sum>${C.esc(renderEvidenceSummary(model))}</span></summary><div class="panel-body" data-rel-evidence-body>${renderEvidenceBody(model)}</div></details>
   </main>`;
 }

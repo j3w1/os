@@ -3,6 +3,8 @@
 // Registers `system-network` and `system-machine` via CESite.mount() before DOMContentLoaded.
 // On-request reads only: fetches GET /api/system on page open and when Refresh is pressed.
 // The Machine readouts use the same request as the rest of the page.
+import { fmtClock as hmFmt } from './common.js';
+
 (() => {
   'use strict';
 
@@ -29,9 +31,6 @@
     return frag;
   };
 
-  const hmFmt = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
   const csrf = () => (document.querySelector('meta[name="om-csrf"]') || {}).content || '';
 
   const PLACE_LINKS = Object.freeze([
