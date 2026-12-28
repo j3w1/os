@@ -106,6 +106,7 @@
  "test_fallback_drill": 0.2,
  "test_former_coordinator_mail_199": 1.0,
  "test_gemini_return_1304": 0.9,
+ "test_github_user_guard": 1.0,
  "test_hermes": 11.1,
  "test_hermes_boundary": 0.2,
  "test_hermes_broker": 10.9,
