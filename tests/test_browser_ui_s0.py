@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import support  # noqa: F401
 from support import ROOT
 import test_browser_ui as tbu
+import om_core
 from om_browser_ui import server, settings as ui_settings, web
 import om_browser_instances as instances
 from test_browser_ui_layout import chromium_reason
@@ -51,10 +52,10 @@ RENOVATION_ROUTES = {
     '/previews': 'previews.html',  # V
     '/usage': 'usage.html',  # U
     '/system': 'system.html',  # Y
-    '/system/forge': 'system.html',
-    '/system/ce-edge': 'system.html',
-    '/system/laptop-1': 'system.html',
-    '/system/laptop-2': 'system.html',
+    f'/system/{om_core.DEV_HOST}': 'system.html',
+    **({f'/system/{om_core.EDGE_HOST}': 'system.html'}
+       if om_core._DEPLOY['gateway']['enabled'] and om_core.EDGE_HOST else {}),
+    **{f'/system/{host}': 'system.html' for host in om_core.WORKSTATIONS},
     '/system/phone': 'system.html',
     '/system/machine': 'machine.html',
     '/releases': 'releases.html',  # P
@@ -256,7 +257,7 @@ class RouteTests(tbu.Harness):
 
 
     async def test_the_top_bars_links_are_pages_the_main_site_serves(self):
-        main_cfg = dict(tbu.SETTINGS, names=['dev.example.com'])
+        main_cfg = dict(tbu.SETTINGS, names=[om_core.VIEWER_NAME])
         app = server.App(self.facade, main_cfg, instance=instances.MAIN)
 
         async def get(path):

@@ -18,6 +18,7 @@ import om_browser_launch as L
 import om_browser_preserve
 import om_browser_viewer
 import om_install
+import om_core
 from omctl import cli, model, registry
 from test_browser_host import Home
 
@@ -45,7 +46,7 @@ class RoutingTests(unittest.TestCase):
                     patch.object(B, 'require_host') as host:
                 self.assertEqual(B.main(list(argv)), 0)
                 main.assert_called_once_with(expected)
-                self.assertEqual(host.call_args_list, [(('forge',), {'root': True})] if 'apply' in argv else [],
+                self.assertEqual(host.call_args_list, [((om_core.DEV_HOST,), {'root': True})] if 'apply' in argv else [],
                                  'an applied viewer change needs root, checked before the viewer runs')
 
     def test_the_other_actions_keep_their_own_parser(self):
@@ -113,7 +114,7 @@ class RefusalExitTests(unittest.TestCase):
             h.programs()
             with patch.object(B, 'require_host'), patch.object(B, 'visible_memory_gib', return_value=62.8), \
                     patch('om_manage.managed_diff', return_value='new'), \
-                    patch.object(B, 'group_members', return_value=['j3w1']), \
+                    patch.object(B, 'group_members', return_value=[om_core.OWNER]), \
                     patch('om_manage.managed_write', side_effect=AssertionError('wrote')), \
                     patch.object(B, 'run', side_effect=AssertionError('ran')):
                 code, err = self.run_cli('setup', 'apply')

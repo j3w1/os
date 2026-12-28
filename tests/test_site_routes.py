@@ -108,7 +108,7 @@ function createSocketTransport({ listeners, proxyHeaders = null, login = null, p
 DRIVER = r"""
 const assert = require('node:assert/strict');
 const [executablePath, listeners, login, peer, inPage, crawl, reloadScope] = JSON.parse(process.argv[2]);
-const main = 'https://dev.example.com';
+const main = process.env.UI_ORIGIN;
 
 // The phone sends one full raw rectangle followed by the DesktopName paint marker.
 function phoneStream(socket) {
@@ -511,7 +511,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
 PHONE_STALE_DIGEST_DRIVER = r"""
 const assert = require('node:assert/strict');
 const [executablePath, listeners, login, peer, oldSock, newSock, oldPrefix, newPrefix] = JSON.parse(process.argv[2]);
-const main = 'https://dev.example.com';
+const main = process.env.UI_ORIGIN;
 let switched = false;
 const servePhoneDocument = createSocketTransport({ listeners, login, peer, getBeforeServe: () => url => {
     if (url.pathname === oldPrefix + 'app/om-phone.js') {

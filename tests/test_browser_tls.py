@@ -25,12 +25,14 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core
 import om_browser_tls as T
 import om_browser_certs as certs
 import om_browser_instances as instances
 from om_browser_ui import settings
+from test_browser_ui import GATEWAY, setUpModule
 
-TAILNET_HOST = 'forge.tail0000.ts.net'
+TAILNET_HOST = f'{om_core.DEV_HOST}.tail0000.ts.net'
 VIEWER_HOST = instances.UNIFIED_VIEWER_NAME
 PROXY4 = T.Proxy(socket.AF_INET, '100.64.0.33', '100.64.0.10', 43210, 443)
 PROXY6 = T.Proxy(socket.AF_INET6, 'fd7a:115c:a1e0::7', 'fd7a:115c:a1e0::1', 43211, 443)
@@ -39,7 +41,7 @@ PROXY6 = T.Proxy(socket.AF_INET6, 'fd7a:115c:a1e0::7', 'fd7a:115c:a1e0::1', 4321
 def doc(**changes):
     out = {'schema_version': 1, 'owner_login': 'owner@example.com', 'origin': 'https://' + TAILNET_HOST,
            'port': 443, 'frame_ancestors': [], 'self_addresses': ['100.64.0.10'],
-           'refused_peers': {'ce-edge': []}, 'names': [VIEWER_HOST]}
+           'refused_peers': {GATEWAY: []}, 'names': [VIEWER_HOST]}
     return dict(out, **changes)
 
 
@@ -863,7 +865,7 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
                  for n in (1, 2, 3)]
         config = doc(self_addresses=[p.source for p in nodes[0]],
                      refused_peers={name: [p.source for p in node]
-                                    for name, node in zip(('ce-edge', 'fixture-peer'), nodes[1:])})
+                                    for name, node in zip((GATEWAY, 'fixture-peer'), nodes[1:])})
         self.server.certificates.source = settings.Source(fixed=config)
         self.app = ui.App(Mock(), config, transport='proxy', local_addresses=lambda: [],
                           whois=lambda client: dict(OWNER_NODE))

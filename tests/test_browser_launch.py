@@ -31,6 +31,7 @@ import idle_clock
 from support import ROOT
 from celive import requires_live
 import om_browser_launch as L
+import om_core
 import om_ws
 
 #: The managed policy every release stages for OM Browser.
@@ -172,7 +173,7 @@ class Layout:
         (self.root / 'proc/self').symlink_to('/proc/self')
         self.paths = dict(RUNTIME=run, XAUTH=run / 'xauth', VNC_SOCKET=run / 'vnc.sock', CDP_SOCKET=run / 'cdp.sock',
                           BUS_SOCKET=run / 'bus', XDG_RUNTIME=run / 'runtime', HOME=self.root / 'home',
-                          DATA=self.root / 'data', PROFILE=self.root / 'data/profiles/j3w1',
+                          DATA=self.root / 'data', PROFILE=self.root / 'data/profiles' / om_core.OWNER,
                           SESSION=self.root / 'data/session', STATE=self.root / 'state',
                           DOWNLOADS=self.root / 'Downloads/om-browser', SETTINGS=self.root / 'etc/browser.json',
                           NATIVE_HOSTS=self.root / 'etc/native-messaging-hosts',
@@ -232,7 +233,7 @@ class Layout:
         p = self.paths['PROFILE']
         p.mkdir(parents=True)
         if marker:
-            (p / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': 'j3w1'}))
+            (p / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER}))
         if last:
             (p / 'Last Version').write_text(last)
         return p
@@ -342,7 +343,7 @@ class PreflightTests(unittest.TestCase):
             self.refusal(lay, L.EXIT_PROFILE_MISSING)
 
     def test_a_profile_without_the_om_marker_is_refused(self):
-        for marker in (None, {'schema': 1, 'kind': 'something-else', 'profile': 'j3w1'}):
+        for marker in (None, {'schema': 1, 'kind': 'something-else', 'profile': om_core.OWNER}):
             with self.subTest(marker), Layout() as lay:
                 lay.chromium()
                 p = lay.profile(marker=False)
@@ -497,7 +498,7 @@ class PreflightTests(unittest.TestCase):
             wrong['user-level hosts 0'] = dict(TEMPLATE_POLICY, NativeMessagingUserLevelHosts=0)
             wrong['blocklist a string'] = dict(TEMPLATE_POLICY, URLBlocklist='file://*')
             wrong['allowlist too broad'] = dict(TEMPLATE_POLICY, URLAllowlist=['file://*'])
-            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=['file:///home/j3w1/Downloads/other/.om-uploads/'])
+            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=[f'file://{om_core.HOME}/Downloads/other/.om-uploads/'])
             for pattern in blocked:
                 wrong['without ' + pattern] = dict(TEMPLATE_POLICY, URLBlocklist=[b for b in blocked if b != pattern])
             with patch.object(L, '_root_owned', return_value=True):
@@ -533,14 +534,15 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(L.REQUIRED_POLICY, {'NativeMessagingUserLevelHosts': False, 'SSLErrorOverrideAllowed': False})
         self.assertEqual(L.FORBIDDEN_POLICY, ('SSLErrorOverrideAllowedForOrigins',))
         self.assertFalse([k for k in L.FORBIDDEN_POLICY if k in TEMPLATE_POLICY])
-        self.assertEqual(L.REQUIRED_BLOCKED, ('.dev.example.com', 'file://*', 'chrome://inspect', 'chrome://extensions',
+        viewer = (f'.{om_core.VIEWER_NAME}',) if om_core.VIEWER_NAME else ()
+        self.assertEqual(L.REQUIRED_BLOCKED, (*viewer, 'file://*', 'chrome://inspect', 'chrome://extensions',
                                               'chrome-extension://mknacpmbegbabgjfeficomijcpacbidb',
                                               'chrome://serviceworker-internals'))
         for key, value in L.REQUIRED_POLICY.items():
             self.assertIs(type(TEMPLATE_POLICY[key]), type(value), key)
             self.assertEqual(TEMPLATE_POLICY[key], value, key)
         self.assertEqual([b for b in L.REQUIRED_BLOCKED if b not in TEMPLATE_POLICY['URLBlocklist']], [])
-        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], [f'file://{om_core.HOME}/Downloads/om-browser/.om-uploads/session-'])
 
     def test_the_certificate_window_beside_the_policy_is_one_key_for_at_most_one_host(self):
         """PES #149 R12 c: Chromium reads every file of its managed-policy folder. Beside OM Browser's policy the folder
@@ -719,7 +721,7 @@ class PreflightTests(unittest.TestCase):
 def browser_state(lay):
     """A profile that ran Chromium 153 and a session, with something of every kind a copy leaves out."""
     p = lay.profile(last='153.0.9999.1\n')
-    files = {'Local State': '{"profile": {"info_cache": {"Default": {"name": "j3w1"}}}}',
+    files = {'Local State': json.dumps({'profile': {'info_cache': {'Default': {'name': om_core.OWNER}}}}),
              'Default/Cookies': 'cookies', 'Default/Preferences': '{}', 'Default/Sessions/Session_1': 'tabs',
              'Default/Local Storage/leveldb/000003.log': 'site data',
              'Default/Service Worker/CacheStorage/abc/index': 'cache api data is site data',
@@ -946,7 +948,7 @@ class CommandTests(unittest.TestCase):
     def test_chromium_runs_the_binary_on_the_pipe_with_the_reviewed_switches(self):
         argv = L.chromium_argv(dict(L.DEFAULT_SETTINGS))
         self.assertEqual(argv[0], '/usr/lib/chromium/chromium')
-        for switch in ('--user-data-dir=/home/j3w1/.local/share/om-browser/profiles/j3w1', '--profile-directory=Default',
+        for switch in (f'--user-data-dir={om_core.HOME}/.local/share/om-browser/profiles/{om_core.OWNER}', '--profile-directory=Default',
                        '--password-store=gnome-libsecret', '--remote-debugging-pipe', '--no-first-run',
                        '--no-default-browser-check', '--start-maximized'):
             self.assertIn(switch, argv)
@@ -974,7 +976,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(env['XAUTHORITY'], '/run/om-browser/xauth')
         self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/om-browser/bus')
         for key, folder in (('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'), ('XDG_CACHE_HOME', 'cache')):
-            self.assertEqual(env[key], '/home/j3w1/.local/share/om-browser/session/' + folder)
+            self.assertEqual(env[key], f'{om_core.HOME}/.local/share/om-browser/session/' + folder)
         self.assertEqual(env['XDG_RUNTIME_DIR'], '/run/om-browser/runtime')
 
     def test_xvnc_listens_on_unix_sockets_only_and_needs_the_cookie(self):
@@ -999,7 +1001,7 @@ class CommandTests(unittest.TestCase):
 
     def test_the_xauthority_file_holds_the_cookie_for_this_display(self):
         cookie = os.urandom(16)
-        blob = L.xauth_entries('47', cookie, 'forge')
+        blob = L.xauth_entries('47', cookie, om_core.DEV_HOST)
         entries, at = [], 0
         while at < len(blob):
             family = struct.unpack('>H', blob[at:at + 2])[0]
@@ -1010,7 +1012,7 @@ class CommandTests(unittest.TestCase):
                 fields.append(blob[at + 2:at + 2 + n])
                 at += 2 + n
             entries.append((family, *fields))
-        self.assertEqual(entries, [(256, b'forge', b'47', b'MIT-MAGIC-COOKIE-1', cookie),
+        self.assertEqual(entries, [(256, om_core.DEV_HOST.encode(), b'47', b'MIT-MAGIC-COOKIE-1', cookie),
                                    (65535, b'', b'47', b'MIT-MAGIC-COOKIE-1', cookie)])
 
     def test_private_files_are_written_0600_and_never_through_a_link(self):
@@ -1494,6 +1496,10 @@ class SignalTests(unittest.TestCase):
     DRIVER = r'''
 import json, os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
+# Isolated Python ignores the parent test runner's settings hook.
+import om_settings
+settings = dict(om_settings.core_snapshot(), **json.loads(sys.argv[3]))
+om_settings.core_snapshot = lambda: settings
 import om_browser_launch as L
 for name, value in json.loads(sys.argv[2]).items():
     setattr(L, name, pathlib.Path(value) if isinstance(value, str) else value)
@@ -1520,7 +1526,9 @@ sys.exit(L.main(['browser']))
         driver.write_text(self.DRIVER)
         paths = {k: (str(v) if isinstance(v, pathlib.Path) else v) for k, v in lay.paths.items()}
         env = {k: v for k, v in os.environ.items() if k != 'NOTIFY_SOCKET'}
-        p = subprocess.Popen([sys.executable, '-I', str(driver), str(ROOT / 'kit/lib'), json.dumps(paths)],
+        identity = dict(linux_user=om_core.OWNER, home=str(om_core.HOME), web_address=om_core.VIEWER_NAME)
+        p = subprocess.Popen([sys.executable, '-I', str(driver), str(ROOT / 'kit/lib'),
+                              json.dumps(paths), json.dumps(identity)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         deadline = time.monotonic() + 15
         while not lay.paths['CDP_SOCKET'].exists() and time.monotonic() < deadline and p.poll() is None:
@@ -1761,7 +1769,7 @@ class RestartProfileCheckTests(unittest.TestCase):
                 code = ('import sys; sys.path.insert(0, ' + repr(str(pathlib.Path(L.__file__).resolve().parent)) + '); '
                         'import om_browser_launch as L; sys.exit(L._owner_profile_entry('
                         + repr(instance.name) + '))')
-                expected = ['/usr/bin/setpriv', '--reuid=j3w1', '--regid=j3w1', '--clear-groups', '--inh-caps=-all',
+                expected = ['/usr/bin/setpriv', f'--reuid={om_core.OWNER}', f'--regid={om_core.OWNER}', '--clear-groups', '--inh-caps=-all',
                             '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '--',
                             '/usr/bin/python3', '-I', '-c', code]
                 self.assertEqual(L.profile_check_argv(), expected)
@@ -1807,7 +1815,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
         image_size = limit if image_size is None else image_size
         loop_sectors = limit // 512 if loop_sectors is None else loop_sectors
         home = root / 'home'
-        user_home = home / 'j3w1'
+        user_home = home / om_core.OWNER
         downloads = user_home / 'Downloads'
         mp = downloads / 'om-browser'
         img_dir = home / '.om-browser-downloads'
@@ -1880,9 +1888,9 @@ class DownloadCapMountProofTests(unittest.TestCase):
             # Mount unit renders exact paths and hardened options (including explicit nodiscard).
             unit_text = cap.mount_unit_text()
             self.assertIn('What=/home/.om-browser-downloads/downloads.img\n', unit_text)
-            self.assertIn('Where=/home/j3w1/Downloads/om-browser\n', unit_text)
+            self.assertIn(f'Where={om_core.HOME}/Downloads/om-browser\n', unit_text)
             self.assertIn('Options=loop,rw,nodev,nosuid,noexec,nodiscard\n', unit_text)
-            self.assertIn('AssertDirectoryNotEmpty=!/home/j3w1/Downloads/om-browser\n', unit_text)
+            self.assertIn(f'AssertDirectoryNotEmpty=!{om_core.HOME}/Downloads/om-browser\n', unit_text)
             # Managed udev rule scopes discard disablement strictly to exact backing paths at offset 0.
             rule_text = cap.udev_rule_text()
             self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/downloads.img"', rule_text)
@@ -1916,7 +1924,7 @@ class DownloadCapMountProofTests(unittest.TestCase):
             ('discard-mount-opt', dict(mount_opts='rw,nodev,nosuid,noexec,discard'), 'wrong-mount'),
             ('bind-subdir', dict(mount_root='/subdir'), 'wrong-mount'),
             ('non-loop-source', dict(source='/dev/sda2'), 'wrong-mount'),
-            ('wrong-backing', dict(backing_file='/home/j3w1/evil.img'), 'wrong-mount'),
+            ('wrong-backing', dict(backing_file=f'{om_core.HOME}/evil.img'), 'wrong-mount'),
             ('deleted-backing', dict(backing_file='/home/.om-browser-downloads/downloads.img (deleted)'), 'wrong-mount'),
             ('nonzero-offset', dict(offset='4096'), 'wrong-mount'),
             ('oversized-loop', dict(loop_sectors=(cap.LIMIT_BYTES // 512) + 8), 'oversized'),
@@ -2068,7 +2076,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
              reload_rc=0):
         import om_browser_download_cap as cap
         home = root / 'home'
-        user_home = home / 'j3w1'
+        user_home = home / om_core.OWNER
         downloads = user_home / 'Downloads'
         mp = downloads / 'om-browser'
         img_dir = home / '.om-browser-downloads'
@@ -2457,7 +2465,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
                 plan_kw.update(overrides)
                 return cap.plan_migration(**plan_kw)
 
-        # Missing owner home (/home/j3w1) refuses as missing.
+        # Missing owner home refuses as missing.
         self.assertEqual(_plan_with(lambda _r, mp: mp.parents[1].rmdir())['reason'], 'missing')
         # Symlink owner home refuses as unsafe-path.
         def _symlink_home(root, mp):
@@ -2494,7 +2502,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
 
             def fsck_with_late_write(path: pathlib.Path):
                 base_fsck(path)
-                # Simulates a j3w1 process writing after verify_source_unchanged and before os.rename(mp, pre_mig).
+                # Simulates an owner process writing after verify_source_unchanged and before os.rename(mp, pre_mig).
                 (mp / 'late.txt').write_bytes(b'late-write-must-not-be-hidden')
 
             kw = dict(common, fsck_fn=fsck_with_late_write)

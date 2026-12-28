@@ -21,10 +21,13 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from om_core import GITHUB_USER, HOME
+import om_settings
 import om_coordinator_launch as launch  # noqa: E402
 import om_pod_reads  # noqa: E402
 import om_quota_handoff  # noqa: E402,F401  (reads HOME once: load it before a test replaces HOME)
 
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 EXCEPTION_CARD = "oq-" + "a" * 24
 
 
@@ -349,7 +352,7 @@ class CodexFolderTrustTests(unittest.TestCase):
 
 class CoordinatorLaunchTests(unittest.TestCase):
     def test_resume_status_allows_a_fourteen_second_read(self):
-        worktree = pathlib.Path('/home/j3w1/worktrees/os/issue-1231')
+        worktree = pathlib.Path(f'{HOME}/worktrees/os/issue-1231')
         objective = 'issue-1231'
 
         def read_pod(args, *, cwd, timeout):
@@ -671,10 +674,10 @@ class CoordinatorLaunchTests(unittest.TestCase):
 
     def test_analyst_helpers_validate_evidence_and_run_binding(self):
         with patch.object(launch, 'direct_worktree', return_value=('os', 'task-a')):
-            ev = launch.analyst_evidence_path('/home/j3w1/worktrees/os/task-a', 'sub/dir')
+            ev = launch.analyst_evidence_path(f'{HOME}/worktrees/os/task-a', 'sub/dir')
             self.assertTrue(str(ev).endswith('/evidence/os/sub/dir'))
             with self.assertRaises(ValueError):
-                launch.analyst_evidence_path('/home/j3w1/worktrees/os/task-a', '../escape')
+                launch.analyst_evidence_path(f'{HOME}/worktrees/os/task-a', '../escape')
 
         self.assertEqual(
             launch.analyst_run_binding(
@@ -803,7 +806,7 @@ class CoordinatorLaunchTests(unittest.TestCase):
                 'os release cut',
                 'Fast Telegram result store seam extra',
                 '[590:a1] build-fast os release',
-                'j3w1/raw-branch-slug',
+                f'{GITHUB_USER}/raw-branch-slug',
             ), 1):
                 created_titles = []
                 new_term = make_term('', handle=f'term_new{idx}', inc=f'inc-{idx}', pty=f'pty-{idx}')
@@ -3525,7 +3528,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 self.assertEqual(list(status_dir.rglob('*.analyst')), [])
 
     def test_analyst_launch_reuses_matching_run_rejects_foreign_and_malformed_and_recovers_lost_create(self):
-        binding = self._terminal(path='/home/j3w1/.local/share/ce-dev-analysts', handle='term_analyst1')
+        binding = self._terminal(path=f'{HOME}/.local/share/ce-dev-analysts', handle='term_analyst1')
         calls = []
 
         def matching_native(*argv):
@@ -3702,25 +3705,25 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     self.assertEqual(str(err.exception), 'analyst_pod_open_failed', bad_field)
 
         # 2. Legacy worktree helper keeps authoritative Pod JSONL no-delivery proof when workspace_selector is omitted.
-        wt = pathlib.Path('/home/j3w1/worktrees/demo/topic-a')
+        wt = pathlib.Path(f'{HOME}/worktrees/demo/topic-a')
         legacy_binding = self._terminal(path=wt, handle='term_analyst1', worktree_id='repo::child')
         obj_id = launch.analyst_objective_id(wt, legacy_binding, 'run_own1')
         with tempfile.TemporaryDirectory() as tmp:
             pod_state = pathlib.Path(tmp) / 'pod-state'
-            log_dir = pod_state / 'objectives' / 'j3w1--demo'
+            log_dir = pod_state / 'objectives' / f'{GITHUB_USER.lower()}--demo'
             log_dir.mkdir(parents=True)
             log_file = log_dir / f'{obj_id}.jsonl'
 
             def row_payload():
                 return {'schema': 'pod-objectives/v1', 'objectives': [{
-                    'objective': obj_id, 'repository': 'j3w1/demo', 'worktree': str(wt),
-                    'branch': 'j3w1/topic-a', 'run': 'run_own1', 'pr': None, 'target': 'main',
+                    'objective': obj_id, 'repository': f'{GITHUB_USER}/demo', 'worktree': str(wt),
+                    'branch': f'{GITHUB_USER}/topic-a', 'run': 'run_own1', 'pr': None, 'target': 'main',
                     'opened': '2026-11-27T10:00:00Z', 'unaccepted': [],
                 }]}
 
             log_file.write_text(json.dumps({
                 'n': 0, 'at': '2026-11-27T10:00:00Z', 'kind': 'objective',
-                'id': obj_id, 'repository': 'j3w1/demo', 'worktree': str(wt), 'run': 'run_own1',
+                'id': obj_id, 'repository': f'{GITHUB_USER}/demo', 'worktree': str(wt), 'run': 'run_own1',
             }) + '\n', encoding='utf-8')
             with patch.object(launch, 'direct_worktree', return_value=('demo', 'topic-a')):
                 with self.assertRaises(launch.Refused) as err_del:
@@ -3760,8 +3763,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     'pr': None, 'target': 'none', 'opened': '2026-11-27T09:00:00Z', 'unaccepted': [],
                 },
                 {
-                    'objective': 'issue-99', 'repository': 'j3w1/other-repo',
-                    'worktree': str(home / 'worktrees/other-repo/t1'), 'branch': 'j3w1/t1',
+                    'objective': 'issue-99', 'repository': f'{GITHUB_USER}/other-repo',
+                    'worktree': str(home / 'worktrees/other-repo/t1'), 'branch': f'{GITHUB_USER}/t1',
                     'run': 'run_git1', 'pr': None, 'target': 'main',
                     'opened': '2026-11-27T08:00:00Z', 'unaccepted': [],
                 },
@@ -3940,7 +3943,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 base_rows = list(pod_rows)
                 for label, extra_row in (
                     ('foreign_same_root_git', {
-                        'objective': 'foreign-1', 'repository': 'j3w1/demo',
+                        'objective': 'foreign-1', 'repository': f'{GITHUB_USER}/demo',
                         'worktree': str(root), 'branch': None, 'run': 'run_for1',
                         'pr': None, 'target': 'none', 'opened': '2026-11-27T09:00:00Z', 'unaccepted': [],
                     }),
@@ -4012,9 +4015,9 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
                 # Reject --parent path:LEAD, --parent path:DIRECTOR, and --parent-worktree before any side effect!
                 for bad_flag_args in (
-                    ['--parent', 'path:/home/j3w1/worktrees/demo/lead'],
-                    ['--parent=path:/home/j3w1/worktrees/os/director'],
-                    ['--parent-worktree', 'path:/home/j3w1/worktrees/demo/lead'],
+                    ['--parent', f'path:{HOME}/worktrees/demo/lead'],
+                    [f'--parent=path:{HOME}/worktrees/os/director'],
+                    ['--parent-worktree', f'path:{HOME}/worktrees/demo/lead'],
                 ):
                     stderr = io.StringIO()
                     with patch('om_core.HOME', home), \
@@ -6879,10 +6882,10 @@ class LegacyDesignerBindTests(unittest.TestCase):
                 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
 
     def test_director_binds_legacy_pre_pod_designer_idempotently_ignoring_tab_titles(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        analyst_wt = '/home/j3w1/worktrees/demo/demo-project'
-        designer_wt = '/home/j3w1/worktrees/demo/demo-designer'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        analyst_wt = f'{HOME}/worktrees/demo/demo-project'
+        designer_wt = f'{HOME}/worktrees/demo/demo-designer'
         dir_term = self._term('term_director1', 'repo::dir', director_wt, title='Director')
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst1', 'repo::analyst', analyst_wt, title='Custom Analyst Tab Name')
@@ -6989,9 +6992,9 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertEqual(str(err_src.exception), 'designer_record_conflict')
 
     def test_director_binds_same_worktree_legacy_pre_record_analyst_and_designer(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        shared_wt = '/home/j3w1/worktrees/demo/loading-analyst'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        shared_wt = f'{HOME}/worktrees/demo/loading-analyst'
         dir_term = self._term('term_director1', 'repo::dir', director_wt, title='Director')
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst-a', 'repo::analyst', shared_wt, title='Totally Unrelated Tab 1')
@@ -7086,9 +7089,9 @@ class LegacyDesignerBindTests(unittest.TestCase):
             )
 
     def test_legacy_bind_rejects_stale_or_unreadable_analyst_record_and_synthetic_run(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        shared_wt = '/home/j3w1/worktrees/demo/loading-analyst'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        shared_wt = f'{HOME}/worktrees/demo/loading-analyst'
         dir_term = self._term('term_director1', 'repo::dir', director_wt)
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst-a', 'repo::analyst', shared_wt)
@@ -7173,9 +7176,9 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertEqual(str(err5.exception), 'analyst_run_unknown')
 
     def test_bind_designer_refuses_aliases_authority_spoof_and_write_edge_drift(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        shared_wt = '/home/j3w1/worktrees/demo/loading-analyst'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        shared_wt = f'{HOME}/worktrees/demo/loading-analyst'
         dir_term = self._term('term_director1', 'repo::dir', director_wt)
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst-a', 'repo::analyst', shared_wt)
@@ -7277,10 +7280,10 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertEqual(list(self.status_dir.glob('*.designer')), [])
 
     def test_bind_designer_refuses_non_director_foreign_parent_and_unverified_analyst(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        analyst_wt = '/home/j3w1/worktrees/demo/demo-project'
-        designer_wt = '/home/j3w1/worktrees/demo/demo-designer'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        analyst_wt = f'{HOME}/worktrees/demo/demo-project'
+        designer_wt = f'{HOME}/worktrees/demo/demo-designer'
         dir_term = self._term('term_director1', 'repo::dir', director_wt)
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst1', 'repo::analyst', analyst_wt)
@@ -7362,9 +7365,9 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertEqual(str(err3.exception), 'analyst_launch_unverified')
 
     def test_bind_designer_revalidates_idempotent_branch_and_read_designer_rejects_non_dict_json(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        shared_wt = '/home/j3w1/worktrees/demo/loading-analyst'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        shared_wt = f'{HOME}/worktrees/demo/loading-analyst'
         dir_term = self._term('term_director1', 'repo::dir', director_wt)
         lead_term = self._lead_term(lead_wt)
         ana_term = self._term('term_analyst-a', 'repo::analyst', shared_wt)
@@ -7429,10 +7432,10 @@ class LegacyDesignerBindTests(unittest.TestCase):
                 )
 
     def test_legacy_recordless_bind_requires_analyst_workspace_label_and_detects_write_edge_label_drift(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/demo/lead'
-        shared_wt = '/home/j3w1/worktrees/demo/loading-analyst'
-        child_des_wt = '/home/j3w1/worktrees/demo/loading-designer'
+        director_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/demo/lead'
+        shared_wt = f'{HOME}/worktrees/demo/loading-analyst'
+        child_des_wt = f'{HOME}/worktrees/demo/loading-designer'
         dir_term = self._term('term_director1', 'repo::dir', director_wt, title='Director')
         lead_term = self._lead_term(lead_wt)
         # Tab title deliberately spoofs Analyst label on negative cases and is unrelated on positive cases.
@@ -7569,7 +7572,7 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertEqual(rec_path.read_bytes(), original_bytes)
 
     def test_director_binds_folder_same_folder_designer_and_rejects_foreign_sibling_folder(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
+        director_wt = f'{HOME}/worktrees/os/director'
         home = pathlib.Path(self.tmp.name)
         analysts_root = home / '.local/share/ce-dev-analysts'
         analysts_root.mkdir(parents=True)
@@ -7790,7 +7793,7 @@ class LegacyDesignerBindTests(unittest.TestCase):
             self.assertTrue(again['already_bound'])
 
     def test_director_binds_legacy_git_worktree_analyst_relinked_under_lab_and_refuses_stale_lab(self):
-        director_wt = '/home/j3w1/worktrees/os/director'
+        director_wt = f'{HOME}/worktrees/os/director'
         home = pathlib.Path(self.tmp.name)
         analysts_root = home / '.local/share/ce-dev-analysts'
         analysts_root.mkdir(parents=True)
@@ -7910,7 +7913,7 @@ class LegacyDesignerBindTests(unittest.TestCase):
     def test_folder_bind_designer_rejects_swapped_sibling_objective_and_write_edge_binding_race(self):
         # a184.5: folder Designer bind proves exact expected objective against open Pod list + authoritative
         # persisted folder binding (never calling scoped sibling CLI) and revalidates at write edge.
-        director_wt = '/home/j3w1/worktrees/os/director'
+        director_wt = f'{HOME}/worktrees/os/director'
         home = pathlib.Path(self.tmp.name)
         analysts_root = home / '.local/share/ce-dev-analysts'
         analysts_root.mkdir(parents=True)
@@ -8247,7 +8250,7 @@ class Item44ReviewA184RegressionTests(unittest.TestCase):
             'objectives': [{
                 'objective': 'analyst-topic-a-0123456789',
                 'repository': f'folder-{self.REPO_UUID}',
-                'worktree': '/home/j3w1/.local/share/ce-dev-analysts',
+                'worktree': f'{HOME}/.local/share/ce-dev-analysts',
                 'branch': None, 'run': 'run_ok1', 'pr': None, 'target': 'none',
                 'opened': '2026-11-27T10:00:00Z', 'unaccepted': [],
             }],
@@ -8678,7 +8681,7 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
             'objectives': [{
                 'objective': 'analyst-topic-utf8-0123456789',
                 'repository': f'folder-{self.REPO_UUID}',
-                'worktree': '/home/j3w1/.local/share/ce-dev-analysts',
+                'worktree': f'{HOME}/.local/share/ce-dev-analysts',
                 'branch': None, 'run': 'run_utf8', 'pr': None, 'target': 'none',
                 'opened': '2026-11-27T10:00:00Z', 'unaccepted': [],
             }],
@@ -8921,7 +8924,7 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
 
 class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
     def _make_proc(self, proc_root, pid, *, start_ticks='42001', state='S', handle='term_coord1',
-                   pane='tab-1:leaf-1', worktree='/home/j3w1/worktrees/os/task-590',
+                   pane='tab-1:leaf-1', worktree=f'{HOME}/worktrees/os/task-590',
                    cmdline=b'/usr/local/bin/codex\0--model\0gpt-6.2-sol\0',
                    exe=None, tty_dev='/dev/null', parent=100, group=None, session=100,
                    foreground=None, children=None):
@@ -8938,7 +8941,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
         fields[19] = start_ticks
         (pdir / 'stat').write_text(f'{pid} (agent) ' + ' '.join(fields) + '\n')
         (pdir / 'environ').write_bytes(
-            f'ORCA_TERMINAL_HANDLE={handle}\0ORCA_PANE_KEY={pane}\0HOME=/home/j3w1\0'.encode()
+            f'ORCA_TERMINAL_HANDLE={handle}\0ORCA_PANE_KEY={pane}\0HOME={HOME}\0'.encode()
         )
         (pdir / 'cmdline').write_bytes(cmdline)
         cwd_link = pdir / 'cwd'
@@ -8980,7 +8983,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
         )
 
     def _inventory(self, *, child_path, child_id='wt-coord', child_inst='gen-coord',
-                   parent_path='/home/j3w1/worktrees/os/lead',
+                   parent_path=f'{HOME}/worktrees/os/lead',
                    parent_id='wt-lead', parent_inst='gen-lead', parent_live_inst=None,
                    include_parent=True, child_is_main=False, child_host='local',
                    unverifiable=0):
@@ -9008,7 +9011,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
 
     def _terminal(self, *, handle='term_coord1', incarnation='inc-coord-1', pty_id='pty-coord-1',
                   worktree_id='wt-coord',
-                  worktree_path='/home/j3w1/worktrees/os/task-590', tab='tab-1',
+                  worktree_path=f'{HOME}/worktrees/os/task-590', tab='tab-1',
                   leaf='leaf-1', agent='codex', title='Coordinator'):
         row = {
             'handle': handle, 'incarnationId': incarnation, 'worktreeId': worktree_id,
@@ -9747,7 +9750,7 @@ class DirectCoordinatorLaunchReceiptTests(unittest.TestCase):
                 self.assertFalse(path.exists(), 'a refused start writes no receipt')
 
     def test_coordinator_workspace_enforces_native_parent_generation_and_no_parent(self):
-        wt = '/home/j3w1/worktrees/os/task-590'
+        wt = f'{HOME}/worktrees/os/task-590'
         term = self._terminal(worktree_path=wt)
         tree, placement = launch.coordinator_workspace(term, self._inventory(child_path=wt))
         self.assertIsNotNone(tree)
@@ -11715,7 +11718,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         return {
             'ok': ok,
             'code': code,
-            'path': '/home/j3w1/.config/pod/config.yaml',
+            'path': f'{HOME}/.config/pod/config.yaml',
             'paused_agents': list(paused),
             'soft_drained_agents': list(drained),
             'paused_meta': {a: {'agent': a, 'owner': None, 'reason': None, 'until': None, 'ttl': None} for a in paused},
@@ -11944,7 +11947,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             run = 'run_foundations'
             text = 'Job C0: shared foundations. ' + ('Details. ' * 24) + '\nTier: Complex'
             status = {'state': 'open', 'objective': objective, 'source': text[:200], 'run': run}
-            starter = {'kind': 'objective', 'id': objective, 'repository': 'j3w1/os',
+            starter = {'kind': 'objective', 'id': objective, 'repository': f'{GITHUB_USER}/os',
                        'worktree': str(wt), 'run': run, 'source': {'kind': 'text', 'text': text}}
             with patch.object(c, 'HOME', home), \
                     patch.dict(os.environ, {'POD_STATE_HOME': str(home / 'pod-state')}), \
@@ -12198,11 +12201,11 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             worktree.mkdir(parents=True)
             objective = 'issue-143'
             run = 'run_theme_generators'
-            status = {'state': 'open', 'objective': objective, 'source': 'j3w1/theme#143 Generators',
+            status = {'state': 'open', 'objective': objective, 'source': f'{GITHUB_USER}/theme#143 Generators',
                       'target': 'v5', 'run': run}
-            record = {'kind': 'objective', 'id': objective, 'repository': 'j3w1/theme', 'target': 'v5',
+            record = {'kind': 'objective', 'id': objective, 'repository': f'{GITHUB_USER}/theme', 'target': 'v5',
                       'worktree': str(worktree), 'run': run,
-                      'source': {'kind': 'issue', 'number': 143, 'repository': 'j3w1/theme', 'title': 'Generators'}}
+                      'source': {'kind': 'issue', 'number': 143, 'repository': f'{GITHUB_USER}/theme', 'title': 'Generators'}}
             with patch.object(c, 'HOME', home), \
                     patch.dict(os.environ, {'POD_STATE_HOME': str(home / 'pod-state')}), \
                     patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
@@ -12216,14 +12219,14 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_stored_coordinator_receipt_route', return_value=None) as old, \
                     patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('selection_reached')) as spawn, \
                     patch('om_priority.read_issue', return_value={'labels': [{'name': 'deep'}]}) as read_issue:
-                namespace = om_pod_reads.pod_objectives_home(home=home) / om_pod_reads.key('j3w1/theme')
+                namespace = om_pod_reads.pod_objectives_home(home=home) / om_pod_reads.key(f'{GITHUB_USER}/theme')
                 namespace.mkdir(parents=True)
                 (namespace / f'{objective}.jsonl').write_text(json.dumps(record) + '\n')
                 options = dict(now=self._now(), pod_config_reader=lambda: self._holds(paused=('agy-gemini',)),
                                quota_reader=self._quota_snap)
                 with self.assertRaisesRegex(launch.Refused, 'selection_reached'):
                     launch.resume_coordinator(worktree, **options)
-                read_issue.assert_called_once_with('j3w1/theme', 143)
+                read_issue.assert_called_once_with(f'{GITHUB_USER}/theme', 143)
                 self.assertEqual(spawn.call_args.args[1], COORDINATOR_ROUTES_BY_TIER['complex'][1])
                 self.assertEqual(spawn.call_args.kwargs['objective'], objective)
                 self.assertEqual(spawn.call_args.kwargs['run'], run)
@@ -12289,7 +12292,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             worktree.mkdir(parents=True)
             objective, run = 'new-text-task', 'run_new_text'
             status = {'state': 'open', 'objective': objective, 'source': 'Update the guide', 'run': run}
-            record = {'kind': 'objective', 'id': objective, 'repository': 'j3w1/os', 'worktree': str(worktree),
+            record = {'kind': 'objective', 'id': objective, 'repository': f'{GITHUB_USER}/os', 'worktree': str(worktree),
                       'run': run, 'source': {'kind': 'text', 'text': status['source']}}
             approved = {'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'},
                         'objective': 'old-text-task', 'run': 'run_old_text', 'reserved_tier': 'standard'}
@@ -12382,7 +12385,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 'id': 'theme::job-d1-generators', 'parentWorktreeId': 'theme::lead',
                 'displayName': 'Job D1 generators', 'linkedItems': [
                     {'provider': 'github', 'type': 'issue', 'number': 143,
-                     'url': 'https://github.com/j3w1/theme/issues/143'},
+                     'url': f'https://github.com/{GITHUB_USER}/theme/issues/143'},
                 ]}
         lead_tree = {'path': lead_worktree, 'id': 'theme::lead', 'hostId': 'local', 'isMainWorktree': False}
 
@@ -12404,7 +12407,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             astra = COORDINATOR_ROUTES_BY_TIER['complex'][1]
             select.return_value = {'selected': astra}
             self.assertEqual(launch.start(['--worktree', worktree]), 0)
-            read_issue.assert_called_once_with('j3w1/theme', 143)
+            read_issue.assert_called_once_with(f'{GITHUB_USER}/theme', 143)
             select.assert_called_once_with(tier='complex')
             self.assertEqual(spawn.call_args.args[1], astra)
             self.assertEqual(spawn.call_args.kwargs['issue_number'], 143)
@@ -12454,7 +12457,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch('sys.stdout', new_callable=io.StringIO), \
                 patch('sys.stderr', new_callable=io.StringIO) as errors:
             self.assertEqual(launch.start(['--worktree', wt]), 0)
-            read_issue.assert_called_once_with('j3w1/os', 1083)
+            read_issue.assert_called_once_with(f'{GITHUB_USER}/os', 1083)
             selection.assert_called_once_with(tier='complex')
             guarded.assert_called_once_with(pathlib.Path(wt), sol, issue_number=1083, lead_run='run_lead',
                                             target='main', skips=(), exception_card=None, lock_held=True)
@@ -15427,7 +15430,7 @@ esac
 
         def status(**changes):
             return json.dumps({'objective': 'issue-906', 'state': 'open', 'run': 'run_kept', 'pending_decisions': [],
-                               'source': 'j3w1/demo-radio#906 Radio', 'decisions': [], **changes})
+                               'source': f'{GITHUB_USER}/demo-radio#906 Radio', 'decisions': [], **changes})
 
         ours, gone, held = shown('Deliver #906'), refused('terminal_handle_stale'), 'is still held by term_00000000'
         done, stopped = ['status', 'resume', 'record', 'status'], ['status']
@@ -15441,7 +15444,7 @@ esac
                 ('Director', shown('Director'), gone, status(), '', stopped, 'own Run of the standing seat "Director"'),
                 ('Run unreadable', '', gone, status(), '', stopped, 'Could not verify current Run run_kept'),
                 # Anything else goes to `pod open`, which refuses it as before.
-                ('other issue', ours, gone, status(source='j3w1/demo-radio#9061 Other'), '', ['status', 'open'], ''),
+                ('other issue', ours, gone, status(source=f'{GITHUB_USER}/demo-radio#9061 Other'), '', ['status', 'open'], ''),
                 ('no Run', ours, gone, status(run=None), '', ['status', 'open'], '')):
             with self.subTest(case), tempfile.TemporaryDirectory() as td:
                 root = pathlib.Path(td)
@@ -16092,7 +16095,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
         from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
         neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
-        wt = pathlib.Path('/home/j3w1/worktrees/os/issue-1027')
+        wt = pathlib.Path(f'{HOME}/worktrees/os/issue-1027')
         old = {'handle': 'term_old1027'}
         replacement = {'handle': 'term_new1027'}
         ts = self._now()
@@ -16454,7 +16457,7 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
             wt = root / 'worktrees/os/task-924-home'
             wt.mkdir(parents=True)
             with patch.object(c, 'HOME', root), \
-                    patch.dict(os.environ, {'XDG_STATE_HOME': '/home/j3w1/.local/state'}, clear=False), \
+                    patch.dict(os.environ, {'XDG_STATE_HOME': f'{HOME}/.local/state'}, clear=False), \
                     patch.object(launch, '_read_worktree_pod_status',
                                  return_value={'state': 'open', 'run': 'run_live924'}) as read_pod:
                 os.environ.pop('POD_STATE_HOME', None)
@@ -17024,7 +17027,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
     def _pod_config(self, *, enabled=None):
         return {
             'status': 'ok',
-            'path': '/home/j3w1/.config/pod/config.yaml',
+            'path': f'{HOME}/.config/pod/config.yaml',
             'enabled': list(enabled) if enabled is not None else [
                 'codex/gpt-6.2-sol/medium',
                 'codex/gpt-6.2-sol/high',
@@ -17193,9 +17196,9 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
                 'codex/gpt-6.3-astra/high',
                 'codex',
                 'Coordinator │ astra/high',
-                {'words': 'j3w1 approved switching coordinator to astra high for #1095'},
+                {'words': f'{OWNER_NAME} approved switching coordinator to astra high for #1095'},
                 'owner_words',
-                'j3w1 approved switching coordinator to astra high for #1095',
+                f'{OWNER_NAME} approved switching coordinator to astra high for #1095',
             ),
             (
                 'in_chain_with_owner_card',
@@ -17463,7 +17466,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 rc = launch.main([
-                    'resume', '--worktree', '/home/j3w1/worktrees/os/issue-1095',
+                    'resume', '--worktree', f'{HOME}/worktrees/os/issue-1095',
                     '--route', 'antigravity/gemini-4-neon/xhigh',
                     '--owner-card', self.CARD_ID,
                 ])
@@ -17478,7 +17481,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             rc = launch.main([
-                'resume', '--worktree', '/home/j3w1/worktrees/os/issue-1095',
+                'resume', '--worktree', f'{HOME}/worktrees/os/issue-1095',
                 '--owner-card', self.CARD_ID,
             ])
         self.assertEqual(rc, launch.USAGE)
@@ -18064,7 +18067,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'in_chain': False,
                 'reserved_tier': 'complex',
                 'lead_run': 'run_lead_dev',
-                'owner_words': 'j3w1 approved sol medium on complex #1095',
+                'owner_words': f'{OWNER_NAME} approved sol medium on complex #1095',
             }
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -18463,8 +18466,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'Do not approve astra high',
                 'Never switch to astra high',
                 'Approved',
-                'j3w1 approved astra high for the reviewer on #1095',
-                'j3w1 approved neon xhigh for #1095',
+                f'{OWNER_NAME} approved astra high for the reviewer on #1095',
+                f'{OWNER_NAME} approved neon xhigh for #1095',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
                 with self.subTest(words=bad_words), \
@@ -18664,7 +18667,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                                                   'detail': 'read, succeeded'}],
                     })
                 listing = {'schema': 'pod-objectives/v1', 'objectives': [{
-                    'objective': status['objective'], 'repository': 'j3w1/os',
+                    'objective': status['objective'], 'repository': f'{GITHUB_USER}/os',
                     'worktree': str(wt), 'run': status['run'], 'branch': 'orca/issue-1095',
                     'pr': None, 'target': 'main', 'opened': '2026-12-14T12:00:00Z',
                     'unaccepted': [unaccepted],
@@ -18856,7 +18859,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'in_chain': False,
                 'reserved_tier': 'complex',
                 'lead_run': 'run_lead_dev',
-                'owner_words': 'j3w1 approved sol medium on complex #1095',
+                'owner_words': f'{OWNER_NAME} approved sol medium on complex #1095',
             }
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -19054,7 +19057,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'Move coordinator away from astra high',
                 'Switch coordinator away from codex/gpt-6.3-astra/high',
                 'Switch coordinator from astra high',
-                'j3w1 approved astra high for #1095',
+                f'{OWNER_NAME} approved astra high for #1095',
                 'Approve astra high for the docs on #1095',
                 'Switch the website to astra high (coordinator idle on #1095)',
                 'Coordinator asks: switch docs to astra high for #1095',
@@ -19088,7 +19091,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             # (c) a9.9: Affirmative coordinator switch --words with trailing sentence punctuation MUST pass!
             with patch.object(c, 'HOME', root):
                 for good_words in (
-                    'j3w1 approved switching coordinator to codex/gpt-6.3-astra/high.',
+                    f'{OWNER_NAME} approved switching coordinator to codex/gpt-6.3-astra/high.',
                     'Put #1095 coordinator on Astra high.',
                     'Use Astra high for #1095 coordinator!',
                 ):
@@ -19115,7 +19118,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             )
             rs = {
                 'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': 'complex',
-                'lead_run': 'run_lead_dev', 'owner_words': 'j3w1 approved switching coordinator to sol medium on complex #1095',
+                'lead_run': 'run_lead_dev', 'owner_words': f'{OWNER_NAME} approved switching coordinator to sol medium on complex #1095',
             }
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -19298,8 +19301,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
             wt, status_root, bins, term, record = self._setup_env(root, old_route=route, old_tier='complex')
             objective, run = 'issue-1095', 'run_original'
-            source = {'kind': 'issue', 'number': 1095, 'repository': 'j3w1/os', 'title': 'Jobs'}
-            status = {'state': 'open', 'objective': objective, 'source': 'j3w1/os#1095 Jobs', 'run': run}
+            source = {'kind': 'issue', 'number': 1095, 'repository': f'{GITHUB_USER}/os', 'title': 'Jobs'}
+            status = {'state': 'open', 'objective': objective, 'source': f'{GITHUB_USER}/os#1095 Jobs', 'run': run}
             starter = {'kind': 'objective', 'id': objective, 'repository': source['repository'],
                        'worktree': str(wt), 'run': run, 'source': source}
             switch = {'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': 'complex',
@@ -19774,7 +19777,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     launch.resume_coordinator(
                         wt, objective='issue-1095',
                         route='codex/gpt-6.3-astra/high',
-                        words='Switch the coordinator to Astra high for #1095 on the go ahead from j3w1',
+                        words=f'Switch the coordinator to Astra high for #1095 on the go ahead from {OWNER_NAME}',
                         wait_ms=0, native=native,
                         pod_status_reader=pod_status,
                         pod_config_reader=lambda: pod_cfg,
@@ -19792,7 +19795,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             card_cases = (
                 (
                     'question_trailing_qualifier',
-                    '<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high on the go ahead from j3w1?',
+                    f'<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high on the go ahead from {OWNER_NAME}?',
                     ['Yes', 'No'],
                     0,
                     None,
@@ -19802,7 +19805,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     '<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high?',
                     ['Yes', 'No'],
                     None,
-                    'Yes on the go ahead from j3w1',
+                    f'Yes on the go ahead from {OWNER_NAME}',
                 ),
                 (
                     'answer_conflicting_bare_model_sol',
@@ -20007,7 +20010,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     launch.resume_coordinator(
                         wt, objective='issue-1095',
                         route='codex/gpt-6.3-astra/high',
-                        words='Switch the coordinator to Astra high for #1095 (on the go ahead from j3w1)',
+                        words=f'Switch the coordinator to Astra high for #1095 (on the go ahead from {OWNER_NAME})',
                         wait_ms=100, native=native,
                         pod_status_reader=pod_status,
                         pod_config_reader=lambda: pod_cfg,
@@ -20023,13 +20026,13 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             refused_cards = (
                 (
                     'a5_1_decision_parenthesized_deferred',
-                    '<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high for #1095 (on the go ahead from j3w1)?',
+                    f'<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high for #1095 (on the go ahead from {OWNER_NAME})?',
                     ['Yes', 'No'], 0, None,
                 ),
                 (
                     'a5_1_answer_parenthesized_deferred',
                     '<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high?',
-                    ['Yes', 'No'], None, 'Yes, switch to Astra high for #1095 (on the go ahead from j3w1)',
+                    ['Yes', 'No'], None, f'Yes, switch to Astra high for #1095 (on the go ahead from {OWNER_NAME})',
                 ),
                 (
                     'a5_1_subject_parenthesized_deferred',
@@ -20377,7 +20380,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 ),
                 (
                     'a7_2_nested_three_component_j3w1_pod_issue_1095',
-                    'j3w1/pod/issue-1095',
+                    f'{GITHUB_USER}/pod/issue-1095',
                     '<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to Astra high?',
                 ),
             )
@@ -20485,9 +20488,9 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
 
             # a8.1 + all non-canonical reference evasion variants MUST be refused with zero pane operations.
             bad_refs = (
-                'https://github.com/j3w1/pod/issues/1095',
-                '/home/j3w1/worktrees/other-repo/issue-1095',
-                'j3w1/pod/issue-1095/',
+                f'https://github.com/{GITHUB_USER}/pod/issues/1095',
+                f'{HOME}/worktrees/other-repo/issue-1095',
+                f'{GITHUB_USER}/pod/issue-1095/',
                 'other-repo/issue-1095/',
                 'os/issue-1095-other/',
                 '/other-repo#1095',
@@ -20912,7 +20915,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
         """#1253: _verify_coordinator_replacement polls transient receipt_missing until deadline."""
         import time
 
-        wt = pathlib.Path('/home/j3w1/worktrees/os/issue-1253')
+        wt = pathlib.Path(f'{HOME}/worktrees/os/issue-1253')
         route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         binding = {
             'handle': 'term_12530000-0000-4000-8000-000000001255',
@@ -21686,7 +21689,7 @@ class RefusedWorkRouteSwitch1286Tests(unittest.TestCase):
                 exc = self._run_switch(self.C1_PREVIEW, old_idle=True, expect_ok=False, route=route)
                 self.assertEqual(exc.code, 'coordinator_owner_card_unverified')
                 self.assertIn(expect, exc.detail)
-                self.assertEqual('j3w1 must have answered it' in exc.detail, label == 'out_of_chain')
+                self.assertEqual(f'{OWNER_NAME} must have answered it' in exc.detail, label == 'out_of_chain')
 
     def test_resume_never_takes_a_standing_seats_run(self):
         # Dec 22 11:21: issue-1287 was recorded on the lead's own Run; its restart took that Run from the lead.
@@ -22071,7 +22074,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
     def test_whole_seat_requires_a_route_and_a_holder_in_another_worktree(self):
         with patch.object(launch, '_is_registered_repo', side_effect=lambda r: r == 'os'), \
                 self.assertRaises(launch.Refused) as ctx:
-            launch.resume_coordinator('/home/j3w1/worktrees/os/issue-1095', whole_seat=True)
+            launch.resume_coordinator(f'{HOME}/worktrees/os/issue-1095', whole_seat=True)
         self.assertEqual(ctx.exception.code, 'coordinator_route_invalid')
         self.assertEqual(launch._resume_cli(['--worktree', '/tmp/x', '--whole-seat']), launch.USAGE)
 

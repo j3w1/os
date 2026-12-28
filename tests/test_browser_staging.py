@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core
 import om_browser_instances as instances
 import om_browser_launch as launch
 import test_browser_launch as launcher
@@ -28,8 +29,10 @@ class StagingPolicyTests(unittest.TestCase):
     def test_file_policy_is_required_without_extension_or_native_host(self):
         with launcher.Layout(policy=False) as lay, patch.object(launch, '_root_owned', return_value=True), patch.object(launch, 'keystore_state', launcher.unlocked):
             lay.chromium()
-            lay.profile()
-            with self.assertRaises(launch.Refusal) as refused:
+            profile = lay.profile()
+            marker = json.loads((profile / launch.MARKER).read_text())
+            self.assertEqual(marker['profile'], om_core.OWNER)
+            with self.assertRaisesRegex(launch.Refusal, 'the Chromium policy') as refused:
                 launch.preflight(dict(launch.DEFAULT_SETTINGS), trusted_uid=0)
             self.assertEqual(refused.exception.code, launch.EXIT_EXTENSION)
 

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 
 
+import om_core as c
 import om_worktree
 from om_orca_names import validate_parent
 
@@ -71,7 +72,7 @@ class WorktreeSafetyTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), names, \
              patch.object(m, 'require_host'), \
              patch('os.geteuid', return_value=1000), \
-             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})()), \
+             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': c.OWNER})()), \
              patch.object(m, 'HOME', self.home), \
              patch.object(m, 'config', return_value={'repos': ['demo']}), \
              patch.object(m, 'run', fake_run), \
@@ -1131,7 +1132,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), \
              patch.object(m, 'require_host'), \
              patch('os.geteuid', return_value=1000), \
-             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})()), \
+             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': c.OWNER})()), \
              patch.object(m, 'HOME', self.home), \
              patch.object(m, 'config', return_value={'repos': ['demo']}), \
              patch.object(m, 'run', fake_run), \
@@ -1194,7 +1195,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             'schema': 'pod-objectives/v1',
             'objectives': [{
                 'objective': 'issue-1127',
-                'repository': 'j3w1/demo',
+                'repository': f'{c.GITHUB_USER}/demo',
                 'worktree': str(dest),
                 'branch': 'orca/followup-1087',
                 'run': 'run_1127',
@@ -1269,7 +1270,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         canonical_obj = json.dumps({
             'schema': 'pod-objectives/v1',
             'objectives': [{
-                'objective': 'issue-1193', 'repository': 'j3w1/demo', 'worktree': str(dest),
+                'objective': 'issue-1193', 'repository': f'{c.GITHUB_USER}/demo', 'worktree': str(dest),
                 'branch': 'orca/canon-task', 'run': 'run_1193', 'pr': None, 'target': 'main',
                 'opened': '2026-12-16T10:00:00Z', 'unaccepted': [],
             }],
@@ -1411,7 +1412,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         late_pod = (0, json.dumps({
             'schema': 'pod-objectives/v1',
             'objectives': [{
-                'objective': 'issue-9999', 'repository': 'j3w1/demo', 'worktree': str(dest),
+                'objective': 'issue-9999', 'repository': f'{c.GITHUB_USER}/demo', 'worktree': str(dest),
                 'branch': 'orca/late-pod-task', 'run': 'run_9999', 'pr': None, 'target': 'main',
                 'opened': '2026-12-16T10:00:00Z', 'unaccepted': [],
             }],
@@ -1524,7 +1525,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             ('invalid json', (0, '{bad')),
             ('problem row', (0, json.dumps({
                 'schema': 'pod-objectives/v1',
-                'objectives': [{'objective': 'issue-99', 'repository': 'j3w1--demo', 'problem': 'log_corrupt'}],
+                'objectives': [{'objective': 'issue-99', 'repository': f'{c.GITHUB_USER}--demo', 'problem': 'log_corrupt'}],
             }))),
         )
         for label, reply in cases:
@@ -1571,7 +1572,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.pod_reply = (0, json.dumps({
             'schema': 'pod-objectives/v1',
             'objectives': [{
-                'objective': 'issue-200', 'repository': 'j3w1/demo', 'worktree': str(other),
+                'objective': 'issue-200', 'repository': f'{c.GITHUB_USER}/demo', 'worktree': str(other),
                 'branch': 'orca/other-task', 'run': 'run_200', 'pr': None, 'target': 'main',
                 'opened': '2026-12-15T10:00:00Z', 'unaccepted': [],
             }],

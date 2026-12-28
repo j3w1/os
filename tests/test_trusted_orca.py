@@ -1,6 +1,6 @@
 """PES #158 migration, compatibility and retained-boundary fixtures; no live units."""
 import contextlib
-from dataclasses import replace
+import dataclasses
 import hashlib
 import io
 import json
@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 import support
 import om_context as context
+import om_core as c
 import om_browser_instances as I
 import om_orca as orca
 import om_settings
@@ -45,21 +46,35 @@ UNCHANGED_UNITS = {
 
 class RetainedBoundaryTests(unittest.TestCase):
     def test_independent_units_keep_reviewed_bytes(self):
-        # The reviewed digests describe the built-in deployment. MAIN captures paths at import time.
-        defaults = om_settings.fallback_values()
-        home = pathlib.Path(defaults['home'])
-        main = replace(I.MAIN, data=home / I.MAIN.data.relative_to(I.HOME),
-                       state=home / I.MAIN.state.relative_to(I.HOME),
-                       downloads=home / I.MAIN.downloads.relative_to(I.HOME))
-        for path,digest in UNCHANGED_UNITS.items():
-            with self.subTest(path=path):
-                text = (support.ROOT/path).read_text()
-                if path.startswith('kit/templates/om-browser'):
-                    with patch.object(om_settings, 'core_snapshot', return_value=defaults):
-                        text = I.render(text, main)
-                else:
-                    text = om_settings.render_unit_template(text, settings=defaults)
-                self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),digest)
+        fb = om_settings.fallback_values()
+        fb_home = pathlib.Path(fb['home'])
+        fb_main = dataclasses.replace(
+            I.MAIN,
+            data=fb_home / '.local/share/om-browser',
+            state=fb_home / '.local/state/om-browser',
+            downloads=fb_home / 'Downloads/om-browser',
+        )
+        with patch.object(om_settings, 'core_snapshot', lambda: fb):
+            for path, digest in UNCHANGED_UNITS.items():
+                with self.subTest(path=path):
+                    text = (support.ROOT / path).read_text()
+                    if path.startswith('kit/templates/om-browser'):
+                        text = I.render(text, fb_main)
+                    else:
+                        text = om_settings.render_unit_template(text)
+                    self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), digest)
+        # Also verify active deployment settings substitute cleanly on both browser and non-browser units.
+        active_browser = I.render((support.ROOT / 'kit/templates/om-browser.service').read_text(), I.MAIN)
+        self.assertIn(f'{c.HOME}/Downloads/om-browser', active_browser)
+        active_audit = om_settings.render_unit_template(
+            (support.ROOT / 'kit/templates/om-project-audit.service').read_text()
+        )
+        self.assertIn(f'User={c.OWNER}', active_audit)
+        active_relay = om_settings.render_unit_template(
+            (support.ROOT / 'kit/templates/om-telegram-relay.service').read_text()
+        )
+        self.assertIn('User=om-telegram', active_relay)
+        self.assertNotIn(f'User={c.OWNER}', active_relay)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
         cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
@@ -76,7 +91,7 @@ class RetainedBoundaryTests(unittest.TestCase):
                 self.assertIn(pm.ORCA_AGENT,pm.OPERATIONS['pm.propose'][2])
                 self.assertEqual(broker.audiences(mode),broker.CODING_ONLY)
                 self.assertEqual(peers.principal_of({'uids':[1000]*4,'no_new_privileges':nnp,
-                                                   'cgroup':cgroup},{support.c.OWNER:1000}), 'orca_agent')
+                                                   'cgroup':cgroup},{c.OWNER:1000}), 'orca_agent')
         for fake in ('0::/user.slice/orca-serve.service',
                      '0::/om.slice/om-workloads.slice/other.service/orca-serve.service'):
             self.assertNotEqual(context.classify(fake,0,1000),context.ORCA_OWNER)
@@ -178,7 +193,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.backup=root/'rollback';self.pending=root/'pending.json'
         app=root/'opt/current/AppRun';app.parent.mkdir(parents=True);app.write_text('fixture')
         self.cfg={'repos':['demo'],'writable_profiles':['.cache']}
-        fixed=pathlib.Path(om_settings.fallback_values()['home'])
+        fixed=pathlib.Path('/home/j3w1')
         frozen=(support.ROOT/'tests/fixtures/orca-4.6.5/10-om-security.conf').read_text()
         self.assertEqual(hashlib.sha256(frozen.encode()).hexdigest(),
                          'db4f59b0d0dd16edab4363a16a7e91032219c6f9263734ccc975487dd39393d7')

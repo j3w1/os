@@ -8,7 +8,7 @@ Rewrite deleted any X-Forwarded-For the client sent). What must hold:
 - a request without exactly one plain client address is refused (fail closed);
 - a request from one of this machine's own addresses (the settings' self_addresses, the ones read when the UI
   starts, loopback) is refused, pages, API and WebSockets alike, and logged once per address;
-- so is one from ce-edge, the owner's untagged node dev can reach:
+- so is one from the gateway, the owner's untagged node dev can reach:
   their recorded addresses and those their names have when the UI starts; never the owner's other devices;
 - a tailnet peer, the owner's phone, is served;
 - settings without self_addresses or refused_peers serve nothing;
@@ -24,27 +24,29 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
+import om_core
 from om_browser_ui import server, settings as ui_settings, web
-from test_browser_ui import (ACCOUNT, HOST, LOGIN, ORIGIN, OWNER_NODE, PEER, SENTINEL, SETTINGS, FakeFacade, Harness,
-                             request_bytes)
+from test_browser_ui import (ACCOUNT, GATEWAY, HOST, LOGIN, ORIGIN, OWNER_NODE, PEER, SENTINEL, SETTINGS, FakeFacade, Harness,
+                             request_bytes, setUpModule)
 
 OWN = SETTINGS['self_addresses']
-EDGE = SETTINGS['refused_peers']['ce-edge'][0]
+EDGE = SETTINGS['refused_peers'][GATEWAY][0]
 PHONE = '100.64.0.52'
+WORKSTATION = next(iter(om_core.WORKSTATIONS), 'fixture-laptop')
 
 
 def status_with_peers(edge_addresses=('100.64.0.50', '2001:db8::50')):
-    """tailscale status --json as dev sees it: itself, ce-edge (when given), and the owner's phone and laptop."""
+    """tailscale status --json as dev sees it: itself, the gateway (when given), and the owner's phone and laptop."""
     peers = {'nodekey:phone': {'HostName': "Owner's phone", 'DNSName': 'owners-phone.tail0000.ts.net.',
                                'TailscaleIPs': [PHONE, '2001:db8::51']},
-             'nodekey:laptop': {'HostName': 'laptop-1', 'DNSName': 'laptop-1.tail0000.ts.net.',
+             'nodekey:laptop': {'HostName': WORKSTATION, 'DNSName': f'{WORKSTATION}.tail0000.ts.net.',
                                 'TailscaleIPs': ['100.64.0.5']},
-             'nodekey:edge-2': {'HostName': 'ce-edge-old', 'DNSName': 'ce-edge-1.tail0000.ts.net.',
+             'nodekey:edge-2': {'HostName': f'{GATEWAY}-old', 'DNSName': f'{GATEWAY}-1.tail0000.ts.net.',
                                 'TailscaleIPs': ['100.64.0.47']}}
     if edge_addresses:
-        peers['nodekey:edge'] = {'HostName': 'ce-edge', 'DNSName': 'ce-edge.tail0000.ts.net.',
+        peers['nodekey:edge'] = {'HostName': GATEWAY, 'DNSName': f'{GATEWAY}.tail0000.ts.net.',
                                  'TailscaleIPs': list(edge_addresses)}
-    return {'Self': {'HostName': 'forge', 'TailscaleIPs': ['100.64.0.33']}, 'Peer': peers}
+    return {'Self': {'HostName': om_core.DEV_HOST, 'TailscaleIPs': ['100.64.0.33']}, 'Peer': peers}
 
 
 class ClientAddressTests(Harness):
@@ -66,14 +68,13 @@ class ClientAddressTests(Harness):
         self.assertEqual(len([line for line in self.log.lines if 'came from this machine (' in line]), len(refused))
 
     async def test_a_request_from_the_kits_other_machine_is_refused_and_the_owners_phone_is_served(self):
-        """fix9: ce-edge is an untagged node of the owner, and dev holds an SSH key to it: `ssh ce-edge curl` would
-        arrive with ce-edge's address and the owner's login."""
+        """An SSH request from the gateway arrives with its address and the owner's login."""
         for client in (EDGE, '::ffff:' + EDGE):
             with self.subTest(client=client):
                 status, headers, _ = await self.call('GET', '/', forwarded_for=client)
                 self.assertEqual(status, 403)
                 self.assertNotIn('set-cookie', headers)
-        self.assertIn('ui: refused a request that came from ce-edge (' + EDGE + "): no agent on the kit's machines is "
+        self.assertIn(f'ui: refused a request that came from {GATEWAY} (' + EDGE + "): no agent on the kit's machines is "
                       'the owner', self.log.lines)
         status, headers, _ = await self.call('GET', '/', forwarded_for=PHONE)
         self.assertEqual(status, 200, "the owner's phone is never refused")
@@ -135,16 +136,16 @@ class OnePeerUnnamedTests(Harness):
     settings = dict(SETTINGS, refused_peers={'fixture-peer': []})
 
     async def test_settings_that_leave_out_one_of_the_kits_machines_serve_nothing(self):
-        """A hand edit that drops ce-edge would otherwise serve ce-edge: every name in KIT_PEERS must be there."""
-        self.assertEqual(ui_settings.KIT_PEERS, ('ce-edge',))
+        """A hand edit that drops the gateway must never let it access the UI."""
+        self.assertEqual(ui_settings.KIT_PEERS, (GATEWAY,))
         for client in (PHONE, EDGE):
             with self.subTest(client=client):
                 self.assertEqual((await self.call('GET', '/', forwarded_for=client))[0], 403)
-        self.assertTrue(any('not configured' in line and 'refused_peers does not name ce-edge' in line for line in self.log.lines))
+        self.assertTrue(any('not configured' in line and f'refused_peers does not name {GATEWAY}' in line for line in self.log.lines))
 
 
-#: ce-edge as `tailscale whois` names it once it is on the tailnet; an address no read of the UI has seen.
-EDGE_NODE = {'name': 'ce-edge.tail0000.ts.net.', 'hostname': 'ce-edge', 'tags': [], 'login': LOGIN}
+#: The gateway as `tailscale whois` names it once it is on the tailnet; an address no read of the UI has seen.
+EDGE_NODE = {'name': f'{GATEWAY}.tail0000.ts.net.', 'hostname': GATEWAY, 'tags': [], 'login': LOGIN}
 NEW = '100.64.0.23'
 REVEAL = {'account': ACCOUNT, 'field': 'PASSWORD'}
 
@@ -176,7 +177,7 @@ class WhoisTests(Harness):
         return [c for c in self.facade.calls if isinstance(c, tuple) and c[0] == 'pm_get']
 
     async def test_a_kit_machine_that_joined_after_start_is_refused_before_any_refresh(self):
-        """ce-edge joins the tailnet (or comes back) after the UI read, at an address nothing recorded; an agent that
+        """The gateway joins the tailnet (or comes back) after the UI read, at an address nothing recorded; an agent that
         reaches it by SSH asks for a page and, with the owner's session, a password."""
         self.nodes[NEW] = EDGE_NODE
         cookie, csrf = await self.session()
@@ -187,15 +188,15 @@ class WhoisTests(Harness):
                                          forwarded_for=NEW))[0], 403)
         self.assertEqual(self.revealed(), [])
         self.assertIn(NEW, self.asked)
-        self.assertIn('ui: refused a request that came from ce-edge (' + NEW + "): no agent on the kit's machines is "
+        self.assertIn(f'ui: refused a request that came from {GATEWAY} (' + NEW + "): no agent on the kit's machines is "
                       'the owner', self.log.lines)
 
     async def test_the_kits_machines_by_any_of_their_names_and_tagged_or_other_users_nodes_are_refused(self):
-        refused = {'100.64.0.24': {'name': 'ce-edge-1.tail0000.ts.net.', 'hostname': 'ce-edge'},   # re-enrolled
-                   '100.64.0.25': {'name': 'CE-EDGE.tail0000.ts.net.', 'hostname': 'renamed'},
-                   '100.64.0.26': {'name': 'forge.tail0000.ts.net.', 'hostname': 'renamed'},
-                   '100.64.0.27': {'name': 'forge.tail0000.ts.net.', 'hostname': 'forge'},
-                   '100.64.0.28': {'name': 'other.tail0000.ts.net.', 'hostname': 'forge'},
+        refused = {'100.64.0.24': {'name': f'{GATEWAY}-1.tail0000.ts.net.', 'hostname': GATEWAY},   # re-enrolled
+                   '100.64.0.25': {'name': f'{GATEWAY.upper()}.tail0000.ts.net.', 'hostname': 'renamed'},
+                   '100.64.0.26': {'name': f'{om_core.DEV_HOST}.tail0000.ts.net.', 'hostname': 'renamed'},
+                   '100.64.0.27': {'name': f'{om_core.DEV_HOST}.tail0000.ts.net.', 'hostname': om_core.DEV_HOST},
+                   '100.64.0.28': {'name': 'other.tail0000.ts.net.', 'hostname': om_core.DEV_HOST},
                    '100.64.0.29': {'name': 'runner.tail0000.ts.net.', 'hostname': 'runner', 'tags': ['tag:ci'],
                                    'login': 'tagged-devices'},
                    '100.64.0.30': {'name': 'friend.tail0000.ts.net.', 'hostname': 'friend',
@@ -203,8 +204,8 @@ class WhoisTests(Harness):
                    # Tagged, whichever user whois reports for it: tags decide on their own.
                    '100.64.0.31': {'name': 'server.tail0000.ts.net.', 'hostname': 'server', 'tags': ['tag:server']}}
         served = {PHONE: OWNER_NODE,
-                  '100.64.0.5': {'name': 'laptop-1.tail0000.ts.net.', 'hostname': 'laptop-1'},
-                  '100.64.0.47': {'name': 'ce-edge-old.tail0000.ts.net.', 'hostname': 'ce-edge-old'}}
+                  '100.64.0.5': {'name': f'{WORKSTATION}.tail0000.ts.net.', 'hostname': WORKSTATION},
+                  '100.64.0.47': {'name': f'{GATEWAY}-old.tail0000.ts.net.', 'hostname': f'{GATEWAY}-old'}}
         for client, node in list(refused.items()) + list(served.items()):
             self.nodes[client] = dict({'tags': [], 'login': LOGIN}, **node)
         cookie, csrf = await self.session()
@@ -259,7 +260,7 @@ class WhoisTests(Harness):
         self.assertEqual(self.asked.count(PHONE), 1)
 
     async def test_an_existing_session_is_refused_once_whois_names_its_source_another_node(self):
-        """The owner's session, its API calls and WebSockets, after the address it came from turns out to be ce-edge's
+        """The owner's session, its API calls and WebSockets, after the address it came from turns out to be the gateway's
         (re-enrolled there), are refused at the next whois."""
         cookie, csrf = await self.session()
         self.assertEqual((await self.api('GET', '/api/status', cookie=cookie, csrf=csrf))[0], 200)
@@ -293,10 +294,10 @@ class WhoisReaderTests(unittest.TestCase):
                 return e, seen
 
     def test_it_names_the_node_its_tags_and_its_user(self):
-        node, seen = self.run_with(0, {'Node': {'Name': 'ce-edge.tail0000.ts.net.', 'Tags': None,
-                                                'Hostinfo': {'Hostname': 'ce-edge'}},
+        node, seen = self.run_with(0, {'Node': {'Name': f'{GATEWAY}.tail0000.ts.net.', 'Tags': None,
+                                                'Hostinfo': {'Hostname': GATEWAY}},
                                        'UserProfile': {'LoginName': LOGIN}, 'CapMap': {}})
-        self.assertEqual(node, {'name': 'ce-edge.tail0000.ts.net.', 'hostname': 'ce-edge', 'tags': [], 'login': LOGIN})
+        self.assertEqual(node, {'name': f'{GATEWAY}.tail0000.ts.net.', 'hostname': GATEWAY, 'tags': [], 'login': LOGIN})
         self.assertEqual(seen, [(['tailscale', 'whois', '--json', '100.64.0.50'], server.WHOIS_TIMEOUT,
                                  {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})])
         tagged, _ = self.run_with(0, {'Node': {'Name': 'r.ts.net.', 'Tags': ['tag:ci']}, 'UserProfile': {}})
@@ -321,11 +322,12 @@ class WhoisReaderTests(unittest.TestCase):
     def test_the_kits_machines_are_named_by_host_name_or_dns_label(self):
         def node(name, hostname):
             return {'name': name, 'hostname': hostname, 'tags': [], 'login': LOGIN}
-        self.assertEqual(ui_settings.KIT_MACHINES, ('forge', 'ce-edge'))
-        for n, expected in ((node('ce-edge.t.ts.net.', 'x'), 'ce-edge'), (node('x.t.ts.net.', 'ce-edge'), 'ce-edge'),
-                            (node('forge.t.ts.net.', 'x'), 'forge'), (node('x.t.ts.net.', 'forge'),
-                                                                            'forge'),
-                            (node('ce-edge-1.t.ts.net.', 'ce-edge-old'), None), (node('laptop-1.t.ts.net.', 'laptop-1'), None),
+        self.assertEqual(ui_settings.KIT_MACHINES, (om_core.DEV_HOST, GATEWAY))
+        for n, expected in ((node(f'{GATEWAY}.t.ts.net.', 'x'), GATEWAY), (node('x.t.ts.net.', GATEWAY), GATEWAY),
+                            (node(f'{om_core.DEV_HOST}.t.ts.net.', 'x'), om_core.DEV_HOST),
+                            (node('x.t.ts.net.', om_core.DEV_HOST), om_core.DEV_HOST),
+                            (node(f'{GATEWAY}-1.t.ts.net.', f'{GATEWAY}-old'), None),
+                            (node(f'{WORKSTATION}.t.ts.net.', WORKSTATION), None),
                             (node('owners-phone.t.ts.net.', "Owner's phone"), None)):
             with self.subTest(node=n):
                 self.assertEqual(server.kit_machine(n), expected)
@@ -351,9 +353,8 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await app.identity(self.request(PEER), SETTINGS), LOGIN)
 
     async def test_later_reads_add_addresses_and_a_failed_one_takes_none_away(self):
-        """ce-edge may join the tailnet after the UI started, and a read at boot may come before tailscaled answers:
-        the UI reads again every REFRESH_SECONDS and only ever adds."""
-        answers = [['100.64.0.35'], ValueError('later'), {'100.64.0.23': 'ce-edge'}]
+        """The gateway can join after startup. The UI reads every REFRESH_SECONDS and only ever adds."""
+        answers = [['100.64.0.35'], ValueError('later'), {'100.64.0.23': GATEWAY}]
 
         def reader():
             answer = answers.pop(0)
@@ -366,10 +367,10 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
             await app.refresh_addresses()
         self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine'}, 'a failed read takes nothing away')
         await app.refresh_addresses()
-        self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine', '100.64.0.23': 'ce-edge'})
+        self.assertEqual(app.started_addresses, {'100.64.0.35': 'this machine', '100.64.0.23': GATEWAY})
         with self.assertRaises(web.HTTPError), self.assertLogs('om_browser_ui', 'WARNING') as refused:
             await app.identity(self.request('100.64.0.23'), SETTINGS)
-        self.assertIn('came from ce-edge', refused.output[0])
+        self.assertIn(f'came from {GATEWAY}', refused.output[0])
 
     async def test_serve_reads_again_every_refresh_interval_until_it_stops(self):
         import socket
@@ -419,9 +420,8 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
                 await app.identity(self.request(client), SETTINGS)
 
     async def test_at_start_the_ui_reads_where_edge_is_now(self):
-        """fix9: the names come from the settings (enable records them from om_core.HOSTS); an address ce-edge has now,
-        which the settings do not hold yet, is refused once the UI started; the owner's phone and a machine whose name
-        only resembles ce-edge are not."""
+        """The UI refuses a new gateway address even before it is recorded in settings.
+        The owner's phone and a machine with a similar name remain allowed."""
         app = server.App(FakeFacade(None), SETTINGS, whois=lambda c: dict(OWNER_NODE))
         status = status_with_peers(edge_addresses=('100.64.0.50', '2001:db8::50'))
         seen = []
@@ -432,11 +432,11 @@ class StartTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.subprocess, 'run', fake):
             await app.refresh_addresses()
         self.assertEqual(seen, [['tailscale', 'status', '--json']])
-        self.assertEqual(app.started_addresses.get('100.64.0.50'), 'ce-edge')
-        self.assertEqual(app.started_addresses.get('2001:db8::50'), 'ce-edge')
+        self.assertEqual(app.started_addresses.get('100.64.0.50'), GATEWAY)
+        self.assertEqual(app.started_addresses.get('2001:db8::50'), GATEWAY)
         with self.assertRaises(web.HTTPError), self.assertLogs('om_browser_ui', 'WARNING') as refused:
             await app.identity(self.request('100.64.0.50'), SETTINGS)
-        self.assertIn('came from ce-edge (100.64.0.50)', refused.output[0])
+        self.assertIn(f'came from {GATEWAY} (100.64.0.50)', refused.output[0])
         for client in (PHONE, '100.64.0.5', '100.64.0.47'):
             with self.subTest(client=client):
                 self.assertEqual(await app.identity(self.request(client), SETTINGS), LOGIN)
@@ -494,27 +494,27 @@ class TailscaleAddressTests(unittest.TestCase):
         self.assertEqual(set(seen[0][2]), {'PATH', 'LANG'}, 'an environment built from nothing')
 
     def test_the_kits_other_machines_are_found_by_their_exact_name_only(self):
-        found, _ = self.run_with(0, status_with_peers(), peers=('ce-edge',))
+        found, _ = self.run_with(0, status_with_peers(), peers=(GATEWAY,))
         with self.assertLogs('om_browser_ui', 'INFO') as logs:
-            without_edge, _ = self.run_with(0, status_with_peers(edge_addresses=None), peers=('ce-edge',))
-        self.assertNotIn('ce-edge', without_edge.values())
-        self.assertIn('INFO:om_browser_ui:ui: ce-edge is not on the tailnet; no address of it is refused', logs.output)
+            without_edge, _ = self.run_with(0, status_with_peers(edge_addresses=None), peers=(GATEWAY,))
+        self.assertNotIn(GATEWAY, without_edge.values())
+        self.assertIn(f'INFO:om_browser_ui:ui: {GATEWAY} is not on the tailnet; no address of it is refused', logs.output)
         self.assertEqual({a: w for a, w in found.items() if w != 'this machine'},
-                         {'100.64.0.50': 'ce-edge', '2001:db8::50': 'ce-edge'})
+                         {'100.64.0.50': GATEWAY, '2001:db8::50': GATEWAY})
         by_label = status_with_peers(edge_addresses=None)
-        by_label['Peer']['nodekey:x'] = {'HostName': 'localhost', 'DNSName': 'ce-edge.tail0000.ts.net.',
+        by_label['Peer']['nodekey:x'] = {'HostName': 'localhost', 'DNSName': f'{GATEWAY}.tail0000.ts.net.',
                                          'TailscaleIPs': ['100.64.0.44']}
-        found, _ = self.run_with(0, by_label, peers=('ce-edge',))
-        self.assertEqual(found.get('100.64.0.44'), 'ce-edge', 'the first label of the DNS name counts too')
+        found, _ = self.run_with(0, by_label, peers=(GATEWAY,))
+        self.assertEqual(found.get('100.64.0.44'), GATEWAY, 'the first label of the DNS name counts too')
         self.assertNotIn(PHONE, found)
-        self.assertNotIn('100.64.0.47', found, 'ce-edge-1 is not ce-edge')
-        for peer in ({'HostName': 'ce-edge', 'DNSName': 'edge.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']},
-                     {'HostName': 'renamed', 'DNSName': 'CE-EDGE.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']}):
+        self.assertNotIn('100.64.0.47', found, f'{GATEWAY}-1 is not {GATEWAY}')
+        for peer in ({'HostName': GATEWAY, 'DNSName': 'edge.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']},
+                     {'HostName': 'renamed', 'DNSName': f'{GATEWAY.upper()}.tail0000.ts.net.', 'TailscaleIPs': ['100.64.0.45']}):
             with self.subTest(peer=peer):
                 one = status_with_peers(edge_addresses=None)
                 one['Peer']['nodekey:x'] = peer
-                found, _ = self.run_with(0, one, peers=('ce-edge',))
-                self.assertEqual(found.get('100.64.0.45'), 'ce-edge', 'the host name alone, or the label in any case')
+                found, _ = self.run_with(0, one, peers=(GATEWAY,))
+                self.assertEqual(found.get('100.64.0.45'), GATEWAY, 'the host name alone, or the label in any case')
 
     def test_no_address_or_a_failure_is_an_error(self):
         for code, payload in ((1, {}), (0, {'Self': {}}), (0, {'Self': {'TailscaleIPs': ['junk']}})):
@@ -538,10 +538,10 @@ class SettingsTests(unittest.TestCase):
     def test_refused_peers_name_machines_and_hold_their_addresses(self):
         self.assertEqual(ui_settings.checked(SETTINGS)['refused_peers'], SETTINGS['refused_peers'])
         without = {k: v for k, v in SETTINGS.items() if k != 'refused_peers'}
-        for doc in (without, dict(SETTINGS, refused_peers=[]), dict(SETTINGS, refused_peers={'CE-EDGE': []}),
-                    dict(SETTINGS, refused_peers={'ce-edge.tail0000.ts.net': []}),
-                    dict(SETTINGS, refused_peers={'ce-edge': '100.64.0.16'}),
-                    dict(SETTINGS, refused_peers={'ce-edge': ['FD7A::2']}),
+        for doc in (without, dict(SETTINGS, refused_peers=[]), dict(SETTINGS, refused_peers={GATEWAY.upper(): []}),
+                    dict(SETTINGS, refused_peers={f'{GATEWAY}.tail0000.ts.net': []}),
+                    dict(SETTINGS, refused_peers={GATEWAY: '100.64.0.16'}),
+                    dict(SETTINGS, refused_peers={GATEWAY: ['FD7A::2']}),
                     dict(SETTINGS, refused_peers={'m%d' % i: [] for i in range(9)})):
             with self.subTest(doc=doc.get('refused_peers')), self.assertRaises(ui_settings.Invalid):
                 ui_settings.checked(doc)

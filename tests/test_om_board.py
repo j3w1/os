@@ -22,7 +22,10 @@ import tempfile
 import types
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
+from om_core import GITHUB_USER, HOME, OWNER as LINUX_USER, TIME_ZONE
+import om_settings
 import om_admin_callers as family
 import om_admin_store as st
 from om_work import board
@@ -31,13 +34,20 @@ from omctl import cli, registry
 from om_owner_requests import Refused, Requests, Service
 from om_pod_reads import Problem, Row
 
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
+LOCAL_ZONE = ZoneInfo(TIME_ZONE)
 NOW = datetime.datetime(2026, 11, 14, 4, 0, tzinfo=datetime.timezone.utc).timestamp()
 POD_RECHECK_NS = 10 * 10**9
-EDGE = {'address': '198.51.100.35', 'user': 'j3w1', 'host_key': 'ssh-ed25519 ' + 'A' * 68}
-DEV = 'https://github.com/j3w1/os/issues/'
+EDGE = {'address': '198.51.100.35', 'user': LINUX_USER, 'host_key': 'ssh-ed25519 ' + 'A' * 68}
+DEV = f'https://github.com/{GITHUB_USER}/os/issues/'
 TOKEN = 'ghp_' + 'Q' * 36
 OWNER = {'kind': 'owner-question-view', 'peer': 'owner-question-view'}   # any j3w1 process outside Orca: reads only
-J3W1 = 'j3w1 over sudo'   # j3w1's own SSH login session with sudo: OS's owner principal, in process
+J3W1 = f'{LINUX_USER} over sudo'   # j3w1's own SSH login session with sudo: OS's owner principal, in process
+
+
+def _log_time(minute):
+    event = datetime.datetime(2026, 12, 6, 8, minute, tzinfo=datetime.timezone.utc)
+    return event.astimezone(LOCAL_ZONE).strftime('%H:%M')
 
 
 class CoordinatorObjectiveNameTests(unittest.TestCase):
@@ -45,7 +55,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
         runtime = 'runtime'
         # The title refresh only names a coordinator in a registered project whose two folders exist
         # (worktree_project), so the test brings its own home instead of relying on this host's.
-        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'home' / 'j3w1'
+        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'home' / LINUX_USER
         for folder in ('dev', 'worktrees'):
             (home / folder / 'os').mkdir(parents=True)
         self.enterContext(patch.object(board.c, 'HOME', home))
@@ -74,7 +84,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
         for interval, (name, total, index, moved, restarted, expected) in enumerate(cases):
             with self.subTest(name=name):
                 run = f'run_{index}'
-                objective = Row('issue-809', 'j3w1/os', worktree, 'observe-storm', run)
+                objective = Row('issue-809', f'{GITHUB_USER}/os', worktree, 'observe-storm', run)
                 terminal = dict(pane, handle=f'term_{index}')
                 terminal_observation = (([terminal], runtime, True), 0)
                 cohorts = [(board._pod_item(objective), None, {}, work_id)]
@@ -134,8 +144,8 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
     def test_binding_rank_uses_resume_and_ignores_later_notes(self):
         import om_pod_reads
 
-        repo = 'j3w1/os'
-        worktree = '/home/j3w1/worktrees/os/example'
+        repo = f'{GITHUB_USER}/os'
+        worktree = f'{HOME}/worktrees/os/example'
         row = Row('issue-757-custom', repo, worktree, 'example', 'run_next')
         entries = [
             dict(kind='objective', id=row.objective, repository=repo, worktree=worktree, run=None,
@@ -145,7 +155,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
             dict(kind='fact', fact='note', text='A later note'),
         ]
         with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {'POD_STATE_HOME': state}):
-            directory = pathlib.Path(state, 'objectives', 'j3w1--os')
+            directory = pathlib.Path(state, 'objectives', f'{GITHUB_USER.lower()}--os')
             directory.mkdir(parents=True)
             path = directory / (row.objective + '.jsonl')
             events = [dict(entry, n=n, at=f'2026-12-03T12:00:0{n}Z') for n, entry in enumerate(entries)]
@@ -154,8 +164,8 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
                              (('2026-12-03T12:00:02Z', 2), 757))
 
     def test_tab_and_map_follow_the_most_recent_binding_or_resume(self):
-        repo = 'j3w1/os'
-        root = '/home/j3w1/worktrees/os/'
+        repo = f'{GITHUB_USER}/os'
+        root = f'{HOME}/worktrees/os/'
         first = Row('issue-722', repo, root + 'first', 'first', 'run_first')
         next_issue = Row('issue-757-custom', repo, root + 'next', 'next', 'run_next')
         other = Row('issue-759', repo, root + 'other', 'other', 'run_next')
@@ -223,12 +233,12 @@ HERMES_TASK = '/om.slice/om-workloads.slice/om-hermes-task-0123456789ab.service'
 AGENT = {'kind': 'orca-question', 'peer': 'orca-question'}
 SENDER = {'handle': 'term_director', 'pane': 'tab:leaf'}
 DIRECTOR = {'role': 'director', 'project': 'os', 'run': 'run_director', 'terminal': 'term_director',
-            'worktree': '/home/j3w1/worktrees/os/director'}
+            'worktree': f'{HOME}/worktrees/os/director'}
 
 
 def issue(number, title, repo='os', **extra):
-    return {'number': number, 'title': title, 'url': 'https://github.com/j3w1/' + repo + '/issues/' + str(number),
-            'repository': {'nameWithOwner': 'j3w1/' + repo}, **extra}
+    return {'number': number, 'title': title, 'url': f'https://github.com/{GITHUB_USER}/{repo}/issues/{number}',
+            'repository': {'nameWithOwner': f'{GITHUB_USER}/{repo}'}, **extra}
 
 
 def readings(**changes):
@@ -237,28 +247,28 @@ def readings(**changes):
         'github': [issue(362, 'The Workboard works with the Director', labels=[{'name': 'type:program'}]),
                    issue(183, 'OS naming', labels=[]), issue(12, 'Cart line anatomy', 'theme', labels=[])],
         'closed': [issue(407, 'Process view test reads the host', closedAt='2026-11-13T12:43:30Z')],
-        'pod': [Row(objective='issue-183', repository='j3w1/os', worktree='/home/j3w1/worktrees/os/pes-183',
+        'pod': [Row(objective='issue-183', repository=f'{GITHUB_USER}/os', worktree=f'{HOME}/worktrees/os/pes-183',
                     branch='orca/pes-183', run='run_0d51eb4b8c72', target='main', opened='2026-11-12T07:35:20Z'),
-                Row(objective='issue-205', repository='j3w1/os', worktree='/home/j3w1/worktrees/os/pes-205',
+                Row(objective='issue-205', repository=f'{GITHUB_USER}/os', worktree=f'{HOME}/worktrees/os/pes-205',
                     branch='orca/pes-205', run=None, target='main', opened='2026-11-12T07:35:24Z'),
-                Row(objective='pes-386-d1', repository='j3w1/os', worktree='/home/j3w1/worktrees/os/pes-386',
+                Row(objective='pes-386-d1', repository=f'{GITHUB_USER}/os', worktree=f'{HOME}/worktrees/os/pes-386',
                     branch='orca/pes-386', run='run_6a1ce2bf62b6', pr=411, target='main', opened='2026-11-12T07:36:36Z'),
-                Row(objective='broken', repository='j3w1--theme', problem='log_damaged')],
+                Row(objective='broken', repository=f'{GITHUB_USER.lower()}--theme', problem='log_damaged')],
         'orca': {'worktrees': [
-            {'repo': 'os', 'path': '/home/j3w1/worktrees/os/pes-183', 'displayName': 'OS naming',
+            {'repo': 'os', 'path': f'{HOME}/worktrees/os/pes-183', 'displayName': 'OS naming',
              'status': 'working', 'preview': 'PRIVATE-FIXTURE',
              'agents': [{'paneKey': 't1:l1', 'agentType': 'codex', 'state': 'working', 'prompt': 'PRIVATE-FIXTURE'}]},
-            {'repo': 'os', 'path': '/home/j3w1/worktrees/os/director', 'displayName': 'Director',
+            {'repo': 'os', 'path': f'{HOME}/worktrees/os/director', 'displayName': 'Director',
              'agents': [{'paneKey': 't2:l2', 'agentType': 'claude', 'state': 'idle'}]}],
             'truncated': False, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}},
         'requests': [],
         'work': [],
         'recovery': [],
         'roles': [{'role': 'director', 'project': 'os', 'state': 'running', 'terminal': 'term_director',
-                   'worktree': '/home/j3w1/worktrees/os/director', 'provider_session': 'PRIVATE-FIXTURE',
+                   'worktree': f'{HOME}/worktrees/os/director', 'provider_session': 'PRIVATE-FIXTURE',
                    'effective_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh'}},
                   {'role': 'lead', 'project': 'theme', 'state': 'parked', 'reason': 'quota',
-                   'worktree': '/home/j3w1/worktrees/theme/lead',
+                   'worktree': f'{HOME}/worktrees/theme/lead',
                    'effective_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh'}}],
         'operations': [
             {'id': 'op-000000000001', 'capability': 'dev.release.install', 'class': 'D', 'state': 'running',
@@ -460,7 +470,7 @@ class AgentFactsTests(unittest.TestCase):
         self.assertEqual((unavailable["model"], unavailable["model_source"]), ("", "no launch observed"))
         self.assertNotIn("analyst_parent", unavailable)
         for pod_rows in ([dataclasses.replace(objective, run="run_native", unaccepted=())],
-                         [Row("unreadable", "j3w1--os", problem="log_damaged")], None):
+                         [Row("unreadable", f"{GITHUB_USER.lower()}--os", problem="log_damaged")], None):
             with self.subTest(pod_ownership=pod_rows):
                 shown, _ = project(analyst_claim="matching", pods=pod_rows, roster=False)
                 self.assertEqual((shown["assigned_role"], shown["model"]), ("helper", ""))
@@ -559,7 +569,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         runtime = 'runtime'
         run, task, dispatch = 'run_analyst', 'task_fixture', 'ctx_fixture'
         parent = {'handle': 'term_analyst', 'incarnationId': 'parent-inc', 'tabId': 'tab', 'leafId': 'analyst',
-                  'worktreePath': '/home/j3w1/worktrees/os/research', 'branch': 'orca/research',
+                  'worktreePath': f'{HOME}/worktrees/os/research', 'branch': 'orca/research',
                   'worktreeId': 'child-wt', 'ptyId': 'parent-pty', 'agentIdentity': 'claude', 'executionHostId': 'local',
                   'connected': True, 'orphaned': False}
         worker = dict(parent, handle='term_worker', incarnationId='worker-inc', ptyId='worker-pty', leafId='helper',
@@ -819,7 +829,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
     def test_analyst_launch_projects_under_director_with_observed_model(self):
         runtime = 'fixture-runtime'
-        path = '/home/j3w1/worktrees/os/research'
+        path = f'{HOME}/worktrees/os/research'
         term = {'handle': 'term_analyst', 'incarnationId': 'inc-fixture', 'tabId': 'tab', 'leafId': 'leaf',
                 'worktreePath': path, 'branch': 'orca/research', 'agentIdentity': 'claude',
                 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'worktreeId': 'child'}
@@ -872,7 +882,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         director = readings()('roles')[0]
         parent = board._role_id(director)
         terminal = {'handle': 'term_analyst', 'agentIdentity': 'codex',
-                    'worktreePath': '/home/j3w1/worktrees/os/research'}
+                    'worktreePath': f'{HOME}/worktrees/os/research'}
         route = {'agent': 'codex', 'model': 'gpt-6.2-astra', 'effort': 'high'}
         record = {'parent': parent, 'topic': 'Research', 'dispatcher_role': 'director',
                   'resume_session': '11111111-2222-3333-4444-555555555555', 'requested_route': route,
@@ -905,10 +915,10 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
     def test_lead_dispatched_analyst_requires_its_own_repository_lead(self):
         runtime, project = 'fixture-runtime', 'os'
-        worktree = '/home/j3w1/worktrees/' + project + '/fixture-analysis'
+        worktree = f'{HOME}/worktrees/' + project + '/fixture-analysis'
         lead = {'role': 'lead', 'project': project, 'state': 'running',
-                'worktree': '/home/j3w1/worktrees/' + project + '/lead'}
-        other = dict(lead, project='other-repo', worktree='/home/j3w1/worktrees/other-repo/lead')
+                'worktree': f'{HOME}/worktrees/' + project + '/lead'}
+        other = dict(lead, project='other-repo', worktree=f'{HOME}/worktrees/other-repo/lead')
         pane = {'handle': 'term_analyst', 'incarnationId': 'inc-fixture', 'tabId': 'tab', 'leafId': 'leaf',
                 'worktreePath': worktree, 'branch': 'orca/fixture-analysis', 'agentIdentity': 'codex',
                 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'worktreeId': 'child'}
@@ -940,18 +950,18 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
     def test_lead_analyst_worktree_fallback_places_three_analysts_and_two_pane_report_layout(self):
         runtime, project = 'fixture-runtime', 'os'
         director = {'role': 'director', 'project': project, 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir', 'incarnation': 'inc-dir', 'orca_runtime': runtime}
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
                 'run': 'run_lead', 'terminal': 'term_lead', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_id = board._role_id(lead)
-        cs_path = '/home/j3w1/worktrees/os/report-layout-redesign'
-        to_path = '/home/j3w1/worktrees/os/om-team-dashboard'
-        ht_path = '/home/j3w1/worktrees/os/hermes-telegram-routing'
-        exact_path = '/home/j3w1/worktrees/os/exact-run-analyst'
-        scout_path = '/home/j3w1/worktrees/os/exact-scout'
-        recorded_path = '/home/j3w1/worktrees/os/recorded-analyst'
+        cs_path = f'{HOME}/worktrees/os/report-layout-redesign'
+        to_path = f'{HOME}/worktrees/os/om-team-dashboard'
+        ht_path = f'{HOME}/worktrees/os/hermes-telegram-routing'
+        exact_path = f'{HOME}/worktrees/os/exact-run-analyst'
+        scout_path = f'{HOME}/worktrees/os/exact-scout'
+        recorded_path = f'{HOME}/worktrees/os/recorded-analyst'
 
         def mk_term(handle, path, tab, leaf, *, wt_id, agent='claude', branch='orca/branch', pty=None):
             return {'handle': handle, 'incarnationId': 'inc-' + handle, 'ptyId': pty or ('pty-' + handle),
@@ -1171,7 +1181,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         runtime, project = 'fixture-runtime', 'os'
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
                 'run': 'run_lead', 'terminal': 'term_lead', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_tree = {'path': lead['worktree'], 'hostId': 'local', 'isMainWorktree': False, 'repo': project,
                      'worktreeId': 'wt-lead', 'worktreeInstanceId': 'gen-lead', 'displayName': 'Lead'}
@@ -1183,11 +1193,11 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         # 1. Spoofed identical Designer/Analyst tab titles in unrelated worktrees, bad parentWorktreeId,
         #    bad parentWorktreeInstanceId, and multi-pane contradiction/read-error
-        fake_path = '/home/j3w1/worktrees/os/fake-title'
-        spoof_des_path = '/home/j3w1/worktrees/os/unrelated-spoof-designer'
-        bad_pid_path = '/home/j3w1/worktrees/os/bad-pid'
-        bad_gen_path = '/home/j3w1/worktrees/os/bad-gen'
-        ambig_path = '/home/j3w1/worktrees/os/ambig-two-pane'
+        fake_path = f'{HOME}/worktrees/os/fake-title'
+        spoof_des_path = f'{HOME}/worktrees/os/unrelated-spoof-designer'
+        bad_pid_path = f'{HOME}/worktrees/os/bad-pid'
+        bad_gen_path = f'{HOME}/worktrees/os/bad-gen'
+        ambig_path = f'{HOME}/worktrees/os/ambig-two-pane'
         t_fake = mk_term('term_fake', fake_path, 'l1', 'wt-fake')
         t_spoof_d = mk_term('term_spoof_d', spoof_des_path, 'l1d', 'wt-spoof-d')
         t_bpid = mk_term('term_bpid', bad_pid_path, 'l2', 'wt-bpid')
@@ -1281,7 +1291,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         # 2b. Duplicate Designer tab titles in the scoped Report layout worktree leave both panes unbound.
         # A verified launch record suppresses any unrecorded display label in page().
-        cs_path = '/home/j3w1/worktrees/os/report-layout-redesign'
+        cs_path = f'{HOME}/worktrees/os/report-layout-redesign'
         t_cs1 = mk_term('term_csdup1', cs_path, 'l1', 'wt-cs-dup')
         t_cs2 = mk_term('term_csdup2', cs_path, 'l2', 'wt-cs-dup')
         dup_cs_trees = [lead_tree, {
@@ -1357,17 +1367,17 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         runtime, project = 'fixture-runtime', 'os'
         boot = 'boot-fixture-590'
         director = {'role': 'director', 'project': project, 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir-fixture', 'incarnation': 'inc-dir', 'orca_runtime': runtime}
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
                 'run': 'run_lead', 'terminal': 'term_lead-fixture', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_id = board._role_id(lead)
-        cs_path = '/home/j3w1/worktrees/os/report-layout-redesign'
-        canon_path = '/home/j3w1/worktrees/os/canonical-analyst-590'
-        child_des_path = '/home/j3w1/worktrees/os/canonical-designer-590'
-        child_bad_route_path = '/home/j3w1/worktrees/os/canonical-designer-noroute-590'
-        scout_path = '/home/j3w1/worktrees/os/canonical-scout-590'
+        cs_path = f'{HOME}/worktrees/os/report-layout-redesign'
+        canon_path = f'{HOME}/worktrees/os/canonical-analyst-590'
+        child_des_path = f'{HOME}/worktrees/os/canonical-designer-590'
+        child_bad_route_path = f'{HOME}/worktrees/os/canonical-designer-noroute-590'
+        scout_path = f'{HOME}/worktrees/os/canonical-scout-590'
 
         def mk_term(handle, path, tab, leaf, *, wt_id, agent='claude', branch='orca/branch', inc=None, pty=None):
             return {'handle': handle, 'incarnationId': inc or ('inc-' + handle), 'ptyId': pty or ('pty-' + handle),
@@ -1747,10 +1757,10 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         runtime, project, boot = 'fixture-runtime', 'os', 'boot-fixture-590-a31'
         director = {'role': 'director', 'project': project, 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir-fixture', 'incarnation': 'inc-dir', 'orca_runtime': runtime}
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
                 'run': 'run_lead', 'terminal': 'term_lead-fixture', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_id = board._role_id(lead)
 
@@ -1760,12 +1770,12 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     'agentIdentity': agent, 'executionHostId': 'local', 'connected': True, 'orphaned': False,
                     'lastOutputAt': (NOW - 10) * 1000}
 
-        sp_path = '/home/j3w1/worktrees/os/single-pane-a31'
-        sp_des_path = '/home/j3w1/worktrees/os/single-pane-des-a31'
-        cn_path = '/home/j3w1/worktrees/os/canon-norun-a31'
-        cn_des_path = '/home/j3w1/worktrees/os/canon-norun-des-a31'
-        ad_path = '/home/j3w1/worktrees/os/adopted-a31'
-        ad_des_path = '/home/j3w1/worktrees/os/adopted-des-a31'
+        sp_path = f'{HOME}/worktrees/os/single-pane-a31'
+        sp_des_path = f'{HOME}/worktrees/os/single-pane-des-a31'
+        cn_path = f'{HOME}/worktrees/os/canon-norun-a31'
+        cn_des_path = f'{HOME}/worktrees/os/canon-norun-des-a31'
+        ad_path = f'{HOME}/worktrees/os/adopted-a31'
+        ad_des_path = f'{HOME}/worktrees/os/adopted-des-a31'
 
         sp_analyst = mk_term('term_sp-analyst-a31', sp_path, 'tab-sp', 'leaf-a', wt_id='wt-sp')
         sp_designer = mk_term('term_sp-designer-a31', sp_des_path, 'tab-spd', 'leaf-d', wt_id='wt-spd')
@@ -1892,10 +1902,10 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         self.assertEqual(board.DESIGNER_READ_LIMIT, 64)
         runtime, project, boot = 'fixture-runtime', 'os', 'boot-fixture-590-a32'
         director = {'role': 'director', 'project': project, 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir-fixture', 'incarnation': 'inc-dir', 'orca_runtime': runtime}
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
                 'run': 'run_lead', 'terminal': 'term_lead-fixture', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_id = board._role_id(lead)
 
@@ -1906,21 +1916,21 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     'lastOutputAt': (NOW - 10) * 1000}
 
         # Group A: two-pane legacy_bind Analyst + Designer (sorts first in by_worktree -> attested + cached in 2 reads).
-        a_path = '/home/j3w1/worktrees/os/a-legacy-group'
+        a_path = f'{HOME}/worktrees/os/a-legacy-group'
         a_analyst = mk_term('term_a-analyst', a_path, 'tab-a', 'leaf-1', wt_id='wt-a')
         a_designer = mk_term('term_a-designer', a_path, 'tab-a', 'leaf-2', wt_id='wt-a')
 
         # Group B: three-pane legacy_bind group where a valid attestation is seen BEFORE cap is hit,
         #          then remaining candidate pairs hit the cap -> incomplete scan MUST NOT promote a seat.
-        b_path = '/home/j3w1/worktrees/os/b-incomplete-group'
+        b_path = f'{HOME}/worktrees/os/b-incomplete-group'
         b_analyst = mk_term('term_b1-analyst', b_path, 'tab-b', 'leaf-1', wt_id='wt-b')
         b_designer = mk_term('term_b2-designer', b_path, 'tab-b', 'leaf-2', wt_id='wt-b')
         b_extra = mk_term('term_b3-extra', b_path, 'tab-b', 'leaf-3', wt_id='wt-b')
 
         # Group C: canonical Analyst with two child_worktree Designers to push _analyst_designer_facts over cap.
-        c_path = '/home/j3w1/worktrees/os/c-canon-group'
-        c_d1_path = '/home/j3w1/worktrees/os/c-canon-des1'
-        c_d2_path = '/home/j3w1/worktrees/os/c-canon-des2'
+        c_path = f'{HOME}/worktrees/os/c-canon-group'
+        c_d1_path = f'{HOME}/worktrees/os/c-canon-des1'
+        c_d2_path = f'{HOME}/worktrees/os/c-canon-des2'
         c_analyst = mk_term('term_c-analyst', c_path, 'tab-c', 'leaf-a', wt_id='wt-c', agent='codex')
         c_des1 = mk_term('term_c-des1', c_d1_path, 'tab-cd1', 'leaf-d', wt_id='wt-cd1')
         c_des2 = mk_term('term_c-des2', c_d2_path, 'tab-cd2', 'leaf-d', wt_id='wt-cd2')
@@ -4608,7 +4618,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     yield stream
                     offsets.append(os.lseek(stream.fileno(), 0, os.SEEK_CUR))
 
-            for heading, expected in (('Workboard: 3 / waiting-on-j3w1', {'analyst_round': 3, 'analyst_state': 'waiting-on-j3w1'}),
+            for heading, expected in ((f'Workboard: 3 / waiting-on-{OWNER_NAME.lower()}', {'analyst_round': 3, 'analyst_state': f'waiting-on-{OWNER_NAME.lower()}'}),
                                       ('# Plan', {}), ('Workboard: 0 / working', {}), ('Workboard: 3 / pending', {})):
                 with self.subTest(heading=heading):
                     plan.write_text(heading + '\nWorkboard: 9 / advising\n')
@@ -4722,7 +4732,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 {
                     'hostId': 'local', 'isMainWorktree': False,
                     'worktreeId': 'wt-lead', 'worktreeInstanceId': parent_live_inst,
-                    'path': '/home/j3w1/worktrees/os/lead',
+                    'path': f'{HOME}/worktrees/os/lead',
                 },
             ]
             return {
@@ -4738,7 +4748,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             'pty': {'tty': 1, 'dev': 1, 'ino': 1, 'session': {'pid': 100, 'start_ticks': '10'}},
             'parent': {'pid': 100, 'start_ticks': '10'},
             'process': {'pid': 12345, 'start_ticks': '99'},
-            'executable': '/home/j3w1/.npm-global/lib/node_modules/@openai/codex/bin/codex.js',
+            'executable': f'{HOME}/.npm-global/lib/node_modules/@openai/codex/bin/codex.js',
             'boot_id': 'boot-1', 'nonce': 'a' * 32,
             'exception_card': None,
         }
@@ -4820,14 +4830,14 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         # 5. No arbitrary 32-seat cap starving later seats within existing bounded inventory.
         many_terms, many_rows, many_cohorts, many_work, many_wts = [], [], [], {}, [
             {'hostId': 'local', 'isMainWorktree': False, 'worktreeId': 'wt-lead',
-             'worktreeInstanceId': 'gen-lead', 'path': '/home/j3w1/worktrees/os/lead'},
+             'worktreeInstanceId': 'gen-lead', 'path': f'{HOME}/worktrees/os/lead'},
         ]
         for idx in range(36):
-            wt_path = f'/home/j3w1/worktrees/os/coord-{idx}'
+            wt_path = f'{HOME}/worktrees/os/coord-{idx}'
             t = dict(term, handle=f'term_many{idx}', incarnationId=f'inc-{idx}', ptyId=f'pty-{idx}',
                      worktreeId=f'wt-coord-{idx}', worktreePath=wt_path, branch=f'orca/coord-{idx}',
                      leafId=f'leaf-{idx}')
-            r = Row(objective=f'issue-{200 + idx}', repository='j3w1/os', worktree=wt_path,
+            r = Row(objective=f'issue-{200 + idx}', repository=f'{GITHUB_USER}/os', worktree=wt_path,
                     branch=f'orca/coord-{idx}', run=f'run_{idx:012x}', target='main', opened='2026-11-12T07:35:20Z')
             it = board._pod_item(r)
             wid = f'os#{200 + idx}'
@@ -5015,7 +5025,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         if expected[2]:
                             self.assertEqual((row['model'], row['effort']), (route['model'], route['effort']))
 
-        admitted = Row(objective='issue-502', repository=f'j3w1/{repo}', worktree=paths[0],
+        admitted = Row(objective='issue-502', repository=f'{GITHUB_USER}/{repo}', worktree=paths[0],
                        branch=terms[0]['branch'], run='run_001122334455', target='main')
         subject = f'{repo}#502'
         cohorts = [(board._pod_item(admitted), None, {'holder': (terms[0], runtime, 1)}, subject)]
@@ -5181,7 +5191,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             claude_link.symlink_to(fake_claude)
 
             runtime = 'fixture-runtime'
-            row = Row(objective='pes-183', repository='j3w1/os', worktree=str(wt),
+            row = Row(objective='pes-183', repository=f'{GITHUB_USER}/os', worktree=str(wt),
                       branch=f'orca/{wt.name}', run='run_590e2e000001', target='main', opened='2026-11-12T07:35:20Z')
             subject = 'os#183'
             work = {subject: {'id': subject, 'title': 'Direct receipt E2E'}}
@@ -5415,7 +5425,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_terminal_output_after_snapshot_start_is_kept_when_the_read_observed_it(self):
         term = {'handle': 'term_live', 'incarnationId': 'inc-live', 'tabId': 'tab', 'leafId': 'leaf',
-                'worktreePath': '/home/j3w1/worktrees/os/live', 'branch': 'orca/live',
+                'worktreePath': f'{HOME}/worktrees/os/live', 'branch': 'orca/live',
                 'connected': True, 'orphaned': False, 'executionHostId': 'local',
                 'agentIdentity': 'codex', 'lastOutputAt': (NOW + 3) * 1000}
         read = types.SimpleNamespace(agent_terminals=lambda: ([term], 'runtime', True), agent_terminals_at=NOW + 5)
@@ -5427,7 +5437,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_page_agents_keeps_output_observed_during_build_and_enforces_age_bounds(self):
         term = {'handle': 'term_live', 'incarnationId': 'inc-live', 'tabId': 'tab', 'leafId': 'leaf',
-                'worktreePath': '/home/j3w1/worktrees/os/live', 'branch': 'orca/live',
+                'worktreePath': f'{HOME}/worktrees/os/live', 'branch': 'orca/live',
                 'connected': True, 'orphaned': False, 'executionHostId': 'local',
                 'agentIdentity': 'codex', 'lastOutputAt': (NOW + 3) * 1000}
         read = types.SimpleNamespace(agent_terminals=lambda: ([term], 'runtime', True), agent_terminals_at=NOW + 5)
@@ -5629,11 +5639,11 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_board_agent_rows_and_board_only_preserve_terminal_handles(self):
         runtime = 'runtime-handle-fixture'
-        dir_wt = '/home/j3w1/worktrees/os/director'
-        lead_wt = '/home/j3w1/worktrees/os/lead'
-        coord_wt = '/home/j3w1/worktrees/os/issue-183'
-        rev_wt = '/home/j3w1/worktrees/os/issue-183-rev'
-        dup_wt = '/home/j3w1/worktrees/os/dup'
+        dir_wt = f'{HOME}/worktrees/os/director'
+        lead_wt = f'{HOME}/worktrees/os/lead'
+        coord_wt = f'{HOME}/worktrees/os/issue-183'
+        rev_wt = f'{HOME}/worktrees/os/issue-183-rev'
+        dup_wt = f'{HOME}/worktrees/os/dup'
 
         def mk_term(handle, inc, wt, branch, tab='t1', leaf='l1', agent='codex'):
             return {'handle': handle, 'incarnationId': inc, 'tabId': tab, 'leafId': leaf,
@@ -5884,7 +5894,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         data = {
             'roles': [
                 {'role': 'director', 'project': 'os', 'state': 'running',
-                 'worktree': '/home/j3w1/worktrees/os/director'},
+                 'worktree': f'{HOME}/worktrees/os/director'},
             ],
             'orca': {'runtime': 'rt', 'worktrees': []},
         }
@@ -6088,7 +6098,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-live-priority'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         # 33 dead/finished unaccepted assignments across 3 backlog objectives (matches real 39-assignment backlog)
         dead_objs = [
             dataclasses.replace(base, objective='issue-548', worktree=f'{wt_root}/rename-548',
@@ -6250,7 +6260,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-overflow'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         # 11 live Pod workers (> 8 worker-show cap): 8 verified via worker-show, 3 via private companion proof + local inventory
         objs = [
             dataclasses.replace(base, objective=f'issue-7{i:02d}', worktree=f'{wt_root}/task-7{i:02d}',
@@ -6516,7 +6526,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         #    and assignment=None still fail closed.
         base = readings()('pod')[0]
         runtime = 'rt-agy-797'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         obj = dataclasses.replace(base, objective='issue-752', worktree=f'{wt_root}/task-752',
                                   branch='orca/task-752', run='run_752',
                                   unaccepted=(('a1', 'task_752', 'ctx_752'),))
@@ -6682,7 +6692,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         a_gen = 2
         a_handle = 'term_aaaa0001-1111-2222-3333-444444444444'
         d_handle = 'term_dddd0002-1111-2222-3333-444444444444'
-        root_dir = '/home/j3w1/analysts'
+        root_dir = f'{HOME}/analysts'
         ws_path = root_dir
         ws_id = f'11111111-1111-4111-8111-111111111111::{ws_path}::workspace:22222222-2222-4222-8222-222222222222'
         a_term = {
@@ -6719,7 +6729,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             'schema': 'ce-designer-launch/v1', 'source': 'launched', 'parent_run': a_run, 'parent_run_generation': a_gen,
             'route': 'claude/claude-opus-5-5/high',
         }
-        dir_role = {'role': 'director', 'project': 'os', 'worktree': '/home/j3w1/dev/os',
+        dir_role = {'role': 'director', 'project': 'os', 'worktree': f'{HOME}/dev/os',
                     'state': 'running'}
         dir_id = board._role_id(dir_role)
         a_node = board._orca_folder_agent_id(ws_id, 'tab_a:leaf_a')
@@ -6845,7 +6855,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                                  ('designer', a_node, 'claude-opus-5-5', 'high'))
 
         # 4. Direct unit check of _designer_roster_state for a Git Designer (positive + mismatched incarnation).
-        git_wt = '/home/j3w1/worktrees/os/design-git'
+        git_wt = f'{HOME}/worktrees/os/design-git'
         git_wid = f'wt_git::{git_wt}'
         git_a = {'handle': 'term_ga', 'ptyId': 'pty_ga', 'incarnationId': 'inc_ga', 'tabId': 'tga', 'leafId': 'lga',
                  'worktreeId': git_wid, 'worktreePath': git_wt}
@@ -7450,9 +7460,9 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_ambiguous_work_record_is_denied_and_malformed_managed_start_is_isolated_to_one_seat(self):
         base = readings()('pod')[0]
-        row_a = dataclasses.replace(base, objective='issue-183', worktree='/home/j3w1/worktrees/os/seat-a',
+        row_a = dataclasses.replace(base, objective='issue-183', worktree=f'{HOME}/worktrees/os/seat-a',
                                     branch='orca/seat-a', run='run_seat_a', unaccepted=())
-        row_b = dataclasses.replace(base, objective='issue-184', worktree='/home/j3w1/worktrees/os/seat-b',
+        row_b = dataclasses.replace(base, objective='issue-184', worktree=f'{HOME}/worktrees/os/seat-b',
                                     branch='orca/seat-b', run='run_seat_b', unaccepted=())
         item_a, item_b = board._pod_item(row_a), board._pod_item(row_b)
         runtime = 'rt-coord-iso'
@@ -7519,7 +7529,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-bounds'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
 
         # 1. Global duplicate Dispatch reused with DIFFERENT Task across slice boundary (#0 vs #10) rejects BOTH before slicing
         dup_objs = [
@@ -7788,9 +7798,9 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
     def test_a6_1_production_sources_absent_work_restores_unique_retained_start_and_isolates_negatives(self):
         base = readings()('pod')[0]
         runtime = 'rt-a6-1'
-        row_a = dataclasses.replace(base, objective='issue-183', worktree='/home/j3w1/worktrees/os/seat-a',
+        row_a = dataclasses.replace(base, objective='issue-183', worktree=f'{HOME}/worktrees/os/seat-a',
                                     branch='orca/seat-a', run='run_seat_a', unaccepted=())
-        row_b = dataclasses.replace(base, objective='issue-184', worktree='/home/j3w1/worktrees/os/seat-b',
+        row_b = dataclasses.replace(base, objective='issue-184', worktree=f'{HOME}/worktrees/os/seat-b',
                                     branch='orca/seat-b', run='run_seat_b', unaccepted=())
         route_a = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh'}
         route_b = {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'}
@@ -7864,8 +7874,8 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         for label, work_val in (
             ('duplicate_work_record', [rec_a, dict(rec_a)]),
             ('conflicting_worktree_record', [dict(rec_a, objective='issue-999', run='run_other')]),
-            ('conflicting_run_record', [dict(rec_a, objective='issue-999', worktree='/home/j3w1/worktrees/os/other')]),
-            ('conflicting_objective_record', [dict(rec_a, worktree='/home/j3w1/worktrees/os/other', run='run_other')]),
+            ('conflicting_run_record', [dict(rec_a, objective='issue-999', worktree=f'{HOME}/worktrees/os/other')]),
+            ('conflicting_objective_record', [dict(rec_a, worktree=f'{HOME}/worktrees/os/other', run='run_other')]),
             ('malformed_work_record', ['not-a-dict']),
             ('unreadable_work_source', RuntimeError('work store unavailable')),
         ):
@@ -7910,7 +7920,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             ('wrong_branch', dict(op_a, pod=dict(op_a['pod'], branch='orca/other'))),
             ('wrong_project', dict(op_a, pod=dict(op_a['pod'], project='other-repo'))),
             ('bad_op_id', dict(op_a, id='not-an-op-id')),
-            ('cancelled_op', dict(op_a, cancel={'by': 'j3w1'})),
+            ('cancelled_op', dict(op_a, cancel={'by': OWNER_NAME})),
             ('duplicate_matching_ops', [op_a, dict(op_a, id='op-999999999999')]),
             ('malformed_plus_valid_same_seat', [mk_op('op-333333333333', row_a, term_a, route_a, links='CORRUPT'), op_a]),
         ):
@@ -7927,7 +7937,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-a6-2'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
 
         def build_world(count, *, with_roster_count=None):
@@ -8245,7 +8255,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-a6-5'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
 
         # 1. Detached HEAD objective (branch=None): exact in _unique_pod, rejected by _pod_observations,
@@ -8362,7 +8372,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
     def test_a9_1_pod_observations_rejection_blocks_coordinator_role_and_managed_launch(self):
         base = readings()('pod')[0]
         runtime = 'rt-a9-1'
-        row_a = dataclasses.replace(base, objective='issue-183', worktree='/home/j3w1/worktrees/os/seat-a',
+        row_a = dataclasses.replace(base, objective='issue-183', worktree=f'{HOME}/worktrees/os/seat-a',
                                     branch='orca/seat-a', run='run_seat_a', unaccepted=())
         route_a = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh'}
         term_a = {'handle': 'term_a', 'ptyId': 'pty-a', 'incarnationId': 'inc-a', 'tabId': 'ta', 'leafId': 'la',
@@ -8389,7 +8399,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                      'start_operation': op_a['id'], 'terminal': term_a['handle']}
         competing_same_wt = {'project': 'os', 'worktree': row_a.worktree, 'run': 'run_other',
                              'objective': 'issue-999', 'task': 'other', 'state': 'working'}
-        competing_same_obj = {'project': 'os', 'worktree': '/home/j3w1/worktrees/os/other',
+        competing_same_obj = {'project': 'os', 'worktree': f'{HOME}/worktrees/os/other',
                               'run': 'run_other', 'objective': row_a.objective, 'task': 'other', 'state': 'working'}
         orca_inv = {
             'runtime': runtime, 'truncated': False, 'totalCount': 1,
@@ -8448,7 +8458,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         base = readings()('pod')[0]
         runtime = 'rt-a9-2'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
 
         def build_world(count, *, proved_indices=(), unproved_indices=()):
@@ -8789,13 +8799,13 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             }}
 
         # 1. Mixed-repo Run (os + theme sharing run_mixed) NEVER attaches foreign terminal's worker
-        os_mixed = dataclasses.replace(base, repository='j3w1/os', objective='issue-920',
-                                       worktree='/home/j3w1/worktrees/os/mix-920', branch='orca/mix-920',
+        os_mixed = dataclasses.replace(base, repository=f'{GITHUB_USER}/os', objective='issue-920',
+                                       worktree=f'{HOME}/worktrees/os/mix-920', branch='orca/mix-920',
                                        run='run_mixed', unaccepted=(('a1', 'task_mix_1', 'ctx_mix_1'),))
-        theme_mixed = dataclasses.replace(base, repository='j3w1/theme', objective='issue-77',
-                                       worktree='/home/j3w1/worktrees/theme/mix-77', branch='orca/mix-77',
+        theme_mixed = dataclasses.replace(base, repository=f'{GITHUB_USER}/theme', objective='issue-77',
+                                       worktree=f'{HOME}/worktrees/theme/mix-77', branch='orca/mix-77',
                                        run='run_mixed', unaccepted=())
-        foreign_term = mk_term('term_theme_foreign', '/home/j3w1/worktrees/theme/mix-77-child', 'orca/mix-77-child',
+        foreign_term = mk_term('term_theme_foreign', f'{HOME}/worktrees/theme/mix-77-child', 'orca/mix-77-child',
                                pty='p_theme', inc='i_theme', tab='t_theme', leaf='l_theme')
         mix_roster = [{'id': 'builder:ctx_mix_1', 'role': 'builder', 'label': 'Mix', 'agent': 'codex',
                        'handle': foreign_term['handle'], 'worktree': foreign_term['worktreePath'],
@@ -8838,7 +8848,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
         # 2. Adding a second same-repo objective (shared worktree OR shared Run) MUST NOT override a
         #    preexisting unrelated conflicting WorkRecord; legitimate same-repo shared cases still work.
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         conf_a = dataclasses.replace(base, objective='issue-921', worktree=f'{wt_root}/conf-921',
                                      branch='orca/conf-921', run='run_conf_921',
                                      unaccepted=(('a1', 'task_921', 'ctx_921'),))
@@ -9004,7 +9014,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         #    is accepted as a genuine successful negative with zero unavailable gap.
         installed_empty = {
             'objective': objective.objective, 'state': 'open',
-            'source': 'j3w1/os#183 Strict Pod 0.23.7', 'target': 'main',
+            'source': f'{GITHUB_USER}/os#183 Strict Pod 0.23.7', 'target': 'main',
             'branch': objective.branch, 'run': objective.run, 'pr': None,
             'criteria': ['c1 open: Verify empty open shape'],
             'candidate': '88fd761c12e3 tree 0123456789ab', 'gate': 'needs review',
@@ -9021,7 +9031,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
     def test_a11_3_shared_worktree_peer_requires_independent_managed_start_proof_and_ownership(self):
         base = readings()('pod')[0]
         runtime = 'rt-a11-3'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
 
         def mk_term(handle, wt, branch, *, pty, inc, tab, leaf):
@@ -9064,8 +9074,8 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                                         unaccepted=(('a1', 'task_931', 'ctx_931'),))
         obj_peer = dataclasses.replace(base, objective='issue-932', worktree=shared_wt,
                                        branch='orca/shared-a11', run='run_932', unaccepted=())
-        obj_foreign = dataclasses.replace(base, repository='j3w1/theme', objective='issue-933',
-                                          worktree='/home/j3w1/worktrees/theme/foreign-933',
+        obj_foreign = dataclasses.replace(base, repository=f'{GITHUB_USER}/theme', objective='issue-933',
+                                          worktree=f'{HOME}/worktrees/theme/foreign-933',
                                           branch='orca/foreign-933', run='run_932', unaccepted=())
         obj_malformed = dataclasses.replace(base, objective='issue-934', worktree='/tmp/not-a-task-worktree',
                                             branch='orca/bad', run='run_931', unaccepted=())
@@ -9270,7 +9280,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
     def test_a13_4_shared_peer_managed_proof_requires_canonical_objective_lifecycle_and_typed_terminal(self):
         base = readings()('pod')[0]
         runtime = 'rt-a13-4'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high', 'fallback_tag': None}
 
         def mk_term(handle, wt, branch, *, pty, inc, tab, leaf):
@@ -9540,7 +9550,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
     def test_a15_3_and_a15_4_historical_started_nested_objective_preserved_and_contradictory_links_rejected(self):
         base = readings()('pod')[0]
         runtime = 'rt-a15-34'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         eff = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
 
         def mk_term(handle, wt, branch, *, pty, inc, tab, leaf):
@@ -9764,7 +9774,7 @@ class ProjectionTests(unittest.TestCase):
     def test_cross_worktree_report_can_be_verified_without_a_target_worktree_holder(self):
         objective = readings()('pod')[0]
         item = dict(board._pod_item(objective), terminal='term_shared', incarnation='inc-exact',
-                    pane_worktree='/home/j3w1/worktrees/os/other-task')
+                    pane_worktree=f'{HOME}/worktrees/os/other-task')
         report = dict(item=item, state='blocked', reason='Waiting for the next test.',
                       blocker='The reviewer needs the result.', updated_at=NOW - 45)
         read = readings(**{'idle-reports': {item['id']: report}})
@@ -9778,10 +9788,11 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(lookup(item['id'], holder=False, **expected), {})
 
     def test_seven_day_counts_follow_the_china_calendar_and_complete_source(self):
-        now = datetime.datetime(2026, 11, 20, 10, tzinfo=status.CHINA).timestamp()
+        now = datetime.datetime(2026, 11, 20, 10, tzinfo=LOCAL_ZONE).timestamp()
+        first = datetime.datetime(2026, 11, 14, tzinfo=LOCAL_ZONE).timestamp()
         opening = issue(400, 'Still open', 'theme')
-        closures = [issue(401, 'Just inside', closedAt='2026-11-13T16:01:00Z'),
-                    issue(402, 'Just outside', closedAt='2026-11-13T15:59:00Z')]
+        closures = [issue(401, 'Just inside', closedAt=board._iso(first + 60)),
+                    issue(402, 'Just outside', closedAt=board._iso(first - 60))]
         projected = status.generate(readings(github=[opening], closed=closures, pod=[]), now=now)['board']
         counts = projected['closed_7d']
         self.assertEqual((counts['from'], counts['through']), ('2026-11-14', '2026-11-20'))
@@ -9803,18 +9814,24 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(snapshot['closed_7d']['by_project'], {})
 
     def test_todays_intervals_clip_only_paired_same_binding_transitions(self):
-        now = datetime.datetime(2026, 11, 20, 10, tzinfo=status.CHINA).timestamp()
-        events = [board._event('report', 'transition', '2026-11-19T15:00:00Z', 'working'),
-                  board._event('report', 'transition', '2026-11-20T01:15:00Z', 'in-review'),
-                  board._event('operation', 'transition', '2026-11-20T01:30:00Z', 'succeeded')]
+        midnight = datetime.datetime(2026, 11, 20, tzinfo=LOCAL_ZONE).timestamp()
+        now = midnight + 10 * 3600
+
+        def stamp(epoch):
+            return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        review = stamp(midnight + 9 * 3600 + 15 * 60)
+        events = [board._event('report', 'transition', stamp(midnight - 3600), 'working'),
+                  board._event('report', 'transition', review, 'in-review'),
+                  board._event('operation', 'transition', stamp(now - 1800), 'succeeded')]
         valid = board._timeline_entry(events, binding=False)
         work = [{'id': 'os#490', 'lane': 'now'}]
         hist = {'work': {'os#490': valid}}
         projected = board._view_timeline(hist, work, stale=False, observed=now)['work']['os#490']
         self.assertEqual(projected['segments'], [
-            {'start_at': '2026-11-19T16:00:00Z', 'end_at': '2026-11-20T01:15:00Z',
+            {'start_at': stamp(midnight), 'end_at': review,
              'state': 'working', 'source': 'report', 'started_before_day': True},
-            {'start_at': '2026-11-20T01:15:00Z', 'end_at': '2026-11-20T02:00:00Z',
+            {'start_at': review, 'end_at': stamp(now),
              'state': 'in-review', 'source': 'report', 'started_before_day': False, 'open_ended': True},
         ])
         unavailable = {'work': {'os#490': dict(valid, binding_unavailable=True)}}
@@ -10026,8 +10043,8 @@ class ProjectionTests(unittest.TestCase):
                       pane_worktree=first.worktree) for row in (first, second)]
         reports = {item['id']: dict(item=item, state='blocked', reason='Waiting on ' + item['objective'] + '.',
                                     blocker='The reviewer needs the result.', updated_at=NOW - 45) for item in items}
-        foreign = dataclasses.replace(second, objective='issue-185', repository='j3w1/theme',
-                                      worktree='/home/j3w1/worktrees/theme/other')
+        foreign = dataclasses.replace(second, objective='issue-185', repository=f'{GITHUB_USER}/theme',
+                                      worktree=f'{HOME}/worktrees/theme/other')
         for extra, pane_matches in (([], True), ([], False), ([foreign], True)):
             with self.subTest(extra=extra, pane_matches=pane_matches):
                 read = readings(pod=[first, second, *extra], **{'idle-reports': reports})
@@ -10126,7 +10143,7 @@ class ProjectionTests(unittest.TestCase):
     def test_slow_pod_observation_leaves_both_lead_read_budgets_intact(self):
         objective = readings()('pod')[0]
         lead = {'role': 'lead', 'project': 'os', 'state': 'running', 'run': 'run_lead',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'terminal': 'term_lead',
+                'worktree': f'{HOME}/worktrees/os/lead', 'terminal': 'term_lead',
                 'incarnation': 'inc-lead', 'orca_runtime': 'runtime-fixture'}
         ident = 'role:lead:os'
         item = {key: lead[key] for key in ('role', 'project', 'worktree', 'run', 'terminal', 'incarnation')}
@@ -10162,7 +10179,7 @@ class ProjectionTests(unittest.TestCase):
 
         early, _, _, pane, _, _ = self.settlement_reading()
         early['orca_runtime'] = 'runtime-fixture'
-        late = dict(early, project='os', worktree='/home/j3w1/worktrees/os/lead',
+        late = dict(early, project='os', worktree=f'{HOME}/worktrees/os/lead',
                     run='run_late', terminal='term_late', incarnation='inc-late', orca_runtime='other-runtime')
         ident = 'role:lead:os'
         report = dict(item=dict(target_ref(late), id=ident, incarnation=late['incarnation']),
@@ -10293,14 +10310,14 @@ class ProjectionTests(unittest.TestCase):
         listed = {
             'schema': 'pod-objectives/v1',
             'objectives': [{
-                'objective': 'issue-183', 'repository': 'j3w1/os', 'run': 'run_fixture',
-                'worktree': '/home/j3w1/worktrees/os/fixture', 'branch': 'orca/fixture',
+                'objective': 'issue-183', 'repository': f'{GITHUB_USER}/os', 'run': 'run_fixture',
+                'worktree': f'{HOME}/worktrees/os/fixture', 'branch': 'orca/fixture',
                 'opened': '2026-11-14T03:00:00Z', 'pr': None, 'target': 'main', 'unaccepted': [],
             }],
         }
         objective = {
             'objective': 'issue-183', 'state': 'open', 'branch': 'orca/fixture', 'run': 'run_fixture',
-            'source': 'j3w1/os#183 Fixture', 'target': 'main', 'pr': None,
+            'source': f'{GITHUB_USER}/os#183 Fixture', 'target': 'main', 'pr': None,
             'assignments': [], 'candidate': None, 'criteria': [], 'gate': [], 'note': '',
         }
         pane = {
@@ -10395,7 +10412,7 @@ class ProjectionTests(unittest.TestCase):
             proof, = collected
             self.assertEqual(proof['item'], {
                 'id': 'pod:os/issue-183', 'objective': 'issue-183', 'project': 'os',
-                'role': 'coordinator', 'worktree': '/home/j3w1/worktrees/os/fixture',
+                'role': 'coordinator', 'worktree': f'{HOME}/worktrees/os/fixture',
                 'branch': 'orca/fixture', 'run': 'run_fixture', 'terminal': 'term_fixture',
                 'incarnation': 'inc-fixture', 'agent': 'codex',
             })
@@ -10529,8 +10546,8 @@ class ProjectionTests(unittest.TestCase):
 
     def test_queue_marks_only_exact_open_pod_objectives(self):
         linked, pending, named, unread = readings()('pod')
-        peer = dataclasses.replace(linked, repository='j3w1/pod', run='run_peer',
-                                   worktree='/home/j3w1/worktrees/pod/pes-183')
+        peer = dataclasses.replace(linked, repository=f'{GITHUB_USER}/pod', run='run_peer',
+                                   worktree=f'{HOME}/worktrees/pod/pes-183')
         closed = dataclasses.replace(linked, objective='issue-407', run=None, worktree=linked.worktree + '-closed')
         github = [*readings()('github'), issue(183, 'Other repository, same issue number', 'pod')]
         read = readings(github=github, pod=[linked, pending, named, unread, peer, closed])
@@ -10612,7 +10629,7 @@ class ProjectionTests(unittest.TestCase):
         fixture = readings()
         objective = fixture('pod')[0]
         lead = {'role': 'lead', 'project': 'os', 'state': 'running', 'run': 'run_lead',
-                'worktree': '/home/j3w1/worktrees/os/lead', 'terminal': 'term_lead', 'incarnation': 'inc-lead'}
+                'worktree': f'{HOME}/worktrees/os/lead', 'terminal': 'term_lead', 'incarnation': 'inc-lead'}
         lead_id = 'role:lead:os'
         pod_id = 'pod:os/issue-183'
         lead_item = {k: lead[k] for k in ('role', 'project', 'worktree', 'run', 'terminal', 'incarnation')}
@@ -10643,7 +10660,7 @@ class ProjectionTests(unittest.TestCase):
     def test_idle_coordinator_report_is_ignored_after_same_pane_replacement(self):
         ident = 'pod:os/issue-183'
         item = {'id': ident, 'role': 'coordinator', 'run': 'run_fixture', 'terminal': 'term_fixture',
-                'worktree': '/home/j3w1/worktrees/os/pes-183', 'incarnation': 'original'}
+                'worktree': f'{HOME}/worktrees/os/pes-183', 'incarnation': 'original'}
         pane = {'handle': item['terminal'], 'worktreePath': item['worktree'], 'incarnationId': 'original',
                 'connected': True}
         run = {'id': item['run'], 'coordinator_handle': item['terminal']}
@@ -10656,8 +10673,8 @@ class ProjectionTests(unittest.TestCase):
         self.assertIsNone(sources.idle_sender(item, 0))
 
     def test_idle_matches_a_pod_log_key_and_keeps_active_assignments(self):
-        objective = Row('issue-183', 'j3w1--os',
-                        worktree='/home/j3w1/worktrees/os/pes-183', run='run_coordinator')
+        objective = Row('issue-183', f'{GITHUB_USER.lower()}--os',
+                        worktree=f'{HOME}/worktrees/os/pes-183', run='run_coordinator')
         ident = 'pod:os/issue-183'
         item = dict(id=ident, role='coordinator', project='os', objective=objective.objective,
                     worktree=objective.worktree, run=objective.run, terminal='term_coordinator', incarnation='live')
@@ -10668,7 +10685,7 @@ class ProjectionTests(unittest.TestCase):
                 read = readings(github=[], closed=[], pod=[row], **{'idle-reports': reports})
                 read.idle_sender = Mock(return_value=True)
                 view = status.generate(read, now=NOW)['board']
-                work = by_id(board.page(view)['work'])['pod:j3w1--os/issue-183']
+                work = by_id(board.page(view)['work'])[f'pod:{GITHUB_USER.lower()}--os/issue-183']
                 self.assertEqual(work['stage'], 'working' if unaccepted else 'idle')
                 self.assertEqual(read.idle_sender.call_count, 0 if unaccepted else 1)
         lead_review = dict(project=item['project'], worktree=item['worktree'], run=item['run'],
@@ -10713,7 +10730,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(work['os#205']['lane'], 'paused', 'an open objective with no Run is held')
         self.assertEqual(work['os#205']['url'], DEV + '205')
         self.assertEqual(work['pod:os/pes-386-d1']['lane'], 'now')
-        self.assertEqual(work['pod:os/pes-386-d1']['url'], 'https://github.com/j3w1/os/pull/411')
+        self.assertEqual(work['pod:os/pes-386-d1']['url'], f'https://github.com/{GITHUB_USER}/os/pull/411')
         self.assertEqual(work['os#362']['lane'], 'later')
         self.assertEqual((work['theme#12']['repo'], work['theme#12']['number']), ('theme', 12))
         self.assertEqual(work['theme#12']['lane'], 'unknown', 'an unreadable theme Pod log may be its objective')
@@ -10743,9 +10760,9 @@ class ProjectionTests(unittest.TestCase):
                          {'who': 'Director', 'model': 'claude-opus-5-5', 'effort': 'xhigh',
                           'where': '~/worktrees/os/director', 'state': 'running'})
         self.assertEqual(agents['role:theme/lead']['who'], 'theme lead')
-        coordinator = agents['orca:/home/j3w1/worktrees/os/pes-183:t1:l1']
+        coordinator = agents[f'orca:{HOME}/worktrees/os/pes-183:t1:l1']
         self.assertEqual((coordinator['who'], coordinator['agent'], coordinator['where']), ('coordinator', 'codex', 'OS naming'))
-        self.assertFalse(any(a['id'].startswith('orca:/home/j3w1/worktrees/os/director') for a in agents.values()),
+        self.assertFalse(any(a['id'].startswith(f'orca:{HOME}/worktrees/os/director') for a in agents.values()),
                          'the role record already names the agent in its own worktree')
         dumped = json.dumps(result)
         self.assertNotIn('PRIVATE-FIXTURE', dumped)
@@ -10836,7 +10853,7 @@ class ProjectionTests(unittest.TestCase):
 
     def test_settlement_names_the_proved_lead_without_a_report_and_reads_once_per_render(self):
         lead, op, _, _, source, project = self.settlement_reading()
-        other = dict(op, id='op-000000000013', args={'repo': 'j3w1/theme', 'project': 'os'})
+        other = dict(op, id='op-000000000013', args={'repo': f'{GITHUB_USER}/theme', 'project': 'os'})
         lead_item = {k: lead[k] for k in ('role', 'project', 'worktree', 'run', 'terminal', 'incarnation')}
         ident = 'role:lead:theme'
         report = {'item': dict(lead_item, id=ident), 'state': 'idle', 'reason': 'No open work.'}
@@ -10873,7 +10890,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(project([lead])[op['id']]['who'], 'theme lead')
         for record, key, value in (
                 (run, 'id', 'run_replaced'), (run, 'coordinator_handle', 'term_replaced'),
-                (pane, 'worktreePath', '/home/j3w1/worktrees/os/lead'),
+                (pane, 'worktreePath', f'{HOME}/worktrees/os/lead'),
                 (pane, 'incarnationId', 'inc-replaced'), (pane, 'connected', False),
                 (pane, 'branch', 'refs/heads/orca/other'), (pane, 'agentIdentity', 'claude')):
             with self.subTest(key=key), patch.dict(record, {key: value}):
@@ -10884,20 +10901,20 @@ class ProjectionTests(unittest.TestCase):
 
     def test_board_skips_wait_and_on_hold_open_issues_without_pod_objective(self):
         github = [
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1101,
-             'title': 'Ready issue', 'url': 'https://github.com/j3w1/os/issues/1101',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 1101,
+             'title': 'Ready issue', 'url': f'https://github.com/{GITHUB_USER}/os/issues/1101',
              'labels': [{'name': 'ready'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1102,
-             'title': 'Dated wait', 'url': 'https://github.com/j3w1/os/issues/1102',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 1102,
+             'title': 'Dated wait', 'url': f'https://github.com/{GITHUB_USER}/os/issues/1102',
              'labels': [{'name': 'wait:date'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1103,
-             'title': 'Upstream wait', 'url': 'https://github.com/j3w1/os/issues/1103',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 1103,
+             'title': 'Upstream wait', 'url': f'https://github.com/{GITHUB_USER}/os/issues/1103',
              'labels': [{'name': 'wait:upstream'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1104,
-             'title': 'Event wait', 'url': 'https://github.com/j3w1/os/issues/1104',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 1104,
+             'title': 'Event wait', 'url': f'https://github.com/{GITHUB_USER}/os/issues/1104',
              'labels': [{'name': 'wait:event'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1105,
-             'title': 'Held issue', 'url': 'https://github.com/j3w1/os/issues/1105',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 1105,
+             'title': 'Held issue', 'url': f'https://github.com/{GITHUB_USER}/os/issues/1105',
              'labels': [{'name': 'on-hold:owner'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
         ]
         projected = status.generate(readings(github=github, pod=[]), now=NOW)['board']
@@ -10911,38 +10928,38 @@ class ProjectionTests(unittest.TestCase):
         import om_pod_reads
 
         github = [
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 831,
-             'title': 'Held objective issue', 'url': 'https://github.com/j3w1/os/issues/831',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 831,
+             'title': 'Held objective issue', 'url': f'https://github.com/{GITHUB_USER}/os/issues/831',
              'labels': [{'name': 'on-hold:owner'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 560,
-             'title': 'Source-bound wait issue', 'url': 'https://github.com/j3w1/os/issues/560',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'number': 560,
+             'title': 'Source-bound wait issue', 'url': f'https://github.com/{GITHUB_USER}/os/issues/560',
              'labels': [{'name': 'wait:event'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
-            {'repository': {'nameWithOwner': 'j3w1/pod'}, 'number': 12,
-             'title': 'Other repo wait issue', 'url': 'https://github.com/j3w1/pod/issues/12',
+            {'repository': {'nameWithOwner': f'{GITHUB_USER}/pod'}, 'number': 12,
+             'title': 'Other repo wait issue', 'url': f'https://github.com/{GITHUB_USER}/pod/issues/12',
              'labels': [{'name': 'wait:event'}, {'name': 'on-hold:other'}],
              'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
         ]
         pods = [
-            Row(objective='issue-831', repository='j3w1/os',
-                worktree='/home/j3w1/worktrees/os/issue-831',
+            Row(objective='issue-831', repository=f'{GITHUB_USER}/os',
+                worktree=f'{HOME}/worktrees/os/issue-831',
                 branch='agent/issue-831', run='run_000000000831', target='main', opened='2026-12-10T00:00:00Z'),
-            Row(objective='issue-560-rest', repository='j3w1/os',
-                worktree='/home/j3w1/worktrees/os/issue-560-rest',
+            Row(objective='issue-560-rest', repository=f'{GITHUB_USER}/os',
+                worktree=f'{HOME}/worktrees/os/issue-560-rest',
                 branch='agent/issue-560-rest', run='run_000000000560', target='main', opened='2026-12-10T00:00:00Z'),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             owner_home = pathlib.Path(tmp) / 'owner-home'
             service_home = pathlib.Path(tmp) / 'service-home'
             service_home.mkdir()
-            repo_dir = owner_home / '.local' / 'state' / 'pod' / 'objectives' / om_pod_reads.key('j3w1/os')
+            repo_dir = owner_home / '.local' / 'state' / 'pod' / 'objectives' / om_pod_reads.key(f'{GITHUB_USER}/os')
             repo_dir.mkdir(parents=True)
             (repo_dir / 'issue-560-rest.jsonl').write_text(json.dumps({
                 'kind': 'objective',
                 'id': 'issue-560-rest',
-                'repository': 'j3w1/os',
+                'repository': f'{GITHUB_USER}/os',
                 'source': {
                     'kind': 'issue',
-                    'repository': 'j3w1/os',
+                    'repository': f'{GITHUB_USER}/os',
                     'number': 560,
                     'title': 'Source-bound wait issue',
                 },
@@ -11042,14 +11059,14 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(complete['incomplete'], [])
 
     def test_pod_repository_keys_resolve_to_the_github_repository(self):
-        pod = [Row(objective='issue-183', repository='j3w1--os', worktree='/home/j3w1/worktrees/os/pes-183',
+        pod = [Row(objective='issue-183', repository=f'{GITHUB_USER.lower()}--os', worktree=f'{HOME}/worktrees/os/pes-183',
                    branch='orca/pes-183', run='run_0d51eb4b8c72', target='main', opened='2026-11-12T07:35:20Z'),
-               Row(objective='pes-9', repository='j3w1--theme', worktree='/home/j3w1/worktrees/theme/pes-9',
+               Row(objective='pes-9', repository=f'{GITHUB_USER.lower()}--theme', worktree=f'{HOME}/worktrees/theme/pes-9',
                    branch='orca/pes-9', run='run_0d51eb4b8c73', pr=31, target='main', opened='2026-11-12T07:35:20Z')]
         work = by_id(status.generate(readings(pod=pod), now=NOW)['board']['work'])
         self.assertEqual((work['os#183']['lane'], work['os#183']['url']), ('now', DEV + '183'))
-        self.assertEqual(work['pod:theme/pes-9']['url'], 'https://github.com/j3w1/theme/pull/31')
-        self.assertFalse([ident for ident in work if 'j3w1--' in ident], 'one row per issue, never a key-named twin')
+        self.assertEqual(work['pod:theme/pes-9']['url'], f'https://github.com/{GITHUB_USER}/theme/pull/31')
+        self.assertFalse([ident for ident in work if f'{GITHUB_USER.lower()}--' in ident], 'one row per issue, never a key-named twin')
 
     def closed_week(self, total, *, slowest=100, known=(), numbers=None):
         """The closed read against a GitHub whose bounded read ends before it has sent more than `slowest` rows."""
@@ -11080,7 +11097,7 @@ class ProjectionTests(unittest.TestCase):
                          [f'page={n}' for n in range(1, 7)])
         for call in calls:
             self.assertEqual(call.args[0][:5], ['gh', 'api', '-X', 'GET', 'search/issues'])
-            self.assertRegex(' '.join(call.args[0]), r'q=user:j3w1 type:issue state:closed closed:>=\d{4}-\d\d-\d\d ')
+            self.assertRegex(' '.join(call.args[0]), rf'q=user:{re.escape(GITHUB_USER)} type:issue state:closed closed:>=\d{{4}}-\d\d-\d\d ')
             self.assertEqual(call.kwargs, {'timeout': 12, 'bounded_read': True})
         self.assertEqual(self.closed_week(0)[1:], ([], [calls[0]]), 'an empty week is one question')
 
@@ -11127,11 +11144,11 @@ class ProjectionTests(unittest.TestCase):
     def test_the_closed_page_filter_gives_the_rows_the_board_reads(self):
         page = {'total_count': 7, 'items': [{
             'number': 5, 'title': 'T', 'html_url': DEV + '5', 'created_at': 'a', 'updated_at': 'b', 'closed_at': 'c',
-            'repository_url': 'https://api.github.com/repos/j3w1/os', 'body': 'Why: it helps\nMore', 'state': 'closed'}]}
+            'repository_url': f'https://api.github.com/repos/{GITHUB_USER}/os', 'body': 'Why: it helps\nMore', 'state': 'closed'}]}
         shown = subprocess.run(['jq', status.CLOSED_ISSUE_PAGE], input=json.dumps(page).encode(), capture_output=True, check=True)
         self.assertEqual(json.loads(shown.stdout), {'total': 7, 'rows': [{
             'number': 5, 'title': 'T', 'url': DEV + '5', 'createdAt': 'a', 'updatedAt': 'b', 'closedAt': 'c',
-            'repository': {'name': 'os', 'nameWithOwner': 'j3w1/os'}, 'why': 'it helps'}]})
+            'repository': {'name': 'os', 'nameWithOwner': f'{GITHUB_USER}/os'}, 'why': 'it helps'}]})
         # A search that GitHub itself cut short counts too few, so it is no reading.
         cut = json.dumps({**page, 'incomplete_results': True}).encode()
         shown = subprocess.run(['jq', status.CLOSED_ISSUE_PAGE], input=cut, capture_output=True, check=True)
@@ -11190,7 +11207,7 @@ class StepTests(Fixture):
         self.assertEqual(reply['change'], 'added')
         step = reply['step']
         self.assertEqual((step['by'], step['from'], step['status'], step['created']),
-                         ('j3w1', 'os lead', 'open', '2026-11-14T04:00:00Z'))
+                         (OWNER_NAME, 'os lead', 'open', '2026-11-14T04:00:00Z'))
         path = self.store.root / 'board.json'
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(self.add(expect='dev is back in about two minutes', **{'from': 'os lead'})['change'],
@@ -11370,7 +11387,7 @@ class StepTests(Fixture):
             exit_status=0, receipt='omctl host admin exited with status 0 at 20:01.', now=self.now, request_id=req_id,
         )
         self.assertEqual((done['change'], done['step']['status'], done['step']['closed_by'], done['step']['note']),
-                         ('done', 'done', 'j3w1', 'omctl host admin exited with status 0 at 20:01.'))
+                         ('done', 'done', OWNER_NAME, 'omctl host admin exited with status 0 at 20:01.'))
         projected_done = board._page_step(done['step'])
         self.assertEqual((projected_done['status'], projected_done['notes']),
                          ('done', 'omctl host admin exited with status 0 at 20:01.'))
@@ -11484,7 +11501,7 @@ class OwnerShellTests(Fixture):
                 patch.object(board, 'exchange', side_effect=AssertionError('j3w1 writes in process')), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.run(argv), 0)
-        self.assertEqual(json.loads(out.getvalue())['step']['by'], 'j3w1')
+        self.assertEqual(json.loads(out.getvalue())['step']['by'], OWNER_NAME)
         self.assertIsNone(registry.by_path(('tasks', 'board', 'step', 'add')).root, 'the Director without sudo, j3w1 with it')
 
 
@@ -11702,9 +11719,9 @@ class ViewTests(Fixture):
         del expected['pod_objective']
         snapshot = (self.tmp / 'monitor' / 'om-status.json').read_bytes()
         sibling = dataclasses.replace(pending, objective='issue-2051')
-        other_repo_problem = Row('another', 'j3w1--another-repo', problem='log_damaged')
+        other_repo_problem = Row('another', f'{GITHUB_USER.lower()}--another-repo', problem='log_damaged')
         for inventory, still_listed in (([], False), ([sibling], False), ([sibling, other_repo_problem], True),
-                                        ([Row('damaged', 'j3w1--os', problem='log_damaged')], True)):
+                                        ([Row('damaged', f'{GITHUB_USER.lower()}--os', problem='log_damaged')], True)):
             with self.subTest(inventory=inventory), patch('om_admin_fam_pod.Native.pod_objectives', return_value=inventory):
                 self.pod_now += POD_RECHECK_NS
                 view = self.call(request)['board']
@@ -11778,14 +11795,14 @@ class ViewTests(Fixture):
         drained.assert_called_once()
 
     def test_the_page_reads_a_run_bound_after_the_cached_objective(self):
-        objective = Row('issue-444', 'j3w1/os', worktree='/worktrees/os/recovery-444',
+        objective = Row('issue-444', f'{GITHUB_USER}/os', worktree='/worktrees/os/recovery-444',
                         branch='orca/recovery-444', target='main', opened='2026-11-14T03:59:00Z')
         self.refresh(github=[issue(444, 'Recovery siblings')], pod=[objective])
         cache = self.tmp / 'monitor' / 'om-status.json'
         before = cache.read_bytes()
         self.assertEqual(by_id(json.loads(before)['board']['work'])['os#444']['lane'], 'paused')
         fresh = Row(**dict(vars(objective), run='run_bb25e2750880'))
-        wrong = Row(**dict(vars(fresh), repository='j3w1/other', run='run_other'))
+        wrong = Row(**dict(vars(fresh), repository=f'{GITHUB_USER}/other', run='run_other'))
         with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[wrong, fresh]) as live:
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         row = by_id(page['work'])['os#444']
@@ -11797,8 +11814,8 @@ class ViewTests(Fixture):
         live.assert_called_once()
 
     def test_late_named_objective_requires_its_own_exact_binding(self):
-        objective = Row('pes-444-review', 'j3w1/os',
-                        worktree='/home/j3w1/worktrees/os/pes-444-review',
+        objective = Row('pes-444-review', f'{GITHUB_USER}/os',
+                        worktree=f'{HOME}/worktrees/os/pes-444-review',
                         branch='orca/pes-444-review', target='main', pr=911, opened='2026-11-14T03:59:00Z')
         ident = 'pod:os/pes-444-review'
         self.refresh(pod=[objective])
@@ -11820,7 +11837,7 @@ class ViewTests(Fixture):
         old, row = (by_id(view['work'])[ident] for view in (baseline, page))
         self.assertEqual((old['lane'], old['run'], old['number']), ('paused', None, None))
         self.assertEqual((row['lane'], row['stage'], row['run'], row['number']), ('now', 'working', 'run_exact', None))
-        self.assertEqual(row['url'], 'https://github.com/j3w1/os/pull/911')
+        self.assertEqual(row['url'], f'https://github.com/{GITHUB_USER}/os/pull/911')
         self.assertEqual([r for r in page['work'] if r['id'] != ident],
                          [r for r in baseline['work'] if r['id'] != ident])
         self.assertEqual(cache.read_bytes(), before)
@@ -11835,7 +11852,7 @@ class ViewTests(Fixture):
         cases = (
             ({'side_effect': Problem('pod_unavailable', 'PRIVATE-FIXTURE' * 100)},
              'Pod: could not refresh pending Run bindings'),
-            ({'return_value': [Row('issue-205', 'j3w1--os', problem='log_damaged')]},
+            ({'return_value': [Row('issue-205', f'{GITHUB_USER.lower()}--os', problem='log_damaged')]},
              'Pod: could not verify pending Run bindings'),
             ({'side_effect': RuntimeError('PRIVATE-FIXTURE' * 100)},
              'Pod: could not refresh pending Run bindings'),
@@ -11916,7 +11933,7 @@ class ViewTests(Fixture):
         self.assertIn('Orca recovery records: unknown', live['build'][0]['gaps'])
 
     def test_a_run_in_another_repository_does_not_unpause_the_cached_objective(self):
-        wrong = dataclasses.replace(readings()('pod')[1], repository='j3w1/other', run='run_other', target='main')
+        wrong = dataclasses.replace(readings()('pod')[1], repository=f'{GITHUB_USER}/other', run='run_other', target='main')
         with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[wrong]):
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         self.assertEqual(by_id(page['work'])['os#205']['stage'], 'paused')
@@ -12404,7 +12421,7 @@ class PageFieldTests(Fixture):
         view = {'work': [{'id': 'os#5', 'lane': 'you', 'repo': 'os', 'number': 5,
                           'title': 'Confirm the reboot', 'url': DEV + '5', 'next': 'Answer the card', 'who': ''},
                          {'id': 'theme#12', 'lane': 'unknown', 'repo': 'theme', 'number': 12,
-                          'title': 'Cart line anatomy', 'url': 'https://github.com/j3w1/theme/issues/12',
+                          'title': 'Cart line anatomy', 'url': f'https://github.com/{GITHUB_USER}/theme/issues/12',
                           'next': 'Pod could not be read; whether an objective places it is unknown', 'who': ''}],
                 'releases': [{'id': 'dev', 'product': 'OS', 'version': '4.6.164', 'at': '', 'record': '',
                               'read': 'installed release record'},
@@ -12419,10 +12436,10 @@ class PageFieldTests(Fixture):
         self.assertEqual(found['work'], [
             {**unsourced, 'id': 'os#5', 'lane': 'you', 'repo': 'os', 'number': 5,
              'title': 'Confirm the reboot', 'item': 'Confirm the reboot', 'url': DEV + '5', 'next': 'Answer the card',
-             'stage': 'you', 'status': 'Waiting on you', 'who': 'You', 'who_role': '', 'who_kind': '', 'who_short': 'j3w1',
+             'stage': 'you', 'status': 'Waiting on you', 'who': 'You', 'who_role': '', 'who_kind': '', 'who_short': OWNER_NAME,
              'blocker': '', 'eta_chip': ''},
             {**unsourced, 'id': 'theme#12', 'lane': 'unknown', 'repo': 'theme', 'number': 12,
-             'title': 'Cart line anatomy', 'item': 'Cart line anatomy', 'url': 'https://github.com/j3w1/theme/issues/12',
+             'title': 'Cart line anatomy', 'item': 'Cart line anatomy', 'url': f'https://github.com/{GITHUB_USER}/theme/issues/12',
              'next': 'Pod could not be read; whether an objective places it is unknown', 'stage': 'next',
              'status': 'Waiting', 'who': '—', 'who_role': '', 'who_kind': '', 'who_short': '',
              'blocker': 'Pod could not be read', 'eta_chip': 'Pod could not be read'}])
@@ -12449,7 +12466,7 @@ class PageFieldTests(Fixture):
         self.assertEqual({row['kind'] for row in work.values()}, {'issue'})
         self.assertEqual([row['id'] for row in work.values() if row['state'] == 'closed'], ['os#6'])
         others = board.page({'work': [{'id': 'pod:theme/pes-9', 'lane': 'now', 'number': None,
-                                       'url': 'https://github.com/j3w1/theme/pull/31'},
+                                       'url': f'https://github.com/{GITHUB_USER}/theme/pull/31'},
                                       {'id': 'role:theme/lead', 'lane': 'paused', 'number': None, 'url': ''}]})['work']
         self.assertEqual([(row['kind'], row['number']) for row in others], [('pr', None), ('step', None)])
 
@@ -12470,7 +12487,7 @@ class PageFieldTests(Fixture):
         self.assertEqual({k: row[k] for k in ('stage', 'status', 'who', 'who_role', 'who_kind', 'who_short', 'blocker',
                                               'eta_chip')},
                          {'stage': 'you', 'status': 'Waiting on you', 'who': 'You', 'who_role': '', 'who_kind': '',
-                          'who_short': 'j3w1', 'blocker': '', 'eta_chip': ''}, 'ready now in the page\'s j3w1 lane')
+                          'who_short': OWNER_NAME, 'blocker': '', 'eta_chip': ''}, 'ready now in the page\'s j3w1 lane')
 
     def test_a_row_an_unread_source_would_place_is_never_backlog(self):
         _, found = self.page_view()
@@ -12528,9 +12545,9 @@ class PageFieldTests(Fixture):
             'created': '2026-11-14T04:00:00Z', 'status': 'open', 'order': 0, 'notes': '', 'blocker': '',
             '_updated': '2026-11-14T04:00:00Z'})
         self.assertEqual({k: steps['old-step'][k] for k in ('status', 'notes', '_updated', 'from')},
-                         {'status': 'done', 'notes': 'rebooted', '_updated': '2026-11-14T04:01:00Z', 'from': 'j3w1'})
+                         {'status': 'done', 'notes': 'rebooted', '_updated': '2026-11-14T04:01:00Z', 'from': OWNER_NAME})
         self.assertEqual(steps['gone-step']['status'], 'dropped')
-        typed = board.page({'steps': [{'id': 'x', 'title': 'T', 'why': 'W', 'from': 'j3w1', 'status': 'open',
+        typed = board.page({'steps': [{'id': 'x', 'title': 'T', 'why': 'W', 'from': OWNER_NAME, 'status': 'open',
                                        'created': '2026-11-14T04:00:00Z',
                                        'parts': [{'kind': 'instruction', 'text': 'Approve on Telegram.'},
                                                  {'kind': 'command', 'where': 'on dev', 'text': 'ls'},
@@ -12572,7 +12589,7 @@ class PageFieldTests(Fixture):
         self.assertEqual({k: lead[k] for k in ('role', 'parent', 'depth', 'status', 'connected', 'project', 'lead', 'group')},
                          {'role': 'lead', 'parent': director['node'], 'depth': 1, 'status': 'parked', 'connected': 'no',
                           'project': 'theme', 'lead': '', 'group': ''})
-        tab = agents['orca:/home/j3w1/worktrees/os/pes-183:t1:l1']
+        tab = agents[f'orca:{HOME}/worktrees/os/pes-183:t1:l1']
         self.assertEqual({k: tab[k] for k in ('role', 'kind', 'kind_source', 'status', 'parent', 'group',
                                               'group_task', 'model_short')},
                          {'role': 'helper', 'kind': 'codex', 'kind_source': 'Orca worktree activity',
@@ -12585,7 +12602,7 @@ class PageFieldTests(Fixture):
         trees['worktrees'][0]['agents'].append({'paneKey': 't3:l3', 'agentType': 'claude', 'state': 'odd'})
         self.refresh(orca=trees)
         view = by_id(self.read()['agents'])
-        pane = 'orca:/home/j3w1/worktrees/os/pes-183:'
+        pane = f'orca:{HOME}/worktrees/os/pes-183:'
         self.assertEqual({view[pane + 't1:l1']['who'], view[pane + 't3:l3']['who']}, {'coordinator'}, 'the real shape')
         tree = {row['node']: row for row in board.page(self.read())['agents']}
         for key in ('t1:l1', 't3:l3'):
@@ -12709,8 +12726,8 @@ class LocalPageReadTests(Fixture):
         runtime = 'rt-fixture'
         scope = {'hostIds': ['local'], 'omittedHostIds': []}
         stop_unit = 'om-hermes-observe-0123456789ab'
-        objective = Row(repository='j3w1/os', objective='issue-183',
-                        worktree='/home/j3w1/worktrees/os/issue-183',
+        objective = Row(repository=f'{GITHUB_USER}/os', objective='issue-183',
+                        worktree=f'{HOME}/worktrees/os/issue-183',
                         branch='orca/issue-183', run='run_fixture', target='main',
                         opened=board._iso(NOW - 60), unaccepted=(('a1', 'task_exact', 'ctx_exact'),))
         parent = {'handle': 'term_parent', 'incarnationId': 'inc-parent', 'tabId': 'tab', 'leafId': 'holder',
@@ -12725,9 +12742,9 @@ class LocalPageReadTests(Fixture):
                                      'hostScope': scope, 'worktrees': [worktree]},
                                github=[issue(183, 'Exact assignment')], pod=[objective], operations=[],
                                roles=[{'role': 'director', 'project': 'os', 'state': 'parked',
-                                       'worktree': '/home/j3w1/worktrees/os/director'},
+                                       'worktree': f'{HOME}/worktrees/os/director'},
                                       {'role': 'lead', 'project': 'os', 'state': 'parked',
-                                       'worktree': '/home/j3w1/worktrees/os/lead'}])
+                                       'worktree': f'{HOME}/worktrees/os/lead'}])
         clock = [100.0]
 
         class Source(status.Sources):
@@ -13668,7 +13685,6 @@ class TimelineTests(Fixture):
         self.assertGreater(fitted['build'][0]['timeline']['omitted_rows'], 0)
 
     def test_pod_assignment_chronology_and_merge_markers_project_segments_without_live_binding(self):
-        # Day boundary in China time for NOW = 2026-11-14T04:00:00Z (12:00 CST): midnight is 2026-11-13T16:00:00Z.
         base_row = readings()('pod')[0]
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high', 'fallback_tag': None}
         records = (
@@ -13717,19 +13733,20 @@ class TimelineTests(Fixture):
             ('pod', 'opened', None),
             ('pod', 'settled', None),
         ])
-        self.assertEqual(tl['events'][1]['at'], board._iso(NOW - 1200))
+        utc_iso = lambda ts: board.dt.datetime.fromtimestamp(ts, board.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.assertEqual(tl['events'][1]['at'], utc_iso(NOW - 1200))
         self.assertEqual([a['assignment'] for a in tl['assignments']], ['a1', 'a2', 'a3', 'a4', 'a7'])
         self.assertEqual(tl['task_worktree'], 'os/pes-183')
         self.assertEqual(tl['task_stage_coverage'], 'today-partial')
         review = tl['assignments'][2]
         self.assertEqual((review['verdict'], review['verdict_at'], review['review_route']['model']),
-                         ('pass', board._iso(NOW - 2100), 'gpt-6.2-sol'))
+                         ('pass', utc_iso(NOW - 2100), 'gpt-6.2-sol'))
         self.assertEqual(tl['segments'], [
-            {'start_at': board._iso(NOW - 3600), 'end_at': board._iso(NOW - 2800),
+            {'start_at': utc_iso(NOW - 3600), 'end_at': utc_iso(NOW - 2800),
              'state': 'working', 'source': 'pod', 'started_before_day': False, 'basis': 'dispatch', 'assignment': 'a1'},
-            {'start_at': board._iso(NOW - 2800), 'end_at': board._iso(NOW - 2100),
+            {'start_at': utc_iso(NOW - 2800), 'end_at': utc_iso(NOW - 2100),
              'state': 'in-review', 'source': 'pod', 'started_before_day': False, 'basis': 'dispatch', 'assignment': 'a3'},
-            {'start_at': board._iso(NOW - 900), 'end_at': board._iso(NOW),
+            {'start_at': utc_iso(NOW - 900), 'end_at': utc_iso(NOW),
              'state': 'working', 'source': 'pod', 'started_before_day': False, 'open_ended': True,
              'basis': 'dispatch', 'assignment': 'a7'},
         ])
@@ -13766,7 +13783,7 @@ class TimelineTests(Fixture):
                 dataclasses.replace(base_row, unaccepted=(('a1', 'task_1', 'ctx_1'),),
                                     assignment_records=(valid_rec,), events=()),
                 dataclasses.replace(base_row, objective='issue-184',
-                                    worktree='/home/j3w1/worktrees/os/issue-184',
+                                    worktree=f'{HOME}/worktrees/os/issue-184',
                                     unaccepted=(), assignment_records=(), events=()),
             ]),
         ]
@@ -14327,12 +14344,12 @@ class AntigravityBoardTests(unittest.TestCase):
         self.assertEqual({a['role']: a['status'] for a in found['agents']}, {'director': 'idle', 'lead': 'idle'})
 
     def test_a_tab_badge_is_the_role_its_orca_title_or_pod_objective_proves(self):
-        orca = {'worktrees': [{'path': '/home/j3w1/worktrees/os/' + name, 'repo': 'os', 'displayName': name,
+        orca = {'worktrees': [{'path': f'{HOME}/worktrees/os/' + name, 'repo': 'os', 'displayName': name,
                                'agents': [{'paneKey': 't:' + name, 'agentType': 'codex', 'state': 'done', 'conversationName': title}]}
                               for name, title in (('reports-537', 'Coordinator'), ('reports', 'Analyst · Report layout'),
                                                   ('reports-d', 'Designer · Report layout redesign · opus/high'),
                                                   ('bound', ''), ('scratch', 'zsh'))]}
-        rows = board._agents({'orca': orca}, {'/home/j3w1/worktrees/os/bound'})
+        rows = board._agents({'orca': orca}, {f'{HOME}/worktrees/os/bound'})
         self.assertEqual([r['tab_title'] for r in rows][:2], ['Coordinator', 'Analyst · Report layout'])
         found = board.page({'work': [], 'agents': rows,
                             'build': [{'id': 'build', 'at': '2026-11-27T02:00:00Z', 'records_at': '2026-11-27T02:00:00Z'}]})
@@ -14353,13 +14370,13 @@ class AntigravityBoardTests(unittest.TestCase):
 
         lead_projects = ('os', 'pod', 'example', 'demo-app', 'demo-reports', 'project.example.com', 'om-docs')
         role_dir = {'role': 'director', 'project': 'os', 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir', 'incarnation': 'inc_dir', 'orca_runtime': 'rt-1',
                     'requested_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},
                     'effective_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'}}
         role_leads = [
             {'role': 'lead', 'project': proj, 'state': 'running', 'host': 'local',
-             'worktree': f'/home/j3w1/worktrees/{proj}/lead', 'branch': 'orca/ce-lead',
+             'worktree': f'{HOME}/worktrees/{proj}/lead', 'branch': 'orca/ce-lead',
              'run': f'run_lead_{idx}', 'terminal': f'term_lead-{idx}', 'incarnation': f'inc_lead_{idx}',
              'orca_runtime': 'rt-1',
              'requested_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},
@@ -14367,11 +14384,11 @@ class AntigravityBoardTests(unittest.TestCase):
             for idx, proj in enumerate(lead_projects, 1)
         ]
         all_roles = [role_dir, *role_leads]
-        pod_wt = '/home/j3w1/worktrees/pod/issue-42'
-        pod_row = Row(repository='j3w1/pod', objective='issue-42', worktree=pod_wt, branch='orca/issue-42',
+        pod_wt = f'{HOME}/worktrees/pod/issue-42'
+        pod_row = Row(repository=f'{GITHUB_USER}/pod', objective='issue-42', worktree=pod_wt, branch='orca/issue-42',
                       run='run_pod_42', target='main', opened='2026-11-27T08:00:00Z', pr=None, unaccepted=())
-        gh_issue = {'number': 42, 'title': 'Healthy pod work', 'url': 'https://github.com/j3w1/pod/issues/42',
-                    'repository': {'nameWithOwner': 'j3w1/pod'}, 'labels': [],
+        gh_issue = {'number': 42, 'title': 'Healthy pod work', 'url': f'https://github.com/{GITHUB_USER}/pod/issues/42',
+                    'repository': {'nameWithOwner': f'{GITHUB_USER}/pod'}, 'labels': [],
                     'createdAt': '2026-11-26T08:00:00Z', 'updatedAt': '2026-11-27T08:30:00Z'}
         op_unknown = {'id': 'op-016f9042b57c', 'capability': 'dev.roles.retire', 'state': 'unknown',
                       'args': {'project': 'os'}, 'updated_at': '2026-11-27T09:00:00Z'}
@@ -14516,8 +14533,8 @@ class AntigravityBoardTests(unittest.TestCase):
         from om_pod_reads import Row
 
         runtime = 'rt-halt'
-        place = '/home/j3w1/worktrees/os/issue-183'
-        objective = Row(repository='j3w1/os', objective='issue-183', worktree=place, branch='orca/issue-183',
+        place = f'{HOME}/worktrees/os/issue-183'
+        objective = Row(repository=f'{GITHUB_USER}/os', objective='issue-183', worktree=place, branch='orca/issue-183',
                         run='run_183', target='main', opened='2026-11-27T08:00:00Z', pr=None,
                         unaccepted=(('a1', 'task_1', 'ctx_1'), ('a2', 'task_2', 'ctx_2'), ('a3', 'task_3', 'ctx_3')))
         item = board._pod_item(objective)
@@ -14534,10 +14551,10 @@ class AntigravityBoardTests(unittest.TestCase):
         w1 = term('w1', place + '-w1')
         w2 = term('w2', place + '-w2')
         w3 = term('w3', place + '-w3')
-        a1 = term('a1', '/home/j3w1/worktrees/os/research-1', agent='claude')
-        a2 = term('a2', '/home/j3w1/worktrees/os/research-2', agent='claude')
+        a1 = term('a1', f'{HOME}/worktrees/os/research-1', agent='claude')
+        a2 = term('a2', f'{HOME}/worktrees/os/research-2', agent='claude')
         director = {'role': 'director', 'project': 'os', 'state': 'running', 'host': 'local',
-                    'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
+                    'worktree': f'{HOME}/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir', 'incarnation': 'inc_dir', 'orca_runtime': runtime}
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
         w1_reply = {'ok': True, '_meta': {'runtimeId': runtime}, 'result': {
@@ -14772,7 +14789,7 @@ class SeatAbsenceProjectionTests(unittest.TestCase):
         absent_empty_tree = self._persisted_role('lead', 'pod', runtime=runtime)
         parked_lead = self._persisted_role('lead', 'demo-app', state='parked', runtime=runtime)
 
-        unrecorded_wt = '/home/j3w1/worktrees/theme/scratch-unrecorded'
+        unrecorded_wt = f'{HOME}/worktrees/theme/scratch-unrecorded'
         dir_pane = {
             'handle': director['terminal'], 'incarnationId': director['incarnation'], 'ptyId': 'pty-dir',
             'tabId': 't-dir', 'leafId': 'l-dir', 'worktreePath': director['worktree'],
@@ -14988,7 +15005,7 @@ class SeatAbsenceProjectionTests(unittest.TestCase):
                 'result': {'truncated': False, 'totalCount': 1,
                            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
                            'terminals': [{'handle': base_lead['terminal'], 'incarnationId': 'other',
-                                          'worktreePath': '/home/j3w1/worktrees/other/wt', 'executionHostId': 'local',
+                                          'worktreePath': f'{HOME}/worktrees/other/wt', 'executionHostId': 'local',
                                           'tabId': 't1', 'leafId': 'l1', 'connected': False, 'orphaned': False}]},
             }, None, None, ()),
             ('duplicate_role_records', [base_lead], empty_ps, empty_terms, None, None, (dict(base_lead),)),
@@ -15081,7 +15098,7 @@ class TypedPartsTests(Fixture):
             'Make -C build install',
             'Git --version',
             'Convert -resize 50% in.png out.png',
-            'Git -C /home/j3w1/dev/os status --short',
+            f'Git -C {HOME}/dev/os status --short',
             'echo hi\\ ',
         ]
         for idx, text in enumerate(accepted_commands):
@@ -15193,9 +15210,9 @@ class TypedPartsTests(Fixture):
         good_parts = [{'kind': 'instruction', 'text': 'Approve on Telegram.'}]
         valid_stored = {
             'id': 'stored-ok', 'title': 'Stored step', 'why': 'Check allowlist.', 'parts': good_parts,
-            'expect': 'Healthy', 'from': 'Director', 'by': 'j3w1', 'release': 'ab01234567' * 4,
+            'expect': 'Healthy', 'from': 'Director', 'by': OWNER_NAME, 'release': 'ab01234567' * 4,
             'created': '2026-11-14T04:00:00Z', 'updated': '2026-11-14T04:01:00Z',
-            'status': 'done', 'closed': '2026-11-14T04:02:00Z', 'closed_by': 'j3w1', 'note': 'Verified',
+            'status': 'done', 'closed': '2026-11-14T04:02:00Z', 'closed_by': OWNER_NAME, 'note': 'Verified',
         }
         st.write_atomic(path, st.canonical({'schema': board.SCHEMA, 'steps': [valid_stored]}))
         loaded = board.Board(self.store, clock=lambda: self.now).read()
@@ -15488,7 +15505,7 @@ class TypedPartsTests(Fixture):
                 source={'kind': 'orca', 'answer_run': 'run_secret_binding_1',
                         'observed': {'handle': 'term_secret_handle', 'incarnationId': 'inc_secret_1',
                                      'tabId': 'tab_secret_1', 'leafId': 'leaf_secret_1',
-                                     'worktreePath': '/home/j3w1/dev/os'}},
+                                     'worktreePath': f'{HOME}/dev/os'}},
                 reference='needs-you-cmd-parts',
                 question='Run both checks before merging?',
                 options=['Approve', 'Hold'],
@@ -15542,7 +15559,7 @@ class TypedPartsTests(Fixture):
             ('dropped_empty_closed', dict(drop_row, closed='')),
             ('dropped_missing_closed_by', {k: v for k, v in drop_row.items() if k != 'closed_by'}),
             ('open_nonempty_closed', dict(open_row, closed='2026-11-14T04:02:00Z')),
-            ('open_with_closed_by', dict(open_row, closed_by='j3w1')),
+            ('open_with_closed_by', dict(open_row, closed_by=OWNER_NAME)),
             ('open_missing_expect', {k: v for k, v in open_row.items() if k != 'expect'}),
             ('open_missing_by', {k: v for k, v in open_row.items() if k != 'by'}),
             ('open_missing_note', {k: v for k, v in open_row.items() if k != 'note'}),
@@ -15725,7 +15742,7 @@ class TypedPartsTests(Fixture):
         # Accepted strings (paths, escaped regexes, shell variable refs, and encoded non-pairing strings
         # that credential_literals does not flag) are accepted across admission, CLI and projection.
         accepted_samples = (
-            'rg -n "token|password|run_|term_|oq-" /home/j3w1/dev/os/tests',
+            f'rg -n "token|password|run_|term_|oq-" {HOME}/dev/os/tests',
             r"rg -n 'Authorization\: Bearer [[:alnum:]_-]+' tests",
             r"rg -n 'password\=[A-Za-z0-9]+' tests",
             'API_TOKEN="$TOKEN" password="${PW}" ./check',
@@ -15737,7 +15754,7 @@ class TypedPartsTests(Fixture):
             self.assertEqual(credential_literals(sample), [], sample)
         safe_parts = [
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
-             'text': 'rg -n "token|password|run_|term_|oq-" /home/j3w1/dev/os/tests'},
+             'text': f'rg -n "token|password|run_|term_|oq-" {HOME}/dev/os/tests'},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
              'text': r"rg -n 'Authorization\: Bearer [[:alnum:]_-]+' tests"},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
@@ -15787,7 +15804,7 @@ class TypedPartsTests(Fixture):
 
         multiline_shell = [
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
-             'text': 'cd /home/j3w1/dev/os\ngit status --short'},
+             'text': f'cd {HOME}/dev/os\ngit status --short'},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
              'text': 'FOO=1\necho "$FOO"'},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
@@ -15880,7 +15897,7 @@ class TypedPartsTests(Fixture):
             return {
                 'id': ident, 'title': f'Done {ident}', 'why': 'W', 'parts': base_parts,
                 'expect': '', 'from': 'Director', 'by': 'Director',
-                'created': created, 'status': 'done', 'closed': closed, 'closed_by': 'j3w1', 'note': 'Verified',
+                'created': created, 'status': 'done', 'closed': closed, 'closed_by': OWNER_NAME, 'note': 'Verified',
             }
 
         # Valid edge instants across years 0001..9999, offsets and fractional seconds pass board.read Now & Steps.
@@ -16380,12 +16397,12 @@ class PodWaitsBoardTests(Fixture):
             doc['waits'] = waits
         return pod_reads.objectives(0, json.dumps(doc).encode('utf-8'))
 
-    def _raw_obj(self, objective, repo='j3w1/os', *, run='run_1234567890ab'):
+    def _raw_obj(self, objective, repo=f'{GITHUB_USER}/os', *, run='run_1234567890ab'):
         name = repo.split('/')[-1]
         return {
             'objective': objective,
             'repository': repo,
-            'worktree': f'/home/j3w1/worktrees/{name}/{objective}',
+            'worktree': f'{HOME}/worktrees/{name}/{objective}',
             'branch': f'orca/{objective}',
             'run': run,
             'pr': None,
@@ -16415,7 +16432,7 @@ class PodWaitsBoardTests(Fixture):
             {'objective': 'issue-183', 'type': 'release', 'value': '5.0.234', 'at': int(self.now) - 2400},
             {'objective': 'issue-183', 'type': 'owner', 'value': '<b>oq-1</b>', 'at': int(self.now) - 1800},
             {'objective': 'issue-205', 'type': 'designer', 'value': 'v\ue000r1', 'at': int(self.now) - 600},
-            {'objective': 'issue-205', 'type': 'issue', 'value': 'j3w1/pod#419', 'at': int(self.now) - 120},
+            {'objective': 'issue-205', 'type': 'issue', 'value': f'{GITHUB_USER}/pod#419', 'at': int(self.now) - 120},
             {'objective': 'pes-386-d1', 'type': 'parked', 'value': 'card-99', 'at': int(self.now) - 30},
         ]
         self.refresh(pod=self._pod_payload(objs, waits=raw_waits))
@@ -16427,7 +16444,7 @@ class PodWaitsBoardTests(Fixture):
                 {'objective': 'issue-183', 'repository': 'os', 'type': 'release', 'value': '5.0.234', 'at': int(self.now) - 2400},
                 {'objective': 'issue-183', 'repository': 'os', 'type': 'owner', 'value': '<b>oq-1</b>', 'at': int(self.now) - 1800},
                 {'objective': 'issue-205', 'repository': 'os', 'type': 'designer', 'value': 'v\ue000r1', 'at': int(self.now) - 600},
-                {'objective': 'issue-205', 'repository': 'os', 'type': 'issue', 'value': 'j3w1/pod#419', 'at': int(self.now) - 120},
+                {'objective': 'issue-205', 'repository': 'os', 'type': 'issue', 'value': f'{GITHUB_USER}/pod#419', 'at': int(self.now) - 120},
                 {'objective': 'pes-386-d1', 'repository': 'os', 'type': 'parked', 'value': 'card-99', 'at': int(self.now) - 30},
             ],
         })
@@ -16444,8 +16461,8 @@ class PodWaitsBoardTests(Fixture):
     def test_a_name_open_in_two_repositories_hides_only_its_own_waits_and_none_once_pod_names_the_repository(self):
         """#1304, the list shape of Dec 24: issue-482 open in two repositories, one wait on it, others on other names."""
         at = int(self.now) - 600
-        objs = [self._raw_obj('issue-482', 'j3w1/pod', run='run_1234567890ab'),
-                self._raw_obj('issue-482', 'j3w1/theme', run='run_2234567890ab'),
+        objs = [self._raw_obj('issue-482', f'{GITHUB_USER}/pod', run='run_1234567890ab'),
+                self._raw_obj('issue-482', f'{GITHUB_USER}/theme', run='run_2234567890ab'),
                 self._raw_obj('issue-183', run='run_3234567890ab')]
         shared = {'objective': 'issue-482', 'type': 'parked', 'value': 'card-9', 'at': at}
         other = {'objective': 'issue-183', 'type': 'release', 'value': '5.0.234', 'at': at}
@@ -16453,8 +16470,8 @@ class PodWaitsBoardTests(Fixture):
         build = self.call({'op': 'board.read', 'part': 'page'})['board']['build'][0]
         self.assertEqual([item['objective'] for item in build['pod_waits']['items']], ['issue-183'])
         self.assertIn('Pod waits: unknown for issue-482 (open in several repositories)', build['gaps'])
-        named = [dict(shared, repository=repo) for repo in ('j3w1/theme', 'j3w1/pod')]
-        self.refresh(pod=self._pod_payload(objs, waits=[*named, dict(other, repository='j3w1/os')]))
+        named = [dict(shared, repository=repo) for repo in (f'{GITHUB_USER}/theme', f'{GITHUB_USER}/pod')]
+        self.refresh(pod=self._pod_payload(objs, waits=[*named, dict(other, repository=f'{GITHUB_USER}/os')]))
         build = self.call({'op': 'board.read', 'part': 'page'})['board']['build'][0]
         self.assertEqual([(item['objective'], item['repository']) for item in build['pod_waits']['items']],
                          [('issue-183', 'os'), ('issue-482', 'pod'), ('issue-482', 'theme')])
@@ -16471,7 +16488,7 @@ class PodWaitsBoardTests(Fixture):
         # 2. Partial Pod snapshot (problem row) -> unavailable even when readable rows have waits.
         partial_objs = [
             self._raw_obj('issue-183'),
-            {'objective': 'broken-log', 'repository': 'j3w1--theme', 'problem': 'log_damaged'},
+            {'objective': 'broken-log', 'repository': f'{GITHUB_USER.lower()}--theme', 'problem': 'log_damaged'},
         ]
         partial_rows = self._pod_payload(
             partial_objs,
@@ -16483,8 +16500,8 @@ class PodWaitsBoardTests(Fixture):
 
         # 3. Duplicate objective ID across two repos referenced by a wait -> unavailable, never guessed.
         dup_objs = [
-            self._raw_obj('issue-183', 'j3w1/os', run='run_1234567890ab'),
-            self._raw_obj('issue-183', 'j3w1/theme', run='run_2234567890ab'),
+            self._raw_obj('issue-183', f'{GITHUB_USER}/os', run='run_1234567890ab'),
+            self._raw_obj('issue-183', f'{GITHUB_USER}/theme', run='run_2234567890ab'),
         ]
         dup_rows = self._pod_payload(
             dup_objs,
@@ -16679,7 +16696,7 @@ class BoardStateSinceTests(unittest.TestCase):
         ep1 = t0 - 300.0
         ep2 = t0 + 90.0
         t1 = t0 + 120.0
-        wt = '/home/j3w1/dev/programme'
+        wt = f'{HOME}/dev/programme'
         role = {
             'role': 'director', 'project': 'programme', 'state': 'running', 'host': 'local',
             'worktree': wt, 'branch': 'main', 'terminal': 'term_dir_1', 'incarnation': 'inc_dir_1',
@@ -16754,7 +16771,7 @@ class BoardStateSinceTests(unittest.TestCase):
             {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, ptyId='pty_other')]},
             {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, handle='term_other')]},
             {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, leafId='l2')]},
-            {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, worktreePath='/home/j3w1/dev/other')]},
+            {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, worktreePath=f'{HOME}/dev/other')]},
             {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane, connected=False)]},
             {'complete': True, 'runtime': 'rt-1', 'terminals': [dict(pane), dict(pane)]},
         ):
@@ -16768,7 +16785,7 @@ class BoardStateSinceTests(unittest.TestCase):
     def test_agent_facts_binds_verified_non_role_state_started_at_and_omits_unverified(self):
         t0 = 1_796_280_000.0
         started_sec = t0 - 240.0
-        wt = '/home/j3w1/worktrees/os/task-a'
+        wt = f'{HOME}/worktrees/os/task-a'
         node_id = board._orca_agent_id(wt, 't1:l1')
         term = {
             'handle': 'term_w1', 'incarnationId': 'inc_w1', 'connected': True,
@@ -16835,7 +16852,7 @@ class BoardStateSinceTests(unittest.TestCase):
             # Analyst with PLAN.md override omits underlying Orca state_since (even if states differ or match):
             {'id': 'orca:/wt/analyst-1:t1:l1', 'who': 'agent', 'source': 'Orca worktree activity',
              'project': 'os', 'assigned_role': 'analyst', 'state': 'working',
-             'analyst_state': 'waiting-on-j3w1', 'last_output_at': t0 - 30, 'output_observed_at': t0,
+             'analyst_state': f'waiting-on-{OWNER_NAME.lower()}', 'last_output_at': t0 - 30, 'output_observed_at': t0,
              'state_since': iso_earlier, '_state_since_state': 'working'},
             # Analyst without PLAN.md override keeps verified Orca state_since:
             {'id': 'orca:/wt/analyst-2:t1:l1', 'who': 'agent', 'source': 'Orca worktree activity',
@@ -16897,7 +16914,7 @@ class BoardStateSinceTests(unittest.TestCase):
         t0 = 1_796_280_000.0
         ep1 = t0 - 300.0
         runtime = 'rt-fixed-898'
-        wt = '/home/j3w1/dev/programme'
+        wt = f'{HOME}/dev/programme'
         role = {
             'role': 'director', 'project': 'programme', 'state': 'running', 'host': 'local',
             'worktree': wt, 'branch': 'main', 'terminal': 'term_dir-898', 'incarnation': 'inc_dir_898',
@@ -16969,7 +16986,7 @@ class BoardStateSinceTests(unittest.TestCase):
         t0 = 1_796_280_000.0
         started_sec = t0 - 180.0
         rep_at = t0 - 90.0
-        wt = '/home/j3w1/worktrees/os/task-done'
+        wt = f'{HOME}/worktrees/os/task-done'
         node_id = board._orca_agent_id(wt, 't1:l1')
         term = {
             'handle': 'term_done_1', 'incarnationId': 'inc_done_1', 'connected': True,
@@ -17030,11 +17047,11 @@ class BoardStateSinceTests(unittest.TestCase):
         t0 = 1_796_280_000.0
         ep_design = t0 - 210.0
         runtime, project, boot = 'rt-des-898', 'os', 'boot-des-898'
-        a_path = '/home/j3w1/worktrees/os/analyst-898'
-        d_path = '/home/j3w1/worktrees/os/designer-898'
+        a_path = f'{HOME}/worktrees/os/analyst-898'
+        d_path = f'{HOME}/worktrees/os/designer-898'
         lead = {
             'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
-            'worktree': '/home/j3w1/worktrees/os/lead', 'branch': 'orca/ce-lead',
+            'worktree': f'{HOME}/worktrees/os/lead', 'branch': 'orca/ce-lead',
             'run': 'run_lead_898', 'terminal': 'term_lead-898', 'incarnation': 'inc_lead_898',
             'orca_runtime': runtime,
         }
@@ -17165,9 +17182,9 @@ class BoardStateSinceTests(unittest.TestCase):
         ep_done = t0 - 200.0
         ep_silent = t0 - 900.0
         runtime = 'rt-readback-898'
-        wt_dir = '/home/j3w1/dev/programme'
-        wt_done = '/home/j3w1/worktrees/os/task-done-898'
-        wt_silent = '/home/j3w1/worktrees/os/task-silent-898'
+        wt_dir = f'{HOME}/dev/programme'
+        wt_done = f'{HOME}/worktrees/os/task-done-898'
+        wt_silent = f'{HOME}/worktrees/os/task-silent-898'
         role = {
             'role': 'director', 'project': 'programme', 'state': 'running', 'host': 'local',
             'worktree': wt_dir, 'branch': 'main', 'terminal': 'term_dir-rb', 'incarnation': 'inc_dir_rb',
@@ -17288,7 +17305,7 @@ class BoardStateSinceTests(unittest.TestCase):
         ep_holder = t0 - 300.0
         ep_other = t0 - 600.0
         runtime = 'rt-dir-2pane-898'
-        wt = '/home/j3w1/dev/programme'
+        wt = f'{HOME}/dev/programme'
         role = {
             'role': 'director', 'project': 'programme', 'state': 'running', 'host': 'local',
             'worktree': wt, 'branch': 'main', 'terminal': 'term_dir-2p-1', 'incarnation': 'inc_dir_2p_1',
@@ -17398,7 +17415,7 @@ class AgentsTabLogTests(unittest.TestCase):
     def test_agents_log_rows_attribution_validation_cap_and_omission(self):
         import datetime as dt
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         agents = [
             {'node': 'role:programme/director', 'role': 'director', 'status': 'working', 'handle': 'term_dir'},
             {'node': 'role:os/lead', 'role': 'lead', 'project': 'os', 'status': 'working', 'handle': 'term_lead'},
@@ -17449,11 +17466,11 @@ class AgentsTabLogTests(unittest.TestCase):
         self.assertEqual(len(rows), 6)
         self.assertEqual([r[5] for r in rows], ['m7', 'm6', 'm5', 'm4', 'm3', 'm2'])
         self.assertEqual([r[6] for r in rows], [7, 6, 5, 4, 3, 2])
-        self.assertEqual(rows[0][:4], ['16:07', 'role:os/lead', 'worker_done', '↑'])
-        self.assertEqual(rows[1][:4], ['16:06', 'builder:ctx_w1', 'PASS', '↑'])
-        self.assertEqual(rows[2][:4], ['16:05', 'orca:os:c1:p1', 'question', '↑'])
-        self.assertEqual(rows[4][:4], ['16:03', 'builder:ctx_w1', 'dispatch', '↓'])
-        self.assertEqual(rows[5][:4], ['16:02', 'role:os/lead', 'dispatch', '↓'])
+        self.assertEqual(rows[0][:4], [_log_time(7), 'role:os/lead', 'worker_done', '↑'])
+        self.assertEqual(rows[1][:4], [_log_time(6), 'builder:ctx_w1', 'PASS', '↑'])
+        self.assertEqual(rows[2][:4], [_log_time(5), 'orca:os:c1:p1', 'question', '↑'])
+        self.assertEqual(rows[4][:4], [_log_time(3), 'builder:ctx_w1', 'dispatch', '↓'])
+        self.assertEqual(rows[5][:4], [_log_time(2), 'role:os/lead', 'dispatch', '↓'])
         # Secret-shaped token in summary was scrubbed.
         self.assertNotIn(fake_token, rows[3][4])
 
@@ -17461,7 +17478,7 @@ class AgentsTabLogTests(unittest.TestCase):
         import datetime as dt
         from om_work import live_feed
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         page_stub = {
             'agents': [
                 {'node': 'role:programme/director', 'role': 'director', 'status': 'working', 'handle': 'term_dir'},
@@ -17483,7 +17500,7 @@ class AgentsTabLogTests(unittest.TestCase):
             with patch.object(board, '_agents_page', return_value=page_stub):
                 fresh_tab = board.tab_page(None, lambda: now, 'agents', comms_path=comms_path)
                 self.assertEqual(len(fresh_tab.get('log') or []), 1)
-                self.assertEqual(fresh_tab['log'][0], ['16:15', 'role:os/lead', 'status', '↑', 'slice ready', 'msg_10', 10])
+                self.assertEqual(fresh_tab['log'][0], [_log_time(15), 'role:os/lead', 'status', '↑', 'slice ready', 'msg_10', 10])
 
                 halted_tab = board.tab_page(None, lambda: now, 'agents', native_halted=True, comms_path=comms_path)
                 self.assertNotIn('log', halted_tab)
@@ -17500,7 +17517,7 @@ class AgentsTabLogTests(unittest.TestCase):
         from om_work import live_feed
         from test_om_comms import _make_orca_db
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         with closing(_make_orca_db()) as conn:
             conn.execute("INSERT INTO runs(id, objective, coordinator_handle) VALUES ('run_live', 'Slice 903', 'term_coord_curr')")
             conn.execute("INSERT INTO run_coordinator_handles(run_id, terminal_handle) VALUES ('run_live', 'term_coord_old')")
@@ -17590,7 +17607,7 @@ class AgentsTabLogTests(unittest.TestCase):
         from om_work import live_feed
         from test_om_comms import _make_orca_db
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         with closing(_make_orca_db()) as conn:
             conn.execute("INSERT INTO runs(id, objective, coordinator_handle) VALUES ('run_live', 'Slice 903', 'term_coord_curr')")
             conn.execute("INSERT INTO run_coordinator_handles(run_id, terminal_handle) VALUES ('run_live', 'term_coord_old')")
@@ -17703,7 +17720,7 @@ class AgentsTabLogTests(unittest.TestCase):
         """#903 a6 findings 2-3: do not admit Log via roster-added dispatch_id or companion-lost resident rows."""
         import datetime as dt
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         base_agents = [
             {'node': 'role:programme/director', 'role': 'director', 'status': 'working', 'handle': 'term_dir'},
             {'node': 'role:os/lead', 'role': 'lead', 'project': 'os', 'status': 'working', 'handle': 'term_lead'},
@@ -17822,7 +17839,7 @@ class AgentsTabLogTests(unittest.TestCase):
         )
 
     def test_kpi_sparks_producer_history_stale_and_budget(self):
-        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=board.CHINA).timestamp()
+        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=LOCAL_ZONE).timestamp()
         work = [
             {'id': 'os#1', 'lane': 'now', 'state': 'working'},
             {'id': 'os#2', 'lane': 'now', 'state': 'working'},
@@ -17890,7 +17907,8 @@ class AgentsTabLogTests(unittest.TestCase):
         self.assertNotIn('kpi_sparks', fit_tight['build'][0])
 
     def test_stage_medians_7d_producer_window_stale_and_budget(self):
-        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=board.CHINA).timestamp()
+        at = lambda y, m, d, hh, mm: board.dt.datetime(y, m, d, hh, mm, 0, tzinfo=LOCAL_ZONE).isoformat()
+        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=LOCAL_ZONE).timestamp()
         # Task 1 (yesterday, within 7d): queued 30m, working 60m, in review 20m, delivered 10m.
         # Task 2 (today): queued 50m, working 120m, in review 40m, delivered 30m.
         # Task 3 (10 days ago, outside 7d window): excluded.
@@ -17899,43 +17917,43 @@ class AgentsTabLogTests(unittest.TestCase):
                 'os#101': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': '2026-12-06T10:00:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': '2026-12-06T10:30:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'in-review', 'at': '2026-12-06T11:30:00+08:00'},
-                        {'source': 'pod', 'kind': 'merged', 'at': '2026-12-06T11:50:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-12-06T12:00:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': at(2026, 12, 6, 10, 0)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': at(2026, 12, 6, 10, 30)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'in-review', 'at': at(2026, 12, 6, 11, 30)},
+                        {'source': 'pod', 'kind': 'merged', 'at': at(2026, 12, 6, 11, 50)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 12, 6, 12, 0)},
                     ],
                 },
                 'os#102': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': '2026-12-07T10:00:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'idle', 'at': '2026-12-07T10:50:00+08:00'},
-                        {'source': 'pod', 'kind': 'merged', 'at': '2026-12-07T15:00:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-12-07T15:30:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': at(2026, 12, 7, 10, 0)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'idle', 'at': at(2026, 12, 7, 10, 50)},
+                        {'source': 'pod', 'kind': 'merged', 'at': at(2026, 12, 7, 15, 0)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 12, 7, 15, 30)},
                     ],
                     'assignments': [
                         {
                             'assignment': 'a1', 'role': 'implement', 'state': 'working', 'active': False,
-                            'dispatched_at': '2026-12-07T11:00:00+08:00', 'accepted_at': '2026-12-07T13:00:00+08:00',
+                            'dispatched_at': at(2026, 12, 7, 11, 0), 'accepted_at': at(2026, 12, 7, 13, 0),
                         },
                         {
                             'assignment': 'a2', 'role': 'review', 'state': 'in-review', 'active': False,
-                            'dispatched_at': '2026-12-07T13:00:00+08:00', 'accepted_at': '2026-12-07T13:40:00+08:00',
+                            'dispatched_at': at(2026, 12, 7, 13, 0), 'accepted_at': at(2026, 12, 7, 13, 40),
                         },
                     ],
                 },
                 'os#103': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': '2026-11-25T10:00:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-11-25T15:00:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': at(2026, 11, 25, 10, 0)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 11, 25, 15, 0)},
                     ],
                 },
                 'os#104': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'report', 'kind': 'observation', 'state': 'working', 'at': '2026-12-07T12:00:00+08:00'},
+                        {'source': 'report', 'kind': 'observation', 'state': 'working', 'at': at(2026, 12, 7, 12, 0)},
                     ],
                 },
             },
@@ -17995,26 +18013,30 @@ class AgentsTabLogTests(unittest.TestCase):
         self.assertLessEqual(board._wire(fit_link), full_with_both - 10)
 
     def test_since_events_producer_filters_stale_dedup_and_budget(self):
-        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=board.CHINA).timestamp()
+        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=LOCAL_ZONE).timestamp()
+
+        def local_time(hour, minute):
+            return datetime.datetime(2026, 12, 7, hour, minute, tzinfo=LOCAL_ZONE).isoformat()
+
         cid_ok = 'a' * 64
         cid_dup = 'b' * 64
         found = {
             'release_rows': [
-                {'id': 'omctl:5.0.276', 'product': 'OS', 'version': '5.0.276', 'at': '2026-12-07T15:30:00+08:00'},
-                {'id': 'omctl:5.0.276', 'product': 'OS', 'version': '5.0.276', 'at': '2026-12-07T15:30:00+08:00'},
-                {'id': 'pod:0.24.0', 'product': 'Pod', 'version': '0.24.0', 'at': '2026-12-07T14:00:00+08:00'},
-                {'id': 'omctl:future', 'product': 'OS', 'version': '5.0.999', 'at': '2026-12-07T17:00:00+08:00'},
+                {'id': 'omctl:5.0.276', 'product': 'OS', 'version': '5.0.276', 'at': local_time(15, 30)},
+                {'id': 'omctl:5.0.276', 'product': 'OS', 'version': '5.0.276', 'at': local_time(15, 30)},
+                {'id': 'pod:0.24.0', 'product': 'Pod', 'version': '0.24.0', 'at': local_time(14, 0)},
+                {'id': 'omctl:future', 'product': 'OS', 'version': '5.0.999', 'at': local_time(17, 0)},
                 {'id': 'omctl:undated', 'product': 'OS', 'version': '5.0.100'},
             ],
             'timeline': {
                 'work': {
                     'os#853': {
                         'assignments': [
-                            {'assignment': 'a2', 'role': 'review', 'verdict': 'fail', 'verdict_at': '2026-12-07T15:10:00+08:00'},
-                            {'assignment': 'a2', 'role': 'review', 'verdict': 'fail', 'verdict_at': '2026-12-07T15:10:00+08:00'},
-                            {'assignment': 'a3', 'role': 'review', 'verdict': 'pass', 'verdict_at': '2026-12-07T15:20:00+08:00'},
-                            {'assignment': 'a4', 'role': 'review', 'verdict': 'fail', 'verdict_at': '2026-12-07T17:05:00+08:00'},
-                            {'assignment': 'a1', 'role': 'implement', 'verdict': 'fail', 'verdict_at': '2026-12-07T15:00:00+08:00'},
+                            {'assignment': 'a2', 'role': 'review', 'verdict': 'fail', 'verdict_at': local_time(15, 10)},
+                            {'assignment': 'a2', 'role': 'review', 'verdict': 'fail', 'verdict_at': local_time(15, 10)},
+                            {'assignment': 'a3', 'role': 'review', 'verdict': 'pass', 'verdict_at': local_time(15, 20)},
+                            {'assignment': 'a4', 'role': 'review', 'verdict': 'fail', 'verdict_at': local_time(17, 5)},
+                            {'assignment': 'a1', 'role': 'implement', 'verdict': 'fail', 'verdict_at': local_time(15, 0)},
                         ],
                     },
                 },
@@ -18032,10 +18054,10 @@ class AgentsTabLogTests(unittest.TestCase):
             ],
         }
         opened_steps = [
-            {'id': '750-orca-update', 'status': 'open', 'created': '2026-12-07T15:40:00+08:00'},
-            {'id': '751-blocked', 'status': 'open', 'created': '2026-12-07T15:45:00+08:00', 'blocker': 'waiting'},
-            {'id': '752-done', 'status': 'done', 'created': '2026-12-07T15:50:00+08:00'},
-            {'id': '../bad-id', 'status': 'open', 'created': '2026-12-07T15:55:00+08:00'},
+            {'id': '750-orca-update', 'status': 'open', 'created': local_time(15, 40)},
+            {'id': '751-blocked', 'status': 'open', 'created': local_time(15, 45), 'blocker': 'waiting'},
+            {'id': '752-done', 'status': 'done', 'created': local_time(15, 50)},
+            {'id': '../bad-id', 'status': 'open', 'created': local_time(15, 55)},
         ]
 
         # Stale snapshot fails closed.
@@ -18043,10 +18065,10 @@ class AgentsTabLogTests(unittest.TestCase):
 
         events = board._since_events(found, needs, opened_steps, now=now, stale=False)
         self.assertIsNotNone(events)
-        t_rel_1 = int(board.dt.datetime(2026, 12, 7, 15, 30, 0, tzinfo=board.CHINA).timestamp())
-        t_rel_2 = int(board.dt.datetime(2026, 12, 7, 14, 0, 0, tzinfo=board.CHINA).timestamp())
-        t_rev = int(board.dt.datetime(2026, 12, 7, 15, 10, 0, tzinfo=board.CHINA).timestamp())
-        t_step = int(board.dt.datetime(2026, 12, 7, 15, 40, 0, tzinfo=board.CHINA).timestamp())
+        t_rel_1 = int(board.dt.datetime(2026, 12, 7, 15, 30, 0, tzinfo=LOCAL_ZONE).timestamp())
+        t_rel_2 = int(board.dt.datetime(2026, 12, 7, 14, 0, 0, tzinfo=LOCAL_ZONE).timestamp())
+        t_rev = int(board.dt.datetime(2026, 12, 7, 15, 10, 0, tzinfo=LOCAL_ZONE).timestamp())
+        t_step = int(board.dt.datetime(2026, 12, 7, 15, 40, 0, tzinfo=LOCAL_ZONE).timestamp())
         self.assertEqual(events['shipped'], [t_rel_1, t_rel_2])
         self.assertEqual(events['reviews'], [t_rev])
         self.assertEqual(
@@ -18096,7 +18118,7 @@ class AgentsTabLogTests(unittest.TestCase):
         import om_telegram_results as tr
         from om_owner_requests import Refused
 
-        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=board.CHINA).timestamp()
+        now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=LOCAL_ZONE).timestamp()
         with tempfile.TemporaryDirectory() as tmp:
             root = board.Path(tmp) / 'admin'
             store = tr.ResultStore(root / 'telegram-results')
@@ -18240,7 +18262,7 @@ class WatchNoticeBoardTests(unittest.TestCase):
             store.update_state(lambda state: state.update(mode='normal'))
             now = 1796500000.0
             report = {'observed_at': now - 60, 'epoch': store.state()['epoch'], 'items': [{
-                'repository': 'j3w1/os', 'objective': 'issue-876',
+                'repository': f'{GITHUB_USER}/os', 'objective': 'issue-876',
                 'reasons': ['release', 'unverified'],
             }]}
             st.write_atomic(store.root / 'watch.json', st.canonical({'stale_waits': report}))
@@ -18336,7 +18358,7 @@ class Issue1061AgentsSnapshotTests(unittest.TestCase):
         self.assertEqual(rows['role:demo-app/lead']['model'], 'sonnet')
         self.assertEqual(rows['orca:fixture:991']['issue_title'], 'Recover coordinator route')
         self.assertEqual(rows['orca:fixture:991']['model'], 'sol')
-        for number, reason in ((1050, 'gate'), (1048, 'review'), (763, 'j3w1 card')):
+        for number, reason in ((1050, 'gate'), (1048, 'review'), (763, f'{OWNER_NAME} card')):
             self.assertEqual(rows[f'orca:fixture:{number}']['wait_reason'], reason)
         with (patch.object(board, '_cached', return_value=(found, now + 30)),
               patch('om_work.wake.read_display_roster', return_value=None)):
@@ -18418,13 +18440,13 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
         self.assertEqual(projected['role:pod/lead']['status'], 'idle')
 
     def test_inventory_allows_multiple_folder_workspaces_sharing_analysts_root(self):
-        analysts_root = '/home/j3w1/.local/share/ce-dev-analysts'
+        analysts_root = f'{HOME}/.local/share/ce-dev-analysts'
         trees = [
-            {'path': '/home/j3w1/dev/os', 'worktreeId': 'wt_dir', 'hostId': 'local'},
-            {'path': analysts_root, 'worktreeId': 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:w1', 'hostId': 'local'},
-            {'path': analysts_root, 'worktreeId': 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:w2', 'hostId': 'local'},
-            {'path': analysts_root, 'worktreeId': 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:w3', 'hostId': 'local'},
-            {'path': analysts_root, 'worktreeId': 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:w4', 'hostId': 'local'},
+            {'path': f'{HOME}/dev/os', 'worktreeId': 'wt_dir', 'hostId': 'local'},
+            {'path': analysts_root, 'worktreeId': f'proj::{HOME}/.local/share/ce-dev-analysts::workspace:w1', 'hostId': 'local'},
+            {'path': analysts_root, 'worktreeId': f'proj::{HOME}/.local/share/ce-dev-analysts::workspace:w2', 'hostId': 'local'},
+            {'path': analysts_root, 'worktreeId': f'proj::{HOME}/.local/share/ce-dev-analysts::workspace:w3', 'hostId': 'local'},
+            {'path': analysts_root, 'worktreeId': f'proj::{HOME}/.local/share/ce-dev-analysts::workspace:w4', 'hostId': 'local'},
         ]
 
         def make_reads(wt_rows):
@@ -18470,7 +18492,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
 
         base = readings()('pod')[0]
         runtime = 'rt-943-worker'
-        wt_root = '/home/j3w1/worktrees/os'
+        wt_root = f'{HOME}/worktrees/os'
         # 1. _agent_worker_batch prioritizes unproved roster_live_keys ahead of dead unaccepted dispatches when proved_entries is empty.
         dead_objs = [
             dataclasses.replace(base, objective=f'issue-90{i}', worktree=f'{wt_root}/dead-{i}',
@@ -18963,7 +18985,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             rev_node = board._terminal_node(rev_term)
 
             pod_obj = pod_reads.Row(
-                objective='issue-943', repository=f'j3w1/{project}', worktree=c1_wt,
+                objective='issue-943', repository=f'{GITHUB_USER}/{project}', worktree=c1_wt,
                 branch='orca/issue-943', run='run_943', target='main',
                 unaccepted=(('a1', 'task_old_done', 'ctx_old_done'),),
             )
@@ -19249,7 +19271,7 @@ for (const [id, node] of M.byId) {{
 
         rows = [
             {
-                'id': f'orca:/home/j3w1/worktrees/os/{slug}:t{idx}:l{idx}',
+                'id': f'orca:{HOME}/worktrees/os/{slug}:t{idx}:l{idx}',
                 'path': f'~/worktrees/os/{slug}',
                 'project': 'os',
                 'agent': agent,
@@ -19262,7 +19284,7 @@ for (const [id, node] of M.byId) {{
         ]
         # Real route must never be overridden by a different title route.
         rows.append({
-            'id': 'orca:/home/j3w1/worktrees/os/real-route:t10:l10',
+            'id': f'orca:{HOME}/worktrees/os/real-route:t10:l10',
             'path': '~/worktrees/os/real-route',
             'project': 'os',
             'agent': 'antigravity',
@@ -19276,7 +19298,7 @@ for (const [id, node] of M.byId) {{
         })
         # Plain title without a route segment keeps empty model/effort.
         rows.append({
-            'id': 'orca:/home/j3w1/worktrees/os/plain-agy:t11:l11',
+            'id': f'orca:{HOME}/worktrees/os/plain-agy:t11:l11',
             'path': '~/worktrees/os/plain-agy',
             'project': 'os',
             'agent': 'antigravity',
@@ -19287,7 +19309,7 @@ for (const [id, node] of M.byId) {{
         })
         # Unparented neutral folder PS rows (both worker and helper) keep model='' and model_source='no launch record'.
         rows.append({
-            'id': 'orca:/home/j3w1/.local/share/ce-dev-analysts:t12:l12',
+            'id': f'orca:{HOME}/.local/share/ce-dev-analysts:t12:l12',
             'path': '~/.local/share/ce-dev-analysts',
             'assigned_role': 'worker',
             'unparented': True,
@@ -19300,7 +19322,7 @@ for (const [id, node] of M.byId) {{
             'tab_title': 'Scout │ neon/low │ Unparented folder PS row',
         })
         rows.append({
-            'id': 'orca:/home/j3w1/.local/share/ce-dev-analysts:t13:l13',
+            'id': f'orca:{HOME}/.local/share/ce-dev-analysts:t13:l13',
             'path': '~/.local/share/ce-dev-analysts',
             'unparented': True,
             'agent': 'antigravity',
@@ -19338,22 +19360,22 @@ for (const [id, node] of M.byId) {{
 
         nodes = {n['node']: n for n in fresh_tab['agents']}
         for idx, (slug, _term_title, _tab_title, _agent, expected_route, expected_chip, expected_pool) in enumerate(six_titles, start=1):
-            node = nodes[f'orca:/home/j3w1/worktrees/os/{slug}:t{idx}:l{idx}']
+            node = nodes[f'orca:{HOME}/worktrees/os/{slug}:t{idx}:l{idx}']
             self.assertEqual(node['role'], 'helper', slug)
             self.assertEqual((node['model'], node['effort']), expected_route, slug)
             self.assertEqual(node['model_short'], expected_chip, slug)
             self.assertEqual(node['pool'], expected_pool, slug)
             self.assertEqual(node['model_source'], 'Orca tab title', slug)
 
-        real_node = nodes['orca:/home/j3w1/worktrees/os/real-route:t10:l10']
+        real_node = nodes[f'orca:{HOME}/worktrees/os/real-route:t10:l10']
         self.assertEqual((real_node['model'], real_node['effort'], real_node['model_source']),
                          ('gemini-4-neon', 'high', 'Orca launch route'))
 
-        plain_node = nodes['orca:/home/j3w1/worktrees/os/plain-agy:t11:l11']
+        plain_node = nodes[f'orca:{HOME}/worktrees/os/plain-agy:t11:l11']
         self.assertEqual((plain_node['model'], plain_node['effort'], plain_node['model_source']), ('', '', ''))
 
-        for unp_id in ('orca:/home/j3w1/.local/share/ce-dev-analysts:t12:l12',
-                       'orca:/home/j3w1/.local/share/ce-dev-analysts:t13:l13'):
+        for unp_id in (f'orca:{HOME}/.local/share/ce-dev-analysts:t12:l12',
+                       f'orca:{HOME}/.local/share/ce-dev-analysts:t13:l13'):
             unp_node = nodes[unp_id]
             self.assertEqual((unp_node['model'], unp_node['effort'], unp_node['model_source']),
                              ('', '', 'no launch record'), unp_id)
@@ -19362,7 +19384,7 @@ for (const [id, node] of M.byId) {{
         self.assertTrue(stale_tab['build']['stale'])
         stale_nodes = {n['node']: n for n in stale_tab['agents']}
         for idx, (slug, *_rest) in enumerate(six_titles, start=1):
-            snode = stale_nodes[f'orca:/home/j3w1/worktrees/os/{slug}:t{idx}:l{idx}']
+            snode = stale_nodes[f'orca:{HOME}/worktrees/os/{slug}:t{idx}:l{idx}']
             self.assertEqual((snode['model'], snode['effort']), ('', ''), slug)
 
         direct_stale = board._fill_helper_tab_title_routes([
@@ -19380,7 +19402,7 @@ for (const [id, node] of M.byId) {{
         titles = board._release_issue_titles(work_rows)
         self.assertEqual(titles['#691'], 'Inbox contact search popup')
         self.assertEqual(titles['#993'], 'Keep the cleanup hook local')
-        self.assertEqual(titles['j3w1/pod#748'], 'Agent Map legend below')
+        self.assertEqual(titles[f'{GITHUB_USER}/pod#748'], 'Agent Map legend below')
         self.assertNotIn('#999', titles)  # never invent missing issue titles
 
         raw_rows = [
