@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import html
 import io
 import json
 import os
@@ -599,9 +600,14 @@ def clean_urgent_reason(raw: str) -> str:
             raise ReleaseError(f'The urgent reason opens {found[0].format(found[1])}.')
     if '<!--' in cleaned or '-->' in cleaned:
         raise ReleaseError('Urgent reason must not contain HTML comments.')
-    visible = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', cleaned)
-    visible = re.sub(r'<[^>]+>', '', visible).strip()
-    if not visible:
+    visible = html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', cleaned)))
+    if not any(
+        not ch.isspace()
+        and ord(ch) >= 32
+        and ord(ch) != 127
+        and not unicodedata.category(ch).startswith(('C', 'Z'))
+        for ch in visible
+    ):
         raise ReleaseError('Urgent reason must contain visible text.')
     return cleaned
 
@@ -615,7 +621,6 @@ def _intro_lines(body: str) -> list[str]:
             if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$', line):
                 fence_char = ''
                 fence_len = 0
-            lines.append(line)
             continue
         m = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
         if m:
@@ -623,7 +628,6 @@ def _intro_lines(body: str) -> list[str]:
             if marker[0] == '~' or '`' not in line[m.end():]:
                 fence_char = marker[0]
                 fence_len = len(marker)
-                lines.append(line)
                 continue
         if re.match(r'^ {0,3}## ', line):
             break

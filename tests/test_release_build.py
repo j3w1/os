@@ -3571,6 +3571,7 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             '   ', 'line1\nline2', 'fix\u2028lock', 'fix\u2029lock', 'fix\tlock',
             ' ' * 195 + 'fix lock', 'x' * 201, 'fix\x07now', '```open', 'fix <!-- open',
             '<!-- restart required -->', '<!-- a --> <!-- b -->', '<span></span>', '[ ](https://example.com)',
+            '&nbsp;', '&#8203;', '&#x200d;', '<span>&nbsp;</span>',
         ):
             with self.subTest(bad_reason=bad_reason), self.assertRaises(build_release.ReleaseError):
                 build_release.clean_urgent_reason(bad_reason)
@@ -3605,6 +3606,10 @@ class ShipUrgentPreservationTests(unittest.TestCase):
         self.assertEqual(
             build_release.extract_urgent_reason(f'Previous\n\n{fenced_smuggle}\n\n## Pull requests', strict=True),
             'fake',
+        )
+        self.assertEqual(
+            build_release.extract_urgent_reason('Previous\n\n```md\nUrgent: example\n```\n\n## Pull requests', strict=True),
+            '',
         )
         for bad_body in (
             'Previous\n\n Urgent: fake\n\n## Pull requests',
