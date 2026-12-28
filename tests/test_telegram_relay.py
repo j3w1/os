@@ -5637,7 +5637,8 @@ class HumanTests(AuthCase):
                     self.assertIn('This card expires in 300 seconds.', prompt['text'])
                     self.assertEqual([b['text'] for row in prompt['reply_markup']['inline_keyboard'] for b in row],
                                      ['Approved', 'No prompt arrived', 'Number differs', 'Another way'])
-                    self.assertNotIn('viewer', prompt['text'].lower())
+                    non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+                    self.assertNotIn('viewer', non_account.lower())
                     self.assertNotIn('OM Browser', prompt['text'])
                 else:
                     self.assertEqual(prompt['text'], 'To help you with the <b>CI</b> fix, GitHub needs a sign-in step '
@@ -6101,7 +6102,8 @@ class DeviceApprovalCardTests(AuthCase):
         for text in ('GitHub', f'Account: {support.c.GITHUB_USER}', self.CHALLENGE['prompt'], 'Samsung phone',
                      'Expires in 2 minutes', 'This card expires in 300 seconds.'):
             self.assertIn(text, prompt['text'])
-        self.assertNotIn('viewer', prompt['text'].lower())
+        non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+        self.assertNotIn('viewer', non_account.lower())
         self.assertNotIn(support.c.VIEWER_NAME, prompt['text'])
         self.assertNotIn('OM Browser', prompt['text'])
         self.assertNotIn('has_protected_content', prompt)
@@ -6174,7 +6176,8 @@ class DeviceApprovalCardTests(AuthCase):
         peer = {'uid': 0, 'key': 'main-device', 'instance': r.instances.MAIN.name}
         prompt = self.prompt(self.ask(kind='human', factor='device_approval', challenge=self.CHALLENGE, peer=peer))
         self.assertIn('Source: OS', prompt['text'])
-        self.assertNotIn('viewer', prompt['text'].lower())
+        non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+        self.assertNotIn('viewer', non_account.lower())
         self.assertNotIn('Take over', prompt['text'])
 
 

@@ -972,7 +972,7 @@ class AttributionTests(Case):
         variant = c.GITHUB_USER.swapcase()
         if variant == c.GITHUB_USER:  # A numeric login has no case variant.
             variant = WRONG_LOGIN
-        for login, user_id in ((c.GITHUB_USER, 4242), (LOOKALIKE, 4242), (variant, 4242),
+        for login, user_id in ((c.GITHUB_USER, 4242), (LOOKALIKE, 4242), (variant, OWNER_ID),
                                (WRONG_LOGIN, 777), (LOOKALIKE, OWNER_ID)):
             with self.subTest(login=login, user_id=user_id):
                 native = self.attribution(a_comment(login=login, user_id=user_id))
