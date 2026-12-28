@@ -3,20 +3,23 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
 import om_admin_fam_dev as fam_dev
-import om_hermes_paths as hp
 import om_install
 import om_maintenance_inputs
 import om_pm_cli
 import om_preview
 import om_settings
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _second_owner() -> dict:
@@ -65,9 +68,19 @@ class SmallGroup3OwnerTextTests(unittest.TestCase):
         self.assertNotIn('j3w1', str(ctx.exception))
 
     def test_hermes_paths_controls_orca_drain_gate_uses_owner_name(self):
-        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
-            rows = hp.controls()
-        drain_row = next(detail for title, _, detail in rows if title == 'Orca drain gate')
+        script = (
+            'import json, sys\n'
+            f'sys.path.insert(0, {json.dumps(str(ROOT / "kit/lib"))})\n'
+            'import om_settings\n'
+            f'snap = {json.dumps(_second_owner())}\n'
+            'om_settings.core_snapshot = lambda: dict(snap)\n'
+            'import om_hermes_paths as hp\n'
+            'row = next(detail for title, _, detail in hp.CONTROLS if title == "Orca drain gate")\n'
+            'print(row)\n'
+        )
+        res = subprocess.run([sys.executable, '-IB', '-c', script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        drain_row = res.stdout.strip()
         self.assertIn("Alex's verified drain card", drain_row)
         self.assertNotIn('j3w1', drain_row)
 

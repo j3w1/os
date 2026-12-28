@@ -1722,7 +1722,8 @@ def pull_checkout(root, assume_yes=False):
     if capture(git+['status','--porcelain'])[1].strip():
         echo('Checkout has uncommitted changes; not pulling. Review them first.');return False
     if capture(git+['fetch','--quiet','origin'],timeout=120)[0]!=0:
-        echo('Could not fetch origin as j3w1; continuing with the current checkout.')
+        import om_settings
+        echo(f"Could not fetch origin as {om_settings.core_snapshot()['linux_user']}; continuing with the current checkout.")
         echo('If this is an authentication failure, check `gh auth status` in your own shell.')
         return False
     rc,counts=capture(git+['rev-list','--left-right','--count','origin/main...HEAD'])

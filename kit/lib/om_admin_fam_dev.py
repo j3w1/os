@@ -731,7 +731,9 @@ def plan_system_maintain(args, ctx) -> dict:
     if args.get('reboot') is True:
         drain_binding = (ctx or {}).get('drain_binding')
         if not isinstance(drain_binding, dict) or not str(drain_binding.get('digest') or '').startswith('sha256:'):
-            raise PlanError('drain_card', 'dev.system.maintain with reboot:true requires j3w1\'s verified drain confirmation card.')
+            import om_settings
+            raise PlanError('drain_card',
+                            f"dev.system.maintain with reboot:true requires {om_settings.core_snapshot()['owner_name']}'s verified drain confirmation card.")
         reboot_expected = c.reboot_pending() or any(
             any(str(u).startswith(p) for p in ('linux', 'systemd', 'glibc', 'intel-ucode', 'amd-ucode'))
             for u in plan.get('upgrades') or ())
@@ -1685,7 +1687,9 @@ def plan_config_replace(args, ctx) -> dict:
     if (not isinstance(replace_binding, dict) or not isinstance(replace_binding.get('diff_sha256'), str)
             or not isinstance(replace_binding.get('entries'), list) or not replace_binding['entries']
             or not isinstance(replace_binding.get('live_effects'), list)):
-        raise PlanError('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
+        import om_settings
+        raise PlanError('replace_card',
+                        f"dev.config.replace requires {om_settings.core_snapshot()['owner_name']}'s verified REPLACE confirmation card.")
     return {
         'diff_sha256': replace_binding['diff_sha256'],
         'paths': [entry['path'] for entry in replace_binding['entries']],
