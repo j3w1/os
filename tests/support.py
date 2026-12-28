@@ -314,7 +314,36 @@ if not LIVE:
 # DefaultNativePortCalled before anything exists, and the hit fails its run even when the code catches it.
 import native_guard                      # noqa: E402
 
+
+def _native_guard_missing_install(mod):
+    """Describe an incomplete native_guard module using names, paths, size and digest only."""
+    mod_file = getattr(mod, '__file__', None)
+    spec = getattr(mod, '__spec__', None)
+    spec_info = None if spec is None else {
+        'name': getattr(spec, 'name', None),
+        'origin': getattr(spec, 'origin', None),
+        'cached': getattr(spec, 'cached', None),
+        'loader': type(getattr(spec, 'loader', None)).__name__,
+    }
+    disk = 'file=None'
+    if isinstance(mod_file, (str, os.PathLike)):
+        try:
+            data = pathlib.Path(mod_file).read_bytes()
+            disk = f'size={len(data)} sha256={sha256(data).hexdigest()}'
+        except OSError as exc:
+            disk = f'disk_error={type(exc).__name__}'
+    keys = sorted(vars(mod))[:20]
+    return (
+        'native_guard missing install: '
+        f'file={mod_file!r} spec={spec_info!r} '
+        f'cached={getattr(mod, "__cached__", None)!r} '
+        f'{disk} keys={keys!r} sys_path={sys.path[:5]!r}'
+    )
+
+
 if not LIVE:
+    if not callable(getattr(native_guard, 'install', None)):
+        raise ImportError(_native_guard_missing_install(native_guard))
     native_guard.install(c)
 
 
