@@ -317,6 +317,46 @@ class TailnetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tailnet.parse_netcheck('warning only')
 
+    def test_expected_ingress_stays_identical_with_public_ipv4_and_stays_closed_when_empty(self):
+        raw = json.dumps({'BackendState': 'Running', 'Peer': {}})
+        with patch.object(tailnet, 'PUBLIC_IPV4', '198.51.100.53'), \
+                patch.object(tailnet, 'DEV_LAN', '192.0.2.66'), \
+                patch.object(tailnet, 'capture', return_value=(0, raw)), \
+                patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+                patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            self.assertEqual(
+                tailnet.status()['expected_external_ingress'],
+                '198.51.100.53:41641/udp -> 192.0.2.66:41641/udp',
+            )
+
+        with patch.object(tailnet, 'PUBLIC_IPV4', ''), \
+                patch.object(tailnet, 'DEV_LAN', '192.0.2.66'), \
+                patch.object(tailnet, 'capture', return_value=(0, raw)), \
+                patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+                patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            ingress = tailnet.status()['expected_external_ingress']
+            self.assertEqual(ingress, 'none (no public IPv4 configured)')
+            self.assertFalse(ingress.startswith(':'))
+            for bad in ('0.0.0.0', '*', 'any', '->', '41641'):
+                self.assertNotIn(bad, ingress)
+
+    def test_browser_ui_server_guards_edge_classification_behind_gateway_enabled(self):
+        from ce_browser_ui import server as ui_server
+
+        enabled_deploy = dict(c._DEPLOY, gateway=dict(c._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        with patch.object(c, '_DEPLOY', enabled_deploy), patch.object(c, 'EDGE_HOST', 'ce-edge'):
+            self.assertEqual(ui_server._gateway_host(), 'ce-edge')
+            self.assertEqual(ui_server.client_class('ce-edge'), 'edge')
+
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(c._DEPLOY, gateway=dict(c._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(c, '_DEPLOY', deploy), patch.object(c, 'EDGE_HOST', edge_host):
+                self.assertEqual(ui_server._gateway_host(), '')
+                self.assertEqual(ui_server.client_class(''), 'other')
+                self.assertEqual(ui_server.client_class('ce-edge'), 'other')
+                self.assertEqual(ui_server.client_class('ce-edge', owner=True), 'tailnet-owner')
+
 
 if __name__ == '__main__':
     unittest.main()
