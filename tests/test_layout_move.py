@@ -3276,19 +3276,20 @@ class MoveTests(unittest.TestCase):
                   home / '.cache/ce-dev/claude-status/.start-ready/os'):
             d.mkdir(parents=True, exist_ok=True)
         rec_effect = dec.confirm_row('dev.reboot', {})[1]
+        rec_id = 'rec-' + 'a' * 24
         rec_decision = {
             'type': 'confirm', 'capability': 'dev.reboot', 'args': {},
             'effect': rec_effect, 'reason': 'Recovery card test',
-            'proposer': {'role': dec.RECOVER_PROPOSER, 'project': 'os', 'run': 'ce-recover:0123456789abcdef',
+            'proposer': {'role': dec.RECOVER_PROPOSER, 'project': 'os', 'run': 'ce-recover:' + rec_id,
                          'terminal': 'telegram-relay', 'worktree': 'none'},
-            'binding': {}, 'plan_digest': 'sha256:' + 'a' * 64,
+            'binding': None, 'plan_digest': 'sha256:' + 'a' * 64,
         }
         dec.validate(rec_decision)
         created_req = reqs.Requests(store, clock=lambda: 1790000000).create(
             thread={'project': 'os', 'route': 'admin', 'task': 'Recovery'},
-            source={'kind': 'relay', 'recover_card': '0123456789abcdef', 'update_id': 1, 'message_id': 1},
+            source={'kind': 'relay', 'recover_card': rec_id, 'update_id': 1, 'message_id': 1},
             kind='decision', decision=rec_decision,
-            reference='confirm:recover:orca', revision='0123456789abcdef:1',
+            reference='confirm:recover:reboot', revision=rec_id + ':1',
             question='confirm', options=['Approve', 'Decline'],
             expires_in_s=dec.CONFIRM_TAP_SECONDS, epoch=1,
         )
@@ -3831,8 +3832,8 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m, 'backup', side_effect=ValueError('forced backup failure')), \
                 patch.object(m, 'back_preflight'), \
+                patch.object(m, 'SSH', self.root / 'sshd_config'), \
                 patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
-                patch.object(m.om_manage, 'atomic'), \
                 patch.object(m, 'check_access'), \
                 patch.object(m, 'run', side_effect=fake_run), \
                 patch('sys.stderr', err_buf):
