@@ -34,7 +34,7 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
         "preempts lower-ranked work. Rank 1 = `priority:now`, rank 2 = `priority:next`, "
         "the rest = `priority:later`. A full cap still makes new ordinary work wait for a "
         "free slot. The Director sets ranks only from the owner's words, and an \"only X\" relay "
-        "is never a hold unless they say hold."
+        "is never a hold unless the owner says hold."
     )
 
     def test_priority_rule_is_verbatim_in_roles(self):
@@ -634,7 +634,7 @@ class PolicyHomeTests(unittest.TestCase):
         defaults = ' '.join(defaults.split())
         for rule in (
             "Keep Pod's one-time cut to the smallest change",
-            'The first time the cap would otherwise need their decision',
+            "The first time the cap would otherwise need the owner's decision",
             'a fix of any size with no send, money, data or security risk',
             'If Pod refuses the automatic round, send the card.',
             "`review_auto_round` preference to be `true` (default `false`)",
@@ -1924,7 +1924,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn("or by a host action's confirmation card.", core)
         self.assertIn('Sign-in prompts P1-P6: docs/run/ADMIN.md#ask-the-owner-from-an-orca-agent.', core)
         home = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
-        exception_docs = ('In its own tab, while the owner is active there, the Director may only clarify what they meant. '
+        exception_docs = ('In its own tab, while the owner is active there, the Director may only clarify what the owner meant. '
                           'Every choice for the owner (yes/no, A/B, approve) goes on a Telegram card, even then.')
         self.assertIn(exception_docs, home)
         self.assertIn('Never use AskUserQuestion or equivalent UI prompts.', home)

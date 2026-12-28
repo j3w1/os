@@ -85,7 +85,7 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
 
 ## Owner defaults
 
-> Priority orders free slots and cut order only. It never parks, holds, pauses or preempts lower-ranked work. Rank 1 = `priority:now`, rank 2 = `priority:next`, the rest = `priority:later`. A full cap still makes new ordinary work wait for a free slot. The Director sets ranks only from the owner's words, and an "only X" relay is never a hold unless they say hold.
+> Priority orders free slots and cut order only. It never parks, holds, pauses or preempts lower-ranked work. Rank 1 = `priority:now`, rank 2 = `priority:next`, the rest = `priority:later`. A full cap still makes new ordinary work wait for a free slot. The Director sets ranks only from the owner's words, and an "only X" relay is never a hold unless the owner says hold.
 
 > Work that already passed review keeps its pass when a rule changes, unless the rule fixes a safety, money or data risk. Unfinished work adapts. Old work is only discarded or reshaped on the owner's card.
 
@@ -151,7 +151,7 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
    before the cap requires a decision from the owner. At that decision point, apply the guard for another
    review on the same scope. At the cap, tell the lead and do not start a third round until the lead
    confirms eligibility and the coordinator records the Delegated round, or the owner decides.
-   The first time the cap would otherwise need their decision, take one automatic extra round for a fix
+   The first time the cap would otherwise need the owner's decision, take one automatic extra round for a fix
    of any size with no send, money, data or security risk (card `oq-79e56478e0e4e85d2e4a4400`). It
    waives no finding and merges nothing sooner. If that round fails too, send the card.
    Before recording it, run the [risk-path check](#automatic-review-risk-paths) on the committed
@@ -259,7 +259,7 @@ credits ([#915](https://github.com/j3w1/os/issues/915)).
 An explicit Stop from the owner requires their direction to resume.
 For model quotas, the owner said “Run to empty” and “why 'runs until 1% left'? i wnat them to run until it is completely empty”.
 Antigravity weekly and five-hour quotas gate new dispatches at the first fresh 0% reading for each pool.
-For Codex, they said “i know codex is at 0% but we have credits”. Every Codex role remains eligible on credits
+For Codex, the owner said “i know codex is at 0% but we have credits”. Every Codex role remains eligible on credits
 at 0% baseline quota.
 See [#834](https://github.com/j3w1/os/issues/834) and the [model quota rules](MODEL-STRATEGY.md#quota).
 Unknown, stale, malformed or unavailable quota stays **UNKNOWN** and does not park work.
@@ -978,7 +978,7 @@ Every seat forwards the owner's ideas to a seat whose open plan they name or cle
 
 Waiting on the owner requires a delivered card or Workboard step. Verify the conditions the owner needs before asking for a step, and say what they will see and what the check proves. Report changes in state or blocker. Heartbeats and repeated wait messages are not progress.
 
-In its own tab, while the owner is active there, the Director may only clarify what they meant. Every choice for the owner (yes/no, A/B, approve) goes on a Telegram card, even then.
+In its own tab, while the owner is active there, the Director may only clarify what the owner meant. Every choice for the owner (yes/no, A/B, approve) goes on a Telegram card, even then.
 Follow the [decision card, reply and reminder rules](../run/ADMIN.md#ask-the-owner-from-an-orca-agent).
 Never use AskUserQuestion or equivalent UI prompts. The Director's Analyst round card gives the owner one decision
 with options and a recommendation. Only the owner may start an interactive session with `OM_OWNER_SESSION=1`
