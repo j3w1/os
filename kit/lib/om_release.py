@@ -3118,6 +3118,7 @@ def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=Fal
 
 def cleanup_abandoned_staging(dest: pathlib.Path, rollback: pathlib.Path) -> dict:
     """Separate post-preflight step: remove only proved pre-exchange staging; never delete .om-old-*."""
+    import shutil
     dest, rollback = pathlib.Path(dest), pathlib.Path(rollback)
     removed, kept, old_stamps = [], [], set()
     try:
