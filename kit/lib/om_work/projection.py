@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 import om_agents
 import om_core as c
+import om_settings
 from om_work import slow_inputs as inputs
 from om_work import wake
 from om_shared_fmt import CHINA
@@ -3633,7 +3634,8 @@ def render_overview_html(board: dict | None, *, details: bool = False) -> str:
     lines = ['<b>Work overview</b>']
     needs = [r for r in (board.get('needs_j3w1') or ()) if isinstance(r, dict)]
     if needs:
-        lines.append(f'<b>Needs j3w1 ({len(needs)})</b>')
+        owner = html.escape(str(om_settings.core_snapshot()['owner_name']), quote=False)
+        lines.append(f'<b>Needs {owner} ({len(needs)})</b>')
         for row in needs[:8 if details else 4]:
             title = html.escape(str(row.get('title') or row.get('kind') or 'item'), quote=False)
             lines.append(f'• {title}')

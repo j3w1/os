@@ -28,6 +28,7 @@ from urllib.parse import quote, unquote
 import om_admin_store as st
 import om_agents
 import om_core as c
+import om_settings
 from om_redact import credential_literals, sanitize
 from om_pod_reads import (LIMIT as POD_READ_LIMIT, Problem, Row, assignment_roles, assignment_roles_result,
                           batch_assignment_roles_result, loads as pod_loads, valid_status_decisions)
@@ -2015,10 +2016,12 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
         for gap in copied_gaps:
             if gap not in gaps:
                 gaps.append(gap)
-    sections = {'Needs j3w1': [], 'Running / open': [], 'Paused / held': [], 'Versions': []}
+    owner = str(om_settings.core_snapshot()['owner_name'])
+    needs_heading = f'Needs {owner}'
+    sections = {needs_heading: [], 'Running / open': [], 'Paused / held': [], 'Versions': []}
     brief = []
     try:
-        sections['Needs j3w1'] = request_lines(data['requests'])
+        sections[needs_heading] = request_lines(data['requests'])
         brief = request_lines(data['requests'], 140)
     except (KeyError, TypeError):
         pass
@@ -2108,8 +2111,8 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
     lines.append('Reading gaps: ' + ('; '.join(dict.fromkeys(gaps)) or 'none'))
     # The digest: at most eight lines, so a stale-age line and Hermes's six-line job wrapper still fit in 15.
     paused = sections['Paused / held']
-    needs = [f'Needs j3w1 {i}/{len(brief)}: {row}' for i, row in enumerate(brief[:2], 1)]
-    digest = [lines[0], *(needs or ['Needs j3w1: none recorded.']),
+    needs = [f'{needs_heading} {i}/{len(brief)}: {row}' for i, row in enumerate(brief[:2], 1)]
+    digest = [lines[0], *(needs or [f'{needs_heading}: none recorded.']),
               f"Running / open: {len(sections['Running / open'])}; the list is on the Workboard at /.",
               f'Paused / held: {len(paused)}' + ('; ' + line(paused[0], 180) if paused else '.'),
               sections['Versions'][0], *finished, line(lines[-1], 300)]
@@ -2932,7 +2935,7 @@ def scheduled_html(slot, rows, cards, steps, releases, operations, installs, gap
 
     needs = [card_line(card) for card in cards if not card.get('not_delivered')]
     for step in steps:
-        needs.append(entry_line(step['title'], 'ready for j3w1', 'owner:' + step['id'], 'steps'))
+        needs.append(entry_line(step['title'], f"ready for {om_settings.core_snapshot()['owner_name']}", 'owner:' + step['id'], 'steps'))
 
     blocked = [entry_line(card['title'], 'Telegram card not delivered', card.get('work_id'), 'steps')
                for card in cards if card.get('not_delivered')]

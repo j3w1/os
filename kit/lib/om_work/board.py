@@ -32,6 +32,7 @@ import om_admin_store as st
 import om_agents
 from om_browser_instances import MAIN as MAIN_BROWSER
 import om_core as c
+import om_settings
 from om_work import parts as step_parts, status
 import om_pod_reads as pod_reads
 from om_admin_store import boottime_ns
@@ -653,7 +654,7 @@ def _pod_placement(row, task=None):
         actor = task.get('next_actor')
         phase = task.get('state')
         if actor in ('coordinator', 'lead', 'reviewer', 'director', 'owner'):
-            label = 'j3w1' if actor == 'owner' else actor.capitalize()
+            label = _owner_name() if actor == 'owner' else actor.capitalize()
             line_by_phase = {'queued': label + ' starts the work.',
                              'in-review': label + ' checks the candidate.',
                              'blocked': label + ' resolves the blocker.',
@@ -665,6 +666,10 @@ def _pod_placement(row, task=None):
                 who, next_line = actor, label + ' takes the next action on this work.'
     return {'lane': 'now', 'who': who, 'run': row.run, 'next': next_line,
             **({'repo': task['project']} if task else {})}
+
+
+def _owner_name() -> str:
+    return str(om_settings.core_snapshot()['owner_name'])
 
 
 def _work_bindings(read, gaps, *, state=None):
@@ -5900,12 +5905,13 @@ def writer(admin, req, who, peer):
     """Over the socket only the Director's verified tab writes (the typed callers' role-sender check). A process
     outside Orca may be j3w1 or one of j3w1's confined units (a Hermes task): it only reads; j3w1 writes with sudo
     (owner_change)."""
+    owner = _owner_name()
     if who.get('kind') != 'orca-question':
-        raise Refused('j3w1 writes the board with sudo from their own SSH session; any other process outside Orca '
+        raise Refused(f'{owner} writes the board with sudo from their own SSH session; any other process outside Orca '
                       'only reads it. Nothing was changed.')
     from om_admin_callers import CallerFlow as Flow, _role_sender
-    refusal = ('Over this socket only the Director, in its own tab, writes the board; j3w1 uses sudo from their own '
-               'SSH session, and a lead mails the Director or asks j3w1 with omctl tasks ask. Nothing was changed.')
+    refusal = (f'Over this socket only the Director, in its own tab, writes the board; {owner} uses sudo from their own '
+               f'SSH session, and a lead mails the Director or asks {owner} with omctl tasks ask. Nothing was changed.')
     try:
         current = _role_sender(Flow(admin), {'sender': req.get('sender')}, peer)
     except Refused as error:
@@ -5925,7 +5931,7 @@ def owner_change(admin, req, *, now):
         raise Refused(str(error)[:300]) from None
     try:
         if req.get('op') == 'board.step':
-            return _step_change(admin, req, 'j3w1', now)
+            return _step_change(admin, req, _owner_name(), now)
     except Refused:
         raise
     except (ValueError, KeyError, TypeError) as error:
@@ -6004,8 +6010,9 @@ def owner_command_has_step(store, command_argv):
     return bool(args and _owner_command_step(Board(store).read(wait=False)['steps'], args))
 
 
-def apply_owner_command_result(store, *, command_argv, exit_status, receipt, now, request_id=None, by='j3w1'):
+def apply_owner_command_result(store, *, command_argv, exit_status, receipt, now, request_id=None, by=None):
     """Apply the result of j3w1's own command to the uniquely matching open Workboard step (#881, #1355)."""
+    actor = _owner_name() if by is None else by
     executed_args = _normalize_owner_command_argv(command_argv)
     if executed_args is None or type(exit_status) is not int:
         return {'ok': True, 'change': 'unchanged', 'step': None}
@@ -6017,7 +6024,7 @@ def apply_owner_command_result(store, *, command_argv, exit_status, receipt, now
         step, part_idx, total_commands = found
         if exit_status == 0 and part_idx == total_commands - 1:
             note = _safe_step_note(receipt)
-            step.update(_bounded(dict(step, status='done', closed=_iso(now), note=note, closed_by=by)))
+            step.update(_bounded(dict(step, status='done', closed=_iso(now), note=note, closed_by=actor)))
             return 'done', step
         raw_note = f'Command {part_idx + 1}/{total_commands}: {receipt}' if total_commands > 1 else receipt
         note = _safe_step_note(raw_note)
@@ -8511,7 +8518,7 @@ def _agent_wait(row, work, reviewing):
         return ''
     states = (work.get('lane'), work.get('work_state'), work.get('report_state'))
     if any(state in ('you', 'needs-you') for state in states):
-        return 'j3w1 card'
+        return f'{_owner_name()} card'
     if 'in-review' in states or reviewing:
         return 'review'
     for field in ('report_blocker', 'report_reason', 'work_blocker', 'next'):
@@ -8823,9 +8830,10 @@ def _who(who):
     """who_role, who_kind and who_short from the row's who words, as the page's first builder read them."""
     if who in ('', '—'):
         return '', '', ''
+    owner = _owner_name()
     lower = who.lower()
-    if lower in ('you', 'j3w1'):
-        return '', '', 'j3w1'
+    if lower in ('you', owner.lower()):
+        return '', '', owner
     kind = re.search(r'\b(claude|codex|hermes|antigravity|agy)\b', lower)
     return next((k for k in WHO_ROLES if k in lower), ''), om_agents.normalize(kind.group(1)) if kind else '', who
 
@@ -8884,8 +8892,7 @@ _DISPLAY_STATE_MAP = {
 
 
 def _owner_waiting_state() -> str:
-    import om_settings
-    owner = str(om_settings.core_snapshot()['owner_name']).strip().lower()
+    owner = _owner_name().strip().lower()
     return f'waiting-on-{owner}' if owner else 'waiting-on-owner'
 
 
@@ -9827,7 +9834,7 @@ def main(argv=None):
     if args.part == 'step' and args.action == 'list':
         reply = _ask({'v': 1, 'op': 'board.read'})
         reply = {'ok': True, 'steps': reply['board']['steps']} if reply.get('ok') is True else reply
-        return _print(args, reply, lambda: '\n'.join(_step_text(step) for step in reply['steps']) or 'No steps for j3w1.')
+        return _print(args, reply, lambda: '\n'.join(_step_text(step) for step in reply['steps']) or f'No steps for {_owner_name()}.')
     if args.part == 'step' and args.action == 'add':
         if not args.parts:
             parser.error('add at least one part with --instruction, --command or --prompt')
