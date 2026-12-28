@@ -10900,7 +10900,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
-            look_for_release(admin_state, self.root / 'found-release.json', now)
+            if not self.store.foreign():
+                look_for_release(admin_state, self.root / 'found-release.json', now)
             disk_out = None
             disk_forecasts: dict[str, dict] = {}
             if self._disk_check is not None or self.collectors is None:
