@@ -1624,7 +1624,8 @@ class Certificates(Harness):
 
 
 class Caller(unittest.TestCase):
-    def facts(self, cgroup, mode, nnp=0, euid=1000, name='j3w1', uid=1000, error=False):
+    def facts(self, cgroup, mode, nnp=0, euid=1000, name=None, uid=1000, error=False):
+        name = support.c.OWNER if name is None else name
         d = {'mode': mode, 'cgroup': cgroup, 'no_new_privileges': nnp, 'euid': euid}
         if error:
             d['error'] = 'synthetic'
