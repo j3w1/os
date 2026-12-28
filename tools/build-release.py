@@ -88,9 +88,10 @@ FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|p
 RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
 NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
-LIST_ITEM_RE = re.compile(r'( *)([-*+]|[0-9]{1,9}[.)])( +)(?=\S)')
-QUOTE_RE = re.compile(r'(?: {0,3}> ?)+')
+# What may stand before a block in a line: blanks, quote signs and list markers, in any mix.
+BLOCK_PREFIX_RE = re.compile(r'(?: |>|(?:[-*+]|[0-9]{1,9}[.)])(?= ))*')
 CODE_FENCE_RE = re.compile(r'(`{3,})[^`]*$|(~{3,})')
+CODE_SPAN_RE = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)')
 LEFT_OUT_TEXT = '(text left out)'
 SITE_PAGES = ('start', 'fix', 'turn', 'reach', 'server', 'parts')
 SITE_FOOTER_COMMIT_RE = re.compile(
@@ -1890,54 +1891,30 @@ def promote_ship_release(
 
 
 def unclosed_block(text: str) -> tuple[str, int] | None:
-    """The first code block or HTML comment that is never closed, as (what, line number).
+    """The first code block or HTML comment that can hide what follows, as (problem, line number).
 
-    Either one hides everything below it on the release page. A block in a list or a quote must close inside it."""
-    items: list[int] = []        # where the text of each open list item starts
-    opened: dict | None = None
-    blank = True
-    for number, raw in enumerate(text.replace('\r\n', '\n').split('\n'), 1):
+    This is stricter than Markdown on purpose, so it needs no knowledge of nesting: a code block must close in the
+    column where it opened, with no line in between that leaves its list or quote, and a comment in its own line."""
+    opened = None
+    for number, raw in enumerate(re.split(r'\r\n|\r|\n', text), 1):
         line = raw.expandtabs(4)
-        quote = QUOTE_RE.match(line)
-        if opened is None or opened['quote']:
-            line = line[quote.end():] if quote else line
-        indent = len(line) - len(line.lstrip(' '))
-        rest = line.strip(' ')
-        if opened is not None:
-            inside = opened['inside']
-            if (opened['quote'] and not quote) or (rest and indent < inside):
+        if opened:
+            prefix, sign, first = opened
+            if '>' in prefix:
+                line = re.sub(r'>(?! )', '> ', line)
+            if not (line + ' ' * len(prefix)).startswith(prefix):
                 break
-            if opened['fence']:
-                sign = opened['fence']
-                if indent <= inside + 3 and len(rest) >= len(sign) and not rest.strip(sign[0]):
-                    opened = None
-            elif '-->' in rest:
-                if rest.rfind('<!--') > rest.rfind('-->'):
-                    break
+            rest = line[len(prefix):].rstrip(' ')
+            if rest.startswith(sign) and not rest.strip(sign[0]):
                 opened = None
             continue
-        if not rest:
-            blank = True
-            continue
-        while (item := LIST_ITEM_RE.match(line)) and indent <= (items[-1] if items else 0) + 3:
-            while items and indent < items[-1]:
-                items.pop()
-            items.append(item.end())
-            line = ' ' * item.end() + line[item.end():]
-            indent = item.end()
-        rest = line.strip(' ')
-        fence = CODE_FENCE_RE.match(rest)
-        starts = bool(fence) or rest.startswith('<!--')
-        while items and indent < items[-1] and (blank or starts):
-            items.pop()
-        blank = False
-        inside = items[-1] if items else 0
-        if not starts or indent > inside + 3:
-            continue
-        if fence or rest.rfind('<!--') > rest.rfind('-->'):
-            opened = {'what': 'a code block' if fence else 'an HTML comment', 'line': number, 'inside': inside,
-                      'quote': bool(quote), 'fence': (fence[1] or fence[2]) if fence else ''}
-    return (opened['what'], opened['line']) if opened else None
+        before = BLOCK_PREFIX_RE.match(line)[0]
+        if fence := CODE_FENCE_RE.match(line[len(before):]):
+            prefix = re.sub(r'[^ >]', ' ', re.sub(r'>(?! )', '> ', before))
+            opened = prefix, fence[1] or fence[2], number
+        elif '<!--' in HTML_COMMENT_RE.sub('', CODE_SPAN_RE.sub('', line)):
+            return 'an HTML comment in line {} and does not close it in that line', number
+    return ('a code block in line {} and does not close it in the same column', opened[2]) if opened else None
 
 
 def _pr_title(pr: dict) -> str:
@@ -1949,13 +1926,20 @@ def _collected_text(text: str) -> str:
     return LEFT_OUT_TEXT if unclosed_block(f'- {text}') else text
 
 
-def left_out_prs(prs: list[dict]) -> list[int]:
-    """Numbers of the pull requests with a text that the notes leave out."""
-    return sorted({
-        pr['number'] for pr in prs if isinstance(pr, dict) and isinstance(pr.get('number'), int)
-        and any(_collected_text(text) != text
-                for text in (_pr_title(pr), _extract_release_note_line(str(pr.get('body') or ''))))
-    })
+def _ordered_prs(prs: list[dict]) -> list[dict]:
+    unique = {pr['number']: pr for pr in prs if isinstance(pr, dict) and isinstance(pr.get('number'), int)}
+    return [unique[number] for number in sorted(unique)]
+
+
+def _pr_summary(pr: dict) -> str:
+    return _extract_release_note_line(str(pr.get('body') or '')) or _pr_title(pr)
+
+
+def left_out_prs(prs: list[dict], *, automatic: bool) -> list[int]:
+    """Numbers of the pull requests with a text that render_notes leaves out; `automatic` without a release text."""
+    return [pr['number'] for pr in _ordered_prs(prs)
+            if any(_collected_text(text) != text
+                   for text in (_pr_title(pr), *([_pr_summary(pr)] if automatic else [])))]
 
 
 def _extract_release_note_line(body: str) -> str:
@@ -2015,7 +1999,7 @@ def _automatic_release_sections(ordered_prs: list[dict]) -> list[str]:
     fixes_by_topic: dict[str, list[str]] = {}
     for pr in ordered_prs:
         number = pr['number']
-        summary = _collected_text(_extract_release_note_line(str(pr.get('body') or '')) or _pr_title(pr))
+        summary = _collected_text(_pr_summary(pr))
         entry = f'- {summary} (#{number})'
         if _is_fix_pr(pr):
             topic = _pr_topic(pr)
@@ -2058,12 +2042,7 @@ def render_notes(
         raise ReleaseError(f'Invalid commit SHA {commit!r}.')
     version = f'0.6.{num}'
 
-    unique_prs: dict[int, dict] = {}
-    for pr in prs:
-        if not isinstance(pr, dict) or not isinstance(pr.get('number'), int):
-            continue
-        unique_prs[pr['number']] = pr
-    ordered_prs = [unique_prs[n] for n in sorted(unique_prs)]
+    ordered_prs = _ordered_prs(prs)
 
     if prev_tag:
         prev_line = (
@@ -2467,12 +2446,15 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
     release_text = os.environ.get('OS_RELEASE_TEXT', '')
-    # Count what is published: the blanks and line breaks around the text are not.
-    if len(release_text.strip()) > 3000:
+    # Judge what is published: the text without the blanks around it, the headline in one line.
+    skipped = release_text[:len(release_text) - len(release_text.lstrip())]
+    release_text = release_text.strip()
+    if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
-    for name, text in (('headline', args.headline.strip()), ('release text', release_text)):
+    for name, text, offset in (('headline', ' '.join(args.headline.split()), 0),
+                               ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
         if found := unclosed_block(text):
-            raise ReleaseError(f'The {name} opens {found[0]} in line {found[1]} and never closes it.')
+            raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
@@ -2506,7 +2488,7 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         headline=args.headline,
         release_text=release_text,
     )
-    if left_out := left_out_prs(prs):
+    if left_out := left_out_prs(prs, automatic=not release_text):
         warning = ('Release notes: a text with an unclosed code block or HTML comment was left out for '
                    + ', '.join(f'#{number}' for number in left_out) + '.')
         print(warning, file=sys.stderr)

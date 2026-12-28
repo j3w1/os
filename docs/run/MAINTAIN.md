@@ -1282,9 +1282,12 @@ decide to Ship, after the version has proved itself on the server.
 Ship accepts an optional headline and release text of up to 3000 characters. Use short
 paragraphs and Markdown lists to describe new features and fixes. The release text appears
 under the headline, before the full pull request list. Leave it blank to use the
-automatic New and Fixes sections. Ship refuses a headline or text with a code block or HTML
-comment that is never closed, because it would hide the list below. A text collected from a
-pull request with this fault is left out, and the run summary names the pull request.
+automatic New and Fixes sections.
+
+An open code block or HTML comment would hide the list below it. Ship refuses a headline or
+text unless each code block closes in the column where it opened, and each comment in its own
+line. A text collected from a pull request that breaks this rule is left out, and the run
+summary names the pull request.
 
 To preview the page without publishing, fetch the release tags, write the text to
 `release-text.md`, and run this from the OS checkout with the tags for the release:

@@ -735,31 +735,43 @@ class ShipReleaseTextTests(unittest.TestCase):
             self.assertFalse(notes.exists())
             self.assertFalse(outputs.exists())
 
-    def test_an_unclosed_block_is_found_with_its_line_146(self):
-        code, comment = 'a code block', 'an HTML comment'
-        for text, found in (
-                ('Text\n\n```\ncode', (code, 3)), ('~~~ sh\ncode\n```', (code, 1)),
-                ('````\ncode\n```', (code, 1)), ('```\ncode\n``` end', (code, 1)),
-                ('```\ncode\n    ```', (code, 1)), ('```\na\n```\n\n```', (code, 5)),
-                ('- Item\n  ```\n  code\n```', (code, 2)), ('- ```\n  code', (code, 1)),
-                ('> ```\n> code\n\nText', (code, 1)), ('```\r\ncode', (code, 1)),
-                ('Text\n<!-- note', (comment, 2)), ('- <!-- note', (comment, 1)),
-                ('<!-- a --> <!-- b', (comment, 1)), ('<!-- a\n--> <!-- b', (comment, 1)),
-                ('```\ncode\n```', None), ('```\ncode\n`````', None), ('~~~\n```\n~~~', None),
-                ('```\n<!--\n```', None), ('<!--\n```\n-->', None), ('<!-- a\n\nb -->', None),
-                ('- Item\n\n  ```\n  code\n\n  ```\n- Next', None), ('1. ```\n   code\n   ```', None),
-                ('- a\n  - ```\n    code\n    ```', None), ('> ```\n> code\n> ```', None),
-                ('  ```\ncode\n  ```', None), ('- Item\n\nText\n\n  ```\ncode\n  ```', None),
-                ('Use ``` or `<!--` in a line', None), ('``` a ``` in one line', None), ('', None)):
+    def test_a_block_that_can_hide_the_list_is_found_with_its_line_146(self):
+        for kind, cases in (
+                ('a code block', (
+                    ('Text\n\n```\ncode', 3), ('~~~ sh\ncode\n```', 1), ('````\ncode\n```', 1), ('```\ncode\n``` end', 1),
+                    ('```\ncode\n    ```', 1), ('```\na\n```\n\n```', 5), ('```\rcode', 1), ('```\r\ncode', 1),
+                    ('- Item\n  ```\n  code\n```', 2), ('- ```\n  code', 1), ('- ```\ncode\n  ```', 1),
+                    ('> ```\n> code\n\nText', 1), ('> ```\n> code\n```', 1), ('- > ```\n  > code\n  ```', 1),
+                    ('>```\n>code', 1), ('> > ```\n> > code\n> ```', 1))),
+                ('an HTML comment', (
+                    ('Text\n<!-- note', 2), ('- <!-- note', 1), ('- > <!-- note', 1), ('10. Item\n    > <!-- note', 2),
+                    ('<!-- a --> <!-- b', 1), ('<!-- a --> <!-- b\n-->', 1), ('<!-- a\n-->', 1), ('<details><!-- note', 1),
+                    ('```\n```\n<!-- `a`', 3)))):
+            for text, line in cases:
+                with self.subTest(text=text):
+                    found = build_release.unclosed_block(text)
+                    self.assertIsNotNone(found)
+                    self.assertEqual((found[0].startswith(kind), found[1]), (True, line))
+
+    def test_closed_blocks_and_inline_code_pass_146(self):
+        for text in ('```\ncode\n```', '```\ncode\n`````', '~~~ sh\n```\n~~~', '```\n<!--\n```', '```\n\n  code\n\n``` ',
+                     '- Item\n\n  ```\n  code\n\n  ```\n- Next', '1. ```\n   code\n   ```', '- a\n  - ```\n    code\n    ```',
+                     '> ```\n> code\n>\n> ```', '>```\n>code\n>```', '\t```\n\tcode\n\t```', '<!-- a --> Text <!-- b -->',
+                     'Use ``` or `<!--` in a line', '``` a ``` in one line', '- `code` and ``two ` code``', ''):
             with self.subTest(text=text):
-                self.assertEqual(build_release.unclosed_block(text), found)
+                self.assertIsNone(build_release.unclosed_block(text))
 
     def test_a_person_text_that_hides_the_list_is_refused_before_anything_is_written_146(self):
+        code = 'opens a code block in line {} and does not close it in the same column.'
+        comment = 'opens an HTML comment in line {} and does not close it in that line.'
         for headline, text, reason in (
-                ('Fine', 'New:\n\n```\ncode', 'The release text opens a code block in line 3 and never closes it.'),
-                ('Fine', '\n<!-- note', 'The release text opens an HTML comment in line 2 and never closes it.'),
-                ('<!-- note', '', 'The headline opens an HTML comment in line 1 and never closes it.')):
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                ('Fine', 'New:\n\n```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\n\n    ```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\t```\n    code\n    ```', 'The release text ' + code.format(1)),
+                ('Fine', '\n<!-- note', 'The release text ' + comment.format(2)),
+                ('<!-- note', '', 'The headline ' + comment.format(1)),
+                ('~~~\nBig\n~~~', '', 'The headline ' + code.format(1))):
+            with self.subTest(text=text, headline=headline), tempfile.TemporaryDirectory() as tmp:
                 notes, stderr = pathlib.Path(tmp) / 'release-notes.md', io.StringIO()
                 with (patch.dict(os.environ, {'OS_RELEASE_TEXT': text}), redirect_stderr(stderr),
                       patch.object(build_release, '_git') as git):
@@ -806,6 +818,18 @@ class ShipReleaseTextTests(unittest.TestCase):
         self.assertIn('left out for #12, #13, #14.', summary)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self._render(tmp, prs[3:])[2], '')
+
+    def test_the_run_summary_names_only_what_the_notes_leave_out_146(self):
+        bad_note = {'number': 12, 'title': 'Add a feature', 'author': 'alex', 'body': '## Release note\n> <!-- open\n'}
+        bad_title = {'number': 13, 'title': '> <!-- Add a page', 'author': 'sam'}
+        for prs, text, named in (([bad_note, bad_title], '', 'for #12, #13.'), ([bad_note, bad_title], 'Text', 'for #13.'),
+                                 ([bad_note], 'Text', ''), ([bad_title, dict(bad_title, title='Add a page')], '', '')):
+            with self.subTest(named=named, text=text), tempfile.TemporaryDirectory() as tmp:
+                status, notes, summary, _ = self._render(tmp, prs, text)
+                self.assertEqual(status, 0)
+                self.assertNotIn('<!--', notes)
+                self.assertEqual('(text left out)' in notes, bool(named))
+                self.assertTrue(summary.endswith(named + '\n') if named else summary == '')
 
     def test_blank_text_uses_automatic_sections_without_no_change_entry_under_new(self):
         prs = [
