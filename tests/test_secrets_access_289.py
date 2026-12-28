@@ -109,7 +109,7 @@ class NestedOrdinaryAccess(vault_tests.VaultCase):
                 self.context['principal'] = who
                 for key in names:
                     self.c['aliases']['fixture']['secrets']['FIXTURE']['key'] = key
-                    target = 'example:dev:/' + key
+                    target = vault_api.DOMAINS[0] + ':dev:/' + key
                     for form in ({'target': target}, {'target_ref': vault_api.target_ref(target)},
                                  {'alias': 'fixture', 'name': 'FIXTURE'}):
                         for field in ('VALUE', 'NOTE', 'TAGS'):
@@ -169,7 +169,7 @@ class OrdinaryAccess(vault_tests.VaultCase):
     def test_each_agent_reads_exact_unmapped_values_notes_and_tags_without_a_write(self):
         value = ' edge \r\n${LITERAL} Straße 😀 '
         self.client.put(self.project, key='UNMAPPED', stored=vault_tests.pm.encode(value))
-        target = 'example:dev:/UNMAPPED'
+        target = vault_api.DOMAINS[0] + ':dev:/UNMAPPED'
         expected = {'VALUE': value, 'NOTE': vault_tests.META,
                     'TAGS': [{'id': 'fixture-tag', 'name': vault_tests.META}]}
         for who in sorted(api.AGENTS):
@@ -185,16 +185,17 @@ class OrdinaryAccess(vault_tests.VaultCase):
 
     def test_protected_targets_fail_before_auth_even_when_unmapped_or_reached_by_alias(self):
         self.context['principal'] = api.ORCA_AGENT
+        main_domain = vault_api.DOMAINS[0]
         targets = ['owner-recovery:dev:/KEY', 'providers:dev:/TOKEN',
-                   'example:dev:/INFISICAL_TOKEN', 'example:dev:/clientSecret',
-                   'example:dev:/SSH_PRIVATE_KEY', 'example:dev:/GITHUB_TOKEN',
-                   'example:dev:/ci/DEPLOY_KEY_B64', 'example:dev:/ID_ECDSA',
-                   'example:dev:/ID_DSA', 'example:dev:/PRIVKEY',
-                   'example:dev:/NEON_API_KEY', 'example:dev:/NEON_ORG_TOKEN',
-                   'example:dev:/DIGITALOCEAN_TOKEN', 'example:dev:/ANTHROPIC_API_KEY',
-                   'example:dev:/OPENAI_API_KEY',
+                   main_domain + ':dev:/INFISICAL_TOKEN', main_domain + ':dev:/clientSecret',
+                   main_domain + ':dev:/SSH_PRIVATE_KEY', main_domain + ':dev:/GITHUB_TOKEN',
+                   main_domain + ':dev:/ci/DEPLOY_KEY_B64', main_domain + ':dev:/ID_ECDSA',
+                   main_domain + ':dev:/ID_DSA', main_domain + ':dev:/PRIVKEY',
+                   main_domain + ':dev:/NEON_API_KEY', main_domain + ':dev:/NEON_ORG_TOKEN',
+                   main_domain + ':dev:/DIGITALOCEAN_TOKEN', main_domain + ':dev:/ANTHROPIC_API_KEY',
+                   main_domain + ':dev:/OPENAI_API_KEY',
                    'historical-exposure-review:dev:/UNMAPPED',
-                   'example:missing:/KEY']
+                   main_domain + ':missing:/KEY']
         for target in targets:
             with self.subTest(target=target), self.assertRaises(secrets.Coded):
                 self.call('get', target=target)
@@ -358,21 +359,22 @@ class AliasAccess(pm_tests.StoreCase):
         for mode, nnp in ((api.MODE_ORCA, 0), (api.MODE_ORCA_CONFINED, 1), (api.MODE_CODING, 1)):
             with self.subTest(mode=mode), patch.object(secrets.os, 'getuid', return_value=1000), \
                     patch.object(secrets.os, 'geteuid', return_value=1000), \
-                    patch.object(secrets.pwd, 'getpwuid', return_value=Mock(pw_name='j3w1')), \
+                    patch.object(secrets.pwd, 'getpwuid', return_value=Mock(pw_name=support.c.OWNER)), \
                     patch.object(secrets, 'inspect', return_value={'mode': mode, 'euid': 1000, 'no_new_privileges': nnp}):
                 secrets.owner_shell(coding=True)
                 with self.assertRaises(secrets.Refusal):
                     secrets.owner_shell()
 
     def test_coding_raw_guard_refuses_kernel_mismatches_and_excluded_contexts_before_config(self):
-        cases = [(api.MODE_ORCA, 1, 1000, 1000, 1000, 'j3w1', False),
-                 (api.MODE_ORCA_CONFINED, 0, 1000, 1000, 1000, 'j3w1', False),
-                 (api.MODE_CODING, 0, 1000, 1000, 1000, 'j3w1', False)]
-        cases += [(mode, 1, 1000, 1000, 1000, 'j3w1', False) for mode in
+        owner = support.c.OWNER
+        cases = [(api.MODE_ORCA, 1, 1000, 1000, 1000, owner, False),
+                 (api.MODE_ORCA_CONFINED, 0, 1000, 1000, 1000, owner, False),
+                 (api.MODE_CODING, 0, 1000, 1000, 1000, owner, False)]
+        cases += [(mode, 1, 1000, 1000, 1000, owner, False) for mode in
                   ('OM Hermes SERVICE', 'OM Hermes CHAT', api.MODE_CONTROLLER, 'UNCLASSIFIED SESSION')]
         cases += [(api.MODE_CODING, 1, uid, euid, observed, name, error) for uid, euid, observed, name, error in
-                  ((1000, 1001, 1001, 'j3w1', False), (1000, 1000, 0, 'j3w1', False),
-                   (1000, 1000, 1000, 'om-hermes', False), (1000, 1000, 1000, 'j3w1', True))]
+                  ((1000, 1001, 1001, owner, False), (1000, 1000, 0, owner, False),
+                   (1000, 1000, 1000, 'om-hermes', False), (1000, 1000, 1000, owner, True))]
         for mode, nnp, uid, euid, observed, name, error in cases:
             facts = dict(mode=mode, euid=observed, no_new_privileges=nnp)
             if error:

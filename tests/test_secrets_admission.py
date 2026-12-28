@@ -17,19 +17,24 @@ import om_secrets_broker as b
 import om_context
 import om_browser_instances as instances
 import om_pm_api as api
+import om_vault_api as vault_api
 
-DOMAIN_NAMES = ['example', 'j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review']
+FIXED_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+MAIN_DOMAIN = vault_api.DOMAINS[0]
+DOMAIN_NAMES = [MAIN_DOMAIN, *FIXED_DOMAINS]
 DOMAINS = {name: '00000000-0000-0000-0000-%012d' % (i + 1) for i, name in enumerate(DOMAIN_NAMES)}
 RECOVERY = '00000000-0000-0000-0000-000000000006'
 SENTINEL = 'synthetic-sentinel-not-a-value'
 FINGERPRINT = 'SHA256:' + 'Fixture0' * 5 + 'abc'      # clearly fake, 43 characters
-EDGE_PATH = '/home/j3w1/.ssh/id_ed25519_example_gateway'
-GH_PATH = '/home/j3w1/.config/gh/hosts.yml'
+OWNER_HOME = str(support.c.HOME)
+EDGE_PATH = OWNER_HOME + '/.ssh/id_ed25519_example_gateway'
+GH_PATH = OWNER_HOME + '/.config/gh/hosts.yml'
 
 
-def binding(key, domain='example', klass='VAULTABLE_STATIC', **extra):
+def binding(key, domain=None, klass='VAULTABLE_STATIC', **extra):
+    domain = MAIN_DOMAIN if domain is None else domain
     item = {'domain': domain, 'project_id': DOMAINS[domain], 'environment': 'dev', 'path': '/fixture/' + key.lower(),
-            'key': key, 'class': klass, 'admitted': True, 'purpose': 'Synthetic test', 'owner': 'j3w1',
+            'key': key, 'class': klass, 'admitted': True, 'purpose': 'Synthetic test', 'owner': support.c.OWNER,
             'logical_id': 'fixture-' + key.lower(), 'recovery': 'fixture only'}
     item.update(extra)
     return item
@@ -46,7 +51,7 @@ def live_shaped():
         secrets = {}
         for n in range(2 if a < 14 else 1):
             count += 1
-            domain = ['example', 'j3w1', 'providers'][count % 3]
+            domain = [MAIN_DOMAIN, 'j3w1', 'providers'][count % 3]
             key = 'KEY_%02d' % count
             secrets[key] = binding(key, domain, environment=['dev', 'prod'][count % 2],
                                    consumers=['consumer-%d' % a, 'consumer-%d' % a],
@@ -81,11 +86,11 @@ def v3():
                                                              admitted=False, consumers=['admin-executor'])},
                            'runtime': {}}},
          'native_placements': {
-             'github-native': {'kind': 'gh-hosts', 'path': GH_PATH, 'owner': 'j3w1', 'class': 'NATIVE_NONEXPORTABLE',
-                               'purpose': 'gh CLI login', 'logical_id': 'github-j3w1',
+             'github-native': {'kind': 'gh-hosts', 'path': GH_PATH, 'owner': support.c.OWNER, 'class': 'NATIVE_NONEXPORTABLE',
+                               'purpose': 'gh CLI login', 'logical_id': 'github-' + support.c.OWNER,
                                'consumers': ['admin-executor', 'owner-shell'],
                                'source_reference': 'fixture-ledger', 'source_observed_utc': '2026-01-01T00:00:00Z'},
-             'gateway-key': {'kind': 'ssh-key', 'path': EDGE_PATH, 'owner': 'j3w1', 'fingerprint': FINGERPRINT,
+             'gateway-key': {'kind': 'ssh-key', 'path': EDGE_PATH, 'owner': support.c.OWNER, 'fingerprint': FINGERPRINT,
                           'class': 'NATIVE_NONEXPORTABLE', 'purpose': 'dev to edge', 'logical_id': 'edge-ssh',
                           'consumers': ['admin-executor']}}}
     return c
@@ -215,61 +220,62 @@ class SchemaThree(unittest.TestCase):
         with patch.object(s, 'WORKSTATIONS', ('laptop-1', 'laptop-2', 'DESK2')):
             for name in ('LAPTOP-1', 'laptop-1', 'LAPTOP-2', 'laptop-2', 'DESK2', 'desk2'):
                 with self.subTest(name=name), self.assertRaises(s.Refusal):
-                    s.checked_placement_path('ssh-key', '/home/j3w1/.ssh/id_ed25519_' + name)
+                    s.checked_placement_path('ssh-key', OWNER_HOME + '/.ssh/id_ed25519_' + name)
         with patch.object(s, 'WORKSTATIONS', ('DESK2',)), self.assertRaises(s.Refusal):
-            s.checked_placement_path('ssh-key', '/home/j3w1/.ssh/id_ed25519_dev_laptop-1')
+            s.checked_placement_path('ssh-key', OWNER_HOME + '/.ssh/id_ed25519_dev_laptop-1')
 
     def test_workstation_names_do_not_match_fixed_placement_directories(self):
         with patch.object(s, 'WORKSTATIONS', ('home', 'gh')):
             doc = v3()
             self.assertIs(s.checked_catalog(doc), doc)
-            doc['native_placements']['gateway-key']['path'] = '/home/j3w1/.ssh/id_ed25519_home'
+            doc['native_placements']['gateway-key']['path'] = OWNER_HOME + '/.ssh/id_ed25519_home'
             refused(self, doc, 'Workstation key material')
 
     def test_placement_path_refusals(self):
         cases = [
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519_dev_laptop-1', 'laptop-1'),
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519_LAPTOP-1', 'laptop-1'),
-            ('ssh-key', '/home/j3w1/.ssh/laptop-1/id_ed25519', 'laptop-1'),
-            ('ssh-key', '/home/j3w1/.config/age/keys.txt', 'Age'),
-            ('ssh-key', '/home/j3w1/.config/sops/age/keys.txt', 'Age'),
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519.age', 'Age'),
-            ('ssh-key', '/home/j3w1/.ssh/id_age_identity', 'Age'),
-            ('ssh-key', '/home/j3w1/.ssh/owner-age-identity.txt', 'Age'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519_dev_laptop-1', 'laptop-1'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519_LAPTOP-1', 'laptop-1'),
+            ('ssh-key', OWNER_HOME + '/.ssh/laptop-1/id_ed25519', 'laptop-1'),
+            ('ssh-key', OWNER_HOME + '/.config/age/keys.txt', 'Age'),
+            ('ssh-key', OWNER_HOME + '/.config/sops/age/keys.txt', 'Age'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519.age', 'Age'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_age_identity', 'Age'),
+            ('ssh-key', OWNER_HOME + '/.ssh/owner-age-identity.txt', 'Age'),
             ('gh-hosts', '/etc/om/secrets/bootstrap.json', 'OS-managed'),
             ('gh-hosts', '/etc/om/secrets/catalog.json', 'OS-managed'),
             ('ssh-key', '/etc/om/hermes/deploy_key', 'OS-managed'),
             ('gh-hosts', '/etc/om/hermes/telegram.env', 'OS-managed'),
             ('gh-hosts', '/etc/om/telegram/bot-token', 'OS-managed'),
             ('gh-hosts', '/etc/om/telegram/client-token', 'OS-managed'),
-            ('ssh-key', '/home/j3w1/.orca', 'Orca'),
-            ('ssh-key', '/home/j3w1/.orca/server-key', 'Orca'),
-            ('ssh-key', '/home/j3w1/.ssh/../.ssh/id_ed25519', 'Unsafe'),
-            ('ssh-key', '/home/j3w1/./.ssh/id_ed25519', 'Unsafe'),
-            ('ssh-key', '/home/j3w1//.ssh/id_ed25519', 'Unsafe'),
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519/', 'Unsafe'),
-            ('ssh-key', '/home/j3w1/.ssh/id ed25519', 'Unsafe'),
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519\x00', 'Unsafe'),
-            ('ssh-key', '/home/j3w1/.ssh/id_ed25519\n', 'Unsafe'),
-            ('ssh-key', 'home/j3w1/.ssh/id_ed25519', 'absolute'),
+            ('ssh-key', OWNER_HOME + '/.orca', 'Orca'),
+            ('ssh-key', OWNER_HOME + '/.orca/server-key', 'Orca'),
+            ('ssh-key', OWNER_HOME + '/.ssh/../.ssh/id_ed25519', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '/./.ssh/id_ed25519', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '//.ssh/id_ed25519', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519/', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id ed25519', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519\x00', 'Unsafe'),
+            ('ssh-key', OWNER_HOME + '/.ssh/id_ed25519\n', 'Unsafe'),
+            ('ssh-key', OWNER_HOME.lstrip('/') + '/.ssh/id_ed25519', 'absolute'),
             ('ssh-key', '~/.ssh/id_ed25519', 'absolute'),
             ('ssh-key', '/root/.ssh/id_ed25519', 'owner home'),
             ('ssh-key', '/home/om-hermes/.ssh/id_ed25519', 'owner home'),
-            ('ssh-key', '/home/j3w1x/.ssh/id_ed25519', 'owner home'),
+            ('ssh-key', OWNER_HOME + 'x/.ssh/id_ed25519', 'owner home'),
             ('ssh-key', EDGE_PATH + '.pub', 'reviewed location'),
-            ('ssh-key', '/home/j3w1/.ssh/authorized_keys', 'reviewed location'),
-            ('ssh-key', '/home/j3w1/.ssh/sub/id_ed25519', 'reviewed location'),
+            ('ssh-key', OWNER_HOME + '/.ssh/authorized_keys', 'reviewed location'),
+            ('ssh-key', OWNER_HOME + '/.ssh/sub/id_ed25519', 'reviewed location'),
             ('ssh-key', GH_PATH, 'reviewed location'),
             ('gh-hosts', EDGE_PATH, 'reviewed location'),
-            ('gh-hosts', '/home/j3w1/.config/gh/config.yml', 'reviewed location'),
-            ('gh-hosts', '/home/j3w1/.config/gh/hosts.yaml', 'reviewed location'),
+            ('gh-hosts', OWNER_HOME + '/.config/gh/config.yml', 'reviewed location'),
+            ('gh-hosts', OWNER_HOME + '/.config/gh/hosts.yaml', 'reviewed location'),
         ]
-        for kind, path, message in cases:
-            c = v3()
-            entry = c['native_placements']['gateway-key' if kind == 'ssh-key' else 'github-native']
-            entry['path'] = path
-            with self.subTest(path=path):
-                refused(self, c, message)
+        with patch.object(s, 'WORKSTATIONS', ('laptop-1', 'laptop-2')):
+            for kind, path, message in cases:
+                c = v3()
+                entry = c['native_placements']['gateway-key' if kind == 'ssh-key' else 'github-native']
+                entry['path'] = path
+                with self.subTest(path=path):
+                    refused(self, c, message)
         c = v3()
         c['native_placements']['gateway-key']['path'] = 7
         refused(self, c, 'absolute')
@@ -281,8 +287,8 @@ class SchemaThree(unittest.TestCase):
             'unknown key': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].update(value='x')),
             'missing purpose': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].pop('purpose')),
             'missing consumers': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].pop('consumers')),
-            'owner root': ('j3w1-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update(owner='root')),
-            'class vaultable': ('j3w1-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update({'class': 'VAULTABLE_STATIC'})),
+            'owner root': (f'{support.c.OWNER}-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update(owner='root')),
+            'class vaultable': (f'{support.c.OWNER}-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update({'class': 'VAULTABLE_STATIC'})),
             'missing fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].pop('fingerprint')),
             'short fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].update(fingerprint='SHA256:short')),
             'md5 fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].update(fingerprint='MD5:' + 'ab:' * 15 + 'ab')),
@@ -789,7 +795,7 @@ class MetadataCommands(unittest.TestCase):
             self.assertEqual(s.main(['get', 'ops-admin', 'HELD_TOKEN']), 3)
             self.assertEqual(s.main(['run', 'ops-admin', '--', '/usr/bin/true']), 3)
             broker.assert_not_called()
-            self.assertNotIn('/home/j3w1', err.getvalue())
+            self.assertNotIn(OWNER_HOME, err.getvalue())
 
 
 if __name__ == '__main__':
