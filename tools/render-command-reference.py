@@ -61,7 +61,7 @@ def render() -> str:
                     marks.append('mutating verb')
                 if spec.drains_orca:
                     marks.append('**ends live Orca sessions**')
-                summary = registry.render_help_text(spec.summary, example_domain=domain, public_defaults=True) + (
+                summary = spec.rendered('summary', example_domain=domain, public_defaults=True) + (
                     ' (' + '; '.join(marks) + ')' if marks else ''
                 )
                 lines.append('| `omctl ' + cell(spec.name) + '` | ' + cell(summary) + ' | ' + options + ' | ' + who + ' |')

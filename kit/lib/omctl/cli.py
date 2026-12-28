@@ -439,11 +439,14 @@ def help_data(path, spec, role, *, example_domain=None, public_defaults=False):
         safety.append('Prints a plan; ' + (
             'put the word apply right after the verb to change anything.' if spec.path in registry.AGENT_LAUNCH
             else 'end the command with the word apply to change anything.'))
-    base.update(kind='command', path=list(path), summary=rt(spec.summary), usage=usage,
+    base.update(kind='command', path=list(path),
+                summary=spec.rendered('summary', example_domain=example_domain, public_defaults=public_defaults),
+                usage=usage,
                 arguments=args, operations=variants,
                 examples=list(registry.examples_for(spec, role, example_domain=example_domain,
                                                     public_defaults=public_defaults)),
-                warnings=([rt(spec.warning)] if spec.warning else [])
+                warnings=([spec.rendered('warning', example_domain=example_domain, public_defaults=public_defaults)]
+                          if spec.warning else [])
                     + [rt(note) for note in registry.HELP_NOTES.get(spec.path, ())],
                 roles=list(spec.roles), available_here=role in spec.roles,
                 internal=spec.internal, preconditions=safety,

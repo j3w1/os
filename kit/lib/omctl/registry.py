@@ -96,6 +96,20 @@ class CommandSpec:
     strict_flags: bool = False       # reject all unlisted flags (including inline --help/-h); use `omctl help ...`
     warning: str = ''                # shown before anything else in help
 
+    def __getattribute__(self, name: str):
+        value = object.__getattribute__(self, name)
+        if name in ('summary', 'warning') and isinstance(value, str) and '{' in value:
+            return render_help_text(value)
+        return value
+
+    def rendered(self, field: str, *, example_domain=None, public_defaults: bool = False) -> str:
+        """Render one text field with live settings or public defaults (for generated docs)."""
+        return render_help_text(
+            object.__getattribute__(self, field),
+            example_domain=example_domain,
+            public_defaults=public_defaults,
+        )
+
     @property
     def name(self) -> str:
         return ' '.join(self.path)
@@ -1881,9 +1895,15 @@ def public_help_values(*, example_domain=None) -> dict:
 def _help_values(*, example_domain=None, public_defaults=False) -> dict:
     if public_defaults:
         return public_help_values(example_domain=example_domain)
+    import om_core
     import om_settings
     snap = om_settings.core_snapshot()
-    domain = example_domain if example_domain is not None else str(snap['domain'])
+    if example_domain is not None:
+        domain = example_domain
+    else:
+        core_domain = getattr(om_core, 'DOMAIN', None)
+        deploy_domain = getattr(getattr(om_core, '_DEPLOY', None), 'domain', None)
+        domain = core_domain if (core_domain and core_domain != deploy_domain) else str(snap['domain'])
     return {
         'owner': str(snap['owner_name']),
         'linux_user': str(snap['linux_user']),
@@ -1923,7 +1943,7 @@ def workflows_for(group, role, *, example_domain=None, public_defaults=False):
                  'command': render_help_text(command, example_domain=example_domain, public_defaults=public_defaults)}
                 for task, command, roles in WORKFLOWS[group] if role in roles]
     # Every other group gets its first canonical example per public command.
-    return [{'task': render_help_text(spec.summary, example_domain=example_domain, public_defaults=public_defaults),
+    return [{'task': spec.rendered('summary', example_domain=example_domain, public_defaults=public_defaults),
              'command': examples[0]}
             for spec in REGISTRY if spec.path[0] == group and role in spec.roles and not spec.internal
             and (examples := examples_for(spec, example_domain=example_domain, public_defaults=public_defaults))]

@@ -553,7 +553,13 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                             lbl = om_admin.notice_label(cap)
                             for token in registry.HELP_PLACEHOLDERS:
                                 self.assertNotIn(token, lbl, f'leftover {token} in notice_label({cap.id})')
-                        self.assertIn("Alex's verified REPLACE", om_admin.notice_label(caps.get('dev.config.replace')))
+
+                        disruptive_cap = caps.Capability(
+                            'dev.test.notice', 'D', "Update {owner}'s test target.", 'D', 'required',
+                            {}, 'this machine', 'root', 'effect', 'readback',
+                            notice="Requires {owner}'s confirmation for {linux_user}.",
+                        )
+                        self.assertEqual(om_admin.notice_label(disruptive_cap), "Update Alex's test target")
 
                         sent_cards = []
                         store = om_admin_store.Store(root / 'admin-store', anchor=root / 'admin-anchor')
@@ -570,11 +576,6 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                             store,
                             registered={},
                             relay=lambda req: (sent_cards.append(req), {'ok': True, 'message_id': 77})[1],
-                        )
-                        disruptive_cap = caps.Capability(
-                            'dev.test.notice', 'D', 'Test {owner} summary.', 'D', 'required',
-                            {}, 'this machine', 'root', 'effect', 'readback',
-                            notice="Requires {owner}'s confirmation for {linux_user}.",
                         )
                         admin._notice(op_rec, disruptive_cap)
                         self.assertEqual(len(sent_cards), 1)
