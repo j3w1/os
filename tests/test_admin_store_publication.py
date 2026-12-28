@@ -114,7 +114,7 @@ class PublicationTests(unittest.TestCase):
             self.store.publish()
         self.assertEqual(self.public(), {
             'schema': st.SCHEMA, 'mode': 'stopped', 'epoch': 7, 'ready': True, 'setup_at': at.isoformat(),
-            'monitoring': 'active', 'operations': {'succeeded': 1, 'running': 2, 'failed': 1, '?': 1},
+            'monitoring': 'active', 'installs': 'off', 'operations': {'succeeded': 1, 'running': 2, 'failed': 1, '?': 1},
             'updated_at': at.isoformat()})
         path = self.store.pub / 'status.json'
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
