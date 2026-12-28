@@ -12386,7 +12386,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
         self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
         with self._cfg_patch()[0], self._cfg_patch()[1]:
             place = rt.placement('lead', 'acme')
-            self.assertEqual((place['role'], place['project'], place['branch']), ('lead', 'acme', 'orca/ce-lead'))
+            self.assertEqual((place['role'], place['project'], place['branch']), ('lead', 'acme', 'os/acme-lead'))
             self.assertEqual(rt.default_route('lead', 'acme'), rt.SMALL_REPO_LEAD_ROUTE)
             # _verify_standing_parent still proves the lead regardless of sidebar parent
             fake_rows = [{'role': 'lead', 'project': 'acme', 'worktree': str(self.acme_lead),

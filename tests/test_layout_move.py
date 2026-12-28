@@ -1640,7 +1640,7 @@ class MoveTests(unittest.TestCase):
             m.run_logged(log_path, sys.executable, '-c', 'import os; print(os.getcwd())')
             self.assertIn('\n/\n', log_path.read_text())
             m.JOURNAL.write_text(json.dumps({'commit': 'a' * 40}))
-            with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+            with patch.object(sys, 'argv', ['move-layout.py', '--back-run']), \
                     patch.object(m, 'identity', return_value={'commit': 'a' * 40}), \
                     patch.object(m, 'hold'), patch.object(m, 'back'):
                 m.main()
