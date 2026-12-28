@@ -411,9 +411,8 @@ def _hold(record, reason):
 
 
 HOLD_CLEAR_GUIDE = (
-    'Verify the host or restore from rollback/kit-*, clear any hold with '
-    'sudo omctl host hold clear (and remove verified .om-old-* leftovers), '
-    'then run sudo omctl host update apply.'
+    'Verify the host or restore from rollback/kit-*, remove any verified '
+    '.om-old-* leftover, then run sudo omctl host update apply.'
 )
 
 

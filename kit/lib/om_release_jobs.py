@@ -19,6 +19,9 @@ if __name__ == '__main__':
     lib = pathlib.Path(__file__).resolve().parent
     if lib.name == 'lib':
         sys.path.insert(0, str(lib))
+    else:
+        # Python puts the job archive first, including its frozen verdict, hold and mail dependencies.
+        sys.path.append('/usr/local/lib/om/lib')
 
 import om_core as core
 
@@ -30,12 +33,10 @@ INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
 FROZEN_MODULES = (
     'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
-    'om_core', 'om_hold', 'om_install', 'om_installed_release', 'om_kit',
-    'om_machine_update', 'om_manage', 'om_orca_update', 'om_owner_pts',
+    'om_core', 'om_installed_release', 'om_kit', 'om_owner_pts',
     'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
-    'om_process_tree', 'om_project_contract', 'om_redact', 'om_release',
-    'om_release_lane', 'om_roles_thin', 'om_settings', 'om_shared_fmt',
-    'om_telegram_relay', 'om_telegram_relay_inputs',
+    'om_process_tree', 'om_project_contract', 'om_redact', 'om_release_lane',
+    'om_roles_thin', 'om_settings', 'om_telegram_relay',
 )
 
 
@@ -736,6 +737,10 @@ def _run(job):
     except TransactionChanged as error:
         print(str(error), file=sys.stderr, flush=True)
         _save(job, retry=None)
+        code = 1
+    except (ImportError, SyntaxError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        _save(job, state='held', first_failure=f'Installed module unreadable ({error})'[:300])
         code = 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)

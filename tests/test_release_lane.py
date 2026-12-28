@@ -3100,6 +3100,152 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                 self.assertEqual(h.tx()['status'], 'complete')
                 h.mocks['sync_source'].assert_called_once()
 
+    def test_frozen_modules_closed_over_top_level_imports(self):
+        import ast
+        import om_release_jobs as jobs
+        lib = support.ROOT / 'kit/lib'
+        frozen = set(jobs.FROZEN_MODULES) | {'om_release_jobs'}
+        missing = []
+        for mod in sorted(frozen):
+            tree = ast.parse((lib / (mod + '.py')).read_text(encoding='utf-8'))
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    names = [a.name.split('.')[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module.split('.')[0]]
+                else:
+                    continue
+                for name in names:
+                    if (name.startswith('om_') or name == 'omctl') and name not in frozen:
+                        missing.append((mod, name))
+        self.assertEqual(missing, [], f'Unfrozen top-level imports: {missing}')
+
+    def test_frozen_pyz_install_broken_after_swap_and_retry_paths(self):
+        import subprocess
+        import om_release_jobs as jobs
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            pyz = base / 'worker.pyz'
+            jobs._snapshot(pyz)
+            # (a) Real .pyz + fallback kit/lib: _install reaches stubbed omctl and reads receipt
+            probe_install = (
+                "import json, os, pathlib, sys\n"
+                "pyz, kit_lib, tmp = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])\n"
+                "sys.path = [pyz] + [p for p in sys.path if 'kit/lib' not in p and '/usr/local/lib/om' not in p] + [kit_lib]\n"
+                "import om_release_jobs as rj\n"
+                "rj._directory = lambda kind: tmp\n"
+                "rj.core.uidgid = lambda: (os.getuid(), os.getgid())\n"
+                "rj.os.chown = lambda *a, **kw: None\n"
+                "called = []\n"
+                "receipt = {'id': 'a'*32, 'to_version': '0.6.637', 'services': {}, 'hermes': {'pending': False}, 'browser_controllers': {}}\n"
+                "rj._installed_transaction = lambda commit: receipt if called else None\n"
+                "def fake_exec(job, step, argv, env=None):\n"
+                "    called.append(argv)\n"
+                "    return 0\n"
+                "rj._execute = fake_exec\n"
+                "rj._check_projects = lambda job: 0\n"
+                "rj._check_capabilities = lambda job: 0\n"
+                "job = {'id': '1'*40 + '-' + '2'*32, 'kind': 'install', 'commit': '1'*40, 'run': 'run_lead',\n"
+                "       'log': str(tmp / 'j.log'), 'created': 1.0, 'state': 'running', 'step': 'unit start'}\n"
+                "(tmp / (job['id'] + '.json')).write_text(json.dumps(job))\n"
+                "rc = rj._install(job)\n"
+                "assert rc == 0 and len(called) == 1 and called[0][:4] == [rj.INSTALL, 'host', 'update', 'apply'], (rc, called)\n"
+                "print('INSTALL_OK')\n"
+            )
+            p_a = subprocess.run([sys.executable, '-I', '-c', probe_install, str(pyz), str(support.ROOT / 'kit/lib'), str(base)],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(p_a.returncode, 0, p_a.stdout + '\n' + p_a.stderr)
+            self.assertIn('INSTALL_OK', p_a.stdout)
+
+            # (b) Broken installed folder at import -> _run holds (state='held') and _finish mails from frozen .pyz
+            broken_lib = base / 'broken_lib'
+            broken_lib.mkdir()
+            (broken_lib / 'om_release.py').write_text('def broken(:\n')
+            probe_broken = (
+                "import json, os, pathlib, sys\n"
+                "pyz, broken, tmp = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])\n"
+                "sys.path = [pyz] + [p for p in sys.path if 'kit/lib' not in p and '/usr/local/lib/om' not in p] + [broken]\n"
+                "import om_release_jobs as rj\n"
+                "rj._directory = lambda kind: tmp\n"
+                "rj.core.uidgid = lambda: (os.getuid(), os.getgid())\n"
+                "rj.os.chown = lambda *a, **kw: None\n"
+                "class FakeOrca:\n"
+                "    def __init__(self, timeout=30): pass\n"
+                "    def orca(self, *words, write=False):\n"
+                "        return {'ok': True, 'result': {'message': {'id': 'msg_held_ok'}}}\n"
+                "rj.LocalOrca = FakeOrca\n"
+                "log = tmp / 'broken.log'; log.write_text('starting\\n')\n"
+                "job = {'id': '3'*40 + '-' + '4'*32, 'kind': 'install', 'commit': '3'*40, 'run': 'run_lead',\n"
+                "       'log': str(log), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}\n"
+                "jf = tmp / (job['id'] + '.json'); jf.write_text(json.dumps(job))\n"
+                "rc = rj._run(job)\n"
+                "assert rc == 1, rc\n"
+                "saved = json.loads(jf.read_text())\n"
+                "assert saved['state'] == 'held', saved\n"
+                "assert rj._finish(saved) == 0\n"
+                "mailed = json.loads(jf.read_text())\n"
+                "assert mailed['mail'] == 'msg_held_ok', mailed\n"
+                "print('BROKEN_HELD_MAILED_OK')\n"
+            )
+            p_b = subprocess.run([sys.executable, '-I', '-c', probe_broken, str(pyz), str(broken_lib), str(base)],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(p_b.returncode, 0, p_b.stdout + '\n' + p_b.stderr)
+            self.assertIn('BROKEN_HELD_MAILED_OK', p_b.stdout)
+
+            # (c) Retry path from .pyz reaches activate_changed_services (stub)
+            probe_retry = (
+                "import contextlib, json, os, pathlib, sys\n"
+                "pyz, kit_lib, tmp = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])\n"
+                "sys.path = [pyz] + [p for p in sys.path if 'kit/lib' not in p and '/usr/local/lib/om' not in p] + [kit_lib]\n"
+                "import om_release_jobs as rj, om_release, om_hold\n"
+                "rj.management_lock = contextlib.nullcontext\n"
+                "om_hold.assert_no_hold = lambda *a, **kw: None\n"
+                "tx = om_release.Transaction('b'*32, 'dev', 'now', services={'om-browser.service': {'state': 'pending'}})\n"
+                "tx.save = lambda *a, **kw: None\n"
+                "om_release.Transaction.load = classmethod(lambda cls, path=None: tx)\n"
+                "rj._installed_transaction = lambda commit: {'id': 'b'*32}\n"
+                "activated = []\n"
+                "om_release.activate_changed_services = lambda t, ch, res, only=None: activated.append(set(only or ()))\n"
+                "om_release.browser_controller_restarts = lambda: {}\n"
+                "om_release._record_controller_activation = lambda t, only=None: None\n"
+                "job = {'id': '5'*40 + '-' + '6'*32, 'kind': 'install', 'commit': '5'*40, 'transaction': 'b'*32,\n"
+                "       'resumes': 'prior', 'controller_units': ['om-browser.service']}\n"
+                "rj._retry_controllers(job)\n"
+                "assert activated == [{'om-browser.service'}], activated\n"
+                "print('RETRY_OK')\n"
+            )
+            p_c = subprocess.run([sys.executable, '-I', '-c', probe_retry, str(pyz), str(support.ROOT / 'kit/lib'), str(base)],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(p_c.returncode, 0, p_c.stdout + '\n' + p_c.stderr)
+            self.assertIn('RETRY_OK', p_c.stdout)
+
+    def test_hold_record_manual_apply_clears_while_automatic_start_stays_held(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            installed = self._make_kit(base / 'installed', '4.1.635', 'a')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec = base / 'release-lane.json'
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', rollback), \
+                    patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(lane, '_prepare_units', return_value={}), \
+                    patch.object(lane, 'baseline', return_value={'failing': [], 'coverage': [], 'observed': [], 'excluded': {}, 'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64}):
+                lane.save({'schema': 1, 'transaction_id': 'd' * 32, 'status': 'HOLD', 'phase': 'HOLD',
+                           'prior': None, 'candidate': None, 'highest_attempted_version': '4.1.636',
+                           'interrupted': True, 'snapshot': None, 'baseline': None,
+                           'checks': {}, 'reason': 'interrupted_forward', 'restore': None})
+                # Automatic start stays held
+                held = lane.reconcile_interrupted()
+                self.assertIsNotNone(held)
+                self.assertEqual(held['status'], 'HOLD')
+                # Manual apply archives the HOLD record and goes through
+                tx = om_release.Transaction('e' * 32, 'dev', 'now', from_version='4.1.635', to_version='4.1.637', source_commit='c' * 40)
+                lane.prepare(tx)
+                self.assertTrue((rollback / ('release-lane-' + 'd' * 32 + '.json')).is_file())
+                self.assertEqual(lane.load()['transaction_id'], 'e' * 32)
+                self.assertEqual(lane.load()['highest_attempted_version'], '4.1.637')
+
 
 if __name__ == '__main__':
     unittest.main()
