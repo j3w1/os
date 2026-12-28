@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import pathlib
 import tempfile
 import threading
@@ -179,8 +180,9 @@ class InstallsSettingTests(unittest.TestCase):
         pub_path = self.store.pub / 'status.json'
         pub_path.parent.mkdir(parents=True, exist_ok=True)
         st.write_atomic(pub_path, st.canonical({'schema': st.SCHEMA, 'mode': 'normal', 'epoch': 1, 'ready': True}), mode=0o644)
-        with patch.object(cli, '_store', return_value=self.store), patch.object(cli.os, 'geteuid', return_value=1000):
-            pub_model = cli.status_model()
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli.os, 'geteuid', return_value=os.getuid() or 1):
+            pub_model = acli.status_model()
         self.assertEqual(pub_model['installs'], 'off')
 
         # After setting 'on', unrelated state updates and witness checks preserve 'installs',
