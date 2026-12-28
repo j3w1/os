@@ -9,7 +9,7 @@ Shared state lives under root-managed monitoring state (``/var/lib/om/monitor``)
 existing locking (`om_core.lock`) and atomic JSON read/write (`om_admin_store`) ports:
 - ``orca-quota-cache.json``: short shared cache so projection and quota checks share one read.
 - ``orca-quota-history.json``: small bounded rotating hourly history (at most one sample per
-  China hour, max 14 days / 336 samples), with a pure per-day reader (`read_daily_usage`) that
+  UTC hour, max 14 days / 336 samples), with a pure per-day reader (`read_daily_usage`) that
   never invents cross-window deltas across reset boundaries.
 """
 from __future__ import annotations
@@ -21,10 +21,9 @@ import math
 import pathlib
 import subprocess
 import time
-
 import om_admin_store as st
 import om_core as c
-from om_shared_fmt import CHINA, TIME_FORWARD_SKEW
+from om_shared_fmt import LEGACY_STORAGE_TZ, TIME_FORWARD_SKEW, display_tz
 
 SCHEMA = 'ce-orca-quota/v1'
 CACHE_SCHEMA = 'ce-orca-quota-cache/v2'
@@ -1318,9 +1317,14 @@ def read_cached_quota(*, now: float | None = None, state_dir: pathlib.Path | str
 
 # ---------- bounded rotating hourly history ----------
 
-def _hour_and_day(ts: float) -> tuple[str, str]:
-    local = dt.datetime.fromtimestamp(ts, CHINA)
+def _hour_and_day(ts: float, tz=None) -> tuple[str, str]:
+    local = dt.datetime.fromtimestamp(ts, tz or display_tz())
     return local.strftime('%Y-%m-%dT%H'), local.strftime('%Y-%m-%d')
+
+
+def _hour_id(ts: float) -> int:
+    """Chronological identity, independent of repeated wall hours and display settings."""
+    return int(ts // 3600)
 
 
 def _sample_point(window: dict | None, updated_at: float | None, now: float) -> dict | None:
@@ -1377,14 +1381,15 @@ def _valid_history_point(point, sampled_at: float) -> dict | None:
     }
 
 
-def _valid_history_sample(row) -> dict | None:
+def _valid_history_sample(row, *, stored_tz, local_tz) -> dict | None:
     if not isinstance(row, dict):
         return None
     hour_key = row.get('hour')
     day_key = row.get('day')
     sampled_at = row.get('sampled_at')
-    if not _epoch_seconds(sampled_at) or (hour_key, day_key) != _hour_and_day(sampled_at):
+    if not _epoch_seconds(sampled_at) or (hour_key, day_key) != _hour_and_day(sampled_at, stored_tz):
         return None
+    hour_key, day_key = _hour_and_day(sampled_at, local_tz)
     raw_pools = row.get('pools')
     if not isinstance(raw_pools, dict):
         return None
@@ -1417,24 +1422,33 @@ def _load_history(path: pathlib.Path, *, observed_tokens: dict | None = None) ->
         return [], 'invalid'
     if not isinstance(doc, dict) or doc.get('schema') != HISTORY_SCHEMA or not isinstance(doc.get('samples'), list):
         return [], 'invalid'
+    # Unmarked v1 files used the original installation clock, even on configured hosts.
+    if 'clock' not in doc:
+        stored_tz = LEGACY_STORAGE_TZ
+    elif doc['clock'] == 'UTC':
+        stored_tz = dt.timezone.utc
+    else:
+        return [], 'invalid'
+    local_tz = display_tz()
     by_hour = {}
     for row in doc['samples']:
-        clean = _valid_history_sample(row)
+        clean = _valid_history_sample(row, stored_tz=stored_tz, local_tz=local_tz)
         if clean is None:
             return [], 'invalid'
-        prev = by_hour.get(clean['hour'])
+        hour = _hour_id(clean['sampled_at'])
+        prev = by_hour.get(hour)
         if prev is None or clean['sampled_at'] >= prev['sampled_at']:
-            by_hour[clean['hour']] = clean
+            by_hour[hour] = clean
     samples = [by_hour[k] for k in sorted(by_hour)]
     return samples, None
 
 
 def _rotate_samples(samples: list[dict], *, now: float, max_days: int = HISTORY_MAX_DAYS,
                     max_samples: int = HISTORY_MAX_SAMPLES) -> list[dict]:
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    today = dt.datetime.fromtimestamp(now, display_tz()).date()
     cutoff_day = (today - dt.timedelta(days=max(1, max_days) - 1)).isoformat()
     kept = [s for s in samples if cutoff_day <= s['day'] <= today.isoformat()]
-    kept.sort(key=lambda s: s['hour'])
+    kept.sort(key=lambda s: s['sampled_at'])
     if len(kept) > max_samples:
         kept = kept[-max_samples:]
     return kept
@@ -1447,10 +1461,11 @@ def _record_history_locked(history_path: pathlib.Path, snapshot: dict, *, now: f
     if sample is None:
         return False
     samples = existing_samples if existing_samples is not None else _load_history(history_path)[0]
-    by_hour = {row['hour']: row for row in samples}
-    existing = by_hour.get(sample['hour'])
+    by_hour = {_hour_id(row['sampled_at']): row for row in samples}
+    hour = _hour_id(sample['sampled_at'])
+    existing = by_hour.get(hour)
     if existing is None:
-        by_hour[sample['hour']] = sample
+        by_hour[hour] = sample
     elif sample['sampled_at'] >= existing['sampled_at']:
         merged_pools = dict(existing['pools'])
         for pool, pt in sample['pools'].items():
@@ -1465,7 +1480,7 @@ def _record_history_locked(history_path: pathlib.Path, snapshot: dict, *, now: f
             merged_fable = new_fable
         else:
             merged_fable = prev_fable
-        by_hour[sample['hour']] = {
+        by_hour[hour] = {
             'hour': sample['hour'],
             'day': sample['day'],
             'sampled_at': sample['sampled_at'],
@@ -1473,12 +1488,17 @@ def _record_history_locked(history_path: pathlib.Path, snapshot: dict, *, now: f
             'fable_weekly': merged_fable,
         }
     rotated = _rotate_samples(list(by_hour.values()), now=now, max_days=max_days, max_samples=max_samples)
+    stored = []
+    for row in rotated:
+        stamp, day = _hour_and_day(row['sampled_at'], dt.timezone.utc)
+        stored.append(dict(row, hour=stamp, day=day))
     doc = {
         'schema': HISTORY_SCHEMA,
+        'clock': 'UTC',
         'updated_at': float(now),
         'max_days': max_days,
         'max_samples': max_samples,
-        'samples': rotated,
+        'samples': stored,
     }
     st.write_atomic(history_path, st.canonical(doc), mode=0o600)
     return True
@@ -1609,8 +1629,9 @@ def _accumulate_series(samples: list[dict], extractor) -> dict[str, dict]:
     prev_at: float | None = None
     distrust_next = False
 
+    tz = display_tz()
     for point_at, point in entries:
-        day = dt.datetime.fromtimestamp(point_at, CHINA).date().isoformat()
+        day = dt.datetime.fromtimestamp(point_at, tz).date().isoformat()
         conflict = point is None
 
         bucket = per_day.get(day)
@@ -1717,7 +1738,7 @@ def summarize_daily_usage(samples: list[dict], *, days: int = HISTORY_MAX_DAYS,
 
 
 def _daily_rollup(samples: list[dict], *, days: int, now: float | None) -> tuple[list[dict], int]:
-    ordered = sorted(samples, key=lambda s: s['hour'])
+    ordered = sorted(samples, key=lambda s: s['sampled_at'])
     if not ordered:
         return [], 0
     pool_series = {
@@ -1739,15 +1760,16 @@ def _daily_rollup(samples: list[dict], *, days: int, now: float | None) -> tuple
             meta['last_hour'] = max(meta['last_hour'], pt_hour)
             # Stored sampler hours are the day's sample count only. A row can hold an earlier provider reading
             # (a cached previous-day timestamp in the next day's first row), so coverage is measured in the
-            # provider's own China hours on the provider's own date.
-            meta['sample_hours'].add(row['hour'])
+            # provider's own local hours on the provider's own date.
+            meta['sample_hours'].add(_hour_id(row['sampled_at']))
             if pool != 'fable':
-                meta['provider_hours'].add(pt_hour)
-                pool_hours.setdefault((pool, pt_day), set()).add(pt_hour)
+                provider_hour = _hour_id(point['updated_at'])
+                meta['provider_hours'].add(provider_hour)
+                pool_hours.setdefault((pool, pt_day), set()).add(provider_hour)
 
     all_days = sorted(day_meta)
     if now is not None:
-        today = dt.datetime.fromtimestamp(float(now), CHINA).date()
+        today = dt.datetime.fromtimestamp(float(now), display_tz()).date()
         today_key = today.isoformat()
         cutoff_day = (today - dt.timedelta(days=max(1, days) - 1)).isoformat()
         all_days = [d for d in all_days if cutoff_day <= d <= today_key]
@@ -1778,7 +1800,7 @@ def _daily_rollup(samples: list[dict], *, days: int, now: float | None) -> tuple
 
 
 def _format_china_dow_clock(ts: float) -> str:
-    local = dt.datetime.fromtimestamp(float(ts), CHINA)
+    local = dt.datetime.fromtimestamp(float(ts), display_tz())
     return f'{_CHINA_DOW[local.weekday()]} {local:%H:%M}'
 
 
@@ -1976,7 +1998,7 @@ def read_daily_usage(*, now: float | None = None, state_dir: pathlib.Path | str 
                      days: int = HISTORY_MAX_DAYS, observed_tokens: dict | None = None,
                      quota_snapshot: dict | None = None,
                      fresh_window_s: float = FRESH_WINDOW_S) -> dict:
-    """Pure file read of bounded hourly history summarized per China day with calendar bound on read."""
+    """Pure file read of bounded hourly history summarized per local day with calendar bound on read."""
     ts = time.time() if now is None else float(now)
     root = pathlib.Path(state_dir) if state_dir is not None else STATE_DIR
     samples, err = _load_history(root / HISTORY_NAME, observed_tokens=observed_tokens)

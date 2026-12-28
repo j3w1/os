@@ -44,16 +44,6 @@ _HOME_JOIN_RE = re.compile(
     r'''|f['"]/home/\{'''
 )
 
-#: Short site-specific allowlist for remaining /home/<name> sites tracked for follow-up PRs.
-#: Keyed by (relative_path, exact_stripped_line) so adding any second site in those files fails.
-_HOME_JOIN_ALLOWLIST: dict[tuple[str, str], str] = {
-    ('kit/lib/om_monitor.py', "SPACE_SCAN_ROOT = pathlib.Path('/home') / c.OWNER"):
-        'Pending om_monitor.py home-folder PR after PR 6 on om/settings-line.',
-    ('kit/lib/om_start_ready.py', "canonical_claude_dir = pathlib.Path('/home') / c.OWNER / '.cache/om/claude-status'"):
-        'Deferred until os#255 (PR #270) merges into the settings line.',
-}
-
-
 class HomeFolderFromSettingsTests(unittest.TestCase):
     def test_download_cap_mount_unit_uses_configured_home_at_call_time(self):
         with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
@@ -143,7 +133,6 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
     def test_static_guard_rejects_new_hardcoded_home_joins_in_kit_lib(self):
         root = support.ROOT
         lib_dir = root / 'kit' / 'lib'
-        remaining = dict(_HOME_JOIN_ALLOWLIST)
         unexpected: list[str] = []
         for path in sorted(lib_dir.rglob('*.py')):
             rel = path.relative_to(root).as_posix()
@@ -152,13 +141,8 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
                 if stripped.startswith('#'):
                     continue
                 if _HOME_JOIN_RE.search(line):
-                    key = (rel, stripped)
-                    if key in remaining:
-                        del remaining[key]
-                    else:
-                        unexpected.append(f'{rel}:{lineno}: {stripped}')
+                    unexpected.append(f'{rel}:{lineno}: {stripped}')
         self.assertEqual(unexpected, [], f'Unexpected /home/<name> construction in kit/lib: {unexpected}')
-        self.assertEqual(sorted(remaining), [], f'Remove stale entries from _HOME_JOIN_ALLOWLIST: {sorted(remaining)}')
 
 
 if __name__ == '__main__':

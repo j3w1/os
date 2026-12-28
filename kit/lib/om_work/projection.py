@@ -42,15 +42,17 @@ import om_core as c
 import om_settings
 from om_work import slow_inputs as inputs
 from om_work import wake
-from om_shared_fmt import CHINA
+from om_shared_fmt import display_tz, zone_short_name, zone_suffix
+
+CHINA = display_tz()
 
 
 def iso(at) -> str:
-    return dt.datetime.fromtimestamp(float(at), CHINA).isoformat(timespec='seconds')
+    return dt.datetime.fromtimestamp(float(at), display_tz()).isoformat(timespec='seconds')
 
 
 def _quota_deadline(value) -> str | None:
-    return dt.datetime.fromtimestamp(value, CHINA).isoformat() if _dated(value) else None
+    return dt.datetime.fromtimestamp(value, display_tz()).isoformat() if _dated(value) else None
 
 SCHEMA = 'ce-om-projection/v1'
 PUBLISH_DIR = pathlib.Path('/run/om-admin/om')
@@ -317,11 +319,12 @@ def read_soft_drained_agents(config_path=None) -> list[str]:
 
 
 def antigravity_dispatches_by_pool(agents, now: float) -> dict[str, int]:
-    """Count today's (China day) Antigravity dispatches per pool (`agy-gemini`, `agy-claude`) (FB-19)."""
+    """Count today's Antigravity dispatches per pool (`agy-gemini`, `agy-claude`) (FB-19)."""
     counts = {'agy-gemini': 0, 'agy-claude': 0, 'total': 0}
     if not isinstance(agents, list):
         return counts
-    today = dt.datetime.fromtimestamp(now, CHINA).date().isoformat()
+    tz = display_tz()
+    today = dt.datetime.fromtimestamp(now, tz).date().isoformat()
     for row in agents:
         if not isinstance(row, dict):
             continue
@@ -330,7 +333,7 @@ def antigravity_dispatches_by_pool(agents, now: float) -> dict[str, int]:
         at = row.get('last_output_at') or row.get('output_observed_at') or row.get('model_observed_at')
         active_today = False
         if _dated(at):
-            active_today = dt.datetime.fromtimestamp(at, CHINA).date().isoformat() == today
+            active_today = dt.datetime.fromtimestamp(at, tz).date().isoformat() == today
         elif row.get('state') not in ('absent', 'retired', 'gone') and row.get('status') not in ('absent', 'retired', 'gone'):
             active_today = True
         if not active_today:
@@ -669,7 +672,7 @@ def _daily_usage_rows(daily_usage: dict | None, now: float) -> list[dict]:
     days = daily_usage.get('days')
     if not isinstance(days, list):
         return []
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    today = dt.datetime.fromtimestamp(now, display_tz()).date()
     today_key = today.isoformat()
     cutoff_key = (today - dt.timedelta(days=6)).isoformat()
     out = []
@@ -936,7 +939,8 @@ def workboard_usage(quota_snapshot: dict | None, daily_usage: dict | None, now: 
                 detail = doc.get('code') or doc.get('state') or 'missing'
                 usage['gaps'].append(f'{label} quota: {detail}')
     if hist_stale:
-        usage['gaps'].append('Daily quota chart: recorded history is stale (outside the current 7-day China window)')
+        window = zone_short_name() or 'local'
+        usage['gaps'].append(f'Daily quota chart: recorded history is stale (outside the current 7-day {window} window)')
     elif not hist_available:
         usage['gaps'].append(f'Daily quota chart: quota history unavailable ({hist_code or "missing"})')
     elif not any(
@@ -948,18 +952,21 @@ def workboard_usage(quota_snapshot: dict | None, daily_usage: dict | None, now: 
         usage['gaps'].append('Daily quota chart: overnight cross-midnight steps are omitted rather than guessed')
     if any(d.get('negative_step') for d in per_day):
         usage['gaps'].append('Daily quota chart: same-window utilization drops are omitted as ambiguous intervals')
-    runs: dict[tuple[str, str], list[str]] = {}
+    runs: dict[tuple[dt.datetime, dt.datetime, int], list[str]] = {}
     for d in per_day:
         for key, spans in (d.get('gap_spans') or {}).items():
             label = next(pool for k, pool in _DAILY_SERIES if k == key)
             for start, end in spans:
-                if label not in runs.setdefault((start[:16], end[:16]), []):
-                    runs[(start[:16], end[:16])].append(label)
-    for (start, end), labels in sorted(runs.items())[-3:]:
-        first, last = dt.datetime.fromisoformat(start), dt.datetime.fromisoformat(end)
+                # Group providers reporting in the same minute, retaining both UTC offsets.
+                first, last = dt.datetime.fromisoformat(start), dt.datetime.fromisoformat(end)
+                hours = round((last - first).total_seconds() / 3600)
+                labels = runs.setdefault((first.replace(second=0), last.replace(second=0), hours), [])
+                if label not in labels:
+                    labels.append(label)
+    for (first, last, hours), labels in sorted(runs.items())[-3:]:
         usage['gaps'].append(
-            f'Daily quota chart: no {" and ".join(labels)} readings {first:%a %H:%M} - {last:%a %H:%M} China time '
-            f'({round((last - first).total_seconds() / 3600)} h); shown as a gap, never as zero or one long interval')
+            f'Daily quota chart: no {" and ".join(labels)} readings {first:%a %H:%M} - {last:%a %H:%M}{zone_suffix()} '
+            f'({hours} h); shown as a gap, never as zero or one long interval')
     if any(d.get('reset_ambiguity') for d in per_day):
         usage['gaps'].append('Daily quota chart: shifted reset timestamps before expiry are omitted as ambiguous intervals')
     return usage
@@ -1561,7 +1568,7 @@ def _input_fingerprint_parts(store=None, *, pod_dir=None, monitor_dir=None, pod_
     add_stat(rel_file, 'release:installed')
     add_stat(rel_receipt, 'release:update-status')
     now = time.time() if now is None else now
-    tokens.append('day:' + dt.datetime.fromtimestamp(now, CHINA).date().isoformat())
+    tokens.append('day:' + dt.datetime.fromtimestamp(now, display_tz()).date().isoformat())
     proot = _default_previews_root() if previews_root is None else pathlib.Path(previews_root)
     ptoks, pinc = _previews_fingerprint_tokens(proot, max_entries=eff_max_entries)
     tokens.extend(ptoks)

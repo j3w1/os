@@ -619,7 +619,13 @@ def viewer_name() -> str:
 
 
 def display_time_zone() -> str:
-    return core_snapshot()['time_zone']
+    return core_snapshot().get('time_zone') or fallback_values()['time_zone']
+
+
+def display_zone_short_name(zone: str | None = None) -> str:
+    """Short legacy label for Asia/Shanghai; empty for all other time zones."""
+    name = display_time_zone() if zone is None else zone
+    return 'China' if name == 'Asia/Shanghai' else ''
 
 
 def validated_home(home: Any) -> pathlib.Path:
@@ -795,7 +801,7 @@ def render_example() -> str:
 
 
 def render_policy_identity(text: str) -> str:
-    """Resolve default owner and home references in a shipped policy or tool guide.
+    """Resolve default owner, home and time zone references in a shipped policy or tool guide.
 
     Preserves upstream product repository references (j3w1/os, j3w1/pod, j3w1/theme)
     and theme names while rendering owner prose, waiting-on-<owner> tokens, and home paths.
@@ -818,7 +824,11 @@ def render_policy_identity(text: str) -> str:
             return 'waiting-on-' + settings['owner_name'].lower()
         return settings[match.lastgroup]
 
-    return re.sub(identity, _sub, text)
+    rendered = re.sub(identity, _sub, text)
+    zone_label = display_zone_short_name(settings['time_zone']) or settings['time_zone']
+    rendered = rendered.replace('short China times', f'short {zone_label} times')
+    rendered = rendered.replace('09:00 and 21:00 China', f'09:00 and 21:00 {zone_label}')
+    return rendered
 
 
 def main(argv: list[str] | None = None) -> int:

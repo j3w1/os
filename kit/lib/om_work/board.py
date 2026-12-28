@@ -20,7 +20,6 @@ import json
 import math
 import os
 from pathlib import Path
-from zoneinfo import ZoneInfo
 import re
 import shlex
 import stat
@@ -38,6 +37,7 @@ import om_pod_reads as pod_reads
 from om_admin_store import boottime_ns
 from om_owner_requests import Refused
 from om_reviewer_routes import reviewer_route
+from om_shared_fmt import display_tz
 
 SCHEMA = 'ce-work-board/v2'
 BOARD_SCHEMA = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}(?:/[a-z0-9][a-z0-9._-]{0,31})?\Z')
@@ -66,7 +66,7 @@ STORED_STEP_STRINGS = frozenset({
 })
 STORED_STEP_NONBLANK = ('title', 'why', 'from', 'by')
 STORED_STEP_STATUSES = frozenset({'open', 'done', 'dropped'})
-CHINA = ZoneInfo(getattr(c, 'TIME_ZONE', None) or c._DEPLOY['time_zone'])
+CHINA = display_tz()
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 ROLE_READBACKS = ('dev.roles.status', 'dev.roles.reconcile')
 RECOVERY_GAP = 'Orca recovery records: unknown'
@@ -149,6 +149,13 @@ def _bounded_dated(value, *, upper=10**15):
 
 def _recent_settlement(now, when):
     return when is not None and 0 <= now - when <= DONE_DAYS * 86400
+
+
+def closure_cutoff(now):
+    """Cover both the rolling done lane and the seven local dates counted by Now."""
+    tz = display_tz()
+    first = dt.datetime.fromtimestamp(now, tz).date() - dt.timedelta(days=DONE_DAYS - 1)
+    return min(now - DONE_DAYS * 86400, dt.datetime.combine(first, dt.time.min, tz).timestamp())
 
 
 def _closed_operation(row):
@@ -2066,11 +2073,13 @@ def _project(read, data, edge, now, gaps, previous, silent_proofs):
         gaps.append('GitHub closed issues: unknown')
     closed_incomplete = len(closed) >= status.CLOSED_ISSUE_LIMIT or 'GitHub closed issues: unknown' in gaps
     open_issues = {ident.casefold(): ident for ident in github_issues}
+    tz = display_tz()
+    cutoff = closure_cutoff(now)
     for item in closed:
         when = _seconds(item.get('closedAt')) if isinstance(item, dict) else None
         if when is None or when > now or not owned_issue(item):
             closed_incomplete = True
-        elif now - when <= DONE_DAYS * 86400:
+        elif when >= cutoff:
             repo = _repo(item['repository']['nameWithOwner'])
             overlap = open_issues.get((repo + '#' + str(item.get('number'))).casefold())
             if overlap is not None:
@@ -2079,7 +2088,7 @@ def _project(read, data, edge, now, gaps, previous, silent_proofs):
                     gaps.append(gap)
                 closed_incomplete = True
                 continue
-            day = dt.datetime.fromtimestamp(when, CHINA)
+            day = dt.datetime.fromtimestamp(when, tz)
             ident = issue(item, 'done', 'GitHub: closed ' + _iso(when),
                           'Closed ' + MONTHS[day.month - 1] + ' ' + str(day.day), closed_at=_iso(when))
             if not ident:
@@ -2463,7 +2472,8 @@ def _order(row):
 
 
 def _closure_counts(work, now):
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    tz = display_tz()
+    today = dt.datetime.fromtimestamp(now, tz).date()
     first = today - dt.timedelta(days=DONE_DAYS - 1)
     counts = {}
     for row in work:
@@ -2471,7 +2481,7 @@ def _closure_counts(work, now):
             continue
         counts.setdefault(row['repo'], 0)
         when = _seconds(row.get('closed_at'))
-        if row['lane'] == 'done' and when is not None and when <= now and dt.datetime.fromtimestamp(when, CHINA).date() >= first:
+        if row['lane'] == 'done' and when is not None and when <= now and dt.datetime.fromtimestamp(when, tz).date() >= first:
             counts[row['repo']] += 1
     return {'from': first.isoformat(), 'through': today.isoformat(), 'as_of': _iso(now), 'by_project': counts}
 
@@ -6366,8 +6376,9 @@ def _timeline_segments(entry, observed, *, window_start=None):
             return []
         start = float(window_start)
     else:
-        stamp = dt.datetime.fromtimestamp(observed, CHINA)
-        start = dt.datetime.combine(stamp.date(), dt.time.min, CHINA).timestamp()
+        tz = display_tz()
+        stamp = dt.datetime.fromtimestamp(observed, tz)
+        start = dt.datetime.combine(stamp.date(), dt.time.min, tz).timestamp()
 
     close_times = []
     valid_events = []
@@ -6781,7 +6792,7 @@ _KPI_SPARK_MAX = 1_000_000
 def _kpi_window_days(now):
     if not status._dated(now):
         return []
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    today = dt.datetime.fromtimestamp(now, display_tz()).date()
     return [(today - dt.timedelta(days=offset)).isoformat() for offset in range(_KPI_SPARK_DAYS - 1, -1, -1)]
 
 
@@ -7170,7 +7181,8 @@ def view(admin, *, now, part='board', initial=False, tab_observation=False, nati
     for field in ('pod_inventory_observed', 'pod_hold_reports_observed'):
         if type(found.get(field)) is bool:
             build[field] = found[field]
-    today = dt.datetime.fromtimestamp(now, CHINA).date().isoformat()
+    tz = display_tz()
+    today = dt.datetime.fromtimestamp(now, tz).date().isoformat()
     closed = status._dict(found.get('closed_7d'))
     folded = _list(found.get('folded'))
     if folded:
@@ -7206,7 +7218,7 @@ def view(admin, *, now, part='board', initial=False, tab_observation=False, nati
             found.get('release_history'), stale=build['stale'], issue_titles=release_titles,
         )
         build['shipped_14d'] = _release_install_series(found, today, stale=build['stale'])
-        observed = at if at is not None and dt.datetime.fromtimestamp(at, CHINA).date().isoformat() == today else None
+        observed = at if at is not None and dt.datetime.fromtimestamp(at, tz).date().isoformat() == today else None
         build['timeline'] = _view_timeline(found.get('timeline'), work, stale=build['stale'], observed=observed)
         if isinstance(found.get('release_rows'), list):
             build['release_rows'] = _release_catalog_rows(
@@ -7363,10 +7375,11 @@ def now_page(page, now):
     """Keep the display facts used by Work → Now and the counts for its navigation."""
     build, = page['build']
     build = dict(build)
-    local_date = dt.datetime.fromtimestamp(now, CHINA).date()
+    tz = display_tz()
+    local_date = dt.datetime.fromtimestamp(now, tz).date()
     day = local_date.isoformat()
-    today = dt.datetime.combine(local_date, dt.time.min, CHINA).timestamp()
-    week = dt.datetime.combine(local_date - dt.timedelta(days=6), dt.time.min, CHINA).timestamp()
+    today = dt.datetime.combine(local_date, dt.time.min, tz).timestamp()
+    week = dt.datetime.combine(local_date - dt.timedelta(days=6), dt.time.min, tz).timestamp()
     counts = dict(open=0, next=0, done=0, closedToday=0, closed7=0, dated=False)
     projects = {}
     work = []
@@ -8311,6 +8324,7 @@ def _agents_log_rows(agents, events, *, now=None) -> list[list]:
     seen_keys: set[str] = set()
     now_ok = now is not None and status._dated(now)
 
+    tz = display_tz()
     for ev in reversed(events):
         if not isinstance(ev, dict):
             continue
@@ -8337,7 +8351,7 @@ def _agents_log_rows(agents, events, *, now=None) -> list[list]:
             continue
         if now_ok and ts_ep > now:
             continue
-        hhmm = dt.datetime.fromtimestamp(ts_ep, CHINA).strftime('%H:%M')
+        hhmm = dt.datetime.fromtimestamp(ts_ep, tz).strftime('%H:%M')
 
         raw_kind = ev.get('kind')
         if not isinstance(raw_kind, str) or raw_kind not in _AGENTS_LOG_KIND_MAP:

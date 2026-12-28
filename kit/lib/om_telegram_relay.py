@@ -90,6 +90,7 @@ import urllib.request
 
 import om_browser_instances as instances
 from om_core import DEV_HOST, VIEWER_NAME
+from om_shared_fmt import display_tz, zone_suffix
 from om_phone_cards import (FOLD_CONNECTION_PORT_TEXT, FOLD_PORT_HEADSUP_TEXT, FOLD_PORT_TIMEOUT_TEXT,
                             FOLD_REPLY_NUMBERS, FOLD_SETUP_CODE_TEXT, FOLD_START_OPTIONS,
                             LEGACY_FOLD_CONNECTION_PORT_TEXTS, LEGACY_FOLD_SETUP_CODE_TEXTS,
@@ -386,7 +387,10 @@ HANDLED_TTL = 24 * 3600
 NOTICE_TTL = 24 * 3600
 STRICT_REPLIES_FILE = 'owner-replies.json'
 STRICT_REPLIES_MAX_BYTES = 16 * 1024 * 1024
-OM_DIGEST_KEY = re.compile(r'om-digest:[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:09|21):00\Z')
+OM_DIGEST_KEY = re.compile(
+    r'om-digest:(?:(?P<zone>[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*):)?'
+    r'(?P<slot>[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:09|21):00)\Z'
+)
 _WORK_BUBBLE_KEY = re.compile(r'^(work:[^:]+):(operation-status|result|hop(?::[A-Za-z0-9_.-]+)?)\Z')
 
 
@@ -538,10 +542,10 @@ def is_already_admitted_reply(text) -> bool:
 
 
 def format_china_time(epoch: float, now: float | None = None) -> str:
-    """Short China time (UTC+8): 'HH:MM' on the same China date as now, else 'Mon HH:MM'."""
-    from om_owner_requests import CHINA
-    target = dt.datetime.fromtimestamp(epoch, CHINA)
-    if now is not None and dt.datetime.fromtimestamp(now, CHINA).date() == target.date():
+    """Use 'HH:MM' on the same local date as now, else 'Mon HH:MM'."""
+    tz = display_tz()
+    target = dt.datetime.fromtimestamp(epoch, tz)
+    if now is not None and dt.datetime.fromtimestamp(now, tz).date() == target.date():
         return target.strftime('%H:%M')
     return target.strftime('%a %H:%M')
 
@@ -550,7 +554,7 @@ def quota_notice_text(quota_until: float, now: float, *, has_reset: bool = True)
     """One plain-words notice when Hermes's model quota is exhausted (#937)."""
     if has_reset:
         when = format_china_time(quota_until, now)
-        return (f"Hermes's model quota is out right now (expected back around {when} China time). "
+        return (f"Hermes's model quota is out right now (expected back around {when}{zone_suffix()}). "
                 "Your message is kept and will be handed to Hermes then.")
     return ("Hermes's model quota is out right now. "
             "Your message is kept and will be handed to Hermes once quota is back.")

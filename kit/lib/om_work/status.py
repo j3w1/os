@@ -32,7 +32,9 @@ import om_settings
 from om_redact import credential_literals, sanitize
 from om_pod_reads import (LIMIT as POD_READ_LIMIT, Problem, Row, assignment_roles, assignment_roles_result,
                           batch_assignment_roles_result, loads as pod_loads, valid_status_decisions)
-from om_shared_fmt import CHINA, MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, short_time
+from om_shared_fmt import LEGACY_STORAGE_TZ, MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, display_tz, short_time, zone_suffix
+
+CHINA = display_tz()
 
 MAX_AGE = 360  # six-minute freshness contract for the shared snapshot
 DIGEST_OUTCOMES = {'succeeded': 'completed', 'completed-after-cancel': 'completed', 'failed': 'failed',
@@ -756,9 +758,10 @@ def gateway_reading(operations, edge):
         at = _transition_time(op) or _record_time(op.get('updated_at'))
         if at is None:
             return None
-        if latest and at < latest:
+        # A shared ZoneInfo compares wall clocks across a fold. Order observations by instant.
+        if latest and at.timestamp() < latest.timestamp():
             continue
-        if at == latest:
+        if latest and at.timestamp() == latest.timestamp():
             reading = None
             continue
         latest, reading = at, None
@@ -774,7 +777,7 @@ def gateway_reading(operations, edge):
 
 
 def _gateway_unknown(at):
-    return f'unknown (last attempt {MONTHS[at.month - 1]} {at.day} at {at:%H:%M} China time)'
+    return f'unknown (last attempt {MONTHS[at.month - 1]} {at.day} at {at:%H:%M}{zone_suffix()})'
 
 
 def release_lines(dev, operations, edge=None):
@@ -783,7 +786,7 @@ def release_lines(dev, operations, edge=None):
     if reading:
         at, version, _ = reading
         if version:
-            gateway = f'Gateway {version} observed by edge.health on {MONTHS[at.month - 1]} {at.day} at {at:%H:%M} China time'
+            gateway = f'Gateway {version} observed by edge.health on {MONTHS[at.month - 1]} {at.day} at {at:%H:%M}{zone_suffix()}'
         else:
             gateway = 'Gateway version ' + _gateway_unknown(at)
     installed = _version(dev.get('version')) if dev.get('state') == 'ok' else None
@@ -796,7 +799,7 @@ def _record_time(value):
         return None
     try:
         at = dt.datetime.fromisoformat(value)
-        return at.astimezone(CHINA) if at.tzinfo else None
+        return at.astimezone(display_tz()) if at.tzinfo else None
     except (ValueError, OverflowError):
         return None
 
@@ -872,17 +875,17 @@ def _dev_history(dev, operations, tx, gaps):
     if version and commit and digest:
         current = _release_fact('verified', version=version, commit=commit, tree=tree, manifest_digest=digest,
                                 source='release.json')
-        newer = max((at for at, _ in prior), default=None)
+        newer = max((at.timestamp() for at, _ in prior), default=None)
         at, ident, sha = _record_time(tx.get('completed_at')), _hex(tx.get('id'), 32), tx.get('source_sha')
         tx_digest, tx_version = _hex(tx.get('manifest_sha256'), 64), _version(tx.get('to_version'))
         if (at and ident and tx.get('role') == 'dev' and tx.get('status') == 'complete' and tx_digest and tx_version
                 and (_hex(sha, 12) or _hex(sha, 40))):
             if sha in (commit[:12], commit) and tx_version == version and tx_digest == digest:
                 matching.append((at, _release_fact('verified', at=at, source='release-update-status.json', record=ident)))
-            elif newer is None or at > newer:
-                newer = at
-        matching.sort(key=lambda row: row[0], reverse=True)
-        if matching and (newer is None or matching[0][0] > newer):
+            elif newer is None or at.timestamp() > newer:
+                newer = at.timestamp()
+        matching.sort(key=lambda row: row[0].timestamp(), reverse=True)
+        if matching and (newer is None or matching[0][0].timestamp() > newer):
             _, receipt = matching.pop(0)
             current.update({k: receipt[k] for k in ('date', 'source', 'record')})
         else:
@@ -921,7 +924,7 @@ def _release_history(dev, operations, dev_receipt=None):
     current, prior = _dev_history(dev, [op for op in operations if isinstance(op, dict)], dev_receipt, gaps)
     if len(prior) > RELEASE_RECEIPT_LIMIT:
         gaps.append('Dev install history: receipt limit reached')
-    prior.sort(key=lambda row: row[0], reverse=True)
+    prior.sort(key=lambda row: row[0].timestamp(), reverse=True)
     return dict(notes=[], current={'dev': current},
                 history={'dev': [receipt for _, receipt in prior[:RELEASE_RECEIPT_LIMIT]]},
                 gaps=list(dict.fromkeys(gaps)))
@@ -944,7 +947,7 @@ def _dev_install_days(now):
     from om_release import read_sweep_ready
 
     marker = read_sweep_ready() or {}
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    today = dt.datetime.fromtimestamp(now, display_tz()).date()
     window = today - dt.timedelta(days=13)
     installs = collections.defaultdict(dict)
     first, complete = today, True
@@ -1864,8 +1867,8 @@ class Sources:
                     raise ValueError('GitHub closed cache unavailable')
                 self._record_cache_gap(gap)
                 return rows
-            from om_work.board import DONE_DAYS
-            since = dt.datetime.fromtimestamp(time.time() - DONE_DAYS * 86400, dt.timezone.utc).date().isoformat()
+            from om_work.board import closure_cutoff
+            since = dt.datetime.fromtimestamp(closure_cutoff(self._now_ts()), dt.timezone.utc).date().isoformat()
             from om_work.slow_inputs import closed_missing_gap
             rows = self.closed_issues(since)
             self._record_cache_gap(closed_missing_gap(self.closed_missing))
@@ -2098,8 +2101,8 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
     except Exception:
         edge = None
     sections['Versions'] = release_lines(data.get('dev', {}), data.get('operations', []), edge=edge)
-    stamp = dt.datetime.fromtimestamp(now, CHINA)
-    lines = [f'OS status — {MONTHS[stamp.month - 1]} {stamp.day} {stamp:%H:%M} China time']
+    stamp = dt.datetime.fromtimestamp(now, display_tz())
+    lines = [f'OS status — {MONTHS[stamp.month - 1]} {stamp.day} {stamp:%H:%M}{zone_suffix()}']
     for title, rows in sections.items():
         lines.append(title + ':')
         lines.extend('- ' + row for row in rows[:512])
@@ -2140,7 +2143,7 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
     try:
         github_at = getattr(read, 'github_at', None)
         if _dated(github_at) and github_at <= now + TIME_FORWARD_SKEW:
-            board['github_at'] = dt.datetime.fromtimestamp(github_at, CHINA).isoformat(timespec='seconds')
+            board['github_at'] = dt.datetime.fromtimestamp(github_at, display_tz()).isoformat(timespec='seconds')
     except Exception as error:
         board.setdefault('gaps', []).append('GitHub reading time unavailable: ' + type(error).__name__)
     if getattr(getattr(read, 'admin', None), 'registered', None) and getattr(read, 'digest_observation', None):
@@ -2179,12 +2182,15 @@ def _relay_public_bot():
     return None
 
 
-def _last_digest_sent(receipts, now):
+def _last_digest_receipt(receipts, now):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     from om_telegram_relay import MAX_CONTROL, NOTICE_TTL, OM_DIGEST_KEY, Relay, telegram_parts
 
+    tz = display_tz()
     matched = []
     for key, value in _dict(receipts).items():
-        if not isinstance(key, str) or not OM_DIGEST_KEY.fullmatch(key):
+        match = OM_DIGEST_KEY.fullmatch(key) if isinstance(key, str) else None
+        if not match:
             continue
         receipt = _dict(value)
         stamp, text, messages = (receipt.get(field) for field in ('since', 'digest_html', 'messages'))
@@ -2194,17 +2200,29 @@ def _last_digest_sent(receipts, now):
                 or not all(type(mid) is int and mid > 0 for mid in messages) or len(set(messages)) != len(messages)):
             continue
         try:
-            slot = dt.datetime.fromisoformat(key.removeprefix('om-digest:')).replace(tzinfo=CHINA)
+            slot_tz = ZoneInfo(match.group('zone')) if match.group('zone') else LEGACY_STORAGE_TZ
+            slot = dt.datetime.fromisoformat(match.group('slot')).replace(tzinfo=slot_tz)
             weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[slot.weekday()]
             heading = f'🗞 <b>OS digest · {weekday} {slot:%H:%M}</b>'
             if (not 0 <= stamp - slot.timestamp() < 600 or text.partition('\n')[0] != heading
                     or receipt.get('fingerprint') != Relay._notice_fingerprint(text, False, None)):
                 continue
             if len(messages) == sum(1 + len(files) for _, files in telegram_parts(text)):
-                matched.append(stamp)
-        except (ValueError, OverflowError, RecursionError):
+                matched.append((stamp, slot.timestamp()))
+        except (ValueError, OverflowError, RecursionError, ZoneInfoNotFoundError):
             continue
-    return dt.datetime.fromtimestamp(max(matched), CHINA).isoformat(timespec='seconds') if matched else None
+    if not matched:
+        return None
+    stamp, slot_ts = max(matched)
+    return (
+        dt.datetime.fromtimestamp(stamp, tz).isoformat(timespec='seconds'),
+        dt.datetime.fromtimestamp(slot_ts, tz).isoformat(timespec='seconds'),
+    )
+
+
+def _last_digest_sent(receipts, now):
+    pair = _last_digest_receipt(receipts, now)
+    return pair[0] if pair else None
 
 
 def _digest_display(now):
@@ -2223,8 +2241,8 @@ def _digest_display(now):
         pass
     try:
         stored = read_user_env(STATE / 'notices.json', pwd.getpwnam(RELAY_USER).pw_uid, limit=4 * 1024 * 1024)
-        if last := _last_digest_sent(json.loads(stored), now):
-            result['last_sent_at'] = last
+        if last := _last_digest_receipt(json.loads(stored), now):
+            result['last_sent_at'], result['last_slot_at'] = last
     except Exception:
         pass
     return result
@@ -2315,7 +2333,7 @@ def _codex_weekly_file(path, owner, registered, now):
 def _codex_weekly_projects(sessions, registered, now, owner):
     from om_hermes_state import _open_dir
 
-    date = dt.datetime.fromtimestamp(now, CHINA).date()
+    date = dt.datetime.fromtimestamp(now, display_tz()).date()
     candidates = []
     for days in range(-1, 8):
         day = sessions / (date - dt.timedelta(days=days)).strftime('%Y/%m/%d')
@@ -2344,7 +2362,7 @@ def _codex_weekly_projects(sessions, registered, now, owner):
 def workboard_usage(quota, sessions, registered, now, *, owner, antigravity_dispatches=None,
                     antigravity_by_pool=None):
     def iso(at):
-        return dt.datetime.fromtimestamp(at, CHINA).isoformat(timespec='seconds')
+        return dt.datetime.fromtimestamp(at, display_tz()).isoformat(timespec='seconds')
 
     usage = {'read_at': iso(now), 'providers': [], 'gaps': []}
     if claude := _claude_weekly(quota, now):
@@ -2557,7 +2575,7 @@ def refresh(admin, *, now=None, read=None, root=None, silent_proofs=None, quota=
                 antigravity_by_pool={'agy-gemini': agy_pools['agy-gemini'], 'agy-claude': agy_pools['agy-claude']},
             )
         except Exception as error:
-            result['board']['usage'] = {'read_at': dt.datetime.fromtimestamp(at, CHINA).isoformat(timespec='seconds'),
+            result['board']['usage'] = {'read_at': dt.datetime.fromtimestamp(at, display_tz()).isoformat(timespec='seconds'),
                                        'providers': [], 'gaps': ['Usage unavailable: ' + type(error).__name__]}
         try:
             paused = read_paused_agents()
@@ -2677,11 +2695,15 @@ def due_digest_steps(steps, version):
             yield step
 
 
-def _digest_window(slot, last_sent_at):
+def _digest_window(slot, last_sent_at, *, last_slot_at=None):
+    if last_slot_at:
+        previous = _record_time(last_slot_at)
+        if previous and previous.timestamp() < slot.timestamp():
+            return previous
     sent = _record_time(last_sent_at)
     if sent and sent.hour in (9, 21) and sent.minute < 10:
         previous = sent.replace(minute=0, second=0, microsecond=0)
-        if previous < slot:
+        if previous.timestamp() < slot.timestamp():
             # Each digest covered facts through its slot, including when delivery took a few minutes.
             return previous
     return slot - dt.timedelta(hours=12)
@@ -2767,7 +2789,7 @@ def _digest_host_items(records, start, slot, now, gaps):
     changes = []
     for op in records:
         at = _transition_time(op)
-        if not (at and start < at <= slot and _operation_id(op)
+        if not (at and start.timestamp() < at.timestamp() <= slot.timestamp() and _operation_id(op)
                 and op.get('state') in ('succeeded', 'completed-after-cancel')):
             continue
         caller = _dict(_dict(op.get('verified_caller')).get('caller'))
@@ -2799,8 +2821,9 @@ def scheduled_digest(admin, slot, now):
     if stale:
         gaps.append('Current Workboard reading unavailable.')
     work = [] if stale else board['work']
-    last_sent = _dict(board.get('digest')).get('last_sent_at')
-    window = _digest_window(slot, last_sent)
+    digest_info = _dict(board.get('digest'))
+    last_sent = digest_info.get('last_sent_at')
+    window = _digest_window(slot, last_sent, last_slot_at=digest_info.get('last_slot_at'))
     if not last_sent:
         gaps.append('Previous digest delivery unverified. Showing events since the previous scheduled slot.')
     read = Sources(admin)
@@ -2830,7 +2853,8 @@ def scheduled_digest(admin, slot, now):
         gaps.append('Current Steps unavailable.')
 
     operations, installs = [], {}
-    start = slot - dt.timedelta(hours=12)
+    start = slot.timestamp() - 12 * 3600
+    window_ts, slot_ts = window.timestamp(), slot.timestamp()
     ops_ok = True
     try:
         records = read('operations')
@@ -2848,25 +2872,27 @@ def scheduled_digest(admin, slot, now):
         capability = op.get('capability')
         at, outcome, ident = _transition_time(op), DIGEST_OUTCOMES.get(op.get('state')), _operation_id(op)
         cap = BY_ID.get(capability)
-        if not (ident and cap and cap.cls != 'O' and cap.cls == op.get('class') and outcome and at and at <= slot):
+        if not (ident and cap and cap.cls != 'O' and cap.cls == op.get('class') and outcome and at and at.timestamp() <= slot_ts):
             continue
+        stamp = at.timestamp()
         title = fixed_label(capability, _dict(op.get('args'))) or cap.summary.partition(':')[0].rstrip('.')
         delegated = _dict(_dict(op.get('verified_caller')).get('authority')) == {'duty': DIRECTOR_DUTY}
-        if start < at:
-            operations.append((at, {'id': ident, 'title': title, 'outcome': outcome, 'delegated': delegated}))
-        if at <= window:
+        if start < stamp:
+            operations.append((stamp, {'id': ident, 'title': title, 'outcome': outcome, 'delegated': delegated}))
+        if stamp <= window_ts:
             continue
         receipt = _dev_receipt(op) if capability == 'dev.release.install' else None
         if receipt:
-            installs[('dev', receipt[1]['version'])] = at
+            key = ('dev', receipt[1]['version'])
+            installs[key] = max(stamp, installs.get(key, stamp))
     # The protected host receipt can also prove a dev install.
     if verified_dev:
         try:
             tx = read('dev-release-receipt')
             dev, _ = _dev_history(dev_info, records, tx, gaps)
             at = _record_time(_dict(tx).get('completed_at'))
-            if at and window < at <= slot and dev['source'] == 'release-update-status.json':
-                installs[('dev', verified_dev)] = at
+            if at and window_ts < at.timestamp() <= slot_ts and dev['source'] == 'release-update-status.json':
+                installs[('dev', verified_dev)] = at.timestamp()
         except (OSError, ValueError, TypeError, KeyError, AttributeError, st.StoreError):
             gaps.append('Current dev install receipt unavailable.')
     rows = None if stale else _page_work(work, {'stale': stale})
@@ -2959,7 +2985,7 @@ def scheduled_html(slot, rows, cards, steps, releases, operations, installs, gap
         if row.get('kind') != 'issue' or row['stage'] != 'done':
             continue
         at = _record_time(row.get('closed_at'))
-        if at and window < at <= slot:
+        if at and window.timestamp() < at.timestamp() <= slot.timestamp():
             delivered.append(entry_line(_ref_label(row), 'issue closed', row['id']))
     delivered.extend(
         entry_line(f"OS {entry['version']} installed on {entry['host']}", '',

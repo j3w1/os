@@ -166,9 +166,9 @@ The [Workboard](ROLES.md#the-workboard-and-the-owners-steps) opens at
 `/` in the private Browser UI. It refreshes while visible and uses the Browser's normal owner login, session
 and CSRF checks.
 
-Show digest times in the time zone of the owner (setting `time_zone`). The existing
-**Daily digest 09:00** job targets two fixed broker slots, 09:00 and 21:00 at UTC+8.
-Changing the display setting does not reschedule the job.
+Show digest times in the time zone of the owner (setting `time_zone`). The **Daily digest 09:00**
+job targets the two broker slots at 09:00 and 21:00 in the configured `time_zone`. Changing
+`time_zone` updates the broker's slot clock without rewriting the existing cron expression.
 Hermes runs the OS script with `no_agent=True` and keeps its output local. The installed OS
 shim at `/home/om-hermes/.hermes/scripts/om-digest.py` requests the digest from the existing broker.
 The pinned gateway supplies neither message text nor recipient. The broker checks the configured
@@ -199,10 +199,11 @@ read.
 
 After the release and restart, use `cron list` to identify the retained digest and the job to retire.
 Set `DIGEST_JOB_ID` and `OLD_JOB_ID` to those two distinct IDs. Check the scheduler time zone first.
-For example, with the scheduler at UTC-5 and the owner's zone at UTC+8, `0 8,20 * * *` gives 09:00 and
-21:00 local time. If the scheduler itself runs at UTC+8, use `0 9,21 * * *`. The broker accepts only
-these two expressions. After the change, verify the retained job's schedule and local delivery.
-Check that its next run matches a broker slot.
+For example, with the scheduler at UTC-5 and `time_zone` at UTC+8, `0 8,20 * * *` gives 09:00 and
+21:00 in that zone. If the scheduler runs in the same zone as `time_zone`, use `0 9,21 * * *`.
+The broker currently accepts only these two expressions and checks that the scheduler's next run
+falls on 09:00 or 21:00 in `time_zone`. After the change, verify the retained job's schedule and
+local delivery.
 
 ```bash
 omctl host hermes chat -- cron list
@@ -268,7 +269,7 @@ A reply to a Director chat answer also carries the line
 The relay logs one line per reply routing decision, `reply routing: message N target KIND route ROUTE`, never the text.
 Fresh top-level text that defaults to a parked Director goes straight to the Director's
 verified retained local Orca Run mailbox. The mail carries the exact words, original Telegram
-update and message IDs, and the original local time. The relay reacts with `👍` after Orca
+update and message IDs, and the original local time (setting `time_zone`). The relay reacts with `👍` after Orca
 proves it stored the message. The Director reads it after returning to that Run.
 The handover starts no provider and shows no typing indicator while parked. A failed delivery
 gets `👎`. OS checks an uncertain send by native readback only.

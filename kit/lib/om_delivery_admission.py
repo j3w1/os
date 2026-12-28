@@ -12,6 +12,8 @@ import secrets
 import stat
 import time
 
+from om_shared_fmt import LEGACY_STORAGE_TZ
+
 GIB = 1024 ** 3
 MEMINFO = pathlib.Path('/proc/meminfo')
 HOST_PRESSURE = pathlib.Path('/proc/pressure')
@@ -28,7 +30,7 @@ WEEKLY_COUNTERS_BYTES = 64 * 1024
 WEEKLY_REASON_LIMIT = 32
 WEEKLY_COVERAGE_GAP_SECONDS = 3600
 WEEK_KEY_RE = re.compile(r'[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])\Z')
-CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
+CHINA_TZ = LEGACY_STORAGE_TZ
 TURN_PATH = pathlib.Path('/run/om-admin/om/delivery-turns.json')
 TURN_HISTORY = 64
 PRESSURE_STATE = 'delivery-pressure.json'
@@ -610,32 +612,32 @@ def _category(code):
 
 
 def china_iso_week(ts):
-    """Return the China-time (UTC+8) ISO week key `YYYY-Www` for POSIX timestamp `ts`."""
-    when = dt.datetime.fromtimestamp(float(ts), CHINA_TZ).date()
+    """Return the fixed UTC+8 ISO week key `YYYY-Www` for POSIX timestamp `ts`."""
+    when = dt.datetime.fromtimestamp(float(ts), LEGACY_STORAGE_TZ).date()
     iso_year, iso_week, _ = when.isocalendar()
     return f'{iso_year:04d}-W{iso_week:02d}'
 
 
 def china_week_bounds(week_key):
-    """Return `(start_ts, end_ts)` in POSIX seconds for China-time ISO week `YYYY-Www`."""
+    """Return `(start_ts, end_ts)` in POSIX seconds for fixed UTC+8 ISO week `YYYY-Www`."""
     if not isinstance(week_key, str) or not WEEK_KEY_RE.fullmatch(week_key):
         raise ValueError(f'Invalid ISO week key: {week_key!r}')
     year = int(week_key[:4])
     week = int(week_key[6:])
     monday = dt.date.fromisocalendar(year, week, 1)
-    start = dt.datetime(monday.year, monday.month, monday.day, tzinfo=CHINA_TZ)
+    start = dt.datetime(monday.year, monday.month, monday.day, tzinfo=LEGACY_STORAGE_TZ)
     end = start + dt.timedelta(days=7)
     return start.timestamp(), end.timestamp()
 
 
 def _recent_china_weeks(now, num_weeks=2):
-    when = dt.datetime.fromtimestamp(float(now), CHINA_TZ).date()
+    when = dt.datetime.fromtimestamp(float(now), LEGACY_STORAGE_TZ).date()
     monday = when - dt.timedelta(days=when.weekday())
     return [china_iso_week(dt.datetime(
         (monday - dt.timedelta(days=7 * offset)).year,
         (monday - dt.timedelta(days=7 * offset)).month,
         (monday - dt.timedelta(days=7 * offset)).day,
-        12, 0, tzinfo=CHINA_TZ,
+        12, 0, tzinfo=LEGACY_STORAGE_TZ,
     ).timestamp()) for offset in range(max(1, int(num_weeks)))]
 
 
@@ -771,7 +773,7 @@ def read_weekly_counters_file(path, *, owner_uid=None):
 
 
 def record_weekly_pass(doc, *, now, never_started_reason=None, gap=False, count_pass=True):
-    """Record one Watch/start-ready observation into bounded durable China-ISO-week buckets."""
+    """Record one Watch/start-ready observation into bounded durable fixed UTC+8 ISO-week buckets."""
     ts = float(now)
     state = validate_weekly_counters(doc) or default_weekly_counters()
     if state['measured_since'] is None or ts < state['measured_since']:

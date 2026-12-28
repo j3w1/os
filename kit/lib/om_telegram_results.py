@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import om_admin_store as st
 import om_settings
+from om_shared_fmt import LEGACY_STORAGE_TZ, MONTHS, display_tz, zone_suffix
 from om_owner_requests import (
     Refused, check_owner_wording, check_post_format, markdown_to_owner_html, owner_text_style_warnings,
     owner_wording_fixes, plain_owner_html_fix, post_format_fixes,
@@ -1210,9 +1211,15 @@ def _prefix_receipt_run(msg, *, subject, body, expected_run=None, mailbox=False)
     return run if msg.get('run_id') in (None, run) else None
 
 
+def _mailbox_body(body, sent):
+    when = f'{MONTHS[sent.month - 1]} {sent.day}, {sent:%H:%M}{zone_suffix(sent.tzinfo.key)}'
+    return f'{body}\nTelegram sent {when}.'
+
+
 def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: str,
                             expected_run: str | None = None, label: str = 'the Director',
                             mailbox_body: str | None = None, alt_body: str | None = None,
+                            legacy_mailbox_body: str | None = None,
                             alt_media_path: str | None = None) -> dict | None:
     """Read-only request-show receipt recovery for an already-attempted prefix send."""
     import html as _html
@@ -1241,6 +1248,9 @@ def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: s
     if actual_run is None and mailbox_body is not None and _reply_runtime(shown):
         actual_run = _prefix_receipt_run(
             msg, subject=subject, body=mailbox_body, expected_run=expected_run, mailbox=True)
+        if actual_run is None and legacy_mailbox_body is not None:
+            actual_run = _prefix_receipt_run(
+                msg, subject=subject, body=legacy_mailbox_body, expected_run=expected_run, mailbox=True)
         mailbox_only = actual_run is not None
     if actual_run is None:
         return None
@@ -1265,7 +1275,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                      alias_route: bool = False, selection: dict | None = None,
                      reply_card: int | None = None, reply_result: str | None = None,
                      reply_bot: bool = False, reply_quote: str | None = None,
-                     mailbox_time: str | None = None, literal_media: bool = False,
+                     mailbox_time: dt.datetime | None = None, literal_media: bool = False,
                      legacy_media_path: str | None = None,
                      voice_transcript: str | None = None) -> dict:
     """Route one verified owner handover directly to Director/Lead Run via thin root -> Run sender."""
@@ -1324,7 +1334,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         # The old alias could format its body for the lead before falling back to the Director.
         legacy_body = body_text
     subject = 'CE owner handover' + (f' (tg:{update_id})' if update_id is not None else '')
-    mailbox_body = f'{full_body}\nTelegram sent {mailbox_time} China time.' if mailbox_time else None
+    mailbox_body = _mailbox_body(full_body, mailbox_time) if mailbox_time else None
     if prior_attempt:
         if selection is not None:
             prior_run = selection['run']
@@ -1332,9 +1342,14 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
             label = f'the {target_proj} lead' if selection['project'] else 'the Director'
         if retry_request:
             try:
+                legacy_mailbox_body = (
+                    _mailbox_body(full_body, mailbox_time.astimezone(LEGACY_STORAGE_TZ))
+                    if mailbox_time is not None else None
+                )
                 recovered = _recover_prefix_receipt(
                     Native(target_proj), retry_request, subject=subject, body=full_body,
                     expected_run=prior_run, label=label, mailbox_body=mailbox_body,
+                    legacy_mailbox_body=legacy_mailbox_body,
                     alt_body=legacy_body, alt_media_path=legacy_media_path,
                 )
             except native_obs_errors as error:
@@ -1756,16 +1771,12 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
         mailbox_time = None
         if (action == 'prefix' and is_default_delivery and not is_bot_reply and not fds
                 and req.get('media') is None and retry_request == source_request):
-            from om_shared_fmt import CHINA, MONTHS
-
             stamp = req['ingress']['message'].get('date')
             if type(stamp) is int and stamp > 0:
                 try:
-                    sent = dt.datetime.fromtimestamp(stamp, CHINA)
+                    mailbox_time = dt.datetime.fromtimestamp(stamp, display_tz())
                 except (ValueError, OverflowError, OSError):
                     pass
-                else:
-                    mailbox_time = f'{MONTHS[sent.month - 1]} {sent.day}, {sent:%H:%M}'
         raw_prior_run = req.get('prior_run') if action == 'prefix' else None
         prior_run = raw_prior_run if isinstance(raw_prior_run, str) and raw_prior_run.strip() else None
         if prior_attempt:

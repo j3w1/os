@@ -7,6 +7,8 @@ import re
 import subprocess
 import time
 
+from om_shared_fmt import display_tz
+
 LEVELS = ('now', 'next', 'later')
 LABELS = tuple('priority:' + level for level in LEVELS)
 WAIT_LABELS = ('wait:date', 'wait:upstream', 'wait:event')
@@ -193,22 +195,23 @@ WAIT_DATE = re.compile(r'\b(' + '|'.join(MONTHS) + r')[a-z]*\.? ([0-9]{1,2})\b(?
                        r'(?:(?:,| at)? ([0-9]{1,2}):([0-9]{2}))?', re.IGNORECASE)
 OTHER_REPO_ISSUE = re.compile(r'\b(?:PR|pull request|Orca|Pod|Hermes|theme) #[0-9]+', re.IGNORECASE)
 ISSUE_REF = re.compile(r'(?<![\w/])#([1-9][0-9]{0,6})\b')
-CHINA = dt.timezone(dt.timedelta(hours=8))
+CHINA = display_tz()
 
 
 def _recheck_ends(line, written):
-    """When the first China date in one Recheck line has passed: at its time, or at the end of its day."""
+    """When the first local date in one Recheck line has passed: at its time, or at the end of its day."""
     found = WAIT_DATE.search(line)
     if found is None:
         return None
     month, day, year, hour, minute = found.groups()
-    near = dt.datetime.fromtimestamp(written, CHINA)
+    tz = display_tz()
+    near = dt.datetime.fromtimestamp(written, tz)
     dates = []
     # No year is written: it is the one nearest to the day the line was written.
     for candidate in ([int(year)] if year else (near.year - 1, near.year, near.year + 1)):
         try:
             dates.append(dt.datetime(candidate, MONTHS.index(month.lower()) + 1, int(day), int(hour or 0),
-                                     int(minute or 0), tzinfo=CHINA))
+                                     int(minute or 0), tzinfo=tz))
         except ValueError:
             continue
     if not dates:
