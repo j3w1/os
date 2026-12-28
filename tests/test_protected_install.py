@@ -972,7 +972,8 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.promote(pathlib.Path(record['path']))
         with om_kit.verified_release(persist=True) as current:
             self.installed['manifest_digest'] = 'd' * 64
-            with (patch('om_core.require_host'), patch.object(om_release, 'transaction_lock') as lock,
+            with (patch('om_core.require_host'), patch('om_install.settings_preflight'),
+                  patch.object(om_release, 'transaction_lock') as lock,
                   patch('om_machine_update.apply_tools') as apply, self.assertRaisesRegex(ValueError, 'changed')):
                 om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(current['path']) / 'kit')
             lock.assert_called_once_with('dev')

@@ -183,6 +183,7 @@ class UpdateHandoverTests(unittest.TestCase):
                 patch.object(om_kit, 'reexec_to_checkout', side_effect=AssertionError('handed over')), \
                 patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('asked about the checkout')), \
                 patch('om_core.require_host'), \
+                patch('om_install.settings_preflight'), \
                 patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
             for combo in (('--only', 'codex,claude'), ('--system', '--only', 'codex,claude')):
                 with self.subTest(combo):
@@ -210,6 +211,7 @@ class UpdateHandoverTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, 'takes no --commit'):
                 om_kit.update_main(['apply', '--only', 'vercel', '--commit', 'a' * 40])
         with patch('omctl.cli.detect_role', return_value='dev'), patch('om_core.require_host'), \
+                patch('om_install.settings_preflight'), \
                 patch.object(om_kit, 'protected_identity', return_value={'commit': 'b' * 40}), \
                 patch.object(om_kit, 'installed_release', return_value={'source_commit': 'b' * 40}), \
                 patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
