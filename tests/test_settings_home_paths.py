@@ -135,3 +135,7 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
         stale = sorted(set(_HOME_JOIN_ALLOWLIST) - matched_files)
         self.assertEqual(unexpected, {}, f'Unexpected /home/<name> construction in kit/lib: {unexpected}')
         self.assertEqual(stale, [], f'Remove stale entries from _HOME_JOIN_ALLOWLIST: {stale}')
+
+
+if __name__ == '__main__':
+    unittest.main()
