@@ -1205,11 +1205,14 @@ class StandingOrdersTests(unittest.TestCase):
         for rule in ('call `browser_login`; never type a password into a page',
                      'If it fails, report it and stop. Never retry the unchanged entry.',
                      'Read/export cookies, storage and file: pages, never key or .env files',
-                     'While j3w1 controls the browser, only read.',
                      'No ordinary login cards.', 'Tell the lead the login ID and outcome.'):
             self.assertNotIn(rule, core)
             self.assertIn(rule, browser)
             self.assertIn(rule, worker)
+        for rule, guide in (('While the owner controls the browser, only read.', browser),
+                            ('While j3w1 controls the browser, only read.', worker)):
+            self.assertNotIn(rule, core)
+            self.assertIn(rule, guide)
         self.assertIn('“agents” means browser-holding seats', browser)
         self.assertNotIn('docs/browser/BROWSER.md#saved-password-logins', core)
 
@@ -1311,9 +1314,9 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('orca-window', self.anchors(browser_path))
         browser = ' '.join(browser_path.read_text().split())
         self.assertIn(
-            "Exception for j3w1's Orca desktop window: its visual state (sidebar, tabs, badges) is visible to no "
+            "Exception for the owner's Orca desktop window: its visual state (sidebar, tabs, badges) is visible to no "
             "agent. Check Orca's own data first (worktree list, titles, comments); only if a visual check alone can "
-            "confirm, send j3w1 one yes/no card or ask for a screenshot. This exception does not apply to a browser "
+            "confirm, send the owner one yes/no card or ask for a screenshot. This exception does not apply to a browser "
             "page or ordinary browser steps.",
             browser,
         )
@@ -1363,7 +1366,7 @@ class StandingOrdersTests(unittest.TestCase):
                        "every Analyst runs in its own non-root native workspace (unique `worktree.id`/`instanceId`, shared ROOT `<home>/.local/share/ce-dev-analysts` cwd, parented directly under **Lab**, display `<task-slug>`) inside the permanent local Orca folder project **Analysts**"):
             self.assertIn(phrase, roles)
             self.assertEqual(roles.count(phrase), 1)
-        for phrase in ("Agents perform j3w1's authorized phone tasks across apps and settings themselves",
+        for phrase in ("Agents perform the owner's authorized phone tasks across apps and settings themselves",
                        'including live checks when the phone is free',
                        'Never sign out of Google accounts in OM Browser or clear site data for `google.com` or `accounts.google.com`'):
             self.assertIn(phrase, browser)
@@ -3002,7 +3005,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             '3,500 characters',
             'A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready").',
             'only planning message',
-            'send a card only when he says "plan ready" or "finalize", or for a real blocker',
+            'send a card only when the owner says "plan ready" or "finalize", or for a real blocker',
             'os#653 (Batch cards)',
             'Never repeat lines, including inside a text mock.',
             "With 2 or more plans open, a short answer starts with the plan's square and name.",
@@ -3094,7 +3097,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             '🔒 <b>Section heading</b>\n• ',
             '<blockquote expandable><b>Still open</b>',
             '<i>Next:',
-            'Decided: Dec 11, j3w1',
+            'Decided: Dec 11, the owner',
             'emoji-led bold section headings with `•` bullets',
         ):
             self.assertIn(phrase, sub)
@@ -3288,7 +3291,7 @@ class SidebarRuleTests(unittest.TestCase):
             'never switch to an unauthorized account',
             'never send a share-link download to uncapped staging',
             'Hard 2 GB (2,000,000,000 bytes) staging bound',
-            'home-j3w1-Downloads-om\\x2dbrowser.mount',
+            'home-<linux_user>-Downloads-om\\x2dbrowser.mount',
             'rw,nodev,nosuid,noexec',
             'no fallback to uncapped `/home`',
             'aggregate staging',
@@ -3312,7 +3315,7 @@ class SidebarRuleTests(unittest.TestCase):
             '/home/.om-browser-downloads/downloads.img',
             '/etc/om/browser-download-cap.json',
             'om-download-cap.conf',
-            'home-j3w1-Downloads-om\\x2dbrowser.mount',
+            'home-<linux_user>-Downloads-om\\x2dbrowser.mount',
             '2,000,000,000-byte',
             'loop,rw,nodev,nosuid,noexec',
             'download-mount-check',
@@ -3327,7 +3330,7 @@ class SidebarRuleTests(unittest.TestCase):
         ):
             self.assertIn(phrase, browser)
         for phrase in (
-            'home-j3w1-Downloads-om\\x2dbrowser.mount',
+            'home-<linux_user>-Downloads-om\\x2dbrowser.mount',
             '/etc/om/browser-download-cap.json',
             'om-download-cap.conf',
             'om-browser-controller.socket',
