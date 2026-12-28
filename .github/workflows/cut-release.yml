@@ -193,6 +193,8 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           PREV_TAG: ${{ needs.resolve.outputs.notes_prev_tag }}
           PREV_SHA: ${{ needs.resolve.outputs.notes_prev_sha }}
+          TRIAL_PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
+          TRIAL_PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
@@ -202,6 +204,8 @@ jobs:
             --tag "$TAG" \
             --prev-tag "$PREV_TAG" \
             --prev-sha "$PREV_SHA" \
+            --trial-prev-tag "$TRIAL_PREV_TAG" \
+            --trial-prev-sha "$TRIAL_PREV_SHA" \
             --commit "$SHA" \
             --out "$RUNNER_TEMP/notes/release-notes.md" \
             --github-output "$GITHUB_OUTPUT"

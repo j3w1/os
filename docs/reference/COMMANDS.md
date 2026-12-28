@@ -213,7 +213,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 |---|---|
 | Local and edge preview registries. | `omctl preview list` |
 | Validate a deployment manifest. Changes nothing. | `omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml` |
-| Publish a public expiring preview. | `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml` |
+| Publish a public expiring preview. | `omctl preview apply ~/dev/ce-preview-smoke/.om/deploy.yaml` |
 | Stop a preview. Source and application data are kept. | `omctl preview down ce-preview-smoke` |
 
 #### projects
@@ -242,7 +242,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Rename an empty registration. | `sudo omctl projects rename wrong-name correct-name apply` |
 | Unregister an empty repository. | `sudo omctl projects unregister wrong-name apply` |
 | Project placement and policy audit. | `omctl projects check` |
-| Check Orca's own default worktree folder. | `sudo omctl projects orca-default /home/j3w1/worktrees` |
+| Check Orca's own default worktree folder. | `sudo omctl projects orca-default /home/alex/worktrees` |
 
 #### secrets
 
@@ -303,7 +303,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Make a history entry the Default; an agent needs the owner's confirmation. | `omctl secrets default password-manager EXAMPLE_DEMO e0123456789abcdef` |
 | Show a Default proposal, or wait for the owner's answer; never values. | `omctl secrets proposal show password-manager p0123456789abcdef` |
 | Set or clear an account's note from a hidden prompt or exact stdin. | `omctl secrets note password-manager EXAMPLE_DEMO apply` |
-| Import an Edge- or Chrome-style password CSV: preview, then exactly that file. | `omctl secrets import password-manager /home/j3w1/passwords.csv` |
+| Import an Edge- or Chrome-style password CSV: preview, then exactly that file. | `omctl secrets import password-manager ~/passwords.csv` |
 | Mark, unmark or sync named accounts to Infisical, one result per account. | `omctl secrets sync on password-manager github.com vercel neon` |
 | The Password Manager's audit trail, newest first; never values. | `omctl secrets audit password-manager` |
 | Removed accounts and history entries that can still be restored. | `omctl secrets removed password-manager` |
@@ -320,13 +320,13 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 |---|---|---|---|
 | `omctl tasks acknowledge-request` | Acknowledge reading your exact owner-answer delivery. (mutating verb) | `--json` | owner |
 | `omctl tasks add` | Create a task worktree and a new Git branch. (plan then `apply`) | `--branch <branch>`, `--branch-prefix <prefix>`, `--parent <selector>`, `--no-parent`, `--display-name <name>` | owner |
-| `omctl tasks afk` | Read or toggle AFK mode; stays on until j3w1 ends it. (mutating verb) | `--words <text>`, `--card <id>`, `--revision <reference>`, `--window <id>`, `--json` | owner |
+| `omctl tasks afk` | Read or toggle AFK mode; stays on until the owner ends it. (mutating verb) | `--words <text>`, `--card <id>`, `--revision <reference>`, `--window <id>`, `--json` | owner |
 | `omctl tasks ask` | Record an ordinary owner question from this verified Orca agent. (mutating verb) | `--check`, `--option <text>`, `--recommend <N>`, `--kind <kind>`, `--option-types <types>`, `--afk-exclusions <flags>`, `--plain-summary <text>`, `--known-limit <text>`, `--second-cap`, `--no-split`, `--revision <reference>`, `--append-options <tap-update>`, `--expires-in <seconds>`, `--decision-option <label> <text>`, `--exact-first`, `--html`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--readback`, `--new-question`, `--json`, `--help`, `--` | owner |
 | `omctl tasks board build` | Write local diagnostic Workboard datasets; the live board at / refuses agents. | `--details`, `--json` | owner |
-| `omctl tasks board step add` | Put one step with typed parts for j3w1 on the board (at most 40 open). (mutating verb) | `--id <id>`, `--title <text>`, `--why <text>`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--expect <text>`, `--from <role>`, `--release <commit>`, `--json` | either |
-| `omctl tasks board step done` | Mark one of j3w1's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
-| `omctl tasks board step drop` | Take one of j3w1's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
-| `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | owner |
+| `omctl tasks board step add` | Put one step with typed parts for the owner on the board (at most 40 open). (mutating verb) | `--id <id>`, `--title <text>`, `--why <text>`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--expect <text>`, `--from <role>`, `--release <commit>`, `--json` | either |
+| `omctl tasks board step done` | Mark one of the owner's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
+| `omctl tasks board step drop` | Take one of the owner's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
+| `omctl tasks board step list` | List the owner's board steps, open ones first. | `--json` | owner |
 | `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | owner |
 | `omctl tasks list` | Task worktrees for a project. | — | owner |
 | `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | owner |
@@ -358,10 +358,10 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Read-only seat recovery report for roles, coordinators and Lab Analysts. | `sudo omctl tasks roles report` |
 | View active seat-route exceptions and Pod temporary rules, or record one. | `sudo omctl tasks roles temporary` |
 | Write local diagnostic Workboard datasets; the live board at / refuses agents. | `omctl tasks board build --json` |
-| Put one step with typed parts for j3w1 on the board (at most 40 open). | `omctl tasks board step add --id reboot-dev --title 'Reboot dev for the new kernel' --why 'Starts dev on the new kernel; about two minutes.' --command 'on dev, in your own SSH shell\|sudo systemctl reboot' --expect 'dev answers again within two minutes' --from 'os lead' --json` |
-| Mark one of j3w1's board steps done. | `omctl tasks board step done reboot-dev --note 'rebooted' --json` |
-| Take one of j3w1's board steps off the board. | `omctl tasks board step drop reboot-dev --note 'not needed' --json` |
-| List j3w1's board steps, open ones first. | `omctl tasks board step list --json` |
+| Put one step with typed parts for the owner on the board (at most 40 open). | `omctl tasks board step add --id reboot-dev --title 'Reboot dev for the new kernel' --why 'Starts dev on the new kernel; about two minutes.' --command 'on dev, in your own SSH shell\|sudo systemctl reboot' --expect 'dev answers again within two minutes' --from 'os lead' --json` |
+| Mark one of the owner's board steps done. | `omctl tasks board step done reboot-dev --note 'rebooted' --json` |
+| Take one of the owner's board steps off the board. | `omctl tasks board step drop reboot-dev --note 'not needed' --json` |
+| List the owner's board steps, open ones first. | `omctl tasks board step list --json` |
 | Mail this agent’s own Run once, at a time or when a CI run ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
 | Request a typed operation as this verified native caller. | `omctl tasks operation request --json` |
 | Read the exact existing operation of this native caller. | `omctl tasks operation show op-0123456789ab --json` |
@@ -371,7 +371,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Record a nonsecret result for 30s Telegram pickup, or check a draft locally. | `omctl tasks result tg-12345 'Done: check passed.' --json` |
 | Open questions, results owed, unknown deliveries and Workboard steps. | `omctl tasks needs-you --json` |
 | The generated OS status status view, read from its cache. | `omctl tasks status` |
-| Read or toggle AFK mode; stays on until j3w1 ends it. | `omctl tasks afk status --json` |
+| Read or toggle AFK mode; stays on until the owner ends it. | `omctl tasks afk status --json` |
 | Retire a resolved question, or take over or retire an orphaned answer. | `omctl tasks resolve-request oq-0123456789abcdef01234567 --json` |
 | Retire a historical question or bulk OS notices from the owner SSH session. | `sudo omctl tasks retire-request plan oq-0123456789abcdef01234567 --json` |
 | Acknowledge reading your exact owner-answer delivery. | `omctl tasks acknowledge-request oq-0123456789abcdef01234567 12345678-1234-4234-8234-123456789abc --json` |
@@ -401,18 +401,18 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `projects rename`: `sudo omctl projects rename wrong-name correct-name apply`
 - `projects unregister`: `sudo omctl projects unregister wrong-name apply`
 - `projects check`: `omctl projects check`, `omctl projects check --deep`
-- `projects orca-default`: `sudo omctl projects orca-default /home/j3w1/worktrees`
+- `projects orca-default`: `sudo omctl projects orca-default /home/alex/worktrees`
 - `tasks list`: `omctl tasks list os`
 - `tasks roles director`: `omctl tasks roles director status --json`, `omctl tasks roles director start --handoff HANDOFF-20261107-0100.md --json`, `sudo omctl tasks roles director start --handoff HANDOFF-20261107-0100.md apply`
 - `tasks roles lead`: `sudo omctl tasks roles lead os status --json`, `sudo omctl tasks roles lead os start apply`, `sudo omctl tasks roles lead os bring-back apply`
 - `tasks roles report`: `sudo omctl tasks roles report`, `sudo omctl tasks roles report --json`
-- `tasks roles temporary`: `sudo omctl tasks roles temporary`, `sudo omctl tasks roles temporary --json`, `sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:j3w1/os:issue-751 --route claude/claude-sonnet-5-6/medium --issue j3w1/os#751 --json`
+- `tasks roles temporary`: `sudo omctl tasks roles temporary`, `sudo omctl tasks roles temporary --json`, `sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:alex/os:issue-751 --route claude/claude-sonnet-5-6/medium --issue alex/os#751 --json`
 - `tasks board build`: `omctl tasks board build --json`, `omctl tasks board build --details --json`
 - `tasks board step add`: `omctl tasks board step add --id reboot-dev --title 'Reboot dev for the new kernel' --why 'Starts dev on the new kernel; about two minutes.' --command 'on dev, in your own SSH shell|sudo systemctl reboot' --expect 'dev answers again within two minutes' --from 'os lead' --json`
 - `tasks board step done`: `omctl tasks board step done reboot-dev --note 'rebooted' --json`
 - `tasks board step drop`: `omctl tasks board step drop reboot-dev --note 'not needed' --json`
 - `tasks board step list`: `omctl tasks board step list --json`
-- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo j3w1/os --json`
+- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo alex/os --json`
 - `tasks operation request`: `omctl tasks operation request --json`
 - `tasks operation show`: `omctl tasks operation show op-0123456789ab --json`
 - `tasks operation capabilities`: `omctl tasks operation capabilities --json`
@@ -439,11 +439,11 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `agents stop`: `omctl agents stop om-admin-4f2a91c8bd10.service apply`
 - `preview list`: `omctl preview list`
 - `preview plan`: `omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml`
-- `preview apply`: `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml`
+- `preview apply`: `omctl preview apply ~/dev/ce-preview-smoke/.om/deploy.yaml`
 - `preview down`: `omctl preview down ce-preview-smoke`, `omctl preview down ce-preview-smoke apply`
 - `host context`: `omctl host context --json`
 - `host orca`: `sudo omctl host orca status`, `sudo omctl host orca restart apply`, `sudo omctl host orca update`, `sudo omctl host orca update apply`
-- `host hermes`: `omctl host hermes status`, `omctl host hermes chat`, `omctl host hermes chat --project example.com --task fix-footer`, `sudo omctl host hermes restart apply`, `sudo omctl host hermes preserve apply`, `sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply`
+- `host hermes`: `omctl host hermes status`, `omctl host hermes chat`, `omctl host hermes chat --project example.com --task fix-footer`, `sudo omctl host hermes restart apply`, `sudo omctl host hermes preserve apply`, `sudo omctl host hermes restore --import /home/alex/hermes-export --target scratch apply`
 - `host browser`: `omctl host browser status`, `omctl host browser doctor --json`, `sudo omctl host browser setup apply`, `sudo omctl host browser restart apply`, `sudo omctl host browser restart --controller apply`, `omctl host browser viewer status`, `sudo omctl host browser viewer enable apply`, `sudo omctl host browser viewer renew apply`, `sudo omctl host browser backup apply`, `sudo omctl host browser restore --import-prepare`, `sudo omctl host browser restore --import /root/browser-import.age --target scratch apply`
 - `host admin`: `omctl host admin status`, `omctl host admin capabilities`, `sudo omctl host admin ops --all`, `sudo omctl host admin show op-4f2a91c8bd10`, `sudo omctl host admin setup`, `sudo omctl host admin setup apply`, `sudo omctl host admin stop apply`, `sudo omctl host admin resume apply`, `sudo omctl host admin resolve op-4f2a91c8bd10 failed apply`
 - `host limits`: `omctl host limits status`, `sudo omctl host limits configure apply`
@@ -474,7 +474,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `secrets default`: `omctl secrets default password-manager EXAMPLE_DEMO e0123456789abcdef`, `omctl secrets default password-manager EXAMPLE_DEMO e0123456789abcdef apply`, `omctl secrets default password-manager EXAMPLE_DEMO e0123456789abcdef --wait 0 --json apply`
 - `secrets proposal`: `omctl secrets proposal show password-manager p0123456789abcdef`, `omctl secrets proposal wait password-manager p0123456789abcdef --wait 600`
 - `secrets note`: `omctl secrets note password-manager EXAMPLE_DEMO apply`, `omctl secrets note password-manager EXAMPLE_DEMO --stdin apply`
-- `secrets import`: `omctl secrets import password-manager /home/j3w1/passwords.csv`, `omctl secrets import password-manager /home/j3w1/passwords.csv --sha256 HEX apply`
+- `secrets import`: `omctl secrets import password-manager ~/passwords.csv`, `omctl secrets import password-manager ~/passwords.csv --sha256 HEX apply`
 - `secrets sync`: `omctl secrets sync on password-manager github.com vercel neon`, `omctl secrets sync on password-manager github.com vercel neon --all apply`, `omctl secrets sync now password-manager github.com apply`
 - `secrets audit`: `omctl secrets audit password-manager`, `omctl secrets audit password-manager EXAMPLE_DEMO --limit 20 --json`
 - `secrets removed`: `omctl secrets removed password-manager`
@@ -509,7 +509,7 @@ omctl net status [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -773,7 +773,7 @@ omctl host update pins
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Publishing tool versions is not set up yet; it comes with a pull request in part 6.
 
 **Examples**
@@ -796,13 +796,13 @@ omctl projects create PROJECT [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Supports --json.
 
 | Argument | Meaning |
 |---|---|
-| `PROJECT` | New exact project name under GitHub account j3w1. |
+| `PROJECT` | New exact project name under the owner's GitHub account. |
 
 | Option | Meaning |
 |---|---|
@@ -892,13 +892,13 @@ omctl projects clone [PROJECT] [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Supports --json.
 
 | Argument | Meaning |
 |---|---|
-| `PROJECT` | Exact repository name under GitHub account j3w1; leave it out with --all. Optional. |
+| `PROJECT` | Exact repository name under the owner's GitHub account; leave it out with --all. Optional. |
 
 | Option | Meaning |
 |---|---|
@@ -1057,7 +1057,7 @@ sudo omctl projects orca-default PATH [OPTIONS]
 **Examples**
 
 ```bash
-sudo omctl projects orca-default /home/j3w1/worktrees
+sudo omctl projects orca-default /home/alex/worktrees
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -1074,7 +1074,7 @@ omctl tasks list PROJECT
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 | Argument | Meaning |
 |---|---|
@@ -1102,13 +1102,13 @@ sudo omctl tasks roles director ACTION [OPTIONS] [apply]
 
 - Needs an owner shell (sudo).
 
-> Only j3w1 starts it. Use SSH with sudo for start and the Director shell for relaunch-in-pane.
+> Only the owner starts it. Use SSH with sudo for start and the Director shell for relaunch-in-pane.
 
 | Argument | Meaning |
 |---|---|
 | `ACTION` | start \| status \| park \| resume \| reconcile \| retire \| reestablish \| switch \| bring-back \| relaunch-in-pane \| adopt-this-tab Choices: start, status, park, resume, reconcile, retire, reestablish, switch, bring-back, relaunch-in-pane, adopt-this-tab. |
 
-**ACTION=start** — From j3w1's SSH terminal only: start the one Director on the lead default route, with an optional admitted handoff. Plan, then apply. Supports JSON. Options: `--json`, `--model <model>`, `--effort <level>`, `--handoff <file>`.
+**ACTION=start** — From the owner's SSH terminal only: start the one Director on the lead default route, with an optional admitted handoff. Plan, then apply. Supports JSON. Options: `--json`, `--model <model>`, `--effort <level>`, `--handoff <file>`.
 
 **ACTION=status** — Read the Director record and native status. Read only. Supports JSON. Options: `--json`.
 
@@ -1273,7 +1273,7 @@ sudo omctl tasks roles temporary [OPTIONS]
 ```bash
 sudo omctl tasks roles temporary
 sudo omctl tasks roles temporary --json
-sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:j3w1/os:issue-751 --route claude/claude-sonnet-5-6/medium --issue j3w1/os#751 --json
+sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:alex/os:issue-751 --route claude/claude-sonnet-5-6/medium --issue alex/os#751 --json
 ```
 
 **Exit codes:** 0: complete temporary-rules view or recorded seat exception; 1: incomplete view (unreadable state, unavailable/malformed GitHub issue state, or unavailable/malformed Pod temporary view; report still printed); 2: usage error; 3: refused (run with sudo, invalid binding, closed or unverified issue, or normal/fallback route); 130: interrupted.
@@ -1290,10 +1290,10 @@ omctl tasks board build [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
-> Reads the monitor's generated rows, j3w1's steps and the pending cards; writes ~/.cache/om/board/ for local diagnostics. The private Workboard at / reads OS records directly.
+> Reads the monitor's generated rows, the owner's steps and the pending cards; writes ~/.cache/om/board/ for local diagnostics. The private Workboard at / reads OS records directly.
 
 | Option | Meaning |
 |---|---|
@@ -1313,7 +1313,7 @@ omctl tasks board build --details --json
 
 #### tasks board step add
 
-Put one step with typed parts for j3w1 on the board (at most 40 open).
+Put one step with typed parts for the owner on the board (at most 40 open).
 
 ```bash
 omctl tasks board step add [OPTIONS]
@@ -1324,17 +1324,17 @@ omctl tasks board step add [OPTIONS]
 - Changes state directly after its own verification.
 - Supports --json.
 
-> The Director writes from its own tab (no sudo); j3w1 writes with sudo from their own SSH session; a lead mails the Director. Give 1 to 10 parts in order with --instruction TEXT, --command WHERE|TEXT (non-empty WHERE) or --prompt TO|TEXT (non-empty TO). Never a secret value.
+> The Director writes from its own tab (no sudo); the owner writes with sudo from their own SSH session; a lead mails the Director. Give 1 to 10 parts in order with --instruction TEXT, --command WHERE|TEXT (non-empty WHERE) or --prompt TO|TEXT (non-empty TO). Never a secret value.
 
 | Option | Meaning |
 |---|---|
 | `--id <id>` | The step id: 1 to 64 of a-z, 0-9, ., _ and -; adding it again while open replaces the step. |
-| `--title <text>` | What j3w1 does, one line of at most 200 characters. |
+| `--title <text>` | What the owner does, one line of at most 200 characters. |
 | `--why <text>` | Why and when, one line of at most 300 characters. |
-| `--instruction <text>` | One instruction part j3w1 reads and does (repeatable, ordered with --command and --prompt). |
+| `--instruction <text>` | One instruction part the owner reads and does (repeatable, ordered with --command and --prompt). |
 | `--command <where\|text>` | One shell command or typed word part (repeatable, ordered): WHERE\|TEXT with non-empty WHERE (for example "on dev, in your own SSH shell\|sudo systemctl reboot"). Use --instruction for prose. |
-| `--prompt <to\|text>` | One prompt part j3w1 pastes to an agent (repeatable, ordered): TO\|TEXT with non-empty TO naming the agent or tab (for example "Director tab\|Check the release status"). |
-| `--expect <text>` | What j3w1 should see when it worked, one line. |
+| `--prompt <to\|text>` | One prompt part the owner pastes to an agent (repeatable, ordered): TO\|TEXT with non-empty TO naming the agent or tab (for example "Director tab\|Check the release status"). |
+| `--expect <text>` | What the owner should see when it worked, one line. |
 | `--from <role>` | Who needs the step, e.g. "os lead"; default: the writer. |
 | `--release <commit>` | Bind the step to this OS release commit (40 lowercase hexadecimal digits). |
 | `--json` | Print the supported machine-readable result. |
@@ -1351,7 +1351,7 @@ omctl tasks board step add --id reboot-dev --title 'Reboot dev for the new kerne
 
 #### tasks board step done
 
-Mark one of j3w1's board steps done.
+Mark one of the owner's board steps done.
 
 ```bash
 omctl tasks board step done STEP [OPTIONS]
@@ -1383,7 +1383,7 @@ omctl tasks board step done reboot-dev --note 'rebooted' --json
 
 #### tasks board step drop
 
-Take one of j3w1's board steps off the board.
+Take one of the owner's board steps off the board.
 
 ```bash
 omctl tasks board step drop STEP [OPTIONS]
@@ -1415,7 +1415,7 @@ omctl tasks board step drop reboot-dev --note 'not needed' --json
 
 #### tasks board step list
 
-List j3w1's board steps, open ones first.
+List the owner's board steps, open ones first.
 
 ```bash
 omctl tasks board step list [OPTIONS]
@@ -1423,7 +1423,7 @@ omctl tasks board step list [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -1450,7 +1450,7 @@ omctl tasks wake [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1468,7 +1468,7 @@ omctl tasks wake [OPTIONS]
 ```bash
 omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json
 omctl tasks wake --ci-run 123456789 --json
-omctl tasks wake --ci-run 123456789 --repo j3w1/os --json
+omctl tasks wake --ci-run 123456789 --repo alex/os --json
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -1485,11 +1485,11 @@ omctl tasks operation request [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
-> JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks j3w1 on Telegram for an operation on the confirmation list, and OS runs it after their tap.
+> JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks the owner on Telegram for an operation on the confirmation list, and OS runs it after their tap.
 
 | Option | Meaning |
 |---|---|
@@ -1515,7 +1515,7 @@ omctl tasks operation show OPERATION [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Argument | Meaning |
@@ -1546,7 +1546,7 @@ omctl tasks operation capabilities [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -1573,7 +1573,7 @@ omctl tasks ask REFERENCE [QUESTION] [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1588,10 +1588,10 @@ omctl tasks ask REFERENCE [QUESTION] [OPTIONS]
 | `--option <text>` | Choice button. Supply two to four distinct options of up to 100 characters each. Use only real choices and let --recommend supply the recommendation mark. |
 | `--recommend <N>` | Required for ordinary questions. Mark one offered option with ★; one-based (1 is the first). While AFK mode is on, it also decides which typed option AFK applies. Grants no consent. |
 | `--kind <kind>` | Use review-cap to build a decision card from Pod status, or pod-scope to ask a scope question. |
-| `--option-types <types>` | One AFK type per option, in order and comma-separated: progress, park, drop, hold, stop, or owner for a choice only j3w1 can make. AFK answers with progress options only. |
-| `--afk-exclusions <flags>` | With --option-types or --kind: none, or comma-separated flags that keep the card for j3w1: money, secrets, replace, drained, default-password, waiver, data-integrity. |
+| `--option-types <types>` | One AFK type per option, in order and comma-separated: progress, park, drop, hold, stop, or owner for a choice only the owner can make. AFK answers with progress options only. |
+| `--afk-exclusions <flags>` | With --option-types or --kind: none, or comma-separated flags that keep the card for the owner: money, secrets, replace, drained, default-password, waiver, data-integrity. |
 | `--plain-summary <text>` | Required for review-cap: 2–4 short plain lines on what is wrong, with no file paths. |
-| `--known-limit <text>` | For review-cap, describe the limit j3w1 would have to waive to ship. |
+| `--known-limit <text>` | For review-cap, describe the limit the owner would have to waive to ship. |
 | `--second-cap` | For review-cap, mark a repeated cap decision for the same issue. With several findings, use QUESTION and --recommend N together to recommend an offered Split and retry or One more round. |
 | `--no-split` | For review-cap, omit Split and retry when the work cannot be split. |
 | `--revision <reference>` | New revision for changed question content; reuse it on retry. After a stop/resume refusal, use a new revision. |
@@ -1600,11 +1600,11 @@ omctl tasks ask REFERENCE [QUESTION] [OPTIONS]
 | `--decision-option <label> <text>` | Decision choice. Give each of two to four choices a label and use --recommend. Displayed decision buttons have a 30-character limit. |
 | `--exact-first` | Record the first decision option verbatim for a Pod authorization sentence. Its button is exempt from the 30-character limit and shows ★ when recommended. |
 | `--html` | Preserve line breaks and use balanced `<b>`, `<i>` and `<code>` tags, plus at most one optional `<blockquote expandable>...</blockquote>` pair (not on line 1, holding only flat `<b>`, `<i>` and `<code>`) in the question. Use `<b>` instead of Markdown `**` with this flag. Reuse the flag on retry. |
-| `--instruction <text>` | One instruction part j3w1 reads and does (repeatable, ordered with --command and --prompt). |
+| `--instruction <text>` | One instruction part the owner reads and does (repeatable, ordered with --command and --prompt). |
 | `--command <where\|text>` | A confirmation word only: WHERE\|DRAINED or WHERE\|REPLACE. Put shell commands on a Workboard owner step. |
-| `--prompt <to\|text>` | One prompt part j3w1 pastes to an agent (repeatable, ordered): TO\|TEXT with non-empty TO naming the agent or tab (for example "Director tab\|Check the release status"). |
+| `--prompt <to\|text>` | One prompt part the owner pastes to an agent (repeatable, ordered): TO\|TEXT with non-empty TO naming the agent or tab (for example "Director tab\|Check the release status"). |
 | `--readback` | Read an exact existing optionless question as its verified sender. Creates and sends nothing. |
-| `--new-question` | Create the card even when earlier j3w1 answers match this subject, recording that earlier answers were shown. |
+| `--new-question` | Create the card even when earlier owner answers match this subject, recording that earlier answers were shown. |
 | `--json` | Print the supported machine-readable result. |
 | `--help` | Print command help without sending a card. |
 | `--` | End options. Read the remaining arguments literally. |
@@ -1629,7 +1629,7 @@ omctl tasks show-request REQUEST [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Argument | Meaning |
@@ -1660,7 +1660,7 @@ omctl tasks result ID [TEXT] [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1707,7 +1707,7 @@ omctl tasks needs-you [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -1734,7 +1734,7 @@ omctl tasks status [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -1753,7 +1753,7 @@ omctl tasks status
 
 #### tasks afk
 
-Read or toggle AFK mode; stays on until j3w1 ends it.
+Read or toggle AFK mode; stays on until the owner ends it.
 
 ```bash
 omctl tasks afk [ACTION] [OPTIONS]
@@ -1761,7 +1761,7 @@ omctl tasks afk [ACTION] [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1769,17 +1769,17 @@ omctl tasks afk [ACTION] [OPTIONS]
 |---|---|
 | `ACTION` | status \| on \| off \| select (defaults to status). Optional. Choices: status, on, off, select. |
 
-**ACTION=status or omitted** — Read or toggle AFK mode; stays on until j3w1 ends it. Read only. Supports JSON. Options: `--json`.
+**ACTION=status or omitted** — Read or toggle AFK mode; stays on until the owner ends it. Read only. Supports JSON. Options: `--json`.
 
-**ACTION=on** — Read or toggle AFK mode; stays on until j3w1 ends it. Changes state directly. Supports JSON. Options: `--words <text>`, `--json`.
+**ACTION=on** — Read or toggle AFK mode; stays on until the owner ends it. Changes state directly. Supports JSON. Options: `--words <text>`, `--json`.
 
-**ACTION=off** — Read or toggle AFK mode; stays on until j3w1 ends it. Changes state directly. Supports JSON. Options: `--json`.
+**ACTION=off** — Read or toggle AFK mode; stays on until the owner ends it. Changes state directly. Supports JSON. Options: `--json`.
 
 **ACTION=select** — Record a verified standing lead or Director AFK selection for the exact --card, --revision and --window. Changes state directly. Supports JSON. Options: `--card <id>`, `--revision <reference>`, `--window <id>`, `--json`.
 
 | Option | Meaning |
 |---|---|
-| `--words <text>` | j3w1's exact AFK start words (required for tasks afk on). |
+| `--words <text>` | The owner's exact AFK start words (required for tasks afk on). |
 | `--card <id>` | The exact owner question ID named by the AFK selection wake. |
 | `--revision <reference>` | The exact card revision named by the AFK selection wake. |
 | `--window <id>` | The exact active window ID named by the AFK selection wake. |
@@ -1807,7 +1807,7 @@ omctl tasks resolve-request REQUEST [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1886,7 +1886,7 @@ omctl tasks acknowledge-request REQUEST RETRY [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1919,7 +1919,7 @@ omctl tasks reply REQUEST TEXT [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 - Supports --json.
 
@@ -1953,7 +1953,7 @@ omctl tasks add PROJECT TASK [BASE] [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > TASK always selects the destination directory. --branch names a literal Git branch; --branch-prefix om derives om/internet-circle for TASK=internet-circle. Without either option the branch is om/TASK. The two options are exclusive; Git validates names, and shorthand such as @{-1} is refused. The target project’s Lead worktree is the default Orca parent, including in an owner shell. The plan shows the parent and its origin. Only the target project’s verified lead can use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing TASK=lead on os/lead (os/PROJECT-lead outside os) uses the standard lead name and the Director parent. Wait for code dependencies to merge before starting work.
@@ -1994,7 +1994,7 @@ omctl tasks remove PROJECT TASK [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > Dirty or uninspectable worktrees are refused; the Git branch is kept.
@@ -2024,10 +2024,10 @@ omctl tasks start-ready [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Read-only with --dry-run; --issue changes state directly after verification. Window controls also take effect directly.
 
-> Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly `ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live `os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; `Deliver #N` bound to `pod open --issue N --target main`). Wait for code dependencies to merge before starting work. The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. The command rejects `--json` and `apply`.
+> Use `--dry-run` for a read-only preview of open GitHub issues in `alex/os` labeled exactly `ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live `os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; `Deliver #N` bound to `pod open --issue N --target main`). Wait for code dependencies to merge before starting work. The lead can use `--freeze-window NAME` to pause Watch starts and restarts, save a snapshot and notify coordinator Runs. During that freeze, `--cleanup-window NAME` saves a blocker report only. It never closes panes or changes workers. Use `--release-window NAME` to lift the freeze. Use one mode at a time. The command rejects `--json` and `apply`.
 
 **--dry-run=present** — Preview eligible and excluded ready GitHub issues without modifying state. Read only. Options: `--dry-run`.
 
@@ -2071,10 +2071,10 @@ omctl tasks resume-stopped [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Read-only with --dry-run; --objective changes state directly after its own verification.
 
-> Use `--dry-run` for a read-only preview of open `j3w1/os` Pod objectives classified as restartable, actionable, stale, or excluded (waits, holds, active seats, or unavailable evidence), or `--objective ID` from the verified live `os` lead to resume one stopped or quota-exhausted coordinator in its existing objective and Run. Flags are exclusive and strict: all other flags and arguments, including `--json` and `apply`, are rejected.
+> Use `--dry-run` for a read-only preview of open `alex/os` Pod objectives classified as restartable, actionable, stale, or excluded (waits, holds, active seats, or unavailable evidence), or `--objective ID` from the verified live `os` lead to resume one stopped or quota-exhausted coordinator in its existing objective and Run. Flags are exclusive and strict: all other flags and arguments, including `--json` and `apply`, are rejected.
 
 | Option | Meaning |
 |---|---|
@@ -2102,7 +2102,7 @@ omctl tasks coordinators resume-all [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Read-only with --dry-run; resumes open coordinators directly as the verified lead.
 - Supports --json.
 
@@ -2204,7 +2204,7 @@ omctl agents test PROJECT [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 | Argument | Meaning |
@@ -2232,7 +2232,7 @@ omctl agents run [apply] PROJECT AGENT_TOOL [ARGS]...
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Needs a real terminal.
 - Prints a plan; put the word apply right after the verb to change anything.
 
@@ -2265,7 +2265,7 @@ omctl agents stop UNIT [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 | Argument | Meaning |
@@ -2292,7 +2292,7 @@ omctl preview list
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 **Examples**
 
@@ -2314,7 +2314,7 @@ omctl preview plan MANIFEST
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 | Argument | Meaning |
 |---|---|
@@ -2340,7 +2340,7 @@ omctl preview apply MANIFEST
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification; preview with the matching plan command.
 
 > A reviewed .om/deploy.yaml is required. Preview routes are public and expire. The verb is the gate: this publishes; omctl preview plan PATH shows the plan.
@@ -2352,7 +2352,7 @@ omctl preview apply MANIFEST
 **Examples**
 
 ```bash
-omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml
+omctl preview apply ~/dev/ce-preview-smoke/.om/deploy.yaml
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2369,7 +2369,7 @@ omctl preview down PREVIEW_ID [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > Source and application data are preserved; failed stops retain diagnostic state.
@@ -2479,13 +2479,13 @@ sessions. With a running service they require DRAINED. Desktop pairing is read-o
 
 **ACTION=restart** — Restart Orca and end live sessions. Plan, then apply. Applying needs sudo; asks DRAINED when running.
 
-**ACTION=pair, TARGET=mobile** — Enter mobile pairing mode and end live sessions. Plan, then apply. pair --mobile runs as j3w1 in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
+**ACTION=pair, TARGET=mobile** — Enter mobile pairing mode and end live sessions. Plan, then apply. pair --mobile runs as the owner in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
 
 **ACTION=pair-complete** — Leave mobile pairing mode and end live sessions. Plan, then apply. Applying needs sudo; asks DRAINED when running.
 
-**ACTION=skills** — Install reviewed Orca skills. Plan, then apply. Run as j3w1, never sudo. Without apply runs the skill installer dry-run.
+**ACTION=skills** — Install reviewed Orca skills. Plan, then apply. Run as the owner, never sudo. Without apply runs the skill installer dry-run.
 
-**ACTION=repos** — Add cloned registered projects to Orca with their worktree base. Plan, then apply. Supports JSON. Options: `--json`. Run as j3w1, never sudo, with Orca running. Adds each cloned registered project with orca repo add and sets its worktree base to ~/worktrees; clone first with projects clone --all apply.
+**ACTION=repos** — Add cloned registered projects to Orca with their worktree base. Plan, then apply. Supports JSON. Options: `--json`. Run as the owner, never sudo, with Orca running. Adds each cloned registered project with orca repo add and sets its worktree base to ~/worktrees; clone first with projects clone --all apply.
 
 **ACTION=update** — Run the protected Orca release update. Plan, then apply. Supports JSON. Options: `--json`. Apply from an owner admin shell; asks DRAINED when running. Supports --json for both the plan and apply result.
 
@@ -2495,14 +2495,14 @@ sessions. With a running service they require DRAINED. Desktop pairing is read-o
 
 **ACTION=retire-resume** — Retire one sealed resume manifest after proving every handle absent from a complete connected-terminal snapshot. Needs sudo from the owner, Director or lead. Plan, then apply.
 
-**ACTION=pair, TARGET=desktop or omitted** — Read the current desktop pairing offer. Read only. pair --mobile runs as j3w1 in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
+**ACTION=pair, TARGET=desktop or omitted** — Read the current desktop pairing offer. Read only. pair --mobile runs as the owner in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
 
-**ACTION=pair, --mobile=present** — Show Orca's native mobile QR without restarting. Changes state directly. Options: `--mobile`. pair --mobile runs as j3w1 in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
+**ACTION=pair, --mobile=present** — Show Orca's native mobile QR without restarting. Changes state directly. Options: `--mobile`. pair --mobile runs as the owner in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.
 
 | Option | Meaning |
 |---|---|
 | `--json` | Print the supported machine-readable result. |
-| `--mobile` | Show Orca's native phone QR in j3w1's own terminal, without a restart or mode switch. |
+| `--mobile` | Show Orca's native phone QR in the owner's own terminal, without a restart or mode switch. |
 
 **Examples**
 
@@ -2538,7 +2538,7 @@ Hermes home at a time); systemd restarts it when the chat ends.
 
 **ACTION=status** — Inspect source, installed and running Hermes, boundary and state. Read only. Supports JSON. Options: `--json`.
 
-**ACTION=chat** — Open the confined Hermes CLI in this terminal. Read only. Options: `--project <name>`, `--task <name>`. Run as j3w1 from an SSH owner shell. Everything after -- goes to the native hermes CLI, e.g. chat -- auth add openai-codex or chat -- model.
+**ACTION=chat** — Open the confined Hermes CLI in this terminal. Read only. Options: `--project <name>`, `--task <name>`. Run as the owner from an SSH owner shell. Everything after -- goes to the native hermes CLI, e.g. chat -- auth add openai-codex or chat -- model.
 
 **ACTION=start** — Enable, start and verify OM Hermes; record the boundary probe. Plan, then apply. Applying needs sudo. Never restarts Orca.
 
@@ -2573,7 +2573,7 @@ omctl host hermes chat
 omctl host hermes chat --project example.com --task fix-footer
 sudo omctl host hermes restart apply
 sudo omctl host hermes preserve apply
-sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply
+sudo omctl host hermes restore --import /home/alex/hermes-export --target scratch apply
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2602,7 +2602,7 @@ again; restore --target live apply replaces the profile only after RESTORE-BROWS
 
 **ACTION=status** — Units, profile, key store, controller, agents' MCP registration, versions, disk and memory of OM Browser. Read only. Supports JSON. Options: `--instance <name>`, `--json`.
 
-**ACTION=setup** — Create the key store credential and folders, seed the j3w1 profile once, enable the units, register the MCP server with Claude Code and Codex. Plan, then apply. Options: `--instance <name>`. Applying needs sudo. Refuses before changing anything when a profile OS did not set up, missing programs or group members are found; never starts the units.
+**ACTION=setup** — Create the key store credential and folders, seed the owner profile once, enable the units, register the MCP server with Claude Code and Codex. Plan, then apply. Options: `--instance <name>`. Applying needs sudo. Refuses before changing anything when a profile OS did not set up, missing programs or group members are found; never starts the units.
 
 **ACTION=start** — Start the OM Browser units: display, key store, browser and controller. Plan, then apply. Options: `--instance <name>`. Applying needs sudo.
 
@@ -2855,7 +2855,7 @@ omctl link status [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -3027,7 +3027,7 @@ omctl secrets status
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 **Examples**
 
@@ -3049,7 +3049,7 @@ omctl secrets list PROJECT
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 | Argument | Meaning |
 |---|---|
@@ -3075,7 +3075,7 @@ omctl secrets info PROJECT SECRET
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 | Argument | Meaning |
 |---|---|
@@ -3102,7 +3102,7 @@ omctl secrets get [TARGET]... [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 > Private transport on stdout: capture or pipe it, never display it or put values in argv, logs or evidence. Provider credentials, SSH/private keys and bootstrap remain protected.
 
@@ -3142,7 +3142,7 @@ omctl secrets run PROJECT [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Changes state directly after its own verification.
 
 > The child can disclose its injected values. Only run reviewed consumers; no vault authentication material is inherited.
@@ -3175,7 +3175,7 @@ omctl secrets tree [DOMAIN] [ENVIRONMENT] [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > Without an argument: all approved ordinary domains, live, without values, comments or secret metadata. Missing grants, pagination, depth limits, denied or missing environments and outages are explicitly partial. With password-manager or password-manager-dev: the existing Password Manager accounts, history, Defaults and sync state.
@@ -3213,7 +3213,7 @@ omctl secrets create [TARGET]... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > Ordinary values are at most 64 KiB of exact UTF-8, without NUL. No alias or runtime admission is created. Plans read no input value; apply takes --stdin or a hidden prompt entered twice. Writes require a recorded grant; reserved authentication keys are excluded.
@@ -3251,7 +3251,7 @@ omctl secrets set [TARGET]... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > The value never goes in arguments: a hidden prompt entered twice, or --stdin with exact bytes.
@@ -3296,7 +3296,7 @@ omctl secrets delete [TARGET]... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > Deletes one exact ordinary key, never a folder. Keeps a private recovery copy for 30 days. Deletion does not revoke or rotate it at the provider or remove copies elsewhere.
@@ -3332,7 +3332,7 @@ omctl secrets recover [ACTION]... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Supports --json.
 
@@ -3406,7 +3406,7 @@ omctl secrets remove ALIAS NAME [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > Removing PASSWORD removes the Default entry, a Default change: directly in the owner's login shell, a proposal elsewhere; --successor names the entry that becomes the Default while others remain. Removed entries stay restorable for 30 days (secrets removed).
@@ -3444,7 +3444,7 @@ omctl secrets account ACTION ALIAS ACCOUNT_PATH [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 > Any context the broker serves. Paths are /CATEGORY/SERVICE/ACCOUNT/; the account answers to SERVICE_ACCOUNT_FIELD and CATEGORY_SERVICE_ACCOUNT_FIELD. A note is set with secrets note, never as an argument. A removed account stays restorable for 30 days.
 
@@ -3501,7 +3501,7 @@ omctl secrets search ALIAS QUERY [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > Case-insensitive, Unicode-aware substring search over label, service, site, origins, username, path and notes. It says which fields matched and whether an account has a note, never the note itself: read that with secrets get.
@@ -3536,7 +3536,7 @@ omctl secrets show ALIAS ACCOUNT [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > The account's history entries with ids, sources, dates and last logins, which one is the Default and whether it is confirmed, sync state and pending proposals; never a value.
@@ -3571,7 +3571,7 @@ omctl secrets password ACTION ALIAS ACCOUNT [ENTRY] [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Needs a real terminal.
 
 > The value never goes in arguments: a hidden prompt entered twice, or --stdin with the exact bytes.
@@ -3622,7 +3622,7 @@ omctl secrets default ALIAS ACCOUNT ENTRY [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > In the owner's login shell the Default changes at once. In an agent context the command proposes it and reports the outcome after a wait bounded by --wait. Naming the current provisional Default (Default not confirmed) requests its confirmation.
@@ -3663,7 +3663,7 @@ omctl secrets proposal ACTION ALIAS PROPOSAL [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 > Reads proposal state without password values. A pending proposal expires 15 minutes after it was made.
 
@@ -3703,7 +3703,7 @@ omctl secrets note ALIAS ACCOUNT [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Needs a real terminal.
 
@@ -3743,7 +3743,7 @@ omctl secrets import ALIAS FILE [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Supports --json.
 
@@ -3762,8 +3762,8 @@ omctl secrets import ALIAS FILE [OPTIONS] [apply]
 **Examples**
 
 ```bash
-omctl secrets import password-manager /home/j3w1/passwords.csv
-omctl secrets import password-manager /home/j3w1/passwords.csv --sha256 HEX apply
+omctl secrets import password-manager ~/passwords.csv
+omctl secrets import password-manager ~/passwords.csv --sha256 HEX apply
 ```
 
 **Exit codes:** 0: previewed or imported with no refused row; 1: the same, with refused rows listed by number and reason; 3: refused whole (too large, not UTF-8, no valid row, or a file changed since its plan); 2: usage error.
@@ -3780,7 +3780,7 @@ omctl secrets sync ACTION ALIAS NAME... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 > The plan resolves every name to accounts (a name matching several is ambiguous unless --all; none is not found). apply handles each account on its own, with one result each: unchanged, added, updated (what changed, Infisical versions before and after), removed, or a failure that leaves the account marked and pending. One failure neither stops nor undoes the others. Sync writes the Default as PASSWORD, the note as NOTE and the nonsecret ACCOUNT record to the environment of ALIAS, never the history. seed-on also keeps the TOTP seed of an account that is synced, and seed-off deletes it there again; it is off until turned on. A seed changed in Infisical is left there and reported, while the rest syncs.
 
@@ -3827,7 +3827,7 @@ omctl secrets audit ALIAS [ACCOUNT] [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > Every value read, fill, login result, write, restore, import, sync result, proposal, confirmation, decline, expiry and refusal, with the principal and, for a Default change, the confirmation channel; never a value.
@@ -3863,7 +3863,7 @@ omctl secrets removed ALIAS [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > Each item stays restorable for at least 30 days after its removal, then is purged.
@@ -3896,7 +3896,7 @@ omctl secrets restore ALIAS ITEM [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > An entry comes back as a history entry, never as the Default; an account comes back with its own Default. Restoring to a path that is taken is refused (exists). Not a Default change, so no confirmation.
@@ -3927,7 +3927,7 @@ omctl secrets purge ALIAS [ITEM]... [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
 > The owner and agent writers may purge named removed items. A purged item can never be restored. Purging frees the room removed items hold in the store, which agents' writes leave first: use it when an agent filled the store.
@@ -3965,7 +3965,7 @@ omctl secrets cert ACTION ALIAS [ACCOUNT] [HOST] [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 > PES #149 R12 c. An exception belongs to one account: a private host among its origins (an address in 10/8, 172.16/12, 192.168/16, 169.254/16, fd00::/8 or fe80::/10, or a .local, .lan or .home.arpa name; never a public host) and the SHA-256 of the leaf certificate accepted. OM Browser lets its tabs through that host's certificate warning for exactly that certificate; a changed one needs a new acceptance. The accept plan connects to HOST:PORT from your own context with a 10 s timeout and no verification, after checking that every address the name resolves to is private. Any context the broker serves may accept and revoke; neither is a Default change, so nobody is asked.
 
@@ -4120,7 +4120,7 @@ omctl auth check [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 > Exit 0 only when every applicable required provider is authenticated; 1 when one is not, or could not be tested. Native status is checked one provider at a time; Codex and Claude report local credential state without a provider round trip.
@@ -4150,7 +4150,7 @@ omctl auth heal [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 - Needs a real terminal.
 - Supports --json.
@@ -4182,7 +4182,7 @@ omctl auth status
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 **Examples**
 
@@ -4204,7 +4204,7 @@ omctl auth login PROVIDER [OPTIONS] [apply]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Needs a real terminal.
 - Prints a plan; end the command with the word apply to change anything.
 
@@ -4256,7 +4256,7 @@ omctl evidence list [OPTIONS]
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 - Supports --json.
 
 | Option | Meaning |
@@ -4285,7 +4285,7 @@ omctl evidence view PATH
 
 **Runs on:** dev
 
-- Runs as j3w1, never as root.
+- Runs as the owner, never as root.
 
 | Argument | Meaning |
 |---|---|

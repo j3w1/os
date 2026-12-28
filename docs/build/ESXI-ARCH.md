@@ -59,7 +59,7 @@ Preserve a verified recovery path and use the checklist below to review the sele
 | Swap / zram | Disabled |
 | Bootloader / kernel | systemd-boot / linux-lts only |
 | Hostname | `machine_name` from your settings |
-| User | `j3w1`, sudo/wheel; a private emergency root password |
+| User | `linux_user` from your settings (the built-in owner user until step 2b unlocks custom owner identities), sudo/wheel; a private emergency root password |
 | Profile | Minimal, no desktop or audio |
 | Network | NetworkManager / DHCP |
 | Firewall application | None (no UFW) |
