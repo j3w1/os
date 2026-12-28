@@ -59,18 +59,18 @@ import time; time.sleep(float(os.environ.get('CE_PROBE_HOLD', '30')))
 '''
 
 
-def target_script(home=None) -> str:
+_UNSET = object()
+
+
+def target_script(home=_UNSET) -> str:
     """Build the sandbox target script with the configured owner home embedded from outside."""
     import ce_settings
-    raw = adm.c.HOME if home is None else home
+    raw = adm.c.HOME if home is _UNSET else home
     home_str = str(raw) if raw is not None else ''
     err = ce_settings._check_value(ce_settings._BY_SECTION['']['home'], home_str)
     if err:
         raise ValueError(err)
     return _TARGET_SCRIPT_TEMPLATE.replace('__OWNER_HOME__', repr(home_str))
-
-
-TARGET_SCRIPT = target_script()
 
 OBSERVER_SCRIPT = r'''
 import ctypes, json, os, socket, sys

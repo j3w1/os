@@ -99,10 +99,13 @@ DESTRUCTIVE = (
     (r'\bpacman\s+-R', 'removing packages'),
 )
 #: Recursive deletes under these are scratch, not destruction.
-def _scratch_prefixes(home=None) -> tuple[str, ...]:
+_UNSET = object()
+
+
+def _scratch_prefixes(home=_UNSET) -> tuple[str, ...]:
     import ce_core
     import ce_settings
-    raw = ce_core.HOME if home is None else home
+    raw = ce_core.HOME if home is _UNSET else home
     home_str = str(raw) if raw is not None else ''
     err = ce_settings._check_value(ce_settings._BY_SECTION['']['home'], home_str)
     if err:
@@ -113,7 +116,6 @@ def _scratch_prefixes(home=None) -> tuple[str, ...]:
     )
 
 
-SCRATCH = _scratch_prefixes()
 _RM = re.compile(r'\brm\s+((?:[^\n;|&]|\\\n)*)')
 _FIND_DELETE = re.compile(r'\bfind\s+([^\n;|&]*?)\s-delete\b')
 

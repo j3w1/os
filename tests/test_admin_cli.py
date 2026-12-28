@@ -850,7 +850,7 @@ class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
         import ce_core
 
         # Default preserves exact /home/j3w1/.cache/.
-        self.assertIn('/home/j3w1/.cache/', fam_owner.SCRATCH)
+        self.assertIn('/home/j3w1/.cache/', fam_owner._scratch_prefixes())
         self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
 
         # Non-default configured home: configured .cache is scratch; another account's .cache and home root are not.
@@ -860,13 +860,16 @@ class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
             self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex/dev'))
             self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex'))
 
-        # Empty, relative, or invalid home refuses fail-closed instead of widening SCRATCH.
+        # Empty, relative, or invalid home refuses fail-closed instead of widening scratch prefixes.
         for bad_home in ('', None, 'home/alex', 'relative', '/root', '/home/alex/../other'):
-            with self.subTest(bad_home=bad_home), patch.object(ce_core, 'HOME', bad_home):
+            with self.subTest(bad_home=bad_home):
                 with self.assertRaisesRegex(ValueError, r'^home: '):
-                    fam_owner._scratch_prefixes()
-                with self.assertRaisesRegex(ValueError, r'^home: '):
-                    fam_owner._recursive_delete_outside_scratch('rm -rf /tmp/x')
+                    fam_owner._scratch_prefixes(bad_home)
+                with patch.object(ce_core, 'HOME', bad_home):
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._scratch_prefixes()
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._recursive_delete_outside_scratch('rm -rf /tmp/x')
 
     def test_probe_target_script_embeds_configured_home_from_outside_and_keeps_ce_hermes(self):
         import os
