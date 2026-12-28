@@ -10,6 +10,16 @@ _DEPLOY = _settings.core_snapshot()
 TIME_ZONE = _DEPLOY['time_zone']
 GITHUB_USER = _DEPLOY['github_user']
 OWNER = _DEPLOY['linux_user']
+
+
+def owner_repo(name: str) -> str:
+    """Return the owner's GitHub repository slug (`<github_user>/<name>`)."""
+    return f'{GITHUB_USER}/{name}'
+
+
+def strip_owner_repo(repo: str) -> str:
+    """Strip the owner's `<github_user>/` prefix if present; otherwise return `repo` unchanged."""
+    return repo.removeprefix(f'{GITHUB_USER}/')
 # Registered owner workstations. Names are inventory, not SSH authorization: each
 # workstation still enrolls its own destination keys and independently pins hosts.
 WORKSTATIONS = tuple(_DEPLOY['workstations'])
