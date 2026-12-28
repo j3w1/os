@@ -54,6 +54,7 @@ class BrowserOwnerTextTests(unittest.TestCase):
                 'detail': 'ok',
                 'cookies': {'v11': 1},
             },
+            'slice': {},
             'controller': {},
         }
         with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
@@ -115,6 +116,44 @@ class BrowserOwnerTextTests(unittest.TestCase):
         phone = object.__new__(browser_fold.FoldPhone)
         phone.route = 'adb'
         phone._has_open_setup = lambda: True
+
+        async def run():
+            with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
+                await phone.tool(object(), {'action': 'setup_adb', 'phone': browser_fold.FOLD})
+
+        with self.assertRaises(Refused) as ctx:
+            asyncio.run(run())
+        self.assertIn('A phone setup request for Alex is already open.', str(ctx.exception))
+        self.assertNotIn('j3w1', str(ctx.exception))
+
+    def test_fold_setup_adb_auth_refused_open_setup_uses_configured_owner_name(self):
+        phone = object.__new__(browser_fold.FoldPhone)
+        phone.route = 'adb'
+        phone._has_open_setup = lambda: False
+        phone.view_for = lambda s: types.SimpleNamespace(closed=False)
+        phone.adb = types.SimpleNamespace(stop=lambda: None, paired=lambda: False)
+        phone.vnc = None
+        phone.spec = types.SimpleNamespace(origin='https://example.test')
+
+        async def fake_run_input(view, target, fn, arrival=None):
+            return await fn()
+
+        phone.control = types.SimpleNamespace(
+            epoch=1,
+            lease='L',
+            tick=lambda: None,
+            release=lambda v: None,
+            run_input=fake_run_input,
+        )
+
+        async def fake_tailscale(check_admitted):
+            return True
+
+        async def fake_register(**kwargs):
+            raise browser_auth.AuthRefused('fold_setup_open', 'already open')
+
+        phone._tailscale_reachable = fake_tailscale
+        phone.auth = types.SimpleNamespace(register=fake_register)
 
         async def run():
             with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
