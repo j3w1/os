@@ -453,7 +453,8 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.read))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
-        self.enterContext(patch('om_install.settings_preflight'))
+        self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.dict(os.environ))
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -1122,7 +1123,8 @@ class OfflineCutTests(ProtectedCase):
         self.enterContext(patch.object(inst, 'as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
-        self.enterContext(patch('om_install.settings_preflight'))
+        self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(om_kit, 'source_root', side_effect=AssertionError('no checkout')))
         self.enterContext(patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('no pull')))
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=AssertionError('no network')))
@@ -1204,6 +1206,74 @@ class OfflineCutTests(ProtectedCase):
             apply.assert_not_called()
         self.net.assert_not_called()
 
+    def test_real_order_stops_on_broken_settings_and_reaches_manifest_on_valid_settings(self):
+        import copy
+        import om_settings as s
+        tree, _ = self.prepare('0.6.630')
+        (tree / 'kit/bin/omctl').write_text('changed')
+        bad = self.tmp / 'bad-settings.toml'
+        bad.write_text('[broken\n', encoding='utf-8')
+        bad.chmod(0o644)
+        real_fstat = os.fstat
+
+        def root_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((*st[:4], 0, *st[5:]))
+
+        # Restore real settings_preflight by calling om_settings directly through a fresh reference.
+        real_preflight = lambda path=None: (
+            s.check_not_invented(s.load(s.SETTINGS_PATH if path is None else path,
+                                        allow_missing=False, owner_uid=0, check_mode=True, check_machine=True))
+        )
+        with patch.object(inst, 'settings_preflight', side_effect=real_preflight), \
+                patch.object(s, 'SETTINGS_PATH', bad), \
+                patch.object(s.os, 'fstat', side_effect=root_fstat), \
+                patch.object(om_release, 'apply') as apply:
+            with self.assertRaisesRegex(s.SettingsError, 'invalid TOML'):
+                self.apply(tree)
+            apply.assert_not_called()
+        good_data = copy.deepcopy(s.fallback_values())
+        good_data.update(machine_name='anvil', domain='ops.test', web_address='dev.ops.test',
+                         dev_lan='10.20.30.40', esxi_lan='', public_ipv4='', workstations=['desk-a'])
+        good_data['preview']['address'] = 'previews.ops.test'
+        good_data['gateway'].update(enabled=True, host='edge-a', lan='10.20.30.41')
+        good_data['tailscale']['login'] = ''
+        good_data['secrets']['main_project'] = 'vault-main'
+        good_data['accounts']['doctl_context'] = 'ops'
+        good_home = self.tmp / 'owner-home'
+        good_home.mkdir()
+        good_home_st = os.lstat(good_home)
+        owner_st = os.stat_result((*good_home_st[:4], os.getuid() or 1001, *good_home_st[5:]))
+        good_machine = {
+            'user_info': lambda _: (owner_st.st_uid, good_data['home']),
+            'home_stat': lambda _: owner_st,
+            'is_dir': lambda _: True,
+            'is_block': lambda _: True,
+            'active_swaps': lambda: [],
+            'catalog_domains': lambda: frozenset(s.vault_domains(good_data)),
+        }
+        good = self.tmp / 'good-settings.toml'
+        lines = []
+        for k, v in good_data.items():
+            if not isinstance(v, dict):
+                lines.append(f'{k} = {json.dumps(v)}')
+        for sec, tbl in good_data.items():
+            if isinstance(tbl, dict):
+                lines.append(f'\n[{sec}]')
+                for k, v in tbl.items():
+                    lines.append(f'{k} = {json.dumps(v)}')
+        good.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        good.chmod(0o644)
+        with patch.object(inst, 'settings_preflight', side_effect=real_preflight), \
+                patch.object(s, 'SETTINGS_PATH', good), \
+                patch.object(s.os, 'fstat', side_effect=root_fstat), \
+                patch.object(s, '_default_machine', return_value=good_machine), \
+                patch.object(om_release, 'apply') as apply:
+            with self.assertRaisesRegex(ValueError, 'failed release verification'):
+                self.apply(tree)
+            apply.assert_not_called()
+        self.net.assert_not_called()
+
 
 class CheckoutDowngradeGuardTests(ProtectedCase):
     """An older checkout is refused unless named by --commit or resuming an interrupted transaction (#110)."""
@@ -1218,7 +1288,8 @@ class CheckoutDowngradeGuardTests(ProtectedCase):
         self.enterContext(patch('om_core.as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
-        self.enterContext(patch('om_install.settings_preflight'))
+        self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(inst, 'verified_source', return_value=True))
         self.enterContext(patch.object(om_release.Transaction, 'load', return_value=None))
 

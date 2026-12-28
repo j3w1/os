@@ -968,6 +968,78 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('invalid TOML', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_fresh_process_accept_and_for_request_reach_handler_with_protected_return_record(self):
+        self.path.write_text('[broken\n', encoding='utf-8')
+        self.path.chmod(0o644)
+        journal = self.folder / 'release-lane.json'
+        data = self._valid_settings()
+        journal.write_text(json.dumps(dict(schema=1, transaction_id='1' * 32, status='ACCEPT',
+                                           settings_snapshot=data)), encoding='utf-8')
+        journal.chmod(0o600)
+        code = """
+import json, os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import om_settings
+om_settings.SETTINGS_PATH = pathlib.Path(sys.argv[2])
+om_settings.RETURN_RECORD = pathlib.Path(sys.argv[3])
+om_settings._is_installed = lambda: True
+os.geteuid = lambda: 0
+os.environ['SUDO_UID'] = ''
+real_fstat = os.fstat
+def root_owned(fd):
+    info = real_fstat(fd)
+    return os.stat_result((*info[:4], 0, *info[5:]))
+os.fstat = root_owned
+from omctl import cli
+import builtins
+mode = sys.argv[4]
+orig_bi = builtins.__import__
+def hooked(name, *a, **kw):
+    mod = orig_bi(name, *a, **kw)
+    if mode == 'accept' and name == 'om_kit':
+        def fake_accept(spec, rest, inv):
+            print(json.dumps({'handler': 'accept', 'rest': rest, 'role': inv.role}))
+            return 0
+        mod.host_update_accept = fake_accept
+    if mode == 'for-request' and name == 'om_owner_requests':
+        def fake_owner(req_id, label, cmd):
+            print(json.dumps({'handler': 'for-request', 'req_id': req_id, 'label': label, 'cmd': cmd[2:]}))
+            return 0
+        mod.run_owner_command = fake_owner
+    return mod
+builtins.__import__ = hooked
+try:
+    if mode == 'for-request':
+        rc = cli.run(['--for-request', 'req-123', 'host', 'update', 'accept', 'apply'])
+    else:
+        rc = cli.run(['host', 'update', 'accept', 'apply'])
+finally:
+    builtins.__import__ = orig_bi
+raise SystemExit(rc)
+"""
+        for mode, record_path in (
+            ('accept', journal),
+            ('for-request', journal),
+            ('missing-record', self.folder / 'missing-lane.json'),
+        ):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, '-IB', '-c', code, str(support.ROOT / 'kit/lib'),
+                     str(self.path), str(record_path), mode],
+                    capture_output=True, text=True, timeout=20,
+                )
+                if mode == 'missing-record':
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertIn('invalid TOML', result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    payload = json.loads(result.stdout.strip().splitlines()[-1])
+                    self.assertEqual(payload['handler'], mode)
+                    if mode == 'for-request':
+                        self.assertEqual(payload['req_id'], 'req-123')
+                        self.assertEqual(payload['cmd'], ['--owner-child', 'host', 'update', 'accept', 'apply'])
+
     def test_only_accept_can_bootstrap_role_detection_from_a_protected_return_record(self):
         import om_owner_requests
         from omctl import cli
