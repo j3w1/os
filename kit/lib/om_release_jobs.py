@@ -33,9 +33,9 @@ FROZEN_MODULES = (
     'om_core', 'om_hold', 'om_install', 'om_installed_release', 'om_kit',
     'om_machine_update', 'om_manage', 'om_orca_update', 'om_owner_pts',
     'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
-    'om_project_contract', 'om_redact', 'om_release', 'om_release_lane',
-    'om_roles_thin', 'om_settings', 'om_shared_fmt', 'om_telegram_relay',
-    'om_telegram_relay_inputs', 'om_version_order',
+    'om_process_tree', 'om_project_contract', 'om_redact', 'om_release',
+    'om_release_lane', 'om_roles_thin', 'om_settings', 'om_shared_fmt',
+    'om_telegram_relay', 'om_telegram_relay_inputs',
 )
 
 

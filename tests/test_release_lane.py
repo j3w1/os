@@ -2903,6 +2903,7 @@ class RecordAndHoldA3Tests(unittest.TestCase):
     """A3 Record and hold (#168): frozen worker, plain JSON record, highest attempted, hold, Stop check."""
 
     def _make_kit(self, root: pathlib.Path, version: str, commit_char: str) -> pathlib.Path:
+        import hashlib
         (root / 'lib').mkdir(parents=True, exist_ok=True)
         (root / 'VERSION').write_text(version + '\n')
         (root / 'lib/om_core.py').write_text('# kit ' + version + '\n')
@@ -3068,7 +3069,6 @@ class RecordAndHoldA3Tests(unittest.TestCase):
         import om_admin_store
         with tempfile.TemporaryDirectory() as d:
             store = om_admin_store.Store(pathlib.Path(d) / 'admin')
-            store.ensure_initialized()
             # Epoch bumps between start of apply() and lock before exchange -> clean stop, no sync_source
             calls = {'n': 0}
 

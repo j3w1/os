@@ -23,7 +23,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
-                     atomic, fsync_directory, iso_now)
+                     atomic, fsync_directory, iso_now, os_version_key)
 
 INSTALL_LANE_ENABLED = False
 RECORD = VAR / 'release-lane.json'
@@ -123,8 +123,10 @@ def _max_version(left: str | None, right: str | None) -> str | None:
         return right
     if not right:
         return left
-    from om_version_order import version
-    return right if version(right) >= version(left) else left
+    lk, rk = os_version_key(left), os_version_key(right)
+    if lk and rk:
+        return right if rk >= lk else left
+    return right if right >= left else left
 
 
 def highest_attempted() -> str | None:
@@ -149,8 +151,10 @@ def version_blocked(candidate_version: str) -> bool:
     best = highest_attempted()
     if not best or not candidate_version:
         return False
-    from om_version_order import version
-    return version(candidate_version) <= version(best)
+    ck, bk = os_version_key(candidate_version), os_version_key(best)
+    if ck and bk:
+        return ck <= bk
+    return candidate_version <= best
 
 
 def rollback_dependencies(base):
