@@ -4,8 +4,10 @@ Pure logic plus probe calls, shared with status rendering.
 """
 import threading, time
 
-from ce_core import DEV_HOST, EDGE_HOST, WORKSTATIONS, local_time
+from ce_core import DEV_HOST, EDGE_HOST, WORKSTATIONS, _DEPLOY, local_time
 from . import net_probes as probes
+
+GATEWAY_ENABLED = bool(_DEPLOY['gateway']['enabled'])
 
 UP, DEGRADED, DOWN, RECONNECTING, NOT_TESTED = 'UP', 'DEGRADED', 'DOWN', 'RECONNECTING', 'NOT_TESTED'
 BACKOFF_BASE, BACKOFF_MAX = 5, 300
@@ -85,10 +87,15 @@ class Machine:
         return worst
 
 
+def _gateway_host():
+    return EDGE_HOST if (GATEWAY_ENABLED and EDGE_HOST) else ''
+
+
 def fleet():
+    edge = _gateway_host()
     return {
         DEV_HOST: Machine(DEV_HOST, 'local', 'agents, builds, canaries, previews'),
-        EDGE_HOST: Machine(EDGE_HOST, 'ssh', 'nginx / TLS / ingress'),
+        **({edge: Machine(edge, 'ssh', 'nginx / TLS / ingress')} if edge else {}),
         **{name.lower(): Machine(name.lower(), 'client', 'registered owner workstation over the tailnet')
            for name in WORKSTATIONS},
     }
@@ -120,13 +127,14 @@ def snapshot(machines, owner_context, deep=False, sudo=None):
     if dev.link.record(True):
         events.append((DEV_HOST, dev.link.state, ''))
 
-    edge = machines[EDGE_HOST]
-    if edge.link.due():
+    edge_host = _gateway_host()
+    edge = machines.get(edge_host) if edge_host else None
+    if edge is not None and edge.link.due():
         p = probes.edge_checks()
         edge.probes['edge'] = p
         link_up = p.level != probes.FAIL or (p.data or {}).get('link') == 'up'
         if edge.link.record(link_up, p.summary, refused=p.level == probes.NA):
-            events.append((EDGE_HOST, edge.link.state, p.summary))
+            events.append((edge_host, edge.link.state, p.summary))
 
     for name, workstation in machines.items():
         if workstation.kind != 'client' or not workstation.link.due():
@@ -179,14 +187,16 @@ def conditions(machines):
                         break
                 except (KeyError, ValueError):
                     pass
-    edge = machines[EDGE_HOST].probes.get('edge')
+    edge_host = _gateway_host()
+    edge_machine = machines.get(edge_host) if edge_host else None
+    edge = edge_machine.probes.get('edge') if edge_machine is not None else None
     if edge is not None and edge.data and edge.data.get('link') == 'up':
         checks = edge.data.get('checks', {})
         for timer, cid in (('tls-renewal', 'edge-timer-tls'), ('expiry', 'gateway-timer-expiry')):
             if checks.get(timer) not in (None, '0'):
-                out.append({'id': cid, 'machine': EDGE_HOST, 'detail': 'gateway ' + timer + ' inactive'})
+                out.append({'id': cid, 'machine': edge_host, 'detail': 'gateway ' + timer + ' inactive'})
         if checks.get('nginx-active') not in (None, '0'):
-            out.append({'id': 'edge-nginx-down', 'machine': EDGE_HOST, 'detail': 'nginx not active'})
+            out.append({'id': 'edge-nginx-down', 'machine': edge_host, 'detail': 'nginx not active'})
     wd = dev.probes.get('projects-check')
     if wd is not None and isinstance(wd.data, dict):
         for f in wd.data.get('findings', []):
