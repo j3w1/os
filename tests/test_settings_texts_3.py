@@ -120,3 +120,7 @@ class SmallGroup3OwnerTextTests(unittest.TestCase):
                 om_preview.deploy_main(['list'])
         self.assertIn('Run omctl preview as alex, not through sudo;', str(ctx.exception))
         self.assertNotIn('j3w1', str(ctx.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()
