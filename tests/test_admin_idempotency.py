@@ -42,10 +42,10 @@ class DurableRequestTests(AdminCase):
 
         def api(req, timeout=None):
             if req.get_method() == 'GET':
-                return FakeResponse(200, {'login': adm.c.OWNER, 'visibility': 'private'})
+                return FakeResponse(200, {'login': adm.c.GITHUB_USER, 'visibility': 'private'})
             posts.append(json.loads(req.data)['body'])
             return FakeResponse(201, {'id': len(posts), 'html_url': 'https://github.com/synthetic/comment/' + str(len(posts))})
-        step = {'op': ident, 'n': 1, 'capability': request['capability'], 'owner': adm.c.OWNER, 'args': request['args']}
+        step = {'op': ident, 'n': 1, 'capability': request['capability'], 'owner': adm.c.GITHUB_USER, 'args': request['args']}
         folder = self.tmp / 'unit-state' / (ident[3:] + '-1')
         folder.mkdir(parents=True)
         with patch.object(ex, 'trusted_path'), patch.object(ex, 'credential', return_value=json.dumps(step).encode()), \

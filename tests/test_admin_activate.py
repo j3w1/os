@@ -172,7 +172,7 @@ class ActivateTests(Case):
     def test_the_store_records_setup_and_the_administrator_is_then_ready(self):
         import json
         self.assertFalse(json.loads((self.store.root / 'pub/status.json').read_text())['ready'])
-        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.OWNER, 'github_id': 4242}}))
+        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.GITHUB_USER, 'github_id': 4242}}))
         admin = adm.Admin(self.store, registered=['os'], relay=lambda r: {'ok': True})
         self.assertFalse(admin.ready())
         self.act.activate(by='owner-ssh')
@@ -335,7 +335,7 @@ class DeactivateTests(Case):
     def test_after_taking_it_down_no_request_is_admitted(self):
         import json
         self.act.activate(by='owner-ssh')
-        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.OWNER, 'github_id': 4242}}))
+        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.GITHUB_USER, 'github_id': 4242}}))
         self.act.deactivate(by='owner-ssh')
         admin = adm.Admin(self.store, registered=['os'], relay=lambda r: {'ok': True},
                           runner=lambda *a, **k: self.fail('nothing starts'))
@@ -348,7 +348,7 @@ class DeactivateTests(Case):
     def test_hermes_operations_are_refused_both_before_and_after_deactivation(self):
         import json
         self.act.activate(by='owner-ssh')
-        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.OWNER, 'github_id': 4242}}))
+        adm.POLICY.write_text(json.dumps({'owner': {'login': adm.c.GITHUB_USER, 'github_id': 4242}}))
         admin = adm.Admin(self.store, registered=['os'], relay=lambda r: self.fail('no source lookup'),
                           runner=lambda *a, **k: self.fail('nothing starts'))
         for state in ('ready', 'deactivated'):
