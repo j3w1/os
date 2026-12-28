@@ -2526,8 +2526,10 @@ class PlannedCutTests(unittest.TestCase):
             repo = pathlib.Path(tmp) / 'repo'
             repo.mkdir()
             _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
             (repo / 'a.txt').write_text('1\n', encoding='utf-8')
-            _git(repo, 'add', 'a.txt')
+            _git(repo, 'add', 'a.txt', 'kit/lib/om_release.py')
             _git(repo, 'commit', '-m', 'first')
             first = _git(repo, 'rev-parse', 'HEAD')
             _git(repo, 'tag', 'v0.6.630')
@@ -2837,8 +2839,10 @@ class PlannedCutTests(unittest.TestCase):
             repo = pathlib.Path(tmp) / 'repo'
             repo.mkdir()
             _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
             (repo / 'a.txt').write_text('0\n', encoding='utf-8')
-            _git(repo, 'add', 'a.txt')
+            _git(repo, 'add', 'a.txt', 'kit/lib/om_release.py')
             _git(repo, 'commit', '-m', 'Shipped base')
             c0 = _git(repo, 'rev-parse', 'HEAD')
             _git(repo, 'tag', 'v0.6.633')
@@ -3043,6 +3047,8 @@ class LayoutTransitionTrialTests(unittest.TestCase):
             'om_paths_absent': True,
             'unit_files': ['orca-serve.service enabled'],
             'units': ['orca-serve.service loaded inactive dead'],
+            'release_src_present': False,
+            'release_src_digest': None,
             'release_src_entries': [],
         }
         base.update(overrides)
@@ -3184,19 +3190,219 @@ class LayoutTransitionTrialTests(unittest.TestCase):
                 attempt(refusal_rc=2, refusal_err='some other error\n')
             with self.assertRaisesRegex(build_release.ReleaseError, 'Post-refusal'):
                 attempt(integrity_after='FAIL drift\n')
-            for field, bad_val in (
-                ('lib_digest', '9' * 64),
-                ('etc_digest', '8' * 64),
-                ('settings_sha256', '7' * 64),
-                ('units', ['orca-serve.service loaded active running']),
-                ('unit_files', ['orca-serve.service disabled']),
-                ('release_src_entries', ['leaked-copy']),
+            for field, bad_overrides in (
+                ('lib_digest', {'lib_digest': '9' * 64}),
+                ('etc_digest', {'etc_digest': '8' * 64}),
+                ('settings_sha256', {'settings_sha256': '7' * 64}),
+                ('units', {'units': ['orca-serve.service loaded active running']}),
+                ('unit_files', {'unit_files': ['orca-serve.service disabled']}),
+                ('release_src_entries', {'release_src_present': True, 'release_src_digest': '4' * 64,
+                                         'release_src_entries': ['leaked-copy']}),
+                ('release_src_present', {'release_src_present': True, 'release_src_digest': '5' * 64}),
             ):
                 with self.subTest(changed=field):
                     with self.assertRaisesRegex(build_release.ReleaseError, field):
-                        attempt(after_overrides={field: bad_val})
+                        attempt(after_overrides=bad_overrides)
             with self.assertRaisesRegex(build_release.ReleaseError, '/usr/local/lib/om'):
                 attempt(after_overrides={'om_paths_absent': False})
+
+    def test_render_notes_uses_trial_baseline_for_layout_notice_and_refuses_missing_markers(self):
+        # R9 mixed case: shipped v0.6.634 (ce-dev), open pre-release v0.6.635 (om), next Cut v0.6.636 (om).
+        # Change list stays v0.6.635..v0.6.636 while layout notice is decided against trial baseline v0.6.634..v0.6.636.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'ce-dev'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Shipped legacy')
+            c0 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.634')
+
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Open om pre-release')
+            c1 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.635')
+
+            (repo / 'README.md').write_text('next fix\n', encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Next om Cut')
+            c2 = _git(repo, 'rev-parse', 'HEAD')
+
+            notes_out = pathlib.Path(tmp) / 'mixed-notes.md'
+            seen_commits: list[str] = []
+
+            def fake_pulls(endpoint):
+                seen_commits.append(endpoint)
+                return [{
+                    'number': 999,
+                    'title': 'Follow-up fix on om',
+                    'body': '## Release note\nFollow-up fix.\n',
+                    'labels': [{'name': 'bug'}],
+                    'user': {'login': 'j3w1'},
+                    'merged_at': '2026-12-28T00:00:00Z',
+                }]
+
+            with patch.object(build_release, '_gh_api_json', side_effect=fake_pulls), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='site: nothing to check'):
+                rc = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.636',
+                    '--prev-tag', 'v0.6.635', '--prev-sha', c1,
+                    '--trial-prev-tag', 'v0.6.634', '--trial-prev-sha', c0,
+                    '--commit', c2, '--git-dir', str(repo), '--out', str(notes_out),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_commits, [f'repos/j3w1/os/commits/{c2}/pulls'])
+            notes_text = notes_out.read_text(encoding='utf-8')
+            self.assertIn(build_release.LAYOUT_TRANSITION_NOTICE, notes_text)
+            self.assertIn('v0.6.635', notes_text)
+            self.assertIn('#999', notes_text)
+
+            # publish-prerelease accepts the rendered notes with --layout-transition true.
+            tarball = pathlib.Path(tmp) / 'os-0.6.636.tar.gz'
+            tarball.write_bytes(b'arc')
+            notes_sha = hashlib.sha256(notes_out.read_bytes()).hexdigest()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, 'publish_prerelease', return_value={'ok': True}) as pub:
+                rc_pub = build_release.main([
+                    'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.636', '--version', '0.6.636',
+                    '--sha', c2, '--archive', str(tarball),
+                    '--expected-sha256', hashlib.sha256(b'arc').hexdigest(),
+                    '--notes-file', str(notes_out), '--expected-notes-sha256', notes_sha,
+                    '--layout-transition', 'true', '--require-main-ref',
+                ])
+            self.assertEqual(rc_pub, 0)
+            pub.assert_called_once()
+
+            # cut-release.yml wires trial prev_tag/prev_sha separately from notes_prev_tag/notes_prev_sha.
+            wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+            notes_step = next(s for s in wf['jobs']['build']['steps'] if s.get('id') == 'notes')
+            self.assertEqual(notes_step['env']['PREV_TAG'], '${{ needs.resolve.outputs.notes_prev_tag }}')
+            self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
+            self.assertEqual(notes_step['env']['TRIAL_PREV_TAG'], '${{ needs.resolve.outputs.prev_tag }}')
+            self.assertEqual(notes_step['env']['TRIAL_PREV_SHA'], '${{ needs.resolve.outputs.prev_sha }}')
+            self.assertIn('--trial-prev-tag "$TRIAL_PREV_TAG"', notes_step['run'])
+            self.assertIn('--trial-prev-sha "$TRIAL_PREV_SHA"', notes_step['run'])
+
+            # A2: no silent ordinary notes when both sides lack release marker files.
+            empty_repo = pathlib.Path(tmp) / 'empty-repo'
+            empty_repo.mkdir()
+            _git(empty_repo, 'init', '-b', 'main')
+            (empty_repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(empty_repo, 'add', 'a.txt')
+            _git(empty_repo, 'commit', '-m', 'no markers 1')
+            m0 = _git(empty_repo, 'rev-parse', 'HEAD')
+            (empty_repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(empty_repo, 'add', 'a.txt')
+            _git(empty_repo, 'commit', '-m', 'no markers 2')
+            m1 = _git(empty_repo, 'rev-parse', 'HEAD')
+            empty_out = pathlib.Path(tmp) / 'empty-notes.md'
+            err = io.StringIO()
+            with patch.object(build_release, '_gh_api_json', return_value=[]), redirect_stderr(err):
+                rc_empty = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.636',
+                    '--prev-tag', 'v0.6.635', '--prev-sha', m0,
+                    '--commit', m1, '--git-dir', str(empty_repo), '--out', str(empty_out),
+                ])
+            self.assertEqual(rc_empty, 1)
+            self.assertFalse(empty_out.exists())
+
+    def test_transition_snapshot_script_fails_on_read_errors_tracks_release_src_and_download_mount(self):
+        # R10: exercise the real _TRANSITION_SNAPSHOT_SCRIPT with read failures, nested drift, and Downloads mount.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / 'fs'
+            (root / 'usr/local/lib/ce-dev').mkdir(parents=True)
+            (root / 'usr/local/lib/ce-dev/VERSION').write_text('0.6.634\n', encoding='utf-8')
+            (root / 'usr/local/lib/ce-dev/file.txt').write_text('ok\n', encoding='utf-8')
+            (root / 'etc/ce-dev').mkdir(parents=True)
+            (root / 'etc/ce-dev/settings.toml').write_text('owner_name = "demo"\n', encoding='utf-8')
+            fake_bin = pathlib.Path(tmp) / 'bin'
+            fake_bin.mkdir()
+            sc = fake_bin / 'systemctl'
+            sc.write_text(
+                f'#!{sys.executable}\n'
+                'import os, sys\n'
+                'fail_cmd = os.environ.get("FAKE_SYSTEMCTL_FAIL", "")\n'
+                'if fail_cmd and len(sys.argv) > 1 and sys.argv[1] == fail_cmd:\n'
+                '    sys.stderr.write("systemctl failed\\n")\n'
+                '    sys.exit(1)\n'
+                'if len(sys.argv) > 1 and sys.argv[1] == "list-unit-files":\n'
+                '    print("ce-monitor.timer enabled enabled")\n'
+                '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount enabled enabled")\n'
+                '    print("sshd.service enabled enabled")\n'
+                'elif len(sys.argv) > 1 and sys.argv[1] == "list-units":\n'
+                '    print("ce-monitor.timer loaded active waiting")\n'
+                '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount loaded active mounted")\n'
+                '    print("sshd.service loaded active running")\n',
+                encoding='utf-8',
+            )
+            sc.chmod(0o755)
+
+            def run_snap(fail_cmd=''):
+                env = {'PATH': f'{fake_bin}:/usr/bin:/bin'}
+                if fail_cmd:
+                    env['FAKE_SYSTEMCTL_FAIL'] = fail_cmd
+                return subprocess.run(
+                    [sys.executable, '-IB', '-c', build_release._TRANSITION_SNAPSHOT_SCRIPT, '1', str(root)],
+                    capture_output=True, text=True, check=False, env=env,
+                )
+
+            # 1) Baseline with release-src absent; Downloads mount included, unrelated sshd excluded.
+            p0 = run_snap()
+            self.assertEqual(p0.returncode, 0, p0.stderr)
+            s0 = build_release._parse_transition_snapshot(
+                p0.stdout, label='before', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertIs(s0['release_src_present'], False)
+            self.assertIsNone(s0['release_src_digest'])
+            self.assertEqual(s0['release_src_entries'], [])
+            self.assertIn('home-demo-Downloads-ce\\x2dbrowser.mount enabled enabled', s0['unit_files'])
+            self.assertIn('home-demo-Downloads-ce\\x2dbrowser.mount loaded active mounted', s0['units'])
+            self.assertFalse(any('sshd.service' in line for line in s0['unit_files'] + s0['units']))
+
+            # 2) Absent vs newly created empty release-src must differ.
+            rel_src = root / 'var/lib/ce-dev/release-src'
+            rel_src.mkdir(parents=True)
+            p1 = run_snap()
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            s1 = build_release._parse_transition_snapshot(
+                p1.stdout, label='after-empty', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertIs(s1['release_src_present'], True)
+            self.assertTrue(build_release.SHA256_HEX_RE.fullmatch(s1['release_src_digest']))
+            self.assertNotEqual(s1, s0)
+
+            # 3) Nested byte modification under an existing release-src entry must change release_src_digest.
+            nested = rel_src / 'sub/payload.txt'
+            nested.parent.mkdir()
+            nested.write_bytes(b'v1')
+            s2 = build_release._parse_transition_snapshot(
+                run_snap().stdout, label='before-nested', expected_version='0.6.634', expect_settings=True,
+            )
+            nested.write_bytes(b'v2')
+            s3 = build_release._parse_transition_snapshot(
+                run_snap().stdout, label='after-nested', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertEqual(s2['release_src_entries'], ['sub'])
+            self.assertEqual(s3['release_src_entries'], ['sub'])
+            self.assertNotEqual(s2['release_src_digest'], s3['release_src_digest'])
+
+            # 4) Failed systemctl reads must fail closed (never produce comparable empty lists).
+            self.assertNotEqual(run_snap('list-unit-files').returncode, 0)
+            self.assertNotEqual(run_snap('list-units').returncode, 0)
+
+            # 5) Unreadable subdirectory (walk error) must fail closed.
+            locked = root / 'etc/ce-dev/locked'
+            locked.mkdir()
+            locked.chmod(0o000)
+            try:
+                if os.geteuid() != 0:
+                    self.assertNotEqual(run_snap().returncode, 0)
+            finally:
+                locked.chmod(0o700)
 
     def test_publish_gate_requires_recovery_install_on_layout_transition(self):
         # Transition Cut with both update (refusal) and recovery install passing -> allowed.

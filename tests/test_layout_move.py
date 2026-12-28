@@ -1600,6 +1600,28 @@ class MoveTests(unittest.TestCase):
         src = (ROOT / 'kit/lib/om_release.py').read_text()
         self.assertIn('and not _in_layout_move():\n            record_rollback_retention(', src)
 
+    def test_in_layout_move_requires_exact_owner_group_and_modes(self):
+        import json
+        import os
+        import om_release
+        uid, gid = os.getuid(), os.getgid()
+        move_dir = self.root / 'os-move-strict'
+        move_dir.mkdir(mode=0o700)
+        journal = move_dir / 'move.json'
+        journal.write_text(json.dumps({'last': ['install', 'pending']}))
+        journal.chmod(0o600)
+        try:
+            self.assertTrue(om_release._in_layout_move(move_dir, owner_uid=uid, owner_gid=gid))
+            self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid, owner_gid=gid + 1))
+            journal.chmod(0o400)
+            self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid, owner_gid=gid))
+            journal.chmod(0o600)
+            move_dir.chmod(0o500)
+            self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid, owner_gid=gid))
+        finally:
+            move_dir.chmod(0o700)
+            journal.chmod(0o600)
+
     def test_back_stops_loaded_om_slice_removes_mount_dropins_and_ignores_not_found_dead_stubs(self):
         import hashlib
         import io

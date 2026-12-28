@@ -1015,7 +1015,7 @@ class AgentPolicyReferenceTests(unittest.TestCase):
 
     def references(self,home):
         with patch.object(inst,'HOME',home),patch.object(inst,'uidgid',return_value=(1000,1000)), \
-             patch.object(inst.os,'chown'):
+             patch.object(inst.os,'chown'),patch.object(inst.os,'fchown'):
             return inst.agent_policy_references(home)
 
     def test_every_target_gets_the_reference_and_a_rerun_changes_nothing(self):
@@ -1044,7 +1044,7 @@ class AgentPolicyReferenceTests(unittest.TestCase):
             home=pathlib.Path(d);target=home/'state/AGENTS.md';target.parent.mkdir()
             target.write_text('personal\n');link=home/'link';link.symlink_to(target)
             with patch.object(inst,'HOME',home),patch.object(inst,'uidgid',return_value=(1000,1000)), \
-                 patch.object(inst.os,'chown'):
+                 patch.object(inst.os,'chown'),patch.object(inst.os,'fchown'):
                 self.assertTrue(inst.append_owner(link,inst.AGENT_POLICY_REFERENCE,'Read /etc/om/AGENTS.md'))
             self.assertIn(inst.AGENT_POLICY_REFERENCE,target.read_text())
             self.assertTrue(link.is_symlink())
@@ -1068,7 +1068,7 @@ class ClaudePolicyImportTests(unittest.TestCase):
 
     def run_import(self,home):
         with patch.object(inst,'HOME',home),patch.object(inst,'uidgid',return_value=(1000,1000)), \
-             patch.object(inst.os,'chown'):
+             patch.object(inst.os,'chown'),patch.object(inst.os,'fchown'):
             return inst.claude_policy_import(home)
 
     def files(self,home):
@@ -2509,10 +2509,28 @@ class AgyPolicyPluginTests(unittest.TestCase):
 
     def run_plugin(self, home):
         chowned = []
+        fchowned = []
+        events = []
+        real_fchmod = os.fchmod
+        real_replace = os.replace
+        def spy_fchown(fd, u, g):
+            fchowned.append((u, g))
+            events.append(('fchown', fd, u, g))
+        def spy_fchmod(fd, mode):
+            events.append(('fchmod', fd, mode))
+            return real_fchmod(fd, mode)
+        def spy_replace(src, dst):
+            events.append(('replace', pathlib.Path(dst)))
+            return real_replace(src, dst)
         with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
              patch.object(inst, 'uidgid', return_value=(1000, 1000)), \
-             patch.object(inst.os, 'chown', side_effect=lambda p, u, g: chowned.append((pathlib.Path(p), u, g))):
+             patch.object(inst.os, 'chown', side_effect=lambda p, u, g: chowned.append((pathlib.Path(p), u, g))), \
+             patch.object(inst.os, 'fchown', side_effect=spy_fchown), \
+             patch.object(inst.os, 'fchmod', side_effect=spy_fchmod), \
+             patch.object(inst.os, 'replace', side_effect=spy_replace):
             changed = inst.agy_policy_plugin(home)
+        self.fchowned = fchowned
+        self.events = events
         return changed, chowned
 
     def test_fresh_home_installs_plugin_manifest_and_plain_markdown_rules_without_gemini_md(self):
@@ -2537,7 +2555,96 @@ class AgyPolicyPluginTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(rules.stat().st_mode), 0o600)
             chowned_paths = {p for p, u, g in chowned if (u, g) == (1000, 1000)}
-            self.assertTrue({manifest, rules, rules.parent} <= chowned_paths)
+            self.assertIn(rules.parent, chowned_paths)
+            self.assertNotIn(manifest, chowned_paths)
+            self.assertNotIn(rules, chowned_paths)
+            self.assertEqual(self.fchowned, [(1000, 1000), (1000, 1000)])
+            prev_idx = -1
+            for target in (manifest, rules):
+                rep_idx = next(i for i, ev in enumerate(self.events) if i > prev_idx and ev == ('replace', target))
+                window = self.events[prev_idx + 1:rep_idx]
+                self.assertTrue(any(ev[0] == 'fchown' and ev[2:] == (1000, 1000) for ev in window), window)
+                self.assertTrue(any(ev[0] == 'fchmod' and ev[2] == 0o600 for ev in window), window)
+                prev_idx = rep_idx
+
+    def test_agy_policy_plugin_uses_real_fchown_and_fchmod_before_replace(self):
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            manifest = home / '.gemini/config/plugins/om/plugin.json'
+            rules = home / '.gemini/config/plugins/om/rules/AGENTS.md'
+            events = []
+            chowned_files = []
+            real_chown = os.chown
+            real_fchown = os.fchown
+            real_fchmod = os.fchmod
+            real_replace = os.replace
+            def spy_chown(p, u, g):
+                chowned_files.append(pathlib.Path(p))
+                return real_chown(p, u, g)
+            def spy_fchown(fd, u, g):
+                events.append(('fchown', fd, u, g))
+                return real_fchown(fd, u, g)
+            def spy_fchmod(fd, mode):
+                events.append(('fchmod', fd, mode))
+                return real_fchmod(fd, mode)
+            def spy_replace(src, dst):
+                events.append(('replace', pathlib.Path(dst)))
+                return real_replace(src, dst)
+            with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
+                 patch.object(inst, 'uidgid', return_value=(uid, gid)), \
+                 patch.object(inst.os, 'chown', side_effect=spy_chown), \
+                 patch.object(inst.os, 'fchown', side_effect=spy_fchown), \
+                 patch.object(inst.os, 'fchmod', side_effect=spy_fchmod), \
+                 patch.object(inst.os, 'replace', side_effect=spy_replace):
+                changed = inst.agy_policy_plugin(home)
+            self.assertEqual(changed, [manifest, rules])
+            self.assertNotIn(manifest, chowned_files)
+            self.assertNotIn(rules, chowned_files)
+            prev_idx = -1
+            for target in (manifest, rules):
+                rep_idx = next(i for i, ev in enumerate(events) if i > prev_idx and ev == ('replace', target))
+                window = events[prev_idx + 1:rep_idx]
+                self.assertTrue(any(ev[0] == 'fchown' and ev[2:] == (uid, gid) for ev in window), window)
+                self.assertTrue(any(ev[0] == 'fchmod' and ev[2] == 0o600 for ev in window), window)
+                st = target.lstat()
+                self.assertEqual((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)), (uid, gid, 0o600))
+                prev_idx = rep_idx
+
+    def test_atomic_without_owner_is_unchanged_and_with_owner_fchowns_before_replace(self):
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as d:
+            plain = pathlib.Path(d) / 'plain.txt'
+            with patch.object(c.os, 'fchown') as no_fchown:
+                c.atomic(plain, 'hello\n', 0o640)
+            no_fchown.assert_not_called()
+            self.assertEqual(plain.read_bytes(), b'hello\n')
+            self.assertEqual(stat.S_IMODE(plain.lstat().st_mode), 0o640)
+
+            owned = pathlib.Path(d) / 'owned.txt'
+            events = []
+            real_fchown = os.fchown
+            real_fchmod = os.fchmod
+            real_replace = os.replace
+            def spy_fchown(fd, u, g):
+                events.append(('fchown', u, g))
+                return real_fchown(fd, u, g)
+            def spy_fchmod(fd, mode):
+                events.append(('fchmod', mode))
+                return real_fchmod(fd, mode)
+            def spy_replace(src, dst):
+                events.append(('replace', pathlib.Path(dst)))
+                return real_replace(src, dst)
+            with patch.object(c.os, 'fchown', side_effect=spy_fchown), \
+                 patch.object(c.os, 'fchmod', side_effect=spy_fchmod), \
+                 patch.object(c.os, 'replace', side_effect=spy_replace):
+                c.atomic(owned, 'owned\n', 0o600, owner=(uid, gid))
+            self.assertEqual(owned.read_bytes(), b'owned\n')
+            st = owned.lstat()
+            self.assertEqual((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)), (uid, gid, 0o600))
+            rep_idx = events.index(('replace', owned))
+            self.assertIn(('fchown', uid, gid), events[:rep_idx])
+            self.assertIn(('fchmod', 0o600), events[:rep_idx])
 
     def test_idempotent_second_run_and_drift_repair(self):
         with tempfile.TemporaryDirectory() as d:
