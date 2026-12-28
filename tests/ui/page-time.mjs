@@ -81,9 +81,15 @@ for (const readyState of ['loading', 'complete']) {
     import assert from 'node:assert/strict';
     let onReady = null;
     let bootQueries = 0;
+    let bodyText = '';
+    let markFault;
+    const faultShown = new Promise(r => { markFault = r; });
     globalThis.document = {
       readyState: ${JSON.stringify(readyState)},
-      body: { textContent: '' },
+      body: {
+        get textContent() { return bodyText; },
+        set textContent(v) { bodyText = String(v); if (/time zone/i.test(bodyText)) markFault(); },
+      },
       getElementById: () => ({}),
       querySelector: s => {
         if (s === '[data-page-root]') { bootQueries += 1; return null; }
@@ -93,19 +99,21 @@ for (const readyState of ['loading', 'complete']) {
     };
     globalThis.window = { CEUI: { PLACES: [], useSink() {} } };
     await import(${JSON.stringify(new URL('om-site.js', base).href)});
-    await assert.rejects(window.CESite.timeReady, /time zone/i);
-    await new Promise(r => setTimeout(r, 20));
+    // Wait for pageZone() to write the visible fault and yield a full event-loop turn BEFORE
+    // touching timeReady, so --unhandled-rejections=throw catches a missing early .catch().
+    await faultShown;
+    await new Promise(r => setImmediate(r));
     const beforeReadyQueries = bootQueries;
-    if (onReady) {
+    if (${JSON.stringify(readyState)} === 'loading') {
+      assert.equal(typeof onReady, 'function');
       await onReady();
-      await new Promise(r => setTimeout(r, 20));
-    }
-    assert.match(document.body.textContent, /time zone/i);
-    if (${JSON.stringify(readyState)} === 'complete') {
-      assert.equal(bootQueries, 0);
-    } else {
+      await new Promise(r => setImmediate(r));
       assert.equal(bootQueries, beforeReadyQueries);
+    } else {
+      assert.equal(bootQueries, 0);
     }
+    await assert.rejects(window.CESite.timeReady, /time zone/i);
+    assert.match(document.body.textContent, /time zone/i);
   `;
   execFileSync(process.execPath, ['--unhandled-rejections=throw', '--input-type=module', '-e', probe], { stdio: 'pipe' });
 }
