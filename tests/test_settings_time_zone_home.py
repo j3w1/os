@@ -303,6 +303,61 @@ class DisplayTimeTests(unittest.TestCase):
             self.assertEqual(settings.display_time_zone(), 'Asia/Shanghai')
             self.assertEqual(fmt.display_tz().key, 'Asia/Shanghai')
 
+    def test_mailbox_attempt_retry_cleanup_and_legacy_constant(self):
+        import om_admin_store as st
+        instant = dt.datetime(2026, 7, 15, 11, 2, tzinfo=dt.timezone.utc)
+        berlin = instant.astimezone(ZoneInfo('Europe/Berlin'))
+        rid = 'tg_1234567890ab'
+        run_id = 'run_111111111111'
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SimpleNamespace(root=Path(tmp))
+            stale = Path(tmp) / 'telegram-results' / 'stale.mailbox'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('{}')
+            old_ts = instant.timestamp() - 8 * 86400
+            os.utime(stale, (old_ts, old_ts))
+            self.assertIsNone(results._mailbox_attempt(store, rid, berlin, run_id, save=True))
+            self.assertFalse(stale.exists())
+            attempt_path = results._mailbox_attempt_path(store, rid)
+            self.assertTrue(attempt_path.exists())
+            # Retry after a crash before send_to_run reuses the saved clock instead of failing with request_mismatch.
+            record = {'role': 'director', 'state': 'parked', 'run': run_id}
+            admin = SimpleNamespace(store=store, registered=[])
+            sent_bodies = []
+
+            def fake_send(_native, target_run, _subject, body, **_kw):
+                sent_bodies.append((target_run, body))
+                return {'state': 'verified', 'message': 'msg_1234567890ab'}
+
+            with configured('America/New_York'), \
+                    patch.object(st, 'admission_lock'), \
+                    patch.object(results, '_target_role_run', return_value=(None, 'os')), \
+                    patch.object(results, '_parked_director_mailbox', return_value=(record, 'rt_1')), \
+                    patch('om_roles_thin.RoleRecords') as roles_cls, \
+                    patch('om_admin_fam_pod.Native') as native_cls, \
+                    patch('om_admin_fam_pod.send_to_run', side_effect=fake_send):
+                roles_cls.return_value.get_locked.return_value = record
+                out = results._direct_handover(
+                    admin, summary='hello', words='hello', update_id=10, message_id=11,
+                    prefix=True, retry_request=rid, mailbox_time=instant.astimezone(ZoneInfo('America/New_York')),
+                    selection=None,
+                )
+            self.assertTrue(out['delivered'])
+            self.assertEqual(len(sent_bodies), 1)
+            self.assertIn('Telegram sent Jul 15, 13:02.', sent_bodies[0][1])
+            self.assertFalse(attempt_path.exists())
+        # Legacy storage clock stays UTC+8 even if fallback_values() changes.
+        old = dt.datetime(2026, 1, 15, 1, 5, tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp()
+        point = dict(used_percent=10, updated_at=old, resets_at=old + 86400)
+        row = dict(hour='2026-01-15T01', day='2026-01-15', sampled_at=old, pools={'codex': point}, fable_weekly=None)
+        with tempfile.TemporaryDirectory() as tmp, configured('Europe/Berlin'), \
+                patch.object(settings, 'fallback_values', return_value=dict(settings.fallback_values(), time_zone='UTC')):
+            path = Path(tmp) / quota.HISTORY_NAME
+            path.write_text(json.dumps(dict(schema='ce-orca-quota-history/v1', samples=[row])))
+            rows, error = quota._load_history(path)
+            self.assertIsNone(error)
+            self.assertEqual(len(rows), 1)
+
 
 class CalendarHistoryTests(unittest.TestCase):
     def poll(self, root, at, *providers):

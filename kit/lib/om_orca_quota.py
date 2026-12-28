@@ -21,12 +21,9 @@ import math
 import pathlib
 import subprocess
 import time
-from zoneinfo import ZoneInfo
-
 import om_admin_store as st
 import om_core as c
-import om_settings
-from om_shared_fmt import TIME_FORWARD_SKEW, display_tz
+from om_shared_fmt import LEGACY_STORAGE_TZ, TIME_FORWARD_SKEW, display_tz
 
 SCHEMA = 'ce-orca-quota/v1'
 CACHE_SCHEMA = 'ce-orca-quota-cache/v2'
@@ -1427,7 +1424,7 @@ def _load_history(path: pathlib.Path, *, observed_tokens: dict | None = None) ->
         return [], 'invalid'
     # Unmarked v1 files used the original installation clock, even on configured hosts.
     if 'clock' not in doc:
-        stored_tz = ZoneInfo(om_settings.fallback_values()['time_zone'])
+        stored_tz = LEGACY_STORAGE_TZ
     elif doc['clock'] == 'UTC':
         stored_tz = dt.timezone.utc
     else:

@@ -25,6 +25,9 @@ def zone_suffix(tz_name: str | None = None) -> str:
     return f' {short} time' if short else ''
 
 
+#: Original v1 stored-file clock (UTC+8, Asia/Shanghai) for reading pre-settings history and receipts (#2).
+LEGACY_STORAGE_TZ = ZoneInfo('Asia/Shanghai')
+
 CHINA = display_tz()  # Backward-compatible export. Formatters read the current settings.
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 TIME_FORWARD_SKEW = 60  # New records may arrive while a sweep reads its sources.

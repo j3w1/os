@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import om_admin_store as st
 import om_settings
-from om_shared_fmt import MONTHS, display_tz, zone_suffix
+from om_shared_fmt import LEGACY_STORAGE_TZ, MONTHS, display_tz, zone_suffix
 from om_owner_requests import (
     Refused, check_owner_wording, check_post_format, markdown_to_owner_html, owner_text_style_warnings,
     owner_wording_fixes, plain_owner_html_fix, post_format_fixes,
@@ -1217,14 +1217,47 @@ def _mailbox_body(body, sent):
     return f'{body}\nTelegram sent {when}.'
 
 
+_MAILBOX_ATTEMPT_TTL_S = 7 * 86400
+
+
+def _mailbox_attempt_path(store, request):
+    return store.root / 'telegram-results' / (hashlib.sha256(request.encode()).hexdigest() + '.mailbox')
+
+
+def _remove_mailbox_attempt(store, request):
+    if not request:
+        return
+    try:
+        os.unlink(_mailbox_attempt_path(store, request))
+    except OSError:
+        pass
+
+
+def _prune_mailbox_attempts(directory, *, now=None):
+    cutoff = (time.time() if now is None else float(now)) - _MAILBOX_ATTEMPT_TTL_S
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.suffix != '.mailbox':
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink()
+        except OSError:
+            pass
+
+
 def _mailbox_attempt(store, request, sent, run, *, save=False):
     """Pin the render clock and recipient before the effect, without duplicating owner text."""
-    path = store.root / 'telegram-results' / (hashlib.sha256(request.encode()).hexdigest() + '.mailbox')
+    path = _mailbox_attempt_path(store, request)
     try:
         row = st.read_json(path, strict=True)
     except FileNotFoundError:
         if save:
             path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+            _prune_mailbox_attempts(path.parent)
             row = dict(request=request, date=int(sent.timestamp()), run=run, zone=sent.tzinfo.key)
             st.write_atomic(path, st.canonical(row))
         return None
@@ -1375,8 +1408,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                         original_time, prior_run = saved
                         mailbox_body = _mailbox_body(full_body, original_time)
                     else:
-                        legacy = ZoneInfo(om_settings.fallback_values()['time_zone'])
-                        legacy_mailbox_body = _mailbox_body(full_body, mailbox_time.astimezone(legacy))
+                        legacy_mailbox_body = _mailbox_body(full_body, mailbox_time.astimezone(LEGACY_STORAGE_TZ))
                 recovered = _recover_prefix_receipt(
                     Native(target_proj), retry_request, subject=subject, body=full_body,
                     expected_run=prior_run, label=label, mailbox_body=mailbox_body,
@@ -1399,6 +1431,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                     ),
                 }
             if recovered is not None:
+                _remove_mailbox_attempt(admin.store, retry_request)
                 return recovered
         return {
             'ok': True,
@@ -1494,10 +1527,8 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                     saved = _mailbox_attempt(admin.store, retry_request, mailbox_time, run_id, save=True)
                     if saved is not None:
                         mailbox_body = _mailbox_body(full_body, saved[0])
-                        outcome = {'state': 'failed', 'code': 'request_mismatch'}
-                    else:
-                        outcome = send_to_run(SimpleNamespace(orca=send_local), run_id, subject, mailbox_body,
-                                              retry_request=retry_request, require_message_receipt=True)
+                    outcome = send_to_run(SimpleNamespace(orca=send_local), run_id, subject, mailbox_body,
+                                          retry_request=retry_request, require_message_receipt=True)
                 else:
                     outcome = {'state': 'failed', 'code': 'role_record_changed'}
     except native_obs_errors as error:
@@ -1534,6 +1565,8 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                     '- Work overview: <code>/os_work</code>.'
                 ),
             }
+        if mailbox is not None:
+            _remove_mailbox_attempt(admin.store, retry_request)
         return {
             'ok': True,
             'delivered': True,
@@ -1556,6 +1589,8 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                 raise
             recovered = None
         if recovered is not None:
+            if mailbox is not None:
+                _remove_mailbox_attempt(admin.store, retry_request)
             return recovered
         return {
             'ok': True,
