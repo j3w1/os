@@ -255,24 +255,78 @@ SETTLED_DISPATCH_STATES = frozenset({
     'completed', 'failed', 'succeeded', 'stopped', 'abandoned', 'cancelled',
     'released', 'releasing', 'reclaimable', 'release_pending', 'release_unknown',
 })
-DESIGNER_PERMANENT_BRIEF_HEADER = (
-    'Retained Designer seat (NOT collect mode):\n'
-    '- You stay open while planning, or for one post-plan batch (including its fix rounds, Analyst check and '
-    'publish, and carry list) under this Analyst.\n'
-    '- Use the [j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX) by default for every artifact '
-    'or page about os or OS. The j3w1 theme is dark only and has no light mode. '
-    'Use another theme only when j3w1 names it.\n'
-    '- Wait for the Analyst\'s explicit retention/readiness confirmation message on this dispatch before '
-    'reporting design work.\n'
-    '- Report progress and design updates with:\n'
-    '    orca orchestration send --type status --subject "Designer update" --body "SUMMARY" --json\n'
-    '  or reply on thread with:\n'
-    '    orca orchestration reply --id MESSAGE_ID --body "SUMMARY" --json\n'
-    '  then end your turn and wake on mail.\n'
-    '- Note on Pod\'s standard implementer `worker_done` block below: do NOT send collect-mode `worker_done` '
-    'for progress or design rounds (it schedules automatic release). Reserve `worker_done` ONLY for '
-    'Director-authorized closure of this seat.\n\n'
-)
+def _owner_settings():
+    import om_settings
+
+    snap = om_settings.core_snapshot()
+    return (
+        str(snap['owner_name']).strip(),
+        str(snap['linux_user']).strip(),
+        pathlib.Path(str(snap['home']).strip()).joinpath(*ANALYSTS_ROOT_REL),
+    )
+
+
+def _designer_permanent_brief_header():
+    owner_name, _, _ = _owner_settings()
+    return (
+        'Retained Designer seat (NOT collect mode):\n'
+        '- You stay open while planning, or for one post-plan batch (including its fix rounds, Analyst check and '
+        'publish, and carry list) under this Analyst.\n'
+        '- Use the [j3w1 Theme](https://claude.ai/artifact/AcZdVeyAGUPwQCNfQQa2dX) by default for every artifact '
+        'or page about os or OS. The j3w1 theme is dark only and has no light mode. '
+        f'Use another theme only when {owner_name} names it.\n'
+        '- Wait for the Analyst\'s explicit retention/readiness confirmation message on this dispatch before '
+        'reporting design work.\n'
+        '- Report progress and design updates with:\n'
+        '    orca orchestration send --type status --subject "Designer update" --body "SUMMARY" --json\n'
+        '  or reply on thread with:\n'
+        '    orca orchestration reply --id MESSAGE_ID --body "SUMMARY" --json\n'
+        '  then end your turn and wake on mail.\n'
+        '- Note on Pod\'s standard implementer `worker_done` block below: do NOT send collect-mode `worker_done` '
+        'for progress or design rounds (it schedules automatic release). Reserve `worker_done` ONLY for '
+        'Director-authorized closure of this seat.\n\n'
+    )
+
+
+def _dynamic_refusal_hints():
+    owner_name, linux_user, analysts_dir = _owner_settings()
+    return {
+        'coordinator_owner_evidence_required': (
+            'A coordinator route outside the reserved tier chain requires a verified --owner-card oq-... '
+            f'or explicit --words from {owner_name}.'
+        ),
+        'analyst_root_invalid': (
+            f'Verify the permanent local Analysts root ({analysts_dir}) is a real '
+            f'directory owned by {linux_user} with exact mode 0700 (no symlink, no .git) and registered once in local '
+            'Orca as a kind=folder project via `orca repo list --environment local --json` with a valid local '
+            'Lab root workspace; never create, recreate, or rename the project or its Lab root workspace.'
+        ),
+        'analyst_workspace_invalid': (
+            'Every Analyst runs in its own non-root native workspace inside the permanent local Analysts '
+            f'folder project (shared ROOT cwd {analysts_dir} with its own non-root '
+            'worktree.id and instanceId, parented directly under the local Lab root workspace, display '
+            '"<task-slug>" with explicit validated --repo/--task; never a repository Git worktree, never the '
+            'Lab root/main workspace, never a subpath/cd workaround, never parented under Lead, Director, a '
+            'repo, or an unrelated/stale/missing parent, and never reusing a workspace for two Analysts).'
+        ),
+    }
+
+
+_DYNAMIC_REFUSAL_HINT_CODES = frozenset({
+    'coordinator_owner_evidence_required',
+    'analyst_root_invalid',
+    'analyst_workspace_invalid',
+})
+
+
+def _refusal_hint(code):
+    if code in _DYNAMIC_REFUSAL_HINT_CODES:
+        return _dynamic_refusal_hints()[code]
+    return REFUSAL_HINTS.get(code)
+
+
+DESIGNER_PERMANENT_BRIEF_HEADER = _designer_permanent_brief_header()
+_INITIAL_DYNAMIC_REFUSAL_HINTS = _dynamic_refusal_hints()
 REFUSAL_HINTS = {
     'coordinator_mcp_scope_unenforceable': 'OS could not prove isolated zero-MCP/no-browser Antigravity coordinator launch.',
     'coordinator_exception_required': 'Coordinator launches need no owner card; --exception was supplied with an unapproved or malformed card ID.',
@@ -297,25 +351,13 @@ REFUSAL_HINTS = {
     'lead_authority_required': 'Only the verified live repository lead may order a coordinator route switch.',
     'coordinator_route_invalid': 'Provide a valid canonical AGENT/MODEL/EFFORT coordinator route (Haiku and Luna are refused).',
     'coordinator_route_disabled': 'The requested route is disabled, unknown, or unreadable in Pod config/registry.',
-    'coordinator_owner_evidence_required': 'A coordinator route outside the reserved tier chain requires a verified --owner-card oq-... or explicit --words from j3w1.',
+    'coordinator_owner_evidence_required': _INITIAL_DYNAMIC_REFUSAL_HINTS['coordinator_owner_evidence_required'],
     'coordinator_owner_evidence_invalid': 'Supply either one valid --owner-card oq-<24 hex> or bounded non-empty, non-secret --words (not both).',
     'coordinator_run_standing': "This objective's Orca Run belongs to a Director, lead or Analyst seat; a coordinator start would take it from that seat.",
     'coordinator_owner_card_unverified': 'The supplied --owner-card could not be verified as answered/approved in OS.',
     'seat_browser_scope_fixed': 'Coordinator and Analyst launches use the declared browser scope for their seat.',
-    'analyst_root_invalid': (
-        'Verify the permanent local Analysts root (/home/j3w1/.local/share/ce-dev-analysts) is a real '
-        'directory owned by j3w1 with exact mode 0700 (no symlink, no .git) and registered once in local '
-        'Orca as a kind=folder project via `orca repo list --environment local --json` with a valid local '
-        'Lab root workspace; never create, recreate, or rename the project or its Lab root workspace.'
-    ),
-    'analyst_workspace_invalid': (
-        'Every Analyst runs in its own non-root native workspace inside the permanent local Analysts '
-        'folder project (shared ROOT cwd /home/j3w1/.local/share/ce-dev-analysts with its own non-root '
-        'worktree.id and instanceId, parented directly under the local Lab root workspace, display '
-        '"<task-slug>" with explicit validated --repo/--task; never a repository Git worktree, never the '
-        'Lab root/main workspace, never a subpath/cd workaround, never parented under Lead, Director, a '
-        'repo, or an unrelated/stale/missing parent, and never reusing a workspace for two Analysts).'
-    ),
+    'analyst_root_invalid': _INITIAL_DYNAMIC_REFUSAL_HINTS['analyst_root_invalid'],
+    'analyst_workspace_invalid': _INITIAL_DYNAMIC_REFUSAL_HINTS['analyst_workspace_invalid'],
     'pod_folder_support_missing': (
         'Installed Pod lacks non-Git folder no-delivery support (`pod config --json` must emit literal '
         '`capabilities.folder_no_delivery: true`). Upgrade Pod before launching or dispatching in an '
@@ -6277,7 +6319,7 @@ def read_coordinator_launch(terminal, placement):
 
 def _print_refusal(code, *, role='coordinator', agent=None, detail=None):
     """Print a stable refusal code and safe recovery hint without echoing input/env/provider output."""
-    hint = REFUSAL_HINTS.get(code)
+    hint = _refusal_hint(code)
     if hint:
         print(f'{code}: {hint}', file=sys.stderr)
     elif agent:
@@ -7806,7 +7848,7 @@ def dispatch_designer(worktree, title, *, spec=None, spec_file=None, profile=DES
             raw_spec = pathlib.Path(spec_file).read_text(encoding='utf-8')
         except OSError:
             raise ValueError('Could not read Designer spec file.') from None
-    full_spec = DESIGNER_PERMANENT_BRIEF_HEADER + raw_spec
+    full_spec = _designer_permanent_brief_header() + raw_spec
 
     with _designer_dispatch_lock(worktree, analyst_binding['handle'], workspace_id=fp['workspace_id']):
         startup = _startup_shell_snapshot(native, startup_shell, fp['workspace'])
@@ -13597,12 +13639,13 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             reserved_chain = COORDINATOR_ROUTES_BY_TIER[reserved_tier]
             in_chain = explicit_route in reserved_chain
             if not in_chain and owner_card is None and clean_words is None:
+                owner_name, _, _ = _owner_settings()
                 route_label = f"{explicit_route['agent']}/{explicit_route['model']}/{explicit_route['effort']}"
                 raise Refused(
                     'coordinator_owner_evidence_required',
                     detail=(
                         f'Route {route_label} is outside the {reserved_tier} coordinator chain; '
-                        'supply a verified --owner-card oq-... or explicit --words from j3w1.'
+                        f'supply a verified --owner-card oq-... or explicit --words from {owner_name}.'
                     ),
                 )
             if not in_chain and clean_words is not None and not words_approve_route:
@@ -13622,10 +13665,11 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     if exc.code != 'coordinator_owner_card_unverified':
                         raise
                     # #1286: a card about several seats names no single worktree or objective, so it never binds.
+                    owner_name, _, _ = _owner_settings()
                     refs = dict.fromkeys((f'{project}/{wt.name}', f'{project}/{objective_id}'))
                     hint = (f'The route is step {reserved_chain.index(explicit_route) + 1} of the {reserved_tier} chain '
                             'and needs no card: run the switch again without --owner-card.' if in_chain
-                            else f'The card reference must be {" or ".join(refs)}. j3w1 must have answered it with '
+                            else f'The card reference must be {" or ".join(refs)}. {owner_name} must have answered it with '
                                  'an approval; an answer AFK mode gave does not count.')
                     raise Refused(exc.code, detail=f'{exc.detail or ""} {hint}'.strip()) from None
             step_eval, claude_rem = _verify_explicit_route_eligible(
@@ -15508,7 +15552,7 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
             if isinstance(held, om_admin.Refusal):
                 out['fenced'] = held.code
         except Refused as held:
-            item.update(code=held.code, message=held.detail or REFUSAL_HINTS.get(held.code) or held.code,
+            item.update(code=held.code, message=held.detail or _refusal_hint(held.code) or held.code,
                         waiting=held.code in _COORDINATOR_WAITS or getattr(held.__cause__, 'outcome', '') == 'waiting')
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             item.update(code='coordinator_recovery_error', message=f'{type(error).__name__}: {error}'[:200])
@@ -16076,7 +16120,7 @@ def _resume_live_analyst_pane(selector, route, *, repo, task, scope, native=None
                 code = failure.get('code') or 'analyst_workspace_invalid'
                 reason = failure.get('message') or failure.get('detail')
                 if not reason or reason == code:
-                    reason = REFUSAL_HINTS.get(code) or hold
+                    reason = _refusal_hint(code) or hold
                 if 'repeat the command' not in reason:
                     reason += ' Check the Analyst tab and repeat the command when it is ready.'
                 raise Refused(code, detail=reason)
@@ -17094,7 +17138,8 @@ def _backfill_closed_plans_cli(args):
 def _close_analyst_cli(args):
     values, _ = _parse_flag_values(args, value_flags={'--workspace', '--words'})
     if values is None or values.keys() != {'--workspace', '--words'}:
-        print("Usage: om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'",
+        owner_name, _, _ = _owner_settings()
+        print(f"Usage: om-coordinator-launch close-analyst --workspace id:WORKSPACE --words '{owner_name} authorization'",
               file=sys.stderr)
         return USAGE
     try:
