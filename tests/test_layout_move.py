@@ -2679,6 +2679,9 @@ class MoveTests(unittest.TestCase):
         lib = sub / 'usr/local/lib/ce-dev'
         var.mkdir(parents=True)
         lib.mkdir(parents=True)
+        ssh = sub / 'etc/ssh/sshd_config'
+        ssh.parent.mkdir(parents=True)
+        ssh.write_text('Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n')
         def fake_exists(p):
             sp = str(p)
             if sp == '/var/lib/ce-telegram':
@@ -2686,11 +2689,11 @@ class MoveTests(unittest.TestCase):
             if sp in ('/var/lib/ce-dev', '/usr/local/lib/ce-dev'):
                 return True
             return p.is_relative_to(self.root) and p.exists()
-        with patch.object(m, 'OLD', old), patch.object(m, 'checked_dir'), patch.object(m, 'hold'), \
+        with patch.object(m, 'OLD', old), patch.object(m, 'SSH', ssh), patch.object(m, 'checked_dir'), patch.object(m, 'hold'), \
                 patch.object(m, 'run', return_value=''), patch.object(m, 'fresh_login', return_value=[1, '1']), \
                 patch.object(m, 'ACCESS', ()), patch.object(m, 'UNITS', sub / 'systemd'), \
                 patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
-                patch.object(m.move_agents, 'main'), \
+                patch.object(m.move_agents, 'main'), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m.om_settings, 'load', return_value=dict(home=str(sub), linux_user='demo')), \
                 patch.object(m.om_settings, 'check_not_invented'), \
                 patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}), \
@@ -2927,6 +2930,238 @@ class MoveTests(unittest.TestCase):
         with patch.object(ma, 'ETC', etc_old):
             with self.assertRaisesRegex(ValueError, r'unknown plugin'):
                 ma.plugin(home, uid, fields, 'back')
+
+    def test_mechanical_constant_diff_gate_forbids_unclassified_om_stored_constants(self):
+        import ast
+        import re
+
+        # Stored/sent/marker constants MUST NEVER be excused as human text or paths.
+        FORBIDDEN_STORED = re.compile(
+            r'(?:om-password-manager(?:-store|-backup|-backup-record)?|om-enc:|'
+            r'om-watch:|om-digest:|om-monitor:(?:state-unreadable)?(?=$|[^ ])|'
+            r'om-seat-back:|om-analyst-(?:run|objective):|om-designer-(?:confirm|mismatch-stop|keep-open):|'
+            r'om-coordinator-|om-op:|om-quota(?:-reset:)?|om-drain(?:ed)?|'
+            r'om-derived|om-lead|om-recover:|om-replace-|'
+            r'\.om-jobs-reviewed|\.om-complete|\.om-patches\.json|\.om-uploads|\.om-extensions|'
+            r'user\.om_|om_version|om_patch|om_phase|om_wait_s|om_request_message_id|om_context_steer_ids|'
+            r'\.npm-global/om-(?:tools|browser-engine)|(?:^|/)om-(?:tools|browser-engine)(?:$|\b)|\.om-systems)'
+        )
+        # Explicit structural classes that rightly change from ce-* to om-*.
+        ALLOWED_CLASSES = (
+            ('path', 'OS filesystem, kit, template, or socket path', re.compile(
+                r'^(?:/(?:etc|var|run|usr|opt|home|tmp)/|~?/?\.(?:local|cache|config)/|Downloads/om-browser|'
+                r'(?:kit/)?(?:lib|bin|templates)/om[-_]|skills/om-operator/?$|'
+                r'(?:chromium-policy-om-browser|com\.example\.om_browser)\.json$|com\.example\.om_browser$|'
+                r'90-om-browser-download-cap\.rules$|00-om-approved-inputs\.hook$|'
+                r'[125]0-om-[a-z-]+\.conf$|om-[a-z-]+\.(?:sysusers|tmpfiles)$|'
+                r'app/om-[a-z-]+\.(?:svg|css|js)$|om-[a-z-]+\.(?:css|js)$|'
+                r'ws\+unix:///run/om-|/os_[a-z_]+$)'
+            )),
+            ('unit', 'systemd unit, slice, cgroup, or unit-derived monitor key', re.compile(
+                r'^(?:om-[a-z0-9@.*_-]+\.(?:service|socket|timer|slice|path|mount)$|om\.slice$|'
+                r'om-(?:gov[xr]?-|gov-admission@|gov-credential@|hermes-broker@|hermes-preserve@|'
+                r'hermes-chat-|hermes-investigate-|hermes-observe-|observe-|owner-requests@|agent-|admin-)|'
+                r'(?:--slice=|--unit=|StateDirectory=|0::/system\.slice/|dev/failed-unit:|service:)om-|'
+                r'\\0\[0-9a-f\]\+/unit/\(om-gov|\^\(\?:0::\)\?/system\\\.slice/om-|\(\?:om-hermes-observe-)'
+            )),
+            ('account', 'OS Linux service user or group name', re.compile(
+                r'^(?:om-(?:hermes|telegram|admin|browser|browser-auth|phone|phone-client)$|'
+                r'User=om-x-|user\.email=om-(?:browser|hermes|password-manager)@)'
+            )),
+            ('program_module_env', 'CLI program, Python module, or OM_* environment variable', re.compile(
+                r'^(?:omctl$|om_[a-z0-9_]+(?::[a-z0-9_]+)?$|OM_[A-Z0-9_]+=?[A-Za-z0-9_]*$|'
+                r'Environment=OM_|SetCredential=probe:OM-PROBE|OM-(?:PROBE|TOOL)-|'
+                r'om-(?:admin|monitor|browser-controller|browser-native|browser-engine|browser-launch|'
+                r'coordinator-launch|assist-state|hermes-guard|hermes-guarded|hermes-effective|'
+                r'telegram-relay|admission|standing-admission|viewer-cert|owner-exec-complete|observe|'
+                r'browser-mcp|browser-tls|hermes-mcp|hermes-probe|hermes-boundary|hermes-build|'
+                r'agent-question-hook|director-card-hook|lead-mail-hook|firewall-check|owner-pts|'
+                r'pod-verifier|preview-exec|sandbox-probe|secrets-broker|digest|push)(?:$|[\s:/])|'
+                r'refs/heads/om-push$|\(\?:INFISICAL\|OM_SECRETS\|VAULT\)_$|om_histfile|om_other_histfile)'
+            )),
+            ('ephemeral_ui_temp', 'ephemeral HTTP header, cookie, HTML attr, or temp-staging prefix', re.compile(
+                r'^(?:x-om-[a-z0-9-]+$|__Host-om-browser$|data-om-|notifications/om_browser/identity$|'
+                r'\.(?:om-(?:new|tmp|replace-|retire-|update-|sudoers-check|delivery-pressure-)|'
+                r'(?:agy|launch-agy|user\.env)\.om-new$|gateway_state\.om-retire-$)|'
+                r'\x00om-analyst-launch-$|hook\.om-privacy\.$|not-om-profile$|om-pm-proposal$|'
+                r'om-browser-dl$|:dev:/om-fixtures/)'
+            )),
+        )
+        om_token = re.compile(r'(?<![A-Za-z0-9])(?:om|OM)[-_][A-Za-z0-9_.:/-]+')
+        violations = []
+        for rel in sorted(git(ROOT, 'ls-files', 'kit/lib/').stdout.splitlines()):
+            if not rel.endswith('.py'):
+                continue
+            src = (ROOT / rel).read_text(encoding='utf-8')
+            tree = ast.parse(src)
+            docs = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if (node.body and isinstance(node.body[0], ast.Expr)
+                            and isinstance(node.body[0].value, ast.Constant)
+                            and isinstance(node.body[0].value.value, str)):
+                        docs.add(id(node.body[0].value))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str)) or id(node) in docs:
+                    continue
+                s = node.value
+                if not om_token.search(s):
+                    continue
+                if FORBIDDEN_STORED.search(s):
+                    # Allow explicit '.om-systems' ONLY alongside '.ce-systems' in om_project_contract.py.
+                    if rel == 'kit/lib/om_project_contract.py' and s == '.om-systems':
+                        continue
+                    violations.append(f'{rel}:{node.lineno}: forbidden stored constant {s!r}')
+                    continue
+                if any(rx.search(s) for _, _, rx in ALLOWED_CLASSES):
+                    continue
+                if ' ' in s or '\n' in s:
+                    continue  # Human prose / multi-word messages (already screened by FORBIDDEN_STORED above).
+                violations.append(f'{rel}:{node.lineno}: unclassified constant {s!r}')
+        self.assertEqual(violations, [], 'Unclassified or stored om-* constants found:\n' + '\n'.join(violations[:25]))
+
+    def test_stored_values_old_data_to_new_code_and_new_code_to_old_format(self):
+        import json
+        import om_admin
+        import om_admin_capabilities
+        import om_admin_callers
+        import om_admin_fam_github
+        import om_browser_ctl
+        import om_browser_preserve
+        import om_coordinator_launch
+        import om_decisions
+        import om_hermes_state
+        import om_hermes_update
+        import om_machine_update
+        import om_orca_maintenance
+        import om_owner_requests
+        import om_password_manager as pm
+        import om_pm_preserve
+        import om_pm_store as pms
+        import om_project_contract
+        import om_quota_handoff
+        import om_work.status as work_status
+
+        # 1) Password Manager: old store.json format & ce-enc:b64: values read & written compatibly for both directions.
+        self.assertEqual(pms.FORMAT, 'ce-password-manager-store')
+        self.assertEqual(pm.ENCODED, 'ce-enc:')
+        self.assertEqual(pm.B64, 'ce-enc:b64:')
+        for edge_val in (' leading', 'trailing ', '${REF}', 'ce-enc:literal'):
+            enc = pm.encode(edge_val)
+            self.assertTrue(enc.startswith('ce-enc:b64:'), f'expected ce-enc:b64: for {edge_val!r}, got {enc!r}')
+            self.assertEqual(pm.decode(enc), edge_val)
+
+        # 2) Hermes cron schedule with old .ce-jobs-reviewed marker stays untouched (not archived/emptied).
+        self.assertEqual(om_hermes_state.JOBS_REVIEWED, 'cron/.ce-jobs-reviewed')
+        hh = self.root / 'hermes_cron'
+        (hh / 'cron').mkdir(parents=True)
+        jobs_payload = json.dumps({'jobs': [{'id': 'daily', 'name': 'Daily digest 09:00'}]}) + '\n'
+        (hh / 'cron/jobs.json').write_text(jobs_payload)
+        (hh / 'cron/.ce-jobs-reviewed').write_text('reviewed\n')
+        self.assertIsNone(om_hermes_state.retire_historical_jobs(hh))
+        self.assertEqual((hh / 'cron/jobs.json').read_text(), jobs_payload)
+
+        # 3) PM & Browser backup lanes, kinds, ce_version manifest key, and Windows restore script.
+        self.assertEqual(pms.BACKUP_BRANCH, 'ce-password-manager')
+        self.assertEqual(om_pm_preserve.BRANCH, 'ce-password-manager')
+        self.assertEqual(om_pm_preserve.KIND, 'ce-password-manager-backup')
+        self.assertEqual(om_pm_preserve.RECORD_KIND, 'ce-password-manager-backup-record')
+        self.assertEqual(om_browser_preserve.BRANCH, 'ce-browser')
+        self.assertEqual(om_browser_preserve.KIND, 'ce-browser-backup')
+        pm_pres_src = (ROOT / 'kit/lib/om_pm_preserve.py').read_text(encoding='utf-8')
+        br_pres_src = (ROOT / 'kit/lib/om_browser_preserve.py').read_text(encoding='utf-8')
+        self.assertIn("'ce_version':", pm_pres_src)
+        self.assertIn("'ce_version':", br_pres_src)
+        ps1 = (ROOT / 'machines/windows/Export-BrowserRestore.ps1').read_text(encoding='utf-8')
+        self.assertIn("$Branch='ce-browser'", ps1)
+        self.assertIn("$Branch='ce-password-manager'", ps1)
+
+        # 4) Holds (Pod drain & AGY quota) and GitHub operation marker.
+        self.assertEqual(om_quota_handoff.AGY_HOLD_OWNER, 'ce-quota')
+        self.assertTrue(om_quota_handoff._overlay_reset_dedupe_key('agy', 100, 200).startswith('ce-quota-reset:'))
+        self.assertEqual(om_orca_maintenance.POD_DRAIN_OWNER, 'ce-dev-drained')
+        self.assertEqual(om_orca_maintenance.POD_MAINT_OWNER, 'ce-dev-drain')
+        self.assertEqual(om_admin_fam_github._marker('op-123'), '<!-- ce-op:op-123 -->')
+        caps_src = (ROOT / 'kit/lib/om_admin_capabilities.py').read_text(encoding='utf-8')
+        self.assertIn(r'<!--\s*ce-op:', caps_src)
+
+        # 5) Remaining stored keys, paths under ~/.npm-global, markers, and xattrs.
+        self.assertEqual(om_coordinator_launch.COORDINATOR_AGY_AGENT_PREFIX, 'ce-coordinator-')
+        coord_src = (ROOT / 'kit/lib/om_coordinator_launch.py').read_text(encoding='utf-8')
+        self.assertIn('ce-analyst-objective:', coord_src)
+        self.assertIsNotNone(om_decisions.RECOVER_RUN.fullmatch('ce-recover:rec-' + 'a' * 24))
+        self.assertIn("'ce-recover:'", (ROOT / 'kit/lib/om_admin.py').read_text(encoding='utf-8'))
+        self.assertIn("'ce-derived'", (ROOT / 'kit/lib/om_owner_requests.py').read_text(encoding='utf-8'))
+        self.assertIn("'ce-derived'", (ROOT / 'kit/lib/om_work/status.py').read_text(encoding='utf-8'))
+        self.assertIn('"ce-replace-"', (ROOT / 'kit/lib/om_admin_callers.py').read_text(encoding='utf-8'))
+        self.assertEqual(om_machine_update.NPM_TREES.name, 'ce-tools')
+        self.assertEqual(om_machine_update.ENGINE_TREES.name, 'ce-browser-engine')
+        self.assertIn('.npm-global/ce-browser-engine/', str(om_browser_ctl.Paths().engine_modules))
+        self.assertIn("'.ce-complete'", (ROOT / 'kit/lib/om_machine_update.py').read_text(encoding='utf-8'))
+        self.assertIn("'.ce-patches.json'", (ROOT / 'kit/lib/om_hermes_update.py').read_text(encoding='utf-8'))
+        self.assertIn("'ce_patch'", (ROOT / 'kit/lib/om_hermes_update.py').read_text(encoding='utf-8'))
+        admin_src = (ROOT / 'kit/lib/om_admin.py').read_text(encoding='utf-8')
+        for k in ('ce_phase', 'ce_wait_s', 'ce_request_message_id', 'ce_context_steer_ids'):
+            self.assertIn(f"'{k}'", admin_src)
+        self.assertEqual(om_browser_ctl.Paths().uploads.name, '.ce-uploads')
+        self.assertEqual(om_browser_ctl.Paths().extensions.name, '.ce-extensions')
+        self.assertIn("startswith('user.ce_')", (ROOT / 'kit/lib/om_browser_ctl/files.py').read_text(encoding='utf-8'))
+        self.assertIn('.ce-systems', om_project_contract.FORBIDDEN_ROOTS)
+
+    def test_preflight_stored_format_check_prints_names_only_and_refuses_unknown_missing_or_unreadable(self):
+        import io
+        import json
+        m = self.move
+        sub = self.root / 'fmt_check'
+        home = sub / 'home/demo'
+        var = sub / 'var/lib/ce-dev'
+        pm_dir = sub / 'var/lib/ce-secrets-broker/pm'
+        tg_dir = sub / 'var/lib/ce-telegram'
+        hermes_home = sub / 'home/ce-hermes'
+        for d in (var / 'admin/orca-resume', var / 'admin/requests', var / 'password-manager',
+                  var / 'browser', pm_dir, tg_dir, hermes_home / '.hermes/cron',
+                  home / '.cache/ce-dev/claude-status/.start-ready/os'):
+            d.mkdir(parents=True)
+        secret_val = 'SUPER_SECRET_PASSWORD_VALUE_DO_NOT_PRINT'
+        (pm_dir / 'store.json').write_text(json.dumps({
+            'format': 'ce-password-manager-store', 'secret': secret_val,
+        }) + '\n')
+        (pm_dir / 'backup.json').write_text(json.dumps({'branch': 'ce-password-manager'}) + '\n')
+        (var / 'password-manager/records.jsonl').write_text(
+            json.dumps({'kind': 'ce-password-manager-backup-record', 'branch': 'ce-password-manager'}) + '\n'
+        )
+        (var / 'browser/records.jsonl').write_text(
+            json.dumps({'kind': 'backup', 'branch': 'ce-browser'}) + '\n'
+        )
+        (hermes_home / '.hermes/cron/jobs.json').write_text('{"jobs":[]}\n')
+        (hermes_home / '.hermes/cron/.ce-jobs-reviewed').write_text('ok\n')
+        (var / 'admin/orca-resume/win-abcdef012345.json').write_text(
+            json.dumps({'schema': 'ce-orca-resume/v1'}) + '\n'
+        )
+        (home / '.cache/ce-dev/claude-status/.start-ready/os/issue-1.json').write_text(
+            json.dumps({'schema': 'ce-start-ready-record/v1'}) + '\n'
+        )
+        roots = dict(var=var, pm_dir=pm_dir, tg_dir=tg_dir, hermes_home=hermes_home)
+        # 1) Valid stores pass and print names only (never secret values).
+        buf = io.StringIO()
+        with patch('sys.stdout', buf):
+            errors = m.check_stored_formats(str(home), **roots)
+        self.assertEqual(errors, [])
+        out = buf.getvalue()
+        self.assertIn('ce-password-manager-store', out)
+        self.assertNotIn(secret_val, out)
+        # 2) Unknown format name refuses naming the exact file.
+        (pm_dir / 'store.json').write_text(json.dumps({'format': 'unknown-store-v9'}) + '\n')
+        errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('store.json' in e and 'unknown-store-v9' in e for e in errs), errs)
+        # 3) Missing format key refuses naming the exact file.
+        (pm_dir / 'store.json').write_text(json.dumps({'schema': 1}) + '\n')
+        errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('store.json' in e for e in errs), errs)
+        # 4) Unreadable / corrupt JSON refuses naming the exact file.
+        (pm_dir / 'store.json').write_text('{not-json\n')
+        errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('store.json' in e for e in errs), errs)
 
 
 if __name__ == '__main__':
