@@ -5,7 +5,7 @@
 # before installing it at /etc/om/settings.toml (owned by root, mode 0644).
 # No password, token or private key ever goes in this file.
 
-# What agents call you. [name: 1-32 letters, digits, ., _, -]
+# What agents call you. Choose this before the first use. Changing it later does not lose data, but older board steps, waiting notes and open jobs under the old name are no longer recognised as yours. [name: 1-32 letters, digits, ., _, -]
 owner_name = "alex"
 # Your Linux account on this machine (fixed at install). [name: POSIX account name]
 linux_user = "alex"
@@ -23,7 +23,7 @@ keyboard = "us"
 domain = "example.com"
 # The address where you open OS in your browser (Tailscale only, empty when unused). [address: domain name or empty]
 web_address = "dev.example.com"
-# Your GitHub username for repository ownership and releases. [name: GitHub username]
+# Your GitHub username for repository ownership and releases. Choose this before the first use. Changing it later does not lose data, but older board steps, waiting notes and open jobs under the old name are no longer recognised as yours; also sign in again and run the admin setup. [name: GitHub username]
 github_user = "alex"
 # Repository names managed on this machine. [list: list of repository names]
 projects = []
