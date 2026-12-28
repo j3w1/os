@@ -491,8 +491,8 @@ def apply(settings, pre) -> int:
     with upd.management():
         if upd.chats():
             raise Refused('A Hermes chat is open; end it before preserving.')
-        if STAGING.exists():                 # readable text a killed run left behind; the lock is held
-            shutil.rmtree(STAGING)
+        for left in STAGING.iterdir() if STAGING.exists() else ():
+            shutil.rmtree(left)              # readable text a killed run left behind; the lock is held
         pending = read_pending(pending_path(), repo, branch)
         with phase('checkout', 'unchanged'):
             checkout(repo, branch)
