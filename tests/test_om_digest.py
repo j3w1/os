@@ -255,7 +255,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertGreater(expected_parts, 1)
         receipt = {'since': slot.timestamp() + 2, 'layout': 2, 'uncertain': False, 'digest_html': text,
                    'fingerprint': Relay._notice_fingerprint(text, False, None), 'messages': list(range(1, expected_parts + 1))}
-        key = 'om-digest:2026-11-20T09:00'
+        prefix = 'om-digest:' if tz.key == 'Asia/Shanghai' else f'om-digest:{tz.key}:'
+        key = prefix + slot.strftime('%Y-%m-%dT%H:%M')
         self.assertEqual(
             status._last_digest_sent({key: receipt}, now),
             support.configured_time(dt.datetime.fromtimestamp(slot.timestamp() + 2, dt.timezone.utc)).iso,
@@ -534,6 +535,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                                             berlin_morning.timestamp()), ('unknown', None))
             self.assertEqual(om_digest_slot([make_job('*/5 * * * *', '2026-11-20T03:00:00-05:00')],
                                             berlin_morning.timestamp()), ('unknown', None))
+            for malformed_expr in (['0', '3,15'], {'raw': '0 3,15 * * *'}):
+                self.assertEqual(om_digest_slot([make_job(malformed_expr, '2026-11-20T03:00:00-05:00')],
+                                                berlin_morning.timestamp()), ('unknown', None))
 
         # Open Asia/Shanghai cases (winter 08:00/20:00 EST and summer 09:00/21:00 EDT) plus Berlin mismatch -> unknown.
         shanghai_tz = ZoneInfo('Asia/Shanghai')
@@ -556,8 +560,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             self.assertEqual(om_digest_slot([dict(job, enabled=False)], morning.timestamp()), ('unknown', None))
             self.assertEqual(om_digest_slot([dict(job, next_run_at='2026-11-20T09:00:00-05:00')], morning.timestamp()),
                              ('unknown', None))
-            self.assertEqual(om_digest_slot([dict(job, deliver='telegram',
-                    schedule={'kind': 'cron', 'expr': '0 20 * * *'})], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([dict(job, deliver='telegram')], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([dict(job, schedule={'kind': 'cron', 'expr': '0 20 * * *'})],
+                                            morning.timestamp()), ('unknown', None))
 
     def test_optional_generated_read_uses_fixed_existing_capability(self):
         cap = caps.get('work.overview')

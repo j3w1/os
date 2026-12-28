@@ -1047,7 +1047,8 @@ def _om_digest_schedule(jobs):
     schedule = job.get('schedule')
     if not isinstance(schedule, dict) or schedule.get('kind') != 'cron':
         return unknown
-    if (job.get('deliver') != 'local' or schedule.get('expr') not in _OM_DIGEST_CRON_EXPRS
+    expr = schedule.get('expr')
+    if (job.get('deliver') != 'local' or not isinstance(expr, str) or expr not in _OM_DIGEST_CRON_EXPRS
             or any(other is not job and other.get('enabled') is True
                    and (other.get('script') == OM_DIGEST_SCRIPT or other.get('name') == 'Daily digest 21:00'
                         or (OM_PREVIOUS_DIGEST_JOB and other.get('id') == OM_PREVIOUS_DIGEST_JOB))
