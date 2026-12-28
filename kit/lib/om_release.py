@@ -3090,29 +3090,58 @@ def retired_preflight(check=None, migrate=None, *, effect=None, read_only=False)
                          'Run sudo omctl host admin setup apply, which removes them, then install again.')
 
 
-def _preflight_hand_edits(role: str) -> tuple[list[str], list[str]]:
+def _preflight_hand_edits(role: str) -> tuple[list[str], list[str], list[str]]:
     import om_manage
-    edits, errors = [], []
+    edits, errors, unverified, changes = [], [], [], []
+    def _note_perm(label, msg):
+        (errors.append(msg) if os.geteuid() == 0 else unverified.append(label))
+    def _note_not_tested(path):
+        p, err = pathlib.Path(path), None
+        try: os.lstat(p); p.read_bytes()
+        except FileNotFoundError:
+            try: os.stat(p.parent); return
+            except FileNotFoundError: return
+            except OSError as e: err = e
+        except OSError as e: err = e
+        msg = f'Could not inspect managed file {path}' + (f' ({err})' if err else '') + '; fix unreadable managed files before installing.'
+        (_note_perm(f'Managed file {path}', msg) if isinstance(err, PermissionError) else errors.append(msg))
+    ledger, ledger_ok = {}, True
     try:
-        changes = config_changes(role)
+        parsed = json.loads(om_manage.STATE.read_text(encoding='utf-8'))
+        if isinstance(parsed, dict): ledger = parsed
+        else: ledger_ok = False; errors.append('Managed file ledger has an unexpected format; repair it before installing.')
+    except FileNotFoundError: pass
+    except PermissionError:
+        ledger_ok = False; _note_perm('Managed file ledger', 'Could not read managed file ledger (permission denied); fix permissions before installing.')
     except (OSError, ValueError, UnicodeError) as error:
-        changes = []
-        errors.append(f'Could not inspect managed configuration files ({error}); fix unreadable files before installing.')
-    try:
-        aliases = inst.non_symlink_aliases(kit=KIT)
+        ledger_ok = False; errors.append(f'Could not read managed file ledger ({error}); fix it before installing.')
+    try: aliases = inst.non_symlink_aliases(kit=KIT)
     except (OSError, ValueError) as error:
-        aliases = []
-        errors.append(f'Could not inspect command alias path ({error}); fix permissions before installing.')
+        aliases = []; errors.append(f'Could not inspect command alias path ({error}); fix permissions before installing.')
+    if ledger_ok:
+        try: changes = config_changes(role)
+        except (OSError, ValueError, UnicodeError) as error:
+            errors.append(f'Could not inspect managed configuration files ({error}); fix unreadable files before installing.')
+        for c in changes:
+            if getattr(c, 'action', None) == 'not_tested': _note_not_tested(c.subject)
     edits = om_manage.hand_edit_conflicts(changes, aliases)
-    try:
-        ledger = json.loads(om_manage.STATE.read_text(encoding='utf-8')) if om_manage.STATE.exists() else {}
-        targets, _ = _replace_targets(role, ledger if isinstance(ledger, dict) else {})
+    if ledger_ok:
+        try: targets, retired = _replace_targets(role, ledger)
+        except (OSError, ValueError, UnicodeError) as error:
+            targets, retired = {}, {}; errors.append(f'Could not inspect managed writer targets ({error}); fix unreadable managed files before installing.')
         for path, text in targets.items():
-            if path not in edits and managed_diff(path, text) in ('conflict', 'unmanaged'):
-                edits.append(path)
-    except (OSError, ValueError, UnicodeError) as error:
-        errors.append(f'Could not inspect managed writer targets ({error}); fix unreadable managed files before installing.')
-    return edits, errors
+            try: verdict = managed_diff(path, text)
+            except (OSError, ValueError, UnicodeError) as error:
+                errors.append(f'Could not inspect managed file {path} ({error}); fix unreadable managed files before installing.'); continue
+            if verdict in ('conflict', 'unmanaged') and path not in edits: edits.append(path)
+            elif verdict == 'not_tested': _note_not_tested(path)
+        for path, known_hashes in sorted(retired.items()):
+            try: info, raw = om_manage.read_regular_stable(path, max_bytes=om_manage.MAX_MANAGED_BYTES, require_single_link=True)
+            except PermissionError: _note_perm(f'Managed file {path}', f'Could not inspect retired managed file {path} (permission denied); fix permissions before installing.')
+            except (OSError, ValueError) as error: errors.append(f'Could not inspect retired managed file {path} ({error}); fix unreadable managed files before installing.')
+            else:
+                if info is not None and hashlib.sha256(raw).hexdigest() not in known_hashes and path not in edits: edits.append(path)
+    return edits, errors, unverified
 
 
 def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=False) -> dict:
@@ -3125,64 +3154,47 @@ def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=Fal
         refusals.extend(space_refusals)
     except OSError as error:
         refusals.append(f'Could not read free disk space ({error.strerror or type(error).__name__}); check disk health and retry.')
-    hand_edits, edit_errors = _preflight_hand_edits(role)
-    refusals.extend(edit_errors)
+    hand_edits, edit_errors, edit_unverified = _preflight_hand_edits(role)
+    refusals.extend(edit_errors); unverified.extend(edit_unverified)
     if hand_edits:
         refusals.append('Hand-edited managed files block an automatic install (' + ', '.join(hand_edits[:4]) + '); review and reconcile them interactively before installing.')
     if role == 'dev':
-        try:
-            retired_preflight(read_only=True)
-        except ValueError as error:
-            refusals.append(str(error))
+        try: retired_preflight(read_only=True)
+        except ValueError as error: refusals.append(str(error))
         import om_hold
         hold_active = False
-        try:
-            om_hold.assert_no_hold('release.apply')
+        try: om_hold.assert_no_hold('release.apply')
         except Exception as error:
-            hold_active = True
-            conflicts.append(f'A maintenance hold is active ({error}); clear the hold before installing.')
-        from om_orca_update import incomplete, lifecycle_guard, public_state
-        try:
-            orca_incomplete = incomplete()
+            hold_active = True; conflicts.append(f'A maintenance hold is active ({error}); clear the hold before installing.')
+        from om_orca_update import TERMINAL, incomplete, lifecycle_guard, public_state
+        try: orca_incomplete = incomplete()
         except PermissionError:
-            if os.geteuid() != 0:
-                st = public_state()
-                orca_incomplete = isinstance(st, dict) and st.get('state') not in (None, 'accepted', 'complete')
-            else:
-                orca_incomplete = False
-                conflicts.append('Could not read Orca update state (permission denied); inspect Orca maintenance before installing.')
-        except Exception as error:
             orca_incomplete = False
-            conflicts.append(f'Could not read Orca update state ({error}); inspect Orca maintenance before installing.')
+            if os.geteuid() != 0:
+                try: st = public_state()
+                except (OSError, ValueError) as error: conflicts.append(f'Could not read public Orca update state ({error}); inspect Orca maintenance before installing.')
+                else: orca_incomplete = isinstance(st, dict) and st.get('phase') not in TERMINAL
+            else: conflicts.append('Could not read Orca update state (permission denied); inspect Orca maintenance before installing.')
+        except Exception as error:
+            orca_incomplete = False; conflicts.append(f'Could not read Orca update state ({error}); inspect Orca maintenance before installing.')
         if orca_incomplete:
-            try:
-                policy_touched = bool(scope) or any(c.cls == RUNTIME_POLICY for c in source_changes()) or inst.dropins_drifted(inst.dev_config_document())
+            try: policy_touched = bool(scope) or any(c.cls == RUNTIME_POLICY for c in source_changes()) or inst.dropins_drifted(inst.dev_config_document())
             except Exception as error:
-                policy_touched = False
-                conflicts.append(f'Could not inspect Orca policy changes ({error}); inspect Orca maintenance before installing.')
-            if policy_touched:
-                conflicts.append('An Orca update is incomplete and this release touches Orca policy; run sudo omctl host orca update-recover apply first.')
+                policy_touched = False; conflicts.append(f'Could not inspect Orca policy changes ({error}); inspect Orca maintenance before installing.')
+            if policy_touched: conflicts.append('An Orca update is incomplete and this release touches Orca policy; run sudo omctl host orca update-recover apply first.')
         elif not hold_active:
-            try:
-                lifecycle_guard()
+            try: lifecycle_guard()
             except PermissionError:
-                if os.geteuid() == 0:
-                    conflicts.append('Conflicting Orca maintenance is unreadable (permission denied); inspect Orca before installing.')
-                else:
-                    unverified.append('Orca maintenance')
-            except Exception as error:
-                conflicts.append(f'Conflicting Orca maintenance is active ({error}); wait for it to finish before installing.')
+                (conflicts.append('Conflicting Orca maintenance is unreadable (permission denied); inspect Orca before installing.')
+                 if os.geteuid() == 0 else unverified.append('Orca maintenance'))
+            except Exception as error: conflicts.append(f'Conflicting Orca maintenance is active ({error}); wait for it to finish before installing.')
         try:
             import om_admin_store, om_orca_restart
             seat_gap = om_orca_restart.recovery_status(om_admin_store.Store())
         except Exception as error:
-            conflicts.append(f'Could not read Orca seat recovery state ({error}); inspect the administrator store before installing.')
-            seat_gap = None
+            seat_gap = None; conflicts.append(f'Could not read Orca seat recovery state ({error}); inspect the administrator store before installing.')
         if seat_gap:
-            if any(w in seat_gap.lower() for w in ('stopped', 'not running', 'failed', 'run ')):
-                conflicts.append(f'Orca seat recovery needs attention ({seat_gap}); resolve it before installing.')
-            else:
-                conflicts.append(f'Orca seat recovery is still in progress ({seat_gap}); wait for it to finish before installing.')
+            conflicts.append(f'Orca seat recovery is not settled: {seat_gap}. If it is still running, wait; otherwise resolve it before installing.')
         refusals.extend(conflicts)
     report = {'ok': not refusals, 'refusals': refusals, 'space': space, 'hand_edits': hand_edits, 'conflicts': conflicts, 'unverified': unverified}
     if check and refusals:
