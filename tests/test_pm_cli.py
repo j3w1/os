@@ -1697,7 +1697,7 @@ class Adopt(unittest.TestCase):
     def test_adoption_keeps_the_password_manager_binding_after_domain_grants(self):
         catalog = pm_catalog()
         catalog['schema_version'] = 5
-        catalog['domain_access'] = {om_settings.current().secrets.main_project: {'environments': ['dev'], 'writable': True}}
+        catalog['domain_access'] = {om_settings.core_snapshot()['secrets']['main_project']: {'environments': ['dev'], 'writable': True}}
         with patch.object(s, 'protected_json', return_value=catalog):
             code, out, _ = self.main('apply')
         self.assertEqual(code, 0)

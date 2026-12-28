@@ -13,7 +13,7 @@ import om_secrets_setup as setup
 import om_settings
 from test_secrets import catalog
 
-MAIN = om_settings.current().secrets.main_project
+MAIN = om_settings.core_snapshot()['secrets']['main_project']
 
 
 class SetupTests(unittest.TestCase):
