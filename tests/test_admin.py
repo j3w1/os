@@ -45,14 +45,15 @@ OWNER_ID = 4242
 OWNER_NAME = adm.c._DEPLOY['owner_name']
 OS_REPO = f'{adm.c.GITHUB_USER}/os'
 POD_REPO = f'{adm.c.GITHUB_USER}/pod'
-OTHER_USER = 'someone' if adm.c.OWNER != 'someone' else 'someone-else'
-WRONG_LOGIN = 'mallory' if adm.c.OWNER != 'mallory' else 'mallory-2'
+OWNER_LOGINS = {adm.c.GITHUB_USER.casefold(), adm.c.OWNER.casefold()}
+OTHER_USER = next(name for name in ('someone', 'someone-else', 'someone-2') if name not in OWNER_LOGINS)
+WRONG_LOGIN = next(name for name in ('mallory', 'mallory-2', 'mallory-3') if name not in OWNER_LOGINS)
 SERVED_BASE = 900_000_000_000  # the shared relay seam supplied by the sibling worker at integration
 REGISTERED = ['os', 'example.com', 'pod']
 CTX = {'projects': set(REGISTERED), 'policy': {}}
-POLICY = {'owner': {'login': adm.c.OWNER, 'github_id': OWNER_ID}}
+POLICY = {'owner': {'login': adm.c.GITHUB_USER, 'github_id': OWNER_ID}}
 FAKE_GH = 'gho_' + 'T' * 36
-FAMILY_OWNER = {'login': adm.c.OWNER, 'github_id': 1000001}
+FAMILY_OWNER = {'login': adm.c.GITHUB_USER, 'github_id': 1000001}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).
 MESSAGE = {'update_id': 900, 'message_id': 77, 'date': 1790000000, 'text_sha256': 'a' * 64, 'reply_to': None}
 
@@ -1084,9 +1085,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_the_owner_is_the_kits_owner_by_login_and_numeric_id(self):
         self.assertEqual(adm.validate_policy(POLICY, set())['owner'], POLICY['owner'])
-        for bad in ({'login': OTHER_USER, 'github_id': OWNER_ID}, {'login': adm.c.OWNER, 'github_id': '4242'},
-                    {'login': adm.c.OWNER, 'github_id': 0}, {'login': adm.c.OWNER},
-                    {'login': adm.c.OWNER, 'github_id': OWNER_ID, 'telegram': 1}):
+        for bad in ({'login': OTHER_USER, 'github_id': OWNER_ID}, {'login': adm.c.GITHUB_USER, 'github_id': '4242'},
+                    {'login': adm.c.GITHUB_USER, 'github_id': 0}, {'login': adm.c.GITHUB_USER},
+                    {'login': adm.c.GITHUB_USER, 'github_id': OWNER_ID, 'telegram': 1}):
             with self.subTest(bad), self.assertRaises(adm.Refusal):
                 adm.validate_policy({'owner': bad}, set())
 
@@ -1472,7 +1473,7 @@ class AdmissionTests(AdminCase):
         self.set_up()
         source = {'kind': 'github', 'repo': OS_REPO, 'object': 'issue_comment', 'id': 7,
                   'content_sha256': 'b' * 64, 'updated_at': '2026-10-05T10:00:00Z'}
-        native = {'owner': True, 'receipt': False, 'author_login': adm.c.OWNER, 'author_id': OWNER_ID,
+        native = {'owner': True, 'receipt': False, 'author_login': adm.c.GITHUB_USER, 'author_id': OWNER_ID,
                   'updated_at': '2026-10-05T10:00:00Z', 'content_sha256': 'b' * 64}
         with patch.object(self.admin, 'attribution', return_value=native) as asked:
             reply = self.comment(source=source)
@@ -1481,7 +1482,7 @@ class AdmissionTests(AdminCase):
         self.assertEqual((recorded['kind'], recorded['account_id'], recorded['content_sha256']),
                          ('github', OWNER_ID, 'b' * 64))
         self.assertNotIn('body_sha256', recorded)
-        cases = {'source_not_owner': dict(native, owner=False, author_login=f'{adm.c.OWNER}-bot', author_id=99),
+        cases = {'source_not_owner': dict(native, owner=False, author_login=f'{adm.c.GITHUB_USER}-bot', author_id=99),
                  'source_receipt': dict(native, receipt=True),
                  'source_changed': dict(native, content_sha256='c' * 64, updated_at='2026-10-05T11:00:00Z'),
                  # Review (security m1): an old owner comment is not acted on again by a later or scheduled turn.
@@ -1506,11 +1507,11 @@ class AdmissionTests(AdminCase):
         import om_admin_fam_github as gh
         self.set_up()
         issue = {'number': 62, 'id': 3_000_000_001, 'title': 'Tidy the footer', 'body': 'Please tidy the footer.',
-                 'user': {'login': adm.c.OWNER, 'id': OWNER_ID}, 'updated_at': '2026-10-05T10:00:00Z'}
-        read = gh.attribution_of(issue, OWNER_ID, adm.c.OWNER)
+                 'user': {'login': adm.c.GITHUB_USER, 'id': OWNER_ID}, 'updated_at': '2026-10-05T10:00:00Z'}
+        read = gh.attribution_of(issue, OWNER_ID, adm.c.GITHUB_USER)
         source = {'kind': 'github', 'repo': OS_REPO, 'object': 'issue', 'number': 62,
                   'content_sha256': read['content_sha256'], 'updated_at': read['updated_at']}
-        commented = gh.attribution_of(dict(issue, updated_at='2026-10-05T12:00:00Z', comments=1), OWNER_ID, adm.c.OWNER)
+        commented = gh.attribution_of(dict(issue, updated_at='2026-10-05T12:00:00Z', comments=1), OWNER_ID, adm.c.GITHUB_USER)
         commented['author_id'] = OWNER_ID
         with patch.object(self.admin, 'attribution', return_value=commented) as asked:
             reply = self.comment(source=source)
@@ -1519,7 +1520,7 @@ class AdmissionTests(AdminCase):
         self.assertEqual((recorded['object'], recorded['number'], recorded['id']), ('issue', 62, None))
         self.assertEqual(recorded['updated_at'], '2026-10-05T12:00:00Z')
         for edit in ({'body': 'Please delete the footer.'}, {'title': 'Delete the footer'}):
-            changed = gh.attribution_of(dict(issue, updated_at='2026-10-05T13:00:00Z', **edit), OWNER_ID, adm.c.OWNER)
+            changed = gh.attribution_of(dict(issue, updated_at='2026-10-05T13:00:00Z', **edit), OWNER_ID, adm.c.GITHUB_USER)
             with self.subTest(edit), patch.object(self.admin, 'attribution', return_value=changed):
                 with self.assertRaises(adm.Refusal) as e:
                     self.comment(number=63, source=source)
@@ -3347,7 +3348,7 @@ class StopAndResumeTests(AdminCase):
         # GitHub content cannot be dated to after the stop (an old issue edited by anyone moves nothing).
         self.set_up()
         self.stop_at()
-        native = {'owner': True, 'receipt': False, 'author_login': adm.c.OWNER, 'author_id': OWNER_ID,
+        native = {'owner': True, 'receipt': False, 'author_login': adm.c.GITHUB_USER, 'author_id': OWNER_ID,
                   'updated_at': '2026-10-05T12:30:00Z', 'content_sha256': 'b' * 64}
         with patch.object(self.admin, 'attribution', return_value=native):
             with self.assertRaises(adm.Refusal) as e:
@@ -3759,14 +3760,14 @@ def ed25519_key():
     return text.encode(), fp
 
 
-HOSTS = (f'github.com:\n    users:\n        {adm.c.OWNER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
-         '    oauth_token: ' + FAKE_GH + f'\n    user: {adm.c.OWNER}\n').encode()
+HOSTS = (f'github.com:\n    users:\n        {adm.c.GITHUB_USER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
+         '    oauth_token: ' + FAKE_GH + f'\n    user: {adm.c.GITHUB_USER}\n').encode()
 
 
 class CredentialTests(AdminCase):
     def test_the_gh_login_parses_only_in_its_one_known_shape(self):
         self.assertEqual(cred.gh_token(HOSTS), FAKE_GH.encode())
-        for bad in (HOSTS.replace(f'user: {adm.c.OWNER}'.encode(), f'user: {OTHER_USER}'.encode()),
+        for bad in (HOSTS.replace(f'user: {adm.c.GITHUB_USER}'.encode(), f'user: {OTHER_USER}'.encode()),
                     HOSTS + b'gitlab.com:\n    oauth_token: x\n',
                     HOSTS.replace(b'            oauth_token: ' + FAKE_GH.encode(), b'            oauth_token: gho_other' + b'1' * 32),
                     HOSTS.replace(FAKE_GH.encode(), b'keyring-stored'),
@@ -3847,7 +3848,7 @@ class CredentialTests(AdminCase):
         op_id, unit = self.start_step()
         step = json.loads(self.deliver(unit, 'step'))
         self.assertEqual((step['op'], step['capability'], step['owner'], step['owner_id']),
-                         (op_id, 'github.identity', adm.c.OWNER, OWNER_ID))
+                         (op_id, 'github.identity', adm.c.GITHUB_USER, OWNER_ID))
         self.assertEqual(self.deliver(unit, 'github-native'), FAKE_GH.encode())
         with self.assertRaises(cred.Refused):
             self.deliver(unit, 'github-native')
@@ -3952,17 +3953,17 @@ class ExecutorTests(unittest.TestCase):
     def test_every_github_step_proves_it_acts_as_the_owner_first(self):
         open_, seen = self.github({('GET', '/user'): (200, {'login': WRONG_LOGIN}, {})})
         with self.assertRaises(ex.StepError) as e:
-            ex.run_step({'capability': 'github.read', 'owner': adm.c.OWNER, 'op': 'op-0123456789ab',
+            ex.run_step({'capability': 'github.read', 'owner': adm.c.GITHUB_USER, 'op': 'op-0123456789ab',
                          'args': {'repo': OS_REPO, 'kind': 'repo'}}, lambda name: FAKE_GH.encode(), open_)
         self.assertEqual(e.exception.code, 'identity')
         self.assertEqual(len(seen), 1)
 
     def test_a_comment_carries_the_operation_marker_and_returns_the_native_id(self):
-        open_, seen = self.github({('GET', '/user'): (200, {'login': adm.c.OWNER}, {'X-OAuth-Scopes': 'repo, workflow'}),
+        open_, seen = self.github({('GET', '/user'): (200, {'login': adm.c.GITHUB_USER}, {'X-OAuth-Scopes': 'repo, workflow'}),
                                    ('GET', f'/repos/{OS_REPO}'): (200, {'visibility': 'private'}, {}),
                                    ('POST', f'/repos/{OS_REPO}/issues/62/comments'):
                                        (201, {'id': 77, 'html_url': f'https://github.com/{OS_REPO}/issues/62#c77'}, {})})
-        out = ex.run_step({'capability': 'github.issue.comment', 'owner': adm.c.OWNER, 'op': 'op-0123456789ab',
+        out = ex.run_step({'capability': 'github.issue.comment', 'owner': adm.c.GITHUB_USER, 'op': 'op-0123456789ab',
                            'args': {'repo': OS_REPO, 'number': 62, 'body': 'Done.'}},
                           lambda name: FAKE_GH.encode(), open_)
         self.assertEqual(out['native']['comment_id'], 77)
@@ -3996,7 +3997,7 @@ class ExecutorTests(unittest.TestCase):
     def test_main_writes_a_result_without_credentials_or_tracebacks(self):
         with tempfile.TemporaryDirectory() as creds, tempfile.TemporaryDirectory() as state:
             pathlib.Path(creds, 'step').write_text(json.dumps({'op': 'op-0123456789ab', 'n': 1, 'capability': 'github.identity',
-                                                               'args': {}, 'plan_digest': 'sha256:x', 'owner': adm.c.OWNER}))
+                                                               'args': {}, 'plan_digest': 'sha256:x', 'owner': adm.c.GITHUB_USER}))
             pathlib.Path(creds, 'github-native').write_text(FAKE_GH)
             with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': creds, 'STATE_DIRECTORY': state}), \
                     patch.object(ex, 'trusted_path'), patch.object(ex, 'gh', side_effect=RuntimeError(FAKE_GH)), \
@@ -4102,7 +4103,7 @@ class ReadbackRemoteTests(AdminCase):
             def open_(req, timeout=None):
                 path = req.full_url.split('https://api.github.com', 1)[1]
                 if path == '/user':
-                    return FakeResponse(200, {'login': adm.c.OWNER}, {})
+                    return FakeResponse(200, {'login': adm.c.GITHUB_USER}, {})
                 if path.startswith(f'/repos/{OS_REPO}/issues/62/comments?'):
                     return FakeResponse(200, comments, {})
                 raise AssertionError('unexpected route ' + path)
@@ -4117,7 +4118,7 @@ class ReadbackRemoteTests(AdminCase):
 
     def test_a_native_answer_settles_an_unknown_effect_and_no_answer_leaves_it_unknown(self):
         op = self.unknown_comment()
-        mine = {'id': 9, 'user': {'login': adm.c.OWNER}, 'body': 'Done.\n\n<!-- om-op:' + op['id'] + ' -->'}
+        mine = {'id': 9, 'user': {'login': adm.c.GITHUB_USER}, 'body': 'Done.\n\n<!-- om-op:' + op['id'] + ' -->'}
         reply, ran = self.run_readback(op, [mine])
         self.assertEqual(reply['readback'], 'ran')
         self.assertEqual(ran[0]['kind'], 'readback')
@@ -4365,7 +4366,7 @@ class LauncherTests(AdminCase):
 
     def test_settle_records_what_the_executor_reported_and_unknown_when_it_reported_nothing(self):
         # Class O (github.identity): true success/definite failure/cancel stay intact; uncertainty settles failed.
-        self.assertEqual(self.settled({'ok': True, 'verdict': f'acting as {adm.c.OWNER}'})['state'], 'succeeded')
+        self.assertEqual(self.settled({'ok': True, 'verdict': f'acting as {adm.c.GITHUB_USER}'})['state'], 'succeeded')
         self.assertEqual(self.settled({'ok': False, 'verdict': 'refused', 'outcome': 'not-dispatched'})['state'], 'failed')
         signal_probe = self.settled(None, service_result='signal')
         self.assertEqual((signal_probe['state'], signal_probe['verdict'], signal_probe['steps'][-1]['state']),
@@ -6159,13 +6160,13 @@ class BrokerFrontTests(AdminCase):
 
     def test_a_credentialed_read_is_launched_not_run_in_the_broker(self):
         self.set_up()
-        with patch.object(self.admin, 'result', return_value={'ok': True, 'data': {'login': adm.c.OWNER}}):
+        with patch.object(self.admin, 'result', return_value={'ok': True, 'data': {'login': adm.c.GITHUB_USER}}):
             admitted = self.ask({'v': 3, 'capability': 'github.identity', 'args': {}})
             reply = {'result': self.hb.run_admitted(self.admin, 'github.identity', {}, self.who, admitted)}
         launched = [a for a in self.runner.argvs if a and a[0] == 'systemd-run']
         self.assertEqual(len(launched), 1)
         self.assertIn('--wait', launched[0])
-        self.assertEqual(reply['result']['result']['data']['login'], adm.c.OWNER)
+        self.assertEqual(reply['result']['result']['data']['login'], adm.c.GITHUB_USER)
 
     def test_legacy_tools_refuse_even_from_a_stopped_open_chat(self):
         self.set_up('stopped')
