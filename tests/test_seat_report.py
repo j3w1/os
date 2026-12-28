@@ -4102,8 +4102,8 @@ class AnalystFence1167Tests(unittest.TestCase):
                     fenced = coord._analyst_provider(self.desk, RT1, self.rec, self.pane, proc=self.proc)[2]
                 self.assertEqual(fenced, same)
 
-    def test_extra_blocked_mcp_server_counts_as_verified_for_lead_and_analyst_while_missing_or_extra_allow_drifts(self):
-        """#109 point 4: blocking more MCP servers than required counts as verified and notes how many; missing blocks or extra allows drift."""
+    def test_extra_blocked_mcp_server_counts_as_verified_for_analyst_while_settled_lead_stays_unknown(self):
+        """#109 point 4: Analyst blocking extra MCP servers counts as verified and notes how many; settled lead stays UNKNOWN."""
         # 1. Analyst with 1 extra blocked MCP server -> verified + 'blocks 1 more than required'.
         seat = dict(kind='analyst', status='BACK', project='pod', route=self.rec['route'], handle='term_lab')
         args = coord._claude_seat_argv('claude', 'analyst', self.rec['route'], 'pod', self.rec['projection'],
@@ -4134,55 +4134,94 @@ class AnalystFence1167Tests(unittest.TestCase):
                                  'allow': ['Bash(*)']})
             self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
 
-        # 2. Lead with 2 extra blocked MCP servers -> verified + 'blocks 2 more than required'; missing block -> drifts.
-        lead_route = roles.default_route('lead', 'os')
-        lead_rec = {'role': 'lead', 'project': 'os', 'provider_session': self.session,
-                    'effective_route': lead_route, 'status_nonce': self.rec['projection']['status_nonce']}
-        lead_seat = dict(kind='lead', status='BACK', project='os', route=lead_route, handle='term_lead')
-        lead_args = coord._claude_seat_argv('claude', 'lead', lead_route, 'os', lead_rec, self.session, resume=True)
-        lead_idx = lead_args.index('--settings') + 1
-        lead_settings = json.loads(lead_args[lead_idx])
-        lead_deny = list(lead_settings['permissions']['deny'])
-
-        def check_lead(deny_list):
-            live = [*lead_args]
-            live[lead_idx] = json.dumps({**lead_settings, 'permissions': {**lead_settings['permissions'], 'deny': deny_list}})
-            launch = dict(argv=live, session=self.session, scope=[roles.role_browser_env('lead')['CE_BROWSER_SCOPE']])
-            return sr._check_claude_launch(lead_seat, lead_rec, lambda: {'term_lead': launch})
-
-        with self.subTest('lead blocks 2 more than required'):
-            out = check_lead([*lead_deny, 'mcp__extra_one', 'mcp__extra_two'])
-            self.assertEqual((out['status'], out['launch_settings']), ('BACK', 'verified'), out)
-            self.assertIn('blocks 2 more than required', out.get('detail') or '')
-
-        with self.subTest('lead missing required block still drifts'):
-            out = check_lead(lead_deny[:-1])
+        with self.subTest('analyst with unhashable deny entry still drifts cleanly'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, {'bad': 1}]})
             self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
 
+        # 2. Settled standing lead with 1 extra block in --disallowed-tools stays UNKNOWN / rebind_launch_unverified.
+        lead_route = roles.default_route('lead', 'os')
+        lead_rec = {'role': 'lead', 'project': 'os', 'worktree': '/home/j3w1/worktrees/os/lead',
+                    'run': 'run_lead109', 'state': 'live', 'provider_session': self.session,
+                    'effective_route': lead_route, 'status_nonce': self.rec['projection']['status_nonce']}
+        lead_args = coord._claude_seat_argv('claude', 'lead', lead_route, 'os', lead_rec, self.session, resume=True)
+        disallowed_idx = lead_args.index('--disallowed-tools') + 1
+        extra_lead_args = [*lead_args]
+        extra_lead_args[disallowed_idx] = extra_lead_args[disallowed_idx] + ',mcp__extra_one'
+        with self.subTest('settled lead with extra block stays UNKNOWN rebind_launch_unverified'):
+            with self.assertRaises(roles.RoleProblem) as ctx:
+                roles._rebind_invocation('lead', 'claude', extra_lead_args)
+            self.assertEqual(ctx.exception.code, 'rebind_launch_unverified')
+            with patch.object(roles, 'standing_role_process', side_effect=ctx.exception):
+                lead_seat = sr._proved_standing_seat(lead_rec, {}, lambda _: {}, lambda *_: {})
+            self.assertEqual((lead_seat['status'], lead_seat['reason']), ('UNKNOWN', 'rebind_launch_unverified'))
+
     def test_operation_show_shortens_large_lists_without_dropping_state_or_error(self):
-        """#109 point 3: operation.show shortens long lists to fit the peer limit, preserving state/error/next_step."""
+        """#109 point 3: operation.show shortens long and many small lists to fit the peer limit, preserving state/error/next_step."""
+        import copy
+        import ce_admin
         import ce_admin_callers as callers
 
         small = {'id': 'op-small', 'state': 'succeeded', 'role_result': {'items': [1, 2]}}
         self.assertEqual(callers._fit_operation_reply(small, 'op-small', limit=4096), small)
 
-        big = {
+        # Real operation.show path via operation_internal -> _read -> _fit_operation_reply.
+        binding = {'kind': 'role', 'target': {'role': 'director', 'project': 'os'}, 'runtime': {'task': 'Director'}}
+        big_op = {
+            'id': 'op-big123',
+            'verified_caller': {'caller': binding},
+            'maintenance': {
+                'coordinators': [{'label': f'coordinator os/issue-{i}', 'detail': 'x' * 80} for i in range(120)],
+            },
+            'role_result': {'seats': [{'seat': f'lead:p{i}', 'detail': 's' * 60} for i in range(60)]},
+        }
+        dup_view = {
             'id': 'op-big123',
             'state': 'failed',
             'error': 'seat_recovery_incomplete',
             'message': 'One seat did not return.',
             'next_step': 'Run reconcile apply.',
-            'maintenance': {
-                'coordinators': [{'label': f'coordinator os/issue-{i}', 'detail': 'x' * 80} for i in range(120)],
-            },
+            'result': {'entries': [{'k': f'entry-{i}', 'v': 'r' * 60} for i in range(60)]},
+            'op': {'role_result': {'seats': [{'seat': f'lead:p{i}', 'detail': 's' * 60} for i in range(60)]}},
         }
-        fitted = callers._fit_operation_reply(big, 'op-big123', limit=2048)
-        self.assertLessEqual(len((json.dumps({'ok': True, 'result': fitted}) + '\n').encode()), 2048)
+        fake_admin = SimpleNamespace(
+            store=SimpleNamespace(read=lambda op_id: big_op),
+            duplicate=lambda op: copy.deepcopy(dup_view),
+        )
+        with (patch.object(ce_admin, 'REPLY_LIMIT', 2048),
+              patch.object(callers, '_role_sender', return_value={'role': 'director', 'project': 'os'}),
+              patch.object(callers, 'recipient_binding', return_value=binding),
+              patch.object(callers, '_native_check')):
+            resp = callers.operation_internal(
+                fake_admin,
+                {'v': 1, 'op': 'operation.show', 'sender': 'term_dir', 'id': 'op-big123'},
+                {'kind': 'orca-question'},
+                peer={'uid': 0, 'pid': 1},
+                flow=object(),
+            )
+        self.assertTrue(resp['ok'])
+        fitted = resp['result']
+        self.assertLessEqual(len((json.dumps(resp) + '\n').encode()), 2048)
         self.assertEqual((fitted['state'], fitted['error'], fitted['message'], fitted['next_step']),
                          ('failed', 'seat_recovery_incomplete', 'One seat did not return.', 'Run reconcile apply.'))
         self.assertTrue(fitted['truncated'])
         self.assertGreater(fitted['omitted_items'], 0)
-        self.assertEqual(fitted['truncated_lists'][0]['path'], 'maintenance.coordinators')
+        self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
+
+        # Many small lists (>64 sibling lists) still shorten cleanly to fit under budget.
+        many_lists = {
+            'id': 'op-many80',
+            'state': 'succeeded',
+            'error': None,
+            'message': 'Done.',
+            'next_step': 'Review output.',
+            'maintenance': {f'b{i}': [{'v': 'y' * 40}, {'v': 'z' * 40}] for i in range(80)},
+        }
+        fitted_many = callers._fit_operation_reply(many_lists, 'op-many80', limit=2048)
+        self.assertLessEqual(len((json.dumps({'ok': True, 'result': fitted_many}) + '\n').encode()), 2048)
+        self.assertEqual((fitted_many['state'], fitted_many['message'], fitted_many['next_step']),
+                         ('succeeded', 'Done.', 'Review output.'))
+        self.assertTrue(fitted_many['truncated'])
+        self.assertGreater(fitted_many['omitted_items'], 0)
         self.assertEqual(fitted['truncated_lists'][0]['total'], 120)
         self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
 

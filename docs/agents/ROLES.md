@@ -741,7 +741,7 @@ exact Lab workspace with its `.analyst` record left behind—or a same-runtime p
 even with a retained tab—is reported `CLOSED` (never `OWED`), while an exact present Lab workspace
 with verified Lab lineage, a live Run and no tab is `OWED` for Director attention; open Lab
 objectives without a matching `.analyst` receipt and wrong or reparented workspace instances are
-reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. A lead or Analyst launch that blocks more MCP servers than OS currently requires (with every required block present and every allowed setting unchanged) counts as verified and notes `blocks N more than required`; a missing required block or any other setting difference still reads `DRIFTED`. Each seat's row names its Run, says
+reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. An Analyst launch that blocks more MCP servers than OS currently requires (with every required block present and every allowed setting unchanged) counts as verified and notes `blocks N more than required`; a missing required block or any other setting difference still reads `DRIFTED`, and a lead with other fences than OS requires reads `UNKNOWN` until it is started again. Each seat's row names its Run, says
 `STALLED` when mail there has waited 15 minutes, and says `unread_mail=unreadable` when that read failed,
 as `omctl tasks coordinators resume-all` does.
 

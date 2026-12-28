@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
+import json
 import logging
 import os
 import re
@@ -694,7 +695,15 @@ def _source(admin, row, cap):
     raise Refused('WorkRecords handover sources were retired in R3.')
 
 
-_OP_SHOW_LIST_ROOTS = ('work_result', 'role_result', 'maintenance', 'pod', 'quota_result')
+_OP_SHOW_LIST_ROOTS = (
+    ('result',),
+    ('work_result',),
+    ('role_result',),
+    ('maintenance',),
+    ('pod',),
+    ('quota_result',),
+    ('op', 'role_result'),
+)
 
 
 def _reply_bytes(result) -> int:
@@ -711,6 +720,15 @@ def _iter_result_lists(value, prefix):
             yield from _iter_result_lists(v, f'{prefix}.{k}')
 
 
+def _walk_root(mapping, keys):
+    cur = mapping
+    for key in keys:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
 def _fit_operation_reply(reply: dict, op_id: str, *, limit: int | None = None) -> dict:
     """Shorten only lists inside payload sub-fields when an operation.show reply exceeds the peer limit.
 
@@ -721,13 +739,12 @@ def _fit_operation_reply(reply: dict, op_id: str, *, limit: int | None = None) -
         return reply
     out = copy.deepcopy(reply)
     shortened: dict[str, tuple[int, int]] = {}
-    for _ in range(64):
-        if _reply_bytes(out) <= budget:
-            break
+    while _reply_bytes(out) > budget:
         candidates = []
-        for root in _OP_SHOW_LIST_ROOTS:
-            if root in out:
-                for path, lst in _iter_result_lists(out[root], root):
+        for keys in _OP_SHOW_LIST_ROOTS:
+            target = _walk_root(out, keys)
+            if target is not None:
+                for path, lst in _iter_result_lists(target, '.'.join(keys)):
                     if lst:
                         candidates.append((len(json.dumps(lst).encode()), path, lst))
         if not candidates:
@@ -748,6 +765,9 @@ def _fit_operation_reply(reply: dict, op_id: str, *, limit: int | None = None) -
             f'Shortened {total_omitted} list item(s) to fit the reply limit; '
             f'read the full record on the host with: sudo omctl host admin show {op_id} --json'
         )
+    while _reply_bytes(out) > budget and len(out.get('truncated_lists') or ()) > 1:
+        out['truncated_lists'] = out['truncated_lists'][:len(out['truncated_lists']) // 2]
+        out['truncated_list_count'] = len(shortened)
     return out
 
 

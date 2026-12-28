@@ -1072,33 +1072,16 @@ def _check_claude_launch(seat, record, launches):
             settings_unverified = True
     flags = roles.role_mcp_flags(role, 'claude')
     extra_blocked = 0
+    valid_extra_mcp = lambda rule: isinstance(rule, str) and bool(re.fullmatch(r'mcp__[A-Za-z0-9._:/-]+', rule))
     if flags:
-        fenced = flags[0] in options
-        for flag, value in zip(flags[1::2], flags[2::2]):
-            if not fenced:
-                break
-            actual_val = options.get(flag)
-            if flag == '--disallowed-tools' and isinstance(actual_val, str) and isinstance(value, str):
-                expected_rules = [r for r in value.split(',') if r]
-                actual_rules = [r for r in actual_val.split(',') if r]
-                extra_rules = [r for r in actual_rules if r not in expected_rules]
-                if (len(actual_rules) == len(set(actual_rules))
-                        and all(r in actual_rules for r in expected_rules)
-                        and all(r.startswith('mcp__') and len(r) > 5 for r in extra_rules)):
-                    extra_blocked = len(extra_rules)
-                else:
-                    fenced = False
-            elif actual_val != value:
-                fenced = False
+        fenced = flags[0] in options and all(options.get(flag) == value
+                                             for flag, value in zip(flags[1::2], flags[2::2]))
     elif settings is not None:
         permissions = settings.get('permissions')
         deny = permissions.get('deny') if isinstance(permissions, dict) else None
         required = ['mcp__' + server for server in roles.ROLE_DENIED_MCP_SERVERS
                     if server not in roles.ROLE_BROWSER_POLICY[role]['servers']]
         fenced = isinstance(deny, list) and all(rule in deny for rule in required)
-        if fenced:
-            extra_blocked = len({r for r in deny if isinstance(r, str) and r.startswith('mcp__')
-                                 and len(r) > 5 and r not in required})
     else:
         fenced = None
     if fenced is False or launch['scope'] != [roles.role_browser_env(role)['CE_BROWSER_SCOPE']]:
@@ -1115,10 +1098,10 @@ def _check_claude_launch(seat, record, launches):
             actual_deny = actual_perms.get('deny') if actual_perms else None
             compare_expected = dict(expected, statusLine=settings['statusLine'])
             if (isinstance(expected_deny, list) and isinstance(actual_deny, list)
+                    and all(isinstance(r, str) for r in actual_deny)
                     and len(actual_deny) == len(set(actual_deny))
                     and all(r in actual_deny for r in expected_deny)
-                    and all(isinstance(r, str) and r.startswith('mcp__') and len(r) > 5
-                            for r in actual_deny if r not in expected_deny)):
+                    and all(valid_extra_mcp(r) for r in actual_deny if r not in expected_deny)):
                 compare_expected['permissions'] = dict(expected_perms, deny=actual_deny)
                 extra_blocked = len(set(actual_deny) - set(expected_deny))
             # The callback already matched above, including the previous supported refresh interval.
