@@ -2074,12 +2074,15 @@ class CheckIssueOverlapGithubUserTests(unittest.TestCase):
         import om_core as c
         import om_priority
         import om_start_ready
+        import om_work_overlap
 
         issue_row = {'state': 'OPEN', 'labels': [], 'body': 'Touches: `kit/lib/foo.py`'}
+        fake_roots = (pathlib.Path('/nonexistent/dev/os'), pathlib.Path('/nonexistent/worktrees/os'))
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
                 patch.object(om_priority, 'read_issue', return_value=issue_row) as read_issue, \
                 patch.object(om_start_ready, '_list_open_github_issues', return_value=[]) as list_open, \
-                patch.object(om_worktree, 'roots', return_value=()):
+                patch.object(om_worktree, 'roots', return_value=fake_roots), \
+                patch.object(om_work_overlap, 'open_task_paths', return_value=[]):
             om_worktree._check_issue_overlap('os', 'issue-42')
         read_issue.assert_called_once_with('alex-dev/os', 42)
         self.assertEqual(list_open.call_args.args[0].repo_slug, 'alex-dev/os')
