@@ -33,6 +33,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -53,6 +54,9 @@ PENDING_RUN_STATUSES = frozenset({'queued', 'in_progress', 'waiting', 'pending',
 DEFAULT_WAIT_SECONDS = 480
 DEFAULT_POLL_INTERVAL = 15
 PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
+URGENT_LINE_PREFIX = 'Urgent: '
+URGENT_MARKER_RE = re.compile(r'^\s*Urgent:', re.IGNORECASE)
+MAX_URGENT_REASON_LEN = 200
 
 # Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
 ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
@@ -569,6 +573,96 @@ def _classify_target_runs(
             return 'incomplete', newest
         return 'red', newest
     return 'missing', None
+
+
+def clean_urgent_reason(raw: str) -> str:
+    """Validate and normalize a single-line urgent Cut reason, or return '' when empty."""
+    if not isinstance(raw, str):
+        raise ReleaseError('Urgent reason must be a string.')
+    if raw == '':
+        return ''
+    if any(
+        ord(ch) < 32
+        or ord(ch) == 127
+        or ch in ('\u2028', '\u2029')
+        or unicodedata.category(ch).startswith(('C', 'Zl', 'Zp'))
+        for ch in raw
+    ):
+        raise ReleaseError('Urgent reason must be one line without control characters.')
+    if len(raw) > MAX_URGENT_REASON_LEN:
+        raise ReleaseError(f'Urgent reason must be at most {MAX_URGENT_REASON_LEN} characters.')
+    cleaned = ' '.join(raw.split())
+    if not cleaned:
+        raise ReleaseError('Urgent Cut requires a non-blank urgent reason.')
+    for text in (cleaned, f'{URGENT_LINE_PREFIX}{cleaned}'):
+        if found := unclosed_block(text):
+            raise ReleaseError(f'The urgent reason opens {found[0].format(found[1])}.')
+    if '<!--' in cleaned or '-->' in cleaned:
+        raise ReleaseError('Urgent reason must not contain HTML comments.')
+    visible = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', cleaned)
+    visible = re.sub(r'<[^>]+>', '', visible).strip()
+    if not visible:
+        raise ReleaseError('Urgent reason must contain visible text.')
+    return cleaned
+
+
+def _intro_lines(body: str) -> list[str]:
+    lines: list[str] = []
+    fence_char = ''
+    fence_len = 0
+    for line in re.split(r'\r\n|\r|\n', body):
+        if fence_char:
+            if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$', line):
+                fence_char = ''
+                fence_len = 0
+            lines.append(line)
+            continue
+        m = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
+        if m:
+            marker = m.group(1)
+            if marker[0] == '~' or '`' not in line[m.end():]:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                lines.append(line)
+                continue
+        if re.match(r'^ {0,3}## ', line):
+            break
+        lines.append(line)
+    return lines
+
+
+def _is_urgent_marker_line(line: str) -> bool:
+    return bool(URGENT_MARKER_RE.match(line))
+
+
+def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
+    """Return the fixed header 'Urgent: <reason>' text before the first '##' heading, or ''."""
+    if body is None or body == '':
+        return ''
+    if not isinstance(body, str):
+        if strict:
+            raise ReleaseError('Release notes body is unreadable.')
+        return ''
+    found = [line for line in _intro_lines(body) if _is_urgent_marker_line(line)]
+    if not found:
+        return ''
+    if strict:
+        if len(found) > 1:
+            raise ReleaseError('Release notes contain multiple "Urgent: " header lines before the first heading.')
+        raw_line = found[0]
+        if not raw_line.startswith(URGENT_LINE_PREFIX):
+            raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
+        tail = raw_line[len(URGENT_LINE_PREFIX):]
+        cleaned = clean_urgent_reason(tail)
+        if not cleaned or tail != cleaned:
+            raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
+        return cleaned
+    for raw_line in found:
+        if raw_line.startswith(URGENT_LINE_PREFIX):
+            reason = ' '.join(raw_line[len(URGENT_LINE_PREFIX):].strip().split())
+            if reason:
+                return reason
+    return ''
 
 
 def resolve_cut_commit(
@@ -2839,6 +2933,9 @@ def promote_ship_release(
         raise ReleaseError(
             f'Release {tag} asset digest missing or mismatched ({live_digest!r} != sha256:{asset_sha256}); refusing to ship.'
         )
+    expected_urgent = extract_urgent_reason(notes, strict=True)
+    if extract_urgent_reason(rel.get('body'), strict=True) != expected_urgent:
+        raise ReleaseError(f'Release {tag} urgent header changed between prepare and ship; prepare again.')
 
     # 2. Directly before PATCH: Latest must still match prepared prev_tag (or 404 for the first release).
     lat_status, lat_data = api_request(f'repos/{repo}/releases/latest', method='GET')
@@ -2882,6 +2979,8 @@ def promote_ship_release(
         or post_assets[0].get('digest') != f'sha256:{asset_sha256}'
     ):
         raise ReleaseError(f'Unexpected post-ship state for release {release_id}.')
+    if extract_urgent_reason(post_rel.get('body'), strict=True) != expected_urgent:
+        raise ReleaseError(f'Post-ship release {release_id} urgent header does not match shipped notes.')
 
     latest_status, latest_rel = api_request(f'repos/{repo}/releases/latest', method='GET')
     if latest_status != 200 or not isinstance(latest_rel, dict):
@@ -3054,8 +3153,10 @@ def render_notes(
     headline: str = '',
     release_text: str = '',
     layout_transition: bool = False,
+    urgent_reason: str = '',
 ) -> str:
     """Render the release introduction, summary, and full pull request list."""
+    cleaned_urgent = clean_urgent_reason(urgent_reason)
     num = parse_tag_number(tag)
     if num is None:
         raise ReleaseError(f'Invalid tag {tag!r}; expected v0.6.N.')
@@ -3075,16 +3176,23 @@ def render_notes(
         prev_line = f'First public release of OS · Commit `{commit}`'
 
     clean_headline = ' '.join(headline.strip().split())
+    if _is_urgent_marker_line(clean_headline):
+        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
     if not clean_headline:
         count = len(ordered_prs)
         noun = 'pull request' if count == 1 else 'pull requests'
         clean_headline = f'OS {version} bundles {count} merged {noun}.'
 
+    release_text = release_text.strip()
+    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
+        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
+
     lines = [prev_line, '']
+    if cleaned_urgent:
+        lines.extend([f'{URGENT_LINE_PREFIX}{cleaned_urgent}', ''])
     if layout_transition:
         lines.extend([f'> **{LAYOUT_TRANSITION_NOTICE}**', ''])
     lines.extend([clean_headline, ''])
-    release_text = release_text.strip()
     lines.extend([release_text] if release_text else _automatic_release_sections(ordered_prs))
 
     lines.extend(['', '## Pull requests', ''])
@@ -3679,6 +3787,11 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
     if anc.returncode != 0:
         raise ReleaseError(f"Tag {result['tag']} ({commit}) is not on main.")
     result['commit'] = commit
+    selected_rel = next((r for r in releases if isinstance(r, dict) and str(r.get('id')) == result['release_id']), None)
+    if selected_rel is None:
+        raise ReleaseError(f"Selected release {result['tag']} (ID {result['release_id']}) not found in release list.")
+    existing_urgent = extract_urgent_reason(selected_rel.get('body'), strict=True)
+    result['urgent_reason'] = clean_urgent_reason(existing_urgent) if existing_urgent else ''
 
     if args.github_output:
         _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
@@ -3691,12 +3804,19 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
     release_text = os.environ.get('OS_RELEASE_TEXT', '')
+    urgent_reason = args.urgent_reason if args.urgent_reason is not None else os.environ.get('OS_URGENT_REASON', '')
+    clean_urgent_reason(urgent_reason)
     # Judge what is published: the text without the blanks around it, the headline in one line.
     skipped = release_text[:len(release_text) - len(release_text.lstrip())]
     release_text = release_text.strip()
     if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
-    for name, text, offset in (('headline', ' '.join(args.headline.split()), 0),
+    clean_headline = ' '.join(args.headline.split())
+    if _is_urgent_marker_line(clean_headline):
+        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
+    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
+        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
+    for name, text, offset in (('headline', clean_headline, 0),
                                ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
         if found := unclosed_block(text):
             raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
@@ -3752,6 +3872,7 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         headline=args.headline,
         release_text=release_text,
         layout_transition=layout_transition,
+        urgent_reason=urgent_reason,
     )
     if left_out := left_out_prs(prs, automatic=not release_text):
         warning = ('Release notes: a text with an unclosed code block or HTML comment was left out for '
@@ -3898,6 +4019,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--trial-prev-sha', default='')
     p_notes.add_argument('--commit', default='')
     p_notes.add_argument('--headline', default='')
+    p_notes.add_argument('--urgent-reason', default=None)
     p_notes.add_argument('--git-dir', default='.')
     p_notes.add_argument('--prs-json', default='')
     p_notes.add_argument('--out', default='')
