@@ -6382,7 +6382,7 @@ class ContextAndInstallTests(unittest.TestCase):
     def test_security_names_the_owner_request_socket_and_its_same_uid_limit(self):
         text = (support.ROOT / 'docs/secure/SECURITY.md').read_text().split('**Who may connect.**', 1)[1]
         text = text.split('**What runs, and the notice first.**', 1)[0]
-        for fact in ('/run/om-admin/owner-requests.sock', '0660 root:j3w1', 'om-owner-requests@.service',
+        for fact in ('/run/om-admin/owner-requests.sock', '0660 root:<linux_user>', 'om-owner-requests@.service',
                      'root admission program', "admission unit's sandbox",
                      'Orca agents', 'non-Orca owner', 'read Needs you for ordinary questions and the generated `work.status`', 'same-UID attribution',
                      'not isolation', 'no administrator authority'):

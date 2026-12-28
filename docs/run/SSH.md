@@ -12,9 +12,12 @@ Verify each workstation and destination separately. Registration alone grants no
 
 | Workstation | Owner destinations | Identity on each destination |
 |---|---|---|
-| First workstation | `machine_name` | `j3w1` with its own key |
-| Second workstation | `machine_name` | `j3w1` with a separate key |
-| Additional registered workstation | `machine_name` | `j3w1` with a separate key |
+| First workstation | `machine_name` | The configured owner user (`linux_user`) with its own key |
+| Second workstation | `machine_name` | The configured owner user with a separate key |
+| Additional registered workstation | `machine_name` | The configured owner user with a separate key |
+
+In the PowerShell examples, replace `alex` with the destination machine's Linux login.
+Until step 2b unlocks custom owner identities, use the built-in owner login.
 
 1. Keep existing key pairs and aliases. Create a dedicated Ed25519 pair on the originating
    workstation only when that destination has none; never copy another workstation's private
@@ -24,11 +27,11 @@ Verify each workstation and destination separately. Registration alone grants no
    from its console or an already trusted SSH session. Inspect the workstation's existing pins;
    do not disable host-key checking or append a conflicting pin.
 3. Enroll **only the public key**, preserving all existing authorized-key lines, through the
-   destination console or an already trusted SSH session as `j3w1`. This is the same bootstrap
+   destination console or an already trusted SSH session as the configured owner user. This is the same bootstrap
    path as [REBUILD.md](../build/REBUILD.md#3-let-laptop-1-in-with-its-own-key). Use a distinct workstation
    owner entry that permits a PTY. Never remove `restrict` or `from` from dev's separate key.
    `omctl link access` changes SSH/firewall policy; do not apply it merely to append a key.
-4. Use the generic client below once per destination, with `DestinationUser = 'j3w1'`, the
+4. Use the generic client below once per destination, with `DestinationUser = 'alex'`, the
    verified address/pin and that workstation's matching private key. Retain legacy filenames;
    their names do not establish ownership. If a safety check refuses a path or ACL, preserve
    the files and report that exact failure; do not weaken a check or change profile permissions
@@ -36,7 +39,7 @@ Verify each workstation and destination separately. Registration alone grants no
 5. Check the resolved destination and verify interactive access from each workstation independently.
    Keep existing access until the new session works. Mocks do not establish a live login.
 
-The server policy stays key-only `j3w1` over the tailnet.
+The server policy stays key-only for the configured owner user over the tailnet.
 
 ## The keys
 
@@ -45,7 +48,7 @@ The server policy stays key-only `j3w1` over the tailnet.
 | Workstation | Its own key for the development host, verified independently |
 | Gateway client | A dedicated forced-command identity for the optional gateway |
 | Development host | A separate identity per enrolled workstation |
-| dev `/etc/om/hermes/deploy_key` (root-only) | OM Hermes preservation → GitHub `j3w1/private-state` only, as a deploy key |
+| dev `/etc/om/hermes/deploy_key` (root-only) | OM Hermes preservation → the private GitHub repository named by `state_repo` in `/etc/om/hermes.json` only, as a deploy key |
 
 `ssh om-hermes` is not a key or a login: it is an alias on your workstation that uses that workstation's own dev key and
 runs `omctl host hermes chat` ([HERMES.md](../agents/HERMES.md#set-it-up)).
@@ -98,7 +101,7 @@ $Client = @{
     WorkstationName = $env:COMPUTERNAME       # the registered workstation, for example laptop-1 or laptop-2
     WindowsUserName = $env:USERNAME          # the current local Windows account
     Destination = 'YOUR_MACHINE_NAME'
-    DestinationUser = 'j3w1'
+    DestinationUser = 'alex'                 # replace alex with the destination's Linux login
     VerifiedTailnetIp = $DevTs
     IdentityFile = (Read-Host 'Existing dedicated private-key path for this destination')
     ConfigPath = (Join-Path $env:USERPROFILE '.ssh\config')
