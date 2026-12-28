@@ -11964,7 +11964,9 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = pathlib.Path(self.tmp.name)
-        self.store = st.Store(self.home / 'admin')
+        admin_dir = self.home / 'admin'
+        admin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.store = st.Store(admin_dir)
         self.repos = {'os': {}, 'acme': {}, 'beta': {}, 'pod': {}}
         self.global_dir = self.home / 'worktrees/os/director'
         self.acme_dir = self.home / 'worktrees/acme/director'

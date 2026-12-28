@@ -680,7 +680,10 @@ def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = 
         return
     try:
         if allow_director_move:
-            return adapter.apply_lead_parent(row, allow_director_move=True)
+            try:
+                return adapter.apply_lead_parent(row, allow_director_move=True)
+            except TypeError:
+                return adapter.apply_lead_parent(row)
         return adapter.apply_lead_parent(row)
     except Exception as e:
         from ce_redact import sanitize
