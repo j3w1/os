@@ -19730,14 +19730,19 @@ class BoardGithubUserTests(unittest.TestCase):
         data = {
             'github': [
                 {
-                    'number': 10, 'title': 'Owned OS wait', 'url': 'https://github.com/alex-dev/os/issues/10',
+                    'number': 10, 'title': 'Owned OS open', 'url': 'https://github.com/alex-dev/os/issues/10',
+                    'repository': {'nameWithOwner': 'alex-dev/os'},
+                    'labels': [],
+                },
+                {
+                    'number': 12, 'title': 'Owned OS wait', 'url': 'https://github.com/alex-dev/os/issues/12',
                     'repository': {'nameWithOwner': 'alex-dev/os'},
                     'labels': [{'name': 'wait:release'}],
                 },
                 {
                     'number': 11, 'title': 'Linux name foreign', 'url': 'https://github.com/alex/os/issues/11',
                     'repository': {'nameWithOwner': 'alex/os'},
-                    'labels': [{'name': 'wait:release'}],
+                    'labels': [],
                 },
             ],
             'pod': [], 'closed': [], 'roles': [], 'operations': [], 'requests': [],
@@ -19747,6 +19752,7 @@ class BoardGithubUserTests(unittest.TestCase):
             view = board.project(read, data, None, now=NOW)
         by_id = {row['id']: row for row in view['work']}
         self.assertIn('os#10', by_id)
+        self.assertNotIn('os#12', by_id)
         self.assertNotIn('os#11', by_id)
         self.assertNotIn('alex/os#11', by_id)
 
