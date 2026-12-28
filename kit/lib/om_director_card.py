@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 
+import om_settings
+
 import om_core as c
 
 MAX_BYTES = 2048
@@ -45,11 +47,11 @@ RULE_HOMES = (
     ('Director handoff and Analyst output', 'templates/roles/director.md', ''),
 )
 SECTIONS = (
-    ('open_cards', 'Open cards for j3w1'),
+    ('open_cards', 'Open cards for {owner}'),
     ('recent_words', 'Verified owner words from the last 7 days'),
     ('authorizations', 'Active authorizations'),
     ('decisions', 'Recorded decisions'),
-    ('open_asks', 'Open asks to j3w1'),
+    ('open_asks', 'Open asks to {owner}'),
     ('pending_rules', 'Pending standardized rules'),
 )
 
@@ -92,12 +94,13 @@ def render_card(*, authorizations=(), decisions=(), open_asks=(), pending_rules=
         'open_cards': open_cards,
         'recent_words': recent_words,
     }
+    owner = str(om_settings.core_snapshot()['owner_name'])
     lines = ['# Director State Card', '']
     for key, heading in SECTIONS:
         if key == 'pending_rules' and not values[key]:
             continue
         items = [str(item) for item in (values[key] or ()) if str(item).strip()]
-        lines.append(f'## {heading}')
+        lines.append(f'## {heading.format(owner=owner)}')
         if items:
             for item in items:
                 lines.append('- ' + item)

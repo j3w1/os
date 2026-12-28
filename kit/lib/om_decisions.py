@@ -16,7 +16,12 @@ import re
 
 import om_admin_store as st
 import om_core as c
+import om_settings
 from om_owner_requests import Refused, text
+
+
+def _owner_name() -> str:
+    return str(om_settings.core_snapshot()['owner_name'])
 
 SCOPES = ['publish', 'merge', 'release', 'install', 'cleanup']
 EXCLUSIONS = ['deploy', 'paid_resources', 'secrets', 'unique_deletion', 'scope_growth']
@@ -190,7 +195,7 @@ CONFIRM = {
     # Class 4: settling an operation whose outcome no machine reading proves. One day. Which settlements a card
     # may make (only `resolve_without_role`) is decided from the live preview at proposal and again at admission.
     'admin.resolve': (lambda args: True, DAY, lambda args: (
-        'Settle operation ' + args['op'] + ' as ' + args['outcome'] + ': OS records that outcome on j3w1\'s '
+        'Settle operation ' + args['op'] + ' as ' + args['outcome'] + f': OS records that outcome on {_owner_name()}\'s '
         'word and runs nothing; no role is restored.')),
     'github.labels.delete': (lambda args: True, DAY, lambda args: (
         'Archive ' + args['repo'] + '\'s labels and affected issues and pull requests, then '
@@ -611,7 +616,7 @@ def confirm_refusal(row, state, now, *, recovering=None):
             or row.get('decision_origin') != 'owner-card'
             or not authentic(row) or state.get('mode') != 'normal' or row.get('epoch') is None
             or row.get('epoch') != state.get('epoch')):
-        return 'card_changed: this is not j3w1\'s current approval of a confirmation card; nothing ran.'
+        return f'card_changed: this is not {_owner_name()}\'s current approval of a confirmation card; nothing ran.'
     if ('confirm_operation' in row and (recovering is None or row['confirm_operation'] != recovering)
             or 'confirm_refused' in row):
         return 'card_changed: this confirmation card was already used; nothing ran again.'
@@ -647,7 +652,7 @@ def ship_confirm_refusal(row, state, now):
         return 'card_changed: this is not a sealed release-ship confirmation card; nothing ran.'
     value = row['decision']
     if state.get('mode') != 'normal' or row.get('epoch') is None or row.get('epoch') != state.get('epoch'):
-        return 'card_changed: this is not j3w1\'s current Ship it approval; nothing ran.'
+        return f'card_changed: this is not {_owner_name()}\'s current Ship it approval; nothing ran.'
     if 'confirm_operation' in row or 'confirm_refused' in row:
         return 'card_changed: this confirmation card was already used; nothing ran again.'
     listed = confirm_row(value.get('capability'), value.get('args'))
@@ -659,7 +664,7 @@ def ship_confirm_refusal(row, state, now):
     if disposition == 'superseded':
         return 'card_changed: the release-ship confirmation card was superseded; nothing ran.'
     if not authentic_receipt(row):
-        return 'card_changed: this is not j3w1\'s current Ship it approval; nothing ran.'
+        return f'card_changed: this is not {_owner_name()}\'s current Ship it approval; nothing ran.'
     if row.get('state') == 'expired' or not ship_tap_fresh(row, now):
         return 'card_stale: the Ship it approval is older than 24 hours; nothing ran. Ask again.'
     if not authentic(row) or row.get('state') not in ('answered', 'unknown', 'delivered'):
@@ -669,26 +674,27 @@ def ship_confirm_refusal(row, state, now):
 
 def confirm_notice(row):
     """The one plain notice the asking agent gets after j3w1 answered its card. It authorizes nothing."""
+    owner = _owner_name()
     value = row['decision']
     card = 'confirmation card ' + row['id'] + ' (' + value['capability'] + ')'
     if row.get('confirm_operation'):
-        head = ('j3w1 approved your ' + card + '. OS admitted it as ' + row['confirm_operation']
+        head = (owner + ' approved your ' + card + '. OS admitted it as ' + row['confirm_operation']
                 + '; read its state and result with: omctl tasks operation show ' + row['confirm_operation']
                 + ' --json' if value['capability'] != 'admin.resolve' else
-                'j3w1 approved your ' + card + '. OS settled ' + row['confirm_operation'] + ' as '
+                owner + ' approved your ' + card + '. OS settled ' + row['confirm_operation'] + ' as '
                 + value['args']['outcome'] + '.')
     elif row.get('confirm_refused'):
-        head = 'j3w1 approved your ' + card + ', but nothing ran: ' + row['confirm_refused']
+        head = owner + ' approved your ' + card + ', but nothing ran: ' + row['confirm_refused']
     elif is_ship_confirm(row) and row.get('answer') == 'Ship it':
         ship = value['binding']
         if is_ship_release_binding(ship):
-            head = ('j3w1 approved your ' + card + ' for published release ' + ship['tag']
+            head = (owner + ' approved your ' + card + ' for published release ' + ship['tag']
                     + ' at commit ' + ship['commit']
                     + '. This approval covers installation only. Nothing ran yet. After checking the release gate, '
                     + 'request dev.release.install with SHA ' + ship['commit']
                     + ' and authority {"request": "' + row['id'] + '"}.')
         else:
-            head = 'j3w1 approved your ' + card + ' for candidate ' + ship['candidate'] + ' on main base ' + ship['base']
+            head = owner + ' approved your ' + card + ' for candidate ' + ship['candidate'] + ' on main base ' + ship['base']
             if 'merge' in ship:
                 head += ('. This approval covers installation only. Nothing ran yet. After checking the release gate, '
                          'request dev.release.install with SHA '
@@ -698,9 +704,9 @@ def confirm_notice(row):
                          'dev.release.install with the exact merged SHA '
                          'and authority {"request": "' + row['id'] + '"}.')
     elif row.get('answer') == 'Decline':
-        head = 'j3w1 declined your ' + card + '; nothing ran.'
+        head = owner + ' declined your ' + card + '; nothing ran.'
     else:
-        head = 'OS cannot verify j3w1\'s answer to your ' + card + '; nothing ran.'
+        head = 'OS cannot verify ' + owner + '\'s answer to your ' + card + '; nothing ran.'
     return (head + '\nThis notice authorizes nothing. After reading, acknowledge this exact delivery: '
             'omctl tasks acknowledge-request ' + row['id'] + ' ' + row['delivery']['retry_id'])
 

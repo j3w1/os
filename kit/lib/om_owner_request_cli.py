@@ -20,6 +20,7 @@ from om_owner_requests import (
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
 from om_pod_reads import NAME as POD_OBJECTIVE, loads as pod_loads, valid_status_decisions
 from om_redact import credential_literals
+import om_settings
 from om_telegram_relay import exchange
 from om_work.parts import (MAX_PARTS, add_part_arguments, part_credential_literals, part_texts, validate_card_size,
                            validate_part, validate_parts)
@@ -31,13 +32,23 @@ REVIEW_CAP_CARD_MAX_CHARS = 900
 _REVIEW_CAP_MANUAL_WARNING = (
     'pod_card not bound: this review-cap recommendation cannot be AFK-delegated; this card stays manual'
 )
-_AFK_UNTYPED_WARNING = 'This card has no AFK types, so AFK cannot answer it and it waits for j3w1. To type it, '
-_REPLACED_CARD = {
-    'sent': 'That card had been sent, and j3w1 can no longer answer it.',
-    'not_sent': 'That card had not been sent, so it never reached j3w1 as a Telegram card. If you still need '
-                'its question, ask it again under its own reference.',
-    'unknown': 'Whether that card had been sent is not known. j3w1 can no longer answer it.',
-}
+def _owner_name() -> str:
+    return str(om_settings.core_snapshot()['owner_name'])
+
+
+def _afk_untyped_warning() -> str:
+    return f'This card has no AFK types, so AFK cannot answer it and it waits for {_owner_name()}. To type it, '
+
+
+def _replaced_card_note(state: str) -> str:
+    owner = _owner_name()
+    notes = {
+        'sent': f'That card had been sent, and {owner} can no longer answer it.',
+        'not_sent': f'That card had not been sent, so it never reached {owner} as a Telegram card. If you still need '
+                    'its question, ask it again under its own reference.',
+        'unknown': f'Whether that card had been sent is not known. {owner} can no longer answer it.',
+    }
+    return notes[state]
 _REVIEW_CAP_OPTION_TYPES = {
     'Fix this one point and ship': 'progress',
     'Ship with a known limit': 'owner',
@@ -541,7 +552,7 @@ def main(args=None):
         if option_types is not None and (len(option_types) != len(options) or recommended is None):
             parser.error('Give --option-types one type per --option, in order, with --recommend N.')
         afk_flags = '--afk-exclusions' if parsed.kind == 'review-cap' else '--option-types and --afk-exclusions'
-        afk_warning = (_AFK_UNTYPED_WARNING + 'add ' + afk_flags + '.' if option_types is None and append_tap is None
+        afk_warning = (_afk_untyped_warning() + 'add ' + afk_flags + '.' if option_types is None and append_tap is None
                        and not (parsed.readback or phone_start) else None)
         binding = None
         if pod_card is not None:
@@ -684,7 +695,7 @@ def main(args=None):
             parser.error('Only afk select accepts --card, --revision and --window.')
         elif parsed.action == 'on':
             if not parsed.words or not parsed.words.strip():
-                parser.error('afk on requires --words with j3w1\'s words.')
+                parser.error(f"afk on requires --words with {_owner_name()}'s words.")
             if credential_literals(parsed.words):
                 parser.error('Expected bounded nonsecret text; use the existing protected input handler for secrets.')
             req = {'v': 1, 'op': 'owner.afk.start', 'words': parsed.words}
@@ -750,18 +761,18 @@ def main(args=None):
             afk_warning, stored = None, str(row.get('revision'))
             if row.get('state') == 'open' and 'afk' not in row:
                 new = str(int(stored) + 1) if re.fullmatch(r'[0-9]{1,9}', stored) else 'NEW'
-                afk_warning = (_AFK_UNTYPED_WARNING + 'ask again with ' + afk_flags + ' and --revision ' + new
+                afk_warning = (_afk_untyped_warning() + 'ask again with ' + afk_flags + ' and --revision ' + new
                                + '; that card replaces this one.')
         if afk_warning:
             reply = dict(reply, afk_warning=afk_warning)
         if append_tap is None and (replaced := (reply.get('request') or {}).get('replaced_cards')):
             reply = dict(reply, replaced_warning='\n'.join(
                 f'This card replaced your open card {old["id"]} (same reference, revision {old["revision"]}). '
-                + _REPLACED_CARD[old['card']] for old in replaced))
+                + _replaced_card_note(old['card']) for old in replaced))
     if parsed.json:
         print(json.dumps(reply, ensure_ascii=False))
     elif reply.get('ok') is False and reply.get('error') == 'earlier_answers_found':
-        print('Earlier answers from j3w1 found (no card created; pass --new-question to send anyway):')
+        print(f'Earlier answers from {_owner_name()} found (no card created; pass --new-question to send anyway):')
         for item in reply.get('earlier_answers') or ():
             stamp = item.get('time') or ''
             source_label = item.get('source') or 'earlier answer'
@@ -806,7 +817,7 @@ def main(args=None):
             delivery = (' · delivery: ' + str(row['delivery_status'])) if row.get('delivery_status') else ''
             print('Answer: ' + ' '.join(str(row['answer']).split()) + delivery)
         if parsed.command == 'ask' and reply.get('earlier_answers'):
-            print('Earlier answers from j3w1 on this subject (card still created):')
+            print(f'Earlier answers from {_owner_name()} on this subject (card still created):')
             for item in reply['earlier_answers']:
                 stamp = item.get('time') or ''
                 source_label = item.get('source') or 'earlier answer'
