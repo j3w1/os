@@ -334,5 +334,20 @@ class AnalystPlanTests(unittest.TestCase):
             self.assertTrue(plan2.read_text(encoding='utf-8').startswith('Workboard: 2 / working\n'))
 
 
+class AnalystPlansGithubUserTests(unittest.TestCase):
+    def test_touches_qualifies_unqualified_repos_with_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            refs, complete = analyst_plans._touches(b'Touches: os#12, app#5, other/lib#9\n')
+        self.assertTrue(complete)
+        self.assertEqual(refs, (('alex-dev/os', 12), ('alex-dev/app', 5), ('other/lib', 9)))
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            refs, complete = analyst_plans._touches(b'Touches: os#12\n')
+        self.assertTrue(complete)
+        self.assertEqual(refs, (('j3w1/os', 12),))
+
+
 if __name__ == "__main__":
     unittest.main()

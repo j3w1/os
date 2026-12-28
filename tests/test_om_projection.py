@@ -10266,5 +10266,30 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
         self.assertEqual((w_other['model'], w_other['effort']), ('', ''))
 
 
+class ProjectionGithubUserTests(unittest.TestCase):
+    def test_label_historical_usage_worktrees_matches_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_pod_reads as pod
+
+        home = pathlib.Path('/home/alex')
+        wt = str(home / 'worktrees/app/issue-7')
+        records = (
+            {
+                'repository': 'alex-dev/app', 'namespace': 'alex-dev--app', 'objective': 'issue-7',
+                'worktree': wt, 'source': {'kind': 'issue', 'repository': 'alex-dev/app', 'number': 7, 'title': 'Real title'},
+            },
+            {
+                'repository': 'alex/app', 'namespace': 'alex--app', 'objective': 'issue-99',
+                'worktree': wt, 'source': {'kind': 'issue', 'repository': 'alex/app', 'number': 99, 'title': 'Wrong Linux'},
+            },
+        )
+        rows = [{'worktree': 'app/issue-7'}]
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(pod, 'read_all_objective_logs', return_value=(records, ())):
+            proj._label_historical_usage_worktrees(rows, {}, home / 'pod', home=home, owner_uid=1000)
+        self.assertEqual(rows[0].get('issue'), 7)
+        self.assertEqual(rows[0].get('title'), 'Real title')
+
+
 if __name__ == '__main__':
     unittest.main()
