@@ -830,13 +830,16 @@ class PanelChromiumTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        from unittest.mock import patch
+        from om_browser_ui import server
         from test_browser_ui_layout import LAYOUT_FIXTURES, CHROMIUM, stage_chromium_pages
         import om_browser_instances as instances
         with tempfile.TemporaryDirectory(prefix='om-ui-panels-') as d:
             instance = instances.get(cls.instance)
             cls.framebuffer = (1600, 1000)
             pages = pathlib.Path(d) / 'pages'
-            stage_chromium_pages(pages, instance)
+            with patch.object(server.om_core, 'TIME_ZONE', 'Asia/Shanghai'):
+                stage_chromium_pages(pages, instance)
             (pathlib.Path(d) / 'driver.js').write_text(LAYOUT_FIXTURES + PANELS_DRIVER)
             env = {'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d, 'MODULES': str(chromium_reason()[0]),
                    'UI': str(UI), 'CHROMIUM': str(CHROMIUM), 'PAGES_DIR': str(pages), 'INSTANCE_TITLE': instance.title,

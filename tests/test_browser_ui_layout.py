@@ -5150,10 +5150,13 @@ class ChinaTimeChromiumTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        from unittest.mock import patch
+        from om_browser_ui import server
         with tempfile.TemporaryDirectory(prefix='om-ui-time-') as d:
             instance = instances.MAIN
             pages = pathlib.Path(d) / 'pages'
-            stage_chromium_pages(pages, instance)
+            with patch.object(server.om_core, 'TIME_ZONE', 'Asia/Shanghai'):
+                stage_chromium_pages(pages, instance)
             (pathlib.Path(d) / 'driver.js').write_text(CHINA_TIME_DRIVER)
             p = subprocess.run(['node', str(pathlib.Path(d) / 'driver.js')], capture_output=True, text=True, timeout=120, cwd=d,
                                env={'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d, 'MODULES': str(chromium_reason()[0]),
