@@ -1284,10 +1284,15 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
 (with `main` check status), what pull requests are still open, and the planned Cut time
 (`python3 tools/build-release.py cut-preview` prints the same list locally).
 
-- **Nothing new:** when `main` has no commits after the latest `v0.6.N` tag, Cut ends quietly
-  (exit 0) without building, running container trials, or publishing.
+- **Nothing new:** when `main` has no commits after the latest complete `v0.6.N` release, Cut ends
+  quietly (exit 0) without building, running container trials, or publishing. If `main` is still at
+  or behind the highest-numbered `v0.6.N` tag and that tag has no complete non-draft release with
+  its archive, Cut stops red and reports the safe repair step instead of silently reporting nothing
+  new (a newer eligible commit can still cut the next version without reusing that tag, unless a
+  published release missing its archive is selected as the upgrade-trial baseline).
 - **In-progress `main` checks:** Cut waits up to 8 minutes for the running `Main` workflow on
-  the workflow's `GITHUB_SHA`. Once all ten jobs pass, Cut publishes that exact `GITHUB_SHA`
+  the workflow's `GITHUB_SHA`. Once all ten jobs pass, Cut verifies live `main` membership (stopping
+  before reserving any tag if GitHub does not answer) and publishes that exact `GITHUB_SHA`
   (the commit GitHub attests), even if `main` moved forward during the wait; it never publishes
   another commit. If a newer push coalesced and cancelled the older queued `Main` run, Cut ends
   quietly as superseded and records that in its summary.
@@ -1304,6 +1309,9 @@ is bad, replace it with the next version. Never retag or overwrite a published v
 
 Cut renders plain-word release notes (`## New`, `## Fixes`, `## Pull requests`) via
 `tools/build-release.py render-notes` directly onto the published pre-release page.
+Release notes and the pre-Cut preview start from the newest complete pre-release (or shipped
+release if none is newer), while the container upgrade trial always starts from the newest
+shipped release.
 **Ship** makes a pre-release Latest and can add an optional headline and release text of up to
 3000 characters. Only the owner can decide to Ship, after the version has proved itself on the
 server.
