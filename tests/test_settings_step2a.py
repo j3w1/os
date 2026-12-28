@@ -1159,10 +1159,14 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         cases = (
             ('owner', '0::/user.slice/user-2000.slice/session-1.scope', 0),
             ('orca_agent', '0::/om.slice/om-workloads.slice/orca-serve.service', 1),
-            ('coding_worker', '0::/om.slice/om-workloads.slice/om-agent-demo.scope', 1),
+            ('coding_worker', '0::/om.slice/om-workloads.slice/om-agent-demo.service', 1),
             ('native_host', '0::/om.slice/om-browser.slice/om-browser.service', 1),
         )
         with patch.object(peers, 'OWNER', 'alex'):
+            with patch.object(peers, 'account_uid', side_effect=lambda name: uids.get(name)):
+                facts_obj = peers.Facts()
+            self.assertIn('alex', facts_obj.uids)
+            self.assertNotIn('j3w1', facts_obj.uids)
             for expected_kind, cgroup, nnp in cases:
                 with self.subTest(kind=expected_kind):
                     self.assertEqual(
